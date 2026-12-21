@@ -1719,3 +1719,767 @@ fn a_comment_after_a_pattern_s_joined_selector_stays_after_it() {
         formats_to_a_fixed_point(input, expected);
     }
 }
+
+/// `text` is a NewspeakNext module the printer writes back as it is.
+fn prints_as_written(text: &str) {
+    let module = ns_syntax::parse(text).unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"));
+    assert_eq!(ns_syntax::print_module(&module, LineEnding::LineFeed), text);
+}
+
+/// A NewspeakNext module is printed in its own brackets: its class's
+/// three groups, its methods' bodies and its closures in braces, without
+/// an `=` before a method's body, and its tuples in brackets, laid out as
+/// Newspeak3's are.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+// spec: syntax.next.block
+// spec: syntax.next.tuple
+// spec: syntax.next.type-arguments
+#[test]
+fn a_newspeaknext_module_prints_in_its_own_brackets() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {
+          |
+            slot = 1.
+          |
+          slot.
+        } {
+          class Inner extends Object new {} {}
+
+          public method at: index put: value {}
+
+          public method empty {
+            return {}.
+          }
+
+          public method run: list <List[Integer]> -> <Tuple> {
+            |
+              values = [1. 2. [3]].
+            |
+            list do: {:each | each}.
+            return [values. {:x | x}. List[Integer] new. (1 + 2) * 3].
+          }
+
+          public method long {
+            return [
+              'a long element that does not fit on one line with the others'.
+              'and another one that makes the tuple too long'.
+            ].
+          }
+        } : {
+          public method make {
+            return self new.
+          }
+        }
+    "});
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {} {
+          /// A method's doc comment.
+          method m (* before the body *) {
+            return {:x |
+              |
+                t
+              |
+              t:: x.
+              t.
+            }.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext module written in another layout is printed in the one
+/// layout, its own brackets kept.
+// spec: syntax.next.method
+// spec: syntax.next.block
+#[test]
+fn a_newspeaknext_module_formats_to_its_layout() {
+    assert_eq!(
+        formatted("NewspeakNext class A {} { method m { return {:x | x} value: [1.2] } }"),
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m {
+                return {:x | x} value: [1.2].
+              }
+            }
+        "}
+    );
+}
+
+/// A NewspeakNext class header is printed without `=`: the factory's
+/// pattern, `extends` and the superclass clause, `with` and each mixin's
+/// clause, broken as Newspeak3's `=` and `<:` are.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn a_newspeaknext_class_header_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A x: a extends S new: a with M1 m: a with M2 n: a {} {
+          class Plain {} {}
+
+          class Made new: value {} {}
+
+          class Applied extends Object new with Mixin.
+
+          class Long usingPlatform: platform
+              extends Collection new: platform collections size
+              with Enumerable over: platform
+              with Printing in: platform transcript {} {}
+        }
+    "});
+}
+
+/// A NewspeakNext class header written in another layout is printed in
+/// the one layout.
+// spec: syntax.next.class-declaration
+#[test]
+fn a_newspeaknext_class_header_formats_to_its_layout() {
+    assert_eq!(
+        formatted("NewspeakNext class A  x:a   extends  S  with M {} {}"),
+        indoc! {"
+            NewspeakNext
+            class A x: a extends S with M {} {}
+        "}
+    );
+}
+
+/// The contextual words print as written: `class` and `lazy` naming a
+/// method, `extends` the factory's pattern, `with` a unary message before
+/// the class body and `object` a name.
+// spec: syntax.next.unreserved-word
+#[test]
+fn newspeaknext_contextual_words_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A extends {} {
+          class Inner extends S with {} {}
+
+          class Mixed extends S with M with {} {}
+
+          method class {
+            return object foo: object.
+          }
+
+          public method class: object {
+            return object.
+          }
+
+          method lazy {
+            return 1.
+          }
+        }
+    "});
+}
+
+/// NewspeakNext's types print as written: a block type in braces, a bound
+/// after `satisfies`, Bracha §6's type parameters, a where clause, and
+/// every closing `>` apart from the token after it, so that nested
+/// patterns close with `> >`.
+// spec: syntax.next.type
+// spec: syntax.next.type-parameters
+// spec: syntax.next.where-clause
+// spec: syntax.next.closing-angle
+#[test]
+fn newspeaknext_types_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A[K satisfies Comparable, V] {
+          |
+            slot <Integer> = 1.
+            block <{:K :V | Boolean}>.
+          |
+        } {
+          class Inner <[E, F]> {} {}
+
+          method at: key <K> put: value <{V}> -> <{}> where { E satisfies B:: arg 1 } {
+            return <x: <y: <z: 1> > >.
+          }
+
+          method each: action <{:K}> {
+            return {:each <{R}> | each}.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext tuple type is laid out as Newspeak3's is, its brackets
+/// where Newspeak3 writes braces, and formats to a fixed point.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_tuple_type_is_laid_out_as_newspeak3s() {
+    let newspeak3 = formatted("class A = () ( m: p <{A. B}> ^<{}> = ( ^p ) )\n");
+    let next =
+        formatted("NewspeakNext\nclass A {} { method m: p <[A. B]> -> <[]> { return p } }\n");
+    let pattern_line = |text: &str| -> String {
+        match text.lines().find(|line| line.contains("m: p")) {
+            Some(line) => line.to_string(),
+            None => panic!("no method in {text}"),
+        }
+    };
+    let expected = pattern_line(&newspeak3)
+        .replace('{', "[")
+        .replace('}', "]")
+        .replace(" = (", " {")
+        .replacen("m: p", "method m: p", 1)
+        .replacen("^<", "-> <", 1);
+    assert_eq!(pattern_line(&next), expected);
+    formats_to_a_fixed_point(&next, &next);
+}
+
+/// NewspeakNext's bars print as written: a closure's parameters' `|`
+/// apart from its temporaries', a simultaneous section's `||` and a
+/// binary method named by bars.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.slot-section
+#[test]
+fn newspeaknext_bars_print_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {
+          ||
+            a = 1.
+            b = a.
+          ||
+        } {
+          method ||| other {
+            return {:x |
+              |
+                t
+              |
+              t:: x.
+              t.
+            }.
+          }
+
+          method || other {
+            ||
+              c = other.
+            ||
+            return c.
+          }
+        }
+    "});
+}
+
+/// A comment in a NewspeakNext slot section stays where it stands: in an
+/// empty simultaneous section, whose `||` is one token, and among the
+/// slots and temporaries.
+// spec: syntax.next.slot-section
+#[test]
+fn newspeaknext_slot_sections_hold_their_comments() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {
+          ||
+            /// note
+          ||
+        } {
+          method m {
+            ||
+              a = 1. /// after a
+              /// before b
+              b = 2.
+            ||
+            return {:x |
+              | /// t
+                t
+              |
+              t.
+            }.
+          }
+        }
+    "});
+}
+
+/// An interpolated string prints as written: its texts as their tokens
+/// spell them, a multi-line one's lines and indentation among them, and
+/// its expressions as any expression prints, an interpolated string
+/// inside one too.
+// spec: syntax.next.interpolation
+#[test]
+fn an_interpolation_prints_as_written() {
+    prints_as_written(indoc! {r#"
+        NewspeakNext
+        class A {} {
+          method greet: name {
+            return 'hello \(name , '!') and \(1 + 2)\(name size)'.
+          }
+
+          method nested: x {
+            return "a\("b\(x)c")d".
+          }
+
+          method lines: x {
+            return """
+              first \(x foo: 1)
+              second \(x)
+              """.
+          }
+        }
+    "#});
+}
+
+/// A superclass clause's parenthesized receiver prints as written: the
+/// expression in its parentheses, then the class's name, its type
+/// arguments and its message, after `extends` and after `with`.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_parenthesized_receiver_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {} {
+          class W extends (platform ui) Panel {} {}
+
+          class B extends S with (mixins at: 1) M[T] new: 1 {} {}
+        }
+    "});
+    assert_eq!(
+        formatted("NewspeakNext class A {} { class W extends ( platform  ui )Panel {} {} }"),
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class W extends (platform ui) Panel {} {}
+            }
+        "}
+    );
+}
+
+/// `source` formats to `expected`, which formats to itself and parses to
+/// the tree `source` parses to.
+fn formats_to_the_same_tree(source: &str, expected: &str) {
+    formats_to_a_fixed_point(source, expected);
+    let parsed = |text: &str| {
+        ns_syntax::parse(text)
+            .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"))
+            .without_positions()
+    };
+    assert_eq!(parsed(expected), parsed(source));
+}
+
+/// A one-line string stands on one line, its interpolations included: an
+/// expression in one is laid out flat whatever the width -- a long keyword
+/// send, a closure of several statements, a cascade, comments -- and a
+/// one-line string inside a multi-line string's interpolation too, while
+/// the multi-line string's own expressions break as any expression does.
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn a_one_line_strings_interpolation_prints_flat() {
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method m: x { return "value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method m: x {
+                return "value \(somethingVeryLongReceiverName withArgument: anotherVeryLongArgumentName andAnother: yetAnotherLongArgumentName) done".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method n: x { return "v \(x do: {:e | e print. e print}) w" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method n: x {
+                return "v \(x do: {:e | e print. e print}) w".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method o: x { return "a \(x foo; bar; baz) b" } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method o: x {
+                return "a \(x foo; bar; baz) b".
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method q: x { return 'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)' } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method q: x {
+                return 'a \(x (* comment *) foo (* two *)) b \({:y | | t | t:: y. t} value: 1)'.
+              }
+            }
+        "#},
+    );
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method p: x { return """
+              first \(x do: {:e | e print. "in \(e foo; bar) side" size. e print}) and \(x foo)
+              """ } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method p: x {
+                return """
+              first \(x do: {:e |
+                  e print.
+                  "in \(e foo; bar) side" size.
+                  e print.
+                }) and \(x foo)
+              """.
+              }
+            }
+        "#},
+    );
+}
+
+/// A NewspeakNext method prints its word after its access modifier, on
+/// either side.
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_method_prints_its_word() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A {} {
+          private method at: index <Integer> -> <E> {
+            return index.
+          }
+        } : {
+          method new {
+            return self.
+          }
+        }
+    "});
+}
+
+/// A NewspeakNext return and return type print as written: `return ` and
+/// ` -> `, for a method and for a factory.
+// spec: syntax.next.return
+// spec: syntax.next.return-type
+#[test]
+fn a_newspeaknext_return_prints_as_written() {
+    prints_as_written(indoc! {"
+        NewspeakNext
+        class A new -> <A> extends S {} {
+          method at: index <Integer> -> <Element> {
+            return index.
+          }
+
+          method -> other -> <Association> {
+            return other.
+          }
+
+          method find {
+            items do: {:each | return each}.
+            return nil.
+          }
+        }
+    "});
+}
+
+/// NewspeakNext's literals print exactly as written (rule 18): an escape
+/// stays an escape, a raw string keeps its `r` and its `#`s, a quoted
+/// symbol its quotes, a number its separators and its base prefix, and a
+/// multi-line string -- raw or not, a continuation among its lines --
+/// keeps every line where it stood, so that its closing line's
+/// indentation, which the lexer takes from every line, still gives the
+/// value it gave, whether its statement stays or moves.
+// spec: lex.next.string.escape
+// spec: lex.next.string.raw
+// spec: lex.next.string.raw.multi-line
+// spec: lex.next.string.multi-line
+// spec: lex.next.string.indentation
+// spec: lex.next.string.continuation
+// spec: lex.next.symbol.quoted
+// spec: lex.next.number.separator
+// spec: lex.next.number.prefix
+#[test]
+fn newspeaknext_literals_print_as_written() {
+    prints_as_written(indoc! {r###"
+        NewspeakNext
+        class A {} {
+          method strings {
+            return [
+              'it\'s\n\t\u{41}'.
+              "say \"hi\"".
+              r'C:\temp'.
+              r#"say "hi""#.
+              r##"a"#b"##.
+              #'a b'.
+              #"c d".
+              #foo:bar:.
+            ].
+          }
+
+          method numbers {
+            return [1_000. 0x1F. 0o17. 0b1010. 16r1F. 1.5e10. 1_0.2_5].
+          }
+
+          method lines {
+            return """
+            first line \
+            continued
+              indented
+            """.
+          }
+
+          method raw {
+            return r#"""
+            raw \n "here"
+            """#.
+          }
+        }
+    "###});
+    formats_to_the_same_tree(
+        indoc! {r#"
+            NewspeakNext class A {} { method m: x { x at: 1 put: """
+              text
+                more
+              """. return r"""
+              \(x)
+              """ } }
+        "#},
+        indoc! {r#"
+            NewspeakNext
+            class A {} {
+              method m: x {
+                x at: 1 put: """
+              text
+                more
+              """.
+                return r"""
+              \(x)
+              """.
+              }
+            }
+        "#},
+    );
+}
+
+/// An object literal, which `parse` refuses as a gap and the editor's
+/// tree holds, prints as `object`, its clauses as a class header's and its
+/// class body, its sides in braces.
+// spec: syntax.next.object-literal
+// spec: syntax.gap.object-literal
+#[test]
+fn an_object_literal_in_the_editors_tree_prints_as_a_class_after_its_name() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          method m {
+            return object extends Base new with Mixin {
+              | count = 0. |
+            } {
+              method count {
+                return count.
+              }
+            }.
+          }
+        }
+    "};
+    let parsed = ns_syntax::parse_for_editor(source);
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "syntax.gap.object-literal"),
+        "{:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(
+        ns_syntax::print_module(&parsed.module, LineEnding::LineFeed),
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m {
+                return object extends Base new with Mixin {
+                  |
+                    count = 0.
+                  |
+                } {
+                  method count {
+                    return count.
+                  }
+                }.
+              }
+            }
+        "}
+    );
+}
+
+/// A NewspeakNext class header is one line while it fits the width; a
+/// one-line header too wide breaks outside in, as rule 3 breaks
+/// Newspeak3's -- before `extends` first, the `with` chain kept on the
+/// `extends` line while it fits there, else before each `with` -- each
+/// word at +4 as a broken keyword message's further keywords stand; and a
+/// broken header that fits is joined onto one line again.
+// spec: syntax.next.class-declaration
+// spec: syntax.next.inheritance-clause
+// spec: syntax.next.mixin-application
+#[test]
+fn a_newspeaknext_class_header_breaks_when_too_wide_and_joins_when_it_fits() {
+    formats_to_the_same_tree(
+        indoc! {"
+            NewspeakNext class A {} {
+            class Medium usingPlatform: platform extends Collection new: platform with Enumerable with Printing {} {}
+            class Wide usingPlatform: platform extends Collection new: platform collections size with Enumerable over: platform with Printing in: platform transcript {} {}
+            class Applied extends SomeRatherLongSuperclassName with FirstMixinWithAVeryLongName with SecondMixinWithAnEvenLongerName.
+            }
+        "},
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class Medium usingPlatform: platform
+                  extends Collection new: platform with Enumerable with Printing {} {}
+
+              class Wide usingPlatform: platform
+                  extends Collection new: platform collections size
+                  with Enumerable over: platform
+                  with Printing in: platform transcript {} {}
+
+              class Applied
+                  extends SomeRatherLongSuperclassName
+                  with FirstMixinWithAVeryLongName
+                  with SecondMixinWithAnEvenLongerName.
+            }
+        "},
+    );
+    formats_to_the_same_tree(
+        indoc! {"
+            NewspeakNext class A {} {
+            class Short usingPlatform: platform
+                extends Object
+                with Mixin {} {}
+            class Applied
+                extends Base
+                with Mixin.
+            }
+        "},
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              class Short usingPlatform: platform extends Object with Mixin {} {}
+
+              class Applied extends Base with Mixin.
+            }
+        "},
+    );
+}
+
+/// An inference expression's tokens are spaced as an expression's (rule
+/// 20): a space between `arg`'s number and the unary `of` after it, and
+/// between `arg` and a negative number.
+// spec: syntax.where-clause
+#[test]
+fn rule_20_an_inference_spaces_its_numbers_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p <Object> where { E <: B :: arg 1  of (arg 2), F :: arg  -3 } = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <Object> where { E <: B :: arg 1 of (arg 2), F :: arg -3 } = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's inference expressions are spaced as Newspeak3's.
+// spec: syntax.next.where-clause
+#[test]
+fn rule_20_an_inference_spaces_its_numbers_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p <Object> where { E satisfies B :: arg 1  of (arg 2), F :: arg  -3 } { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <Object> where { E satisfies B :: arg 1 of (arg 2), F :: arg -3 } {
+                return p.
+              }
+            }
+        "},
+    );
+}
+
+/// A tuple type is spaced as a tuple expression is (rules 17 and 20):
+/// nothing inside its braces or the angles, a space after each `.`.
+// spec: syntax.type
+#[test]
+fn rule_20_a_tuple_type_is_spaced_as_a_tuple_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p < { A.B } > n: q <{ }> = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <{A. B}> n: q <{}> = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's tuple type, in brackets, is spaced as Newspeak3's is,
+/// in an annotation, a return type and a where clause's bound alike.
+// spec: syntax.next.type
+// spec: syntax.next.where-clause
+#[test]
+fn rule_20_a_tuple_type_is_spaced_as_a_tuple_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p < [ A.B ] > -> <[ ]> where { E satisfies [ A.B ] :: arg 1 } { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <[A. B]> -> <[]> where { E satisfies [A. B] :: arg 1 } {
+                return p.
+              }
+            }
+        "},
+    );
+}
+
+/// A parenthesized type is spaced as an expression in parentheses: `;`
+/// with a space after it and none before (rule 25), and a space between
+/// it and the type applied to it.
+// spec: syntax.type
+#[test]
+fn rule_20_a_parenthesized_type_is_spaced_from_its_terms_in_newspeak3() {
+    formats_to_the_same_tree(
+        "class A = () ( m: p <(A;B / C)JS Array[String]> = ( ^p ) )\n",
+        indoc! {"
+            class A = () (
+              m: p <(A; B / C) JS Array[String]> = (
+                ^p.
+              )
+            )
+        "},
+    );
+}
+
+/// NewspeakNext's parenthesized type is spaced as Newspeak3's.
+// spec: syntax.next.type
+#[test]
+fn rule_20_a_parenthesized_type_is_spaced_from_its_terms_in_newspeaknext() {
+    formats_to_the_same_tree(
+        "NewspeakNext class A {} { method m: p <(A;B / C)JS Array[String]> { return p } }\n",
+        indoc! {"
+            NewspeakNext
+            class A {} {
+              method m: p <(A; B / C) JS Array[String]> {
+                return p.
+              }
+            }
+        "},
+    );
+}

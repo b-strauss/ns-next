@@ -37,6 +37,15 @@ pub enum TokenKind {
     Number,
     String,
     Symbol,
+    /// NewspeakNext's string from its opening quote through the `\(` of
+    /// its first interpolation (`lex.next.string.interpolation`).
+    StringHead,
+    /// NewspeakNext's string text from the `)` that closes an
+    /// interpolation through the `\(` of the next one.
+    StringMiddle,
+    /// NewspeakNext's string text from the `)` that closes its last
+    /// interpolation through its closing quote.
+    StringTail,
     // End of input
     EndOfInput,
 }

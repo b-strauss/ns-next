@@ -3,15 +3,19 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ns_tooling::source::{collect_ns_files, print_diagnostics};
+use ns_syntax::ast::Dialect;
+use ns_tooling::source::{collect_ns_files, print_diagnostics, print_diagnostics_with_rules};
 
 /// Formats every file in `paths` (a directory stands for the `.ns` files
-/// below it; none stands for the current directory). With `check`, nothing
-/// is written and each file that would change is listed on stdout.
+/// below it; none stands for the current directory), converting each
+/// module into `target` first where a dialect is given
+/// (`r[syntax.next.conversion]`). With `check`, nothing is written and
+/// each file that would change is listed on stdout.
 ///
-/// One bad file never stops the run: it is reported, left as it was, and
-/// the status says that something failed.
-pub(crate) fn execute(paths: &[PathBuf], check: bool) -> ExitCode {
+/// One bad file never stops the run: it is reported -- a syntax error or
+/// what has no form in `target` --, left as it was, and the status says that
+/// something failed.
+pub(crate) fn execute(paths: &[PathBuf], check: bool, target: Option<Dialect>) -> ExitCode {
     let mut files = Vec::new();
     if paths.is_empty() {
         collect_ns_files(Path::new("."), &mut files);
@@ -28,7 +32,7 @@ pub(crate) fn execute(paths: &[PathBuf], check: bool) -> ExitCode {
 
     let mut succeeded = true;
     for file in &files {
-        succeeded &= format_file(file, check);
+        succeeded &= format_file(file, check, target);
     }
     if succeeded {
         ExitCode::SUCCESS
@@ -39,8 +43,9 @@ pub(crate) fn execute(paths: &[PathBuf], check: bool) -> ExitCode {
 
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
-/// Whether `file` is formatted afterwards (or, with `check`, already is).
-fn format_file(file: &Path, check: bool) -> bool {
+/// Whether `file` is formatted afterwards -- in `target`, where a dialect is
+/// given -- or, with `check`, already is.
+fn format_file(file: &Path, check: bool, target: Option<Dialect>) -> bool {
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
         Err(error) => {
@@ -55,10 +60,18 @@ fn format_file(file: &Path, check: bool) -> bool {
         Some(text) => (BYTE_ORDER_MARK, text),
         None => ("", source.as_str()),
     };
-    let formatted = match ns_syntax::format(text) {
+    let rewritten = match target {
+        Some(dialect) => ns_syntax::convert_source(text, dialect),
+        None => ns_syntax::format(text),
+    };
+    let formatted = match rewritten {
         Ok(formatted) => format!("{mark}{formatted}"),
         Err(diagnostics) => {
-            print_diagnostics(file, text, &diagnostics);
+            if target.is_some() {
+                print_diagnostics_with_rules(file, text, &diagnostics);
+            } else {
+                print_diagnostics(file, text, &diagnostics);
+            }
             return false;
         }
     };

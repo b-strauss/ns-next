@@ -1,0 +1,106 @@
+NewspeakNext
+/// A header that gives a nested class a superclass clause with a
+/// parenthesized receiver re-parents every class object of the class
+/// over what the receiver, evaluated in that class object's own
+/// enclosing instance, sends `Kind` to: the receiver runs once for each
+/// class object, as program code before anything is installed, and each
+/// Inner keeps its identity and inherits from its own Holder's Other. An
+/// install that leaves the clause's text as it is evaluates nothing, so
+/// the log does not grow. A receiver that signals propagates its error
+/// out of `install`, and nothing is installed: the class keeps the
+/// superclass the first install gave it.
+class AParenthesizedReceiverIsEvaluatedForEveryClassObject {
+  |
+    log ::= ''.
+  |
+} {
+  class Holder label: text {
+    |
+      label = text.
+    |
+  } {
+    public class Base {} {
+      public method kind {
+        return #base.
+      }
+    }
+
+    public class Other {} {
+      public method kind {
+        return #other.
+      }
+    }
+
+    public class Inner extends Base {} {}
+
+    public method source {
+      outer AParenthesizedReceiverIsEvaluatedForEveryClassObject note: label.
+      return self.
+    }
+
+    public method Kind {
+      return Other.
+    }
+
+    public method failing {
+      return Error signal: 'no receiver yet'.
+    }
+  }
+
+  public method note: text {
+    log:: log , text , ' '.
+  }
+
+  public method outcome: action {
+    return {
+      action value.
+      'installed'.
+    } on: Error do: {:error | error messageText}.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      first = Holder label: 'first'.
+      second = Holder label: 'second'.
+      firstInner = first Inner.
+      secondInner = second Inner.
+      old = firstInner new.
+      builder = (ClassMirror reflecting: firstInner) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Inner extends (self source) Kind {}'.
+    transcript
+        show: (outcome: {builder install});
+        show: ' [';
+        show: log;
+        show: ']';
+        newLine.
+    transcript
+        print: first Inner == firstInner;
+        show: ' ';
+        print: second Inner == secondInner;
+        show: ' ';
+        print: (ClassMirror reflecting: firstInner) superclass reflectee == first Other;
+        show: ' ';
+        print: (ClassMirror reflecting: secondInner) superclass reflectee == second Other;
+        show: ' ';
+        print: old kind;
+        newLine.
+    transcript
+        show: (outcome: {builder install});
+        show: ' [';
+        show: log;
+        show: ']';
+        newLine.
+    builder header source: 'public class Inner extends (self failing) Kind {}'.
+    transcript
+        show: (outcome: {builder install});
+        newLine.
+    transcript
+        print: (ClassMirror reflecting: firstInner) superclass reflectee == first Other;
+        show: ' ';
+        print: secondInner new kind;
+        newLine.
+  }
+}

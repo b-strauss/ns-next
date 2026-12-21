@@ -368,11 +368,11 @@ impl BodyNames {
                 ));
             }
         }
-        if let Some(code) = &side.superclass_clause_code {
+        for (index, code) in side.clause_codes.iter().enumerate() {
             roots.push((
                 Rc::clone(code),
-                format!("{owner} superclass clause"),
-                Member::SuperclassClause,
+                crate::interpreter::nested::clause_name(&owner, index),
+                Member::Clause(index),
             ));
         }
         for (root, name, member) in roots {
@@ -696,8 +696,9 @@ mod tests {
             let initializer = account.initializer_code.clone().expect("an initializer");
             assert_eq!(name_of(mutator, &initializer), "Demo/Account initializer");
             let clause = account
-                .superclass_clause_code
-                .clone()
+                .clause_codes
+                .first()
+                .cloned()
                 .expect("a superclass clause");
             assert_eq!(name_of(mutator, &clause), "Demo/Account superclass clause");
         });
@@ -715,6 +716,20 @@ mod tests {
             assert_eq!(
                 initializer_name("Demo/Account", InitializerBody::OwnPart),
                 own_part
+            );
+            // Each clause is a body of its own, a `<:` clause's named by
+            // its position after the superclass clause.
+            let clauses: Vec<String> = account
+                .clause_codes
+                .iter()
+                .map(|clause| name_of(mutator, clause))
+                .collect();
+            assert_eq!(
+                clauses,
+                [
+                    "Demo/Account superclass clause",
+                    "Demo/Account mixin clause 1"
+                ]
             );
             // A body-less declaration's class object is never reached
             // outside it, so it carries no standalone body; its other two

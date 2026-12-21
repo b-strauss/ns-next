@@ -300,12 +300,12 @@ pub(crate) fn version_bodies(mixin: &Mixin, out: &mut HashSet<usize>) {
                 &mixin.initializer_code,
                 &mixin.own_initializer_code,
                 &mixin.standalone_initializer_code,
-                &mixin.superclass_clause_code,
             ]
             .into_iter()
             .flatten()
             .cloned(),
         )
+        .chain(mixin.clause_codes.iter().cloned())
         .collect();
     while let Some(code) = pending.pop() {
         if !out.insert(Rc::as_ptr(&code) as usize) {
@@ -734,6 +734,8 @@ fn decode_graph_phase<'gc>(
     let tag_named_max = decode::decode_tag_named_hashes(mutator, reader, &shipped)
         .map_err(|error| error.to_string())?;
     decode::verify_graph(&mutator.heap, &graph, table).map_err(|error| error.to_string())?;
+    decode::verify_clause_frames(&mutator.heap, &graph, &mixins.mixins)
+        .map_err(|error| error.to_string())?;
     mutator.advance_identity_hash_past(graph.max_identity_hash.max(tag_named_max));
     mutator.heap.advance_class_stamp_past(graph.max_class_stamp);
     // A byte sequence past the last section is refused, not ignored: an

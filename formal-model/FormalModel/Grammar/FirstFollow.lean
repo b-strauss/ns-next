@@ -226,78 +226,169 @@ theorem DerivesItems.accounted {nodes : Nonterminal → Lookahead}
     simpa [itemsLookahead, Item.lookahead] using whole
 termination_by structural _ _ _ _ derivation => derivation
 
-/-- What a derivation of each nonterminal may begin with: the least
-solution of the grammar's alternatives, computed once and checked closed
-under every constructor of `Derives` (`derives_accounted`). -/
+/-- What a derivation of each nonterminal may begin with, in either
+dialect: the least solution of both dialects' alternatives, computed
+once and checked closed under every constructor of `Derives`
+(`derives_accounted`). One table serves both dialects, so that a fact
+about it holds whatever the dialect. -/
 def relationLookahead : Nonterminal → Lookahead
-  | .compilationUnit => ⟨3377700727291902, false⟩
-  | .languageId => ⟨1006764030, false⟩
+  | .compilationUnit => ⟨4470948531078823934, false⟩
+  | .languageId => ⟨4467570831358296062, false⟩
   | .classCategory => ⟨3377699720527872, false⟩
   | .classDeclaration => ⟨1006632960, false⟩
-  | .inheritanceListAndOrBody => ⟨2080505854, false⟩
-  | .inheritanceClause => ⟨1006764030, false⟩
+  | .inheritanceListAndOrBody => ⟨4467570849611907070, false⟩
+  | .inheritanceClause => ⟨4467570831358296062, false⟩
   | .inheritancePrefix => ⟨28, false⟩
-  | .message => ⟨34085900648446, false⟩
+  | .message => ⟨4467604916252180478, false⟩
   | .mixinApplications => ⟨70368744177664, false⟩
-  | .classBody => ⟨1073741824, false⟩
-  | .classHeader => ⟨8878580000096254, true⟩
-  | .instanceSide => ⟨34085900648446, true⟩
+  | .classBody => ⟨18253611008, false⟩
+  | .classHeader => ⟨4494463808861110270, true⟩
+  | .instanceSide => ⟨4467604916252180478, true⟩
   | .nestedClass => ⟨1006632960, false⟩
-  | .classSide => ⟨34085900648446, true⟩
+  | .classSide => ⟨4467604916252180478, true⟩
   | .slotSection => ⟨3298534883328, false⟩
-  | .slotDefinition => ⟨1006764030, false⟩
-  | .slotName => ⟨1006764030, false⟩
+  | .slotDefinition => ⟨4467570831358296062, false⟩
+  | .slotName => ⟨4467570831358296062, false⟩
   | .lazySlot => ⟨939524128, false⟩
-  | .method => ⟨34085900648446, false⟩
-  | .messagePattern => ⟨34085900648446, false⟩
-  | .keywordPattern => ⟨1023541246, false⟩
+  | .method => ⟨4467604916252180478, false⟩
+  | .messagePattern => ⟨4467604916252180478, false⟩
+  | .keywordPattern => ⟨4467570831375073278, false⟩
   | .binaryPattern => ⟨34084877107200, false⟩
-  | .unaryPattern => ⟨1006764030, false⟩
-  | .parameter => ⟨1006764030, false⟩
-  | .returnType => ⟨68719476736, false⟩
+  | .unaryPattern => ⟨4467570831358296062, false⟩
+  | .parameter => ⟨4467570831358296062, false⟩
+  | .returnType => ⟨68721573888, false⟩
   | .type => ⟨8796093022208, false⟩
-  | .typeExpr => ⟨23555342334, false⟩
-  | .typeTerm => ⟨23555342334, false⟩
-  | .typeFactor => ⟨23555342334, false⟩
-  | .typePrimary => ⟨1006764030, false⟩
+  | .typeExpr => ⟨4467570853906874366, false⟩
+  | .typeTerm => ⟨4467570853906874366, false⟩
+  | .typeFactor => ⟨4467570853906874366, false⟩
+  | .typePrimary => ⟨4467570831358296062, false⟩
   | .typeArguments => ⟨4294967296, false⟩
-  | .tupleType => ⟨17179869184, false⟩
-  | .blockType => ⟨4294967296, false⟩
+  | .tupleType => ⟨21474836480, false⟩
+  | .blockType => ⟨21474836480, false⟩
   | .nonEmptyBlockArgList => ⟨549755813888, false⟩
-  | .blockArgTypes => ⟨23572119550, false⟩
-  | .keywordTerm => ⟨23572119550, false⟩
-  | .blockReturnType => ⟨23555342334, false⟩
+  | .blockArgTypes => ⟨4467570853923651582, false⟩
+  | .keywordTerm => ⟨4467570853923651582, false⟩
+  | .blockReturnType => ⟨4467570853906874366, false⟩
   | .classTypeParameters => ⟨8800387989504, false⟩
   | .typeParameterDecl => ⟨4294967296, false⟩
-  | .typeParameter => ⟨1006764030, false⟩
+  | .typeParameter => ⟨4467570831358296062, false⟩
   | .selectorTypeParameters => ⟨4294967296, false⟩
   | .whereClause => ⟨64, false⟩
-  | .whereClauseEntry => ⟨1040318462, false⟩
-  | .setterBound => ⟨23588896766, false⟩
-  | .setterTerm => ⟨23588896766, false⟩
-  | .inferenceExpr => ⟨34085900648446, false⟩
+  | .whereClauseEntry => ⟨4467570831391850494, false⟩
+  | .setterBound => ⟨4467570853940428798, false⟩
+  | .setterTerm => ⟨4467570853940428798, false⟩
+  | .inferenceExpr => ⟨4467604916252180478, false⟩
   | .argInferenceExpr => ⟨128, false⟩
   | .receiverTypeInferenceExpr => ⟨512, false⟩
   | .returnTypeInferenceExpr => ⟨1024, false⟩
-  | .messageInferenceExpr => ⟨34085900648446, false⟩
-  | .messageSelector => ⟨34085900648446, false⟩
-  | .genericKeyword => ⟨1006764030, false⟩
-  | .genericKeywordMessage => ⟨140738495119358, false⟩
-  | .genericKeywordPattern => ⟨1006764030, false⟩
-  | .keywordArgument => ⟨8734543926525950, false⟩
-  | .codeBody => ⟨8878648719572990, true⟩
-  | .statements => ⟨8875350184689662, true⟩
-  | .expression => ⟨8875281465212926, false⟩
-  | .sendExpression => ⟨8875281431658494, false⟩
-  | .messages => ⟨174823389003774, false⟩
-  | .unaryMessage => ⟨140738495119358, false⟩
+  | .messageInferenceExpr => ⟨4467604916252180478, false⟩
+  | .messageSelector => ⟨4467604916252180478, false⟩
+  | .genericKeyword => ⟨4467570831358296062, false⟩
+  | .genericKeywordMessage => ⟨4467711568846651390, false⟩
+  | .genericKeywordPattern => ⟨4467570831358296062, false⟩
+  | .keywordArgument => ⟨4494319772787539966, false⟩
+  | .codeBody => ⟨4494463877580587006, true⟩
+  | .statements => ⟨4494460579045703678, true⟩
+  | .expression => ⟨4494460510326226942, false⟩
+  | .sendExpression => ⟨4494460510292672510, false⟩
+  | .messages => ⟨4467745653740535806, false⟩
+  | .unaryMessage => ⟨4467711568846651390, false⟩
   | .binaryMessage => ⟨174822365462528, false⟩
-  | .keywordMessage => ⟨140738511896574, false⟩
+  | .keywordMessage => ⟨4467711568863428606, false⟩
   | .binaryOperator => ⟨34084877107200, false⟩
   | .doubleBarSelector => ⟨2199023255552, false⟩
   | .specialToken => ⟨34084877107200, false⟩
   | .cascade => ⟨274877906944, false⟩
-  | .primary => ⟨8734543926525950, false⟩
+  | .primary => ⟨4494319772787539966, false⟩
+  | .literal => ⟨8734541846048768, false⟩
+  | .number => ⟨844424930263040, false⟩
+  | .outerSend => ⟨4, false⟩
+  | .tuple => ⟨21474836480, false⟩
+  | .block => ⟨21474836480, false⟩
+  | .pattern => ⟨8796093022208, false⟩
+  | .patternLiteral => ⟨8725745752997888, false⟩
+  | .patternValue => ⟨8734541846315008, false⟩
+  | .objectLiteral => ⟨4467570849611907070, false⟩
+  | .classFactory => ⟨4467604916252180478, false⟩
+  | .clauseUnaryMessage => ⟨4467711568846651390, false⟩
+  | .clauseBinaryMessage => ⟨174822365462528, false⟩
+  | .clauseKeywordArgument => ⟨4494319772787539966, false⟩
+  | .interpolation => ⟨18014398509481984, false⟩
+  | .receiverClause => ⟨4467570832432037886, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
+
+/-- What a derivation of each nonterminal may begin with in Newspeak3:
+the least solution of its alternatives alone (`dialectLookahead`). -/
+def relationLookaheadNewspeak3 : Nonterminal → Lookahead
+  | .compilationUnit => ⟨4470948531078823934, false⟩
+  | .languageId => ⟨4467570831358296062, false⟩
+  | .classCategory => ⟨3377699720527872, false⟩
+  | .classDeclaration => ⟨1006632960, false⟩
+  | .inheritanceListAndOrBody => ⟨4467570832432037886, false⟩
+  | .inheritanceClause => ⟨4467570831358296062, false⟩
+  | .inheritancePrefix => ⟨28, false⟩
+  | .message => ⟨4467604916252180478, false⟩
+  | .mixinApplications => ⟨70368744177664, false⟩
+  | .classBody => ⟨1073741824, false⟩
+  | .classHeader => ⟨4476449410351628286, true⟩
+  | .instanceSide => ⟨4467604916252180478, true⟩
+  | .nestedClass => ⟨1006632960, false⟩
+  | .classSide => ⟨4467604916252180478, true⟩
+  | .slotSection => ⟨3298534883328, false⟩
+  | .slotDefinition => ⟨4467570831358296062, false⟩
+  | .slotName => ⟨4467570831358296062, false⟩
+  | .lazySlot => ⟨939524128, false⟩
+  | .method => ⟨4467604916252180478, false⟩
+  | .messagePattern => ⟨4467604916252180478, false⟩
+  | .keywordPattern => ⟨4467570831375073278, false⟩
+  | .binaryPattern => ⟨34084877107200, false⟩
+  | .unaryPattern => ⟨4467570831358296062, false⟩
+  | .parameter => ⟨4467570831358296062, false⟩
+  | .returnType => ⟨68719476736, false⟩
+  | .type => ⟨8796093022208, false⟩
+  | .typeExpr => ⟨4467570853906874366, false⟩
+  | .typeTerm => ⟨4467570853906874366, false⟩
+  | .typeFactor => ⟨4467570853906874366, false⟩
+  | .typePrimary => ⟨4467570831358296062, false⟩
+  | .typeArguments => ⟨4294967296, false⟩
+  | .tupleType => ⟨17179869184, false⟩
+  | .blockType => ⟨4294967296, false⟩
+  | .nonEmptyBlockArgList => ⟨549755813888, false⟩
+  | .blockArgTypes => ⟨4467570853923651582, false⟩
+  | .keywordTerm => ⟨4467570853923651582, false⟩
+  | .blockReturnType => ⟨4467570853906874366, false⟩
+  | .classTypeParameters => ⟨8800387989504, false⟩
+  | .typeParameterDecl => ⟨4294967296, false⟩
+  | .typeParameter => ⟨4467570831358296062, false⟩
+  | .selectorTypeParameters => ⟨4294967296, false⟩
+  | .whereClause => ⟨64, false⟩
+  | .whereClauseEntry => ⟨4467570831391850494, false⟩
+  | .setterBound => ⟨4467570853940428798, false⟩
+  | .setterTerm => ⟨4467570853940428798, false⟩
+  | .inferenceExpr => ⟨4467604916252180478, false⟩
+  | .argInferenceExpr => ⟨128, false⟩
+  | .receiverTypeInferenceExpr => ⟨512, false⟩
+  | .returnTypeInferenceExpr => ⟨1024, false⟩
+  | .messageInferenceExpr => ⟨4467604916252180478, false⟩
+  | .messageSelector => ⟨4467604916252180478, false⟩
+  | .genericKeyword => ⟨4467570831358296062, false⟩
+  | .genericKeywordMessage => ⟨4467711568846651390, false⟩
+  | .genericKeywordPattern => ⟨4467570831358296062, false⟩
+  | .keywordArgument => ⟨4476305374278057982, false⟩
+  | .codeBody => ⟨4476449479071105022, true⟩
+  | .statements => ⟨4476446180536221694, true⟩
+  | .expression => ⟨4476446111816744958, false⟩
+  | .sendExpression => ⟨4476446111783190526, false⟩
+  | .messages => ⟨4467745653740535806, false⟩
+  | .unaryMessage => ⟨4467711568846651390, false⟩
+  | .binaryMessage => ⟨174822365462528, false⟩
+  | .keywordMessage => ⟨4467711568863428606, false⟩
+  | .binaryOperator => ⟨34084877107200, false⟩
+  | .doubleBarSelector => ⟨2199023255552, false⟩
+  | .specialToken => ⟨34084877107200, false⟩
+  | .cascade => ⟨274877906944, false⟩
+  | .primary => ⟨4476305374278057982, false⟩
   | .literal => ⟨8734537551081472, false⟩
   | .number => ⟨844424930263040, false⟩
   | .outerSend => ⟨4, false⟩
@@ -306,7 +397,115 @@ def relationLookahead : Nonterminal → Lookahead
   | .pattern => ⟨8796093022208, false⟩
   | .patternLiteral => ⟨8725741458030592, false⟩
   | .patternValue => ⟨8734537551347712, false⟩
-  | .objectLiteral => ⟨2080505854, false⟩
+  | .objectLiteral => ⟨4467570832432037886, false⟩
+  | .classFactory => ⟨4467604916252180478, false⟩
+  | .clauseUnaryMessage => ⟨4467711568846651390, false⟩
+  | .clauseBinaryMessage => ⟨174822365462528, false⟩
+  | .clauseKeywordArgument => ⟨4476305374278057982, false⟩
+  | .interpolation => ⟨18014398509481984, false⟩
+  | .receiverClause => ⟨4467570831358296062, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
+
+/-- What a derivation of each nonterminal may begin with in
+NewspeakNext: the least solution of its alternatives alone
+(`dialectLookahead`). -/
+def relationLookaheadNewspeakNext : Nonterminal → Lookahead
+  | .compilationUnit => ⟨4470948531078823934, false⟩
+  | .languageId => ⟨4467570831358296062, false⟩
+  | .classCategory => ⟨3377699720527872, false⟩
+  | .classDeclaration => ⟨1006632960, false⟩
+  | .inheritanceListAndOrBody => ⟨144115205255725056, false⟩
+  | .inheritanceClause => ⟨4467570831358296062, false⟩
+  | .inheritancePrefix => ⟨28, false⟩
+  | .message => ⟨4467604916252180478, false⟩
+  | .mixinApplications => ⟨70368744177664, false⟩
+  | .classBody => ⟨17179869184, false⟩
+  | .classHeader => ⟨2188620799647416318, true⟩
+  | .instanceSide => ⟨1006698528, true⟩
+  | .nestedClass => ⟨1006632960, false⟩
+  | .classSide => ⟨939589632, true⟩
+  | .slotSection => ⟨3298534883328, false⟩
+  | .slotDefinition => ⟨4467570831358296062, false⟩
+  | .slotName => ⟨4467570831358296062, false⟩
+  | .lazySlot => ⟨939524128, false⟩
+  | .method => ⟨939589632, false⟩
+  | .messagePattern => ⟨4467604916252180478, false⟩
+  | .keywordPattern => ⟨4467570831375073278, false⟩
+  | .binaryPattern => ⟨34084877107200, false⟩
+  | .unaryPattern => ⟨4467570831358296062, false⟩
+  | .parameter => ⟨4467570831358296062, false⟩
+  | .returnType => ⟨2097152, false⟩
+  | .type => ⟨8796093022208, false⟩
+  | .typeExpr => ⟨4467570853906874366, false⟩
+  | .typeTerm => ⟨4467570853906874366, false⟩
+  | .typeFactor => ⟨4467570853906874366, false⟩
+  | .typePrimary => ⟨4467570831358296062, false⟩
+  | .typeArguments => ⟨4294967296, false⟩
+  | .tupleType => ⟨4294967296, false⟩
+  | .blockType => ⟨17179869184, false⟩
+  | .nonEmptyBlockArgList => ⟨549755813888, false⟩
+  | .blockArgTypes => ⟨4467570853923651582, false⟩
+  | .keywordTerm => ⟨4467570853923651582, false⟩
+  | .blockReturnType => ⟨4467570853906874366, false⟩
+  | .classTypeParameters => ⟨8800387989504, false⟩
+  | .typeParameterDecl => ⟨4294967296, false⟩
+  | .typeParameter => ⟨4467570831358296062, false⟩
+  | .selectorTypeParameters => ⟨4294967296, false⟩
+  | .whereClause => ⟨64, false⟩
+  | .whereClauseEntry => ⟨4467570831391850494, false⟩
+  | .setterBound => ⟨4467570853940428798, false⟩
+  | .setterTerm => ⟨4467570853940428798, false⟩
+  | .inferenceExpr => ⟨4467604916252180478, false⟩
+  | .argInferenceExpr => ⟨128, false⟩
+  | .receiverTypeInferenceExpr => ⟨512, false⟩
+  | .returnTypeInferenceExpr => ⟨1024, false⟩
+  | .messageInferenceExpr => ⟨4467604916252180478, false⟩
+  | .messageSelector => ⟨4467604916252180478, false⟩
+  | .genericKeyword => ⟨4467570831358296062, false⟩
+  | .genericKeywordMessage => ⟨4467711568846651390, false⟩
+  | .genericKeywordPattern => ⟨4467570831358296062, false⟩
+  | .keywordArgument => ⟨2188476763573846014, false⟩
+  | .codeBody => ⟨4494463808861110270, true⟩
+  | .statements => ⟨4494460510326226942, true⟩
+  | .expression => ⟨2188617501112532990, false⟩
+  | .sendExpression => ⟨2188617501078978558, false⟩
+  | .messages => ⟨4467745653740535806, false⟩
+  | .unaryMessage => ⟨4467711568846651390, false⟩
+  | .binaryMessage => ⟨174822365462528, false⟩
+  | .keywordMessage => ⟨4467711568863428606, false⟩
+  | .binaryOperator => ⟨34084877107200, false⟩
+  | .doubleBarSelector => ⟨2199023255552, false⟩
+  | .specialToken => ⟨34084877107200, false⟩
+  | .cascade => ⟨274877906944, false⟩
+  | .primary => ⟨2188476763573846014, false⟩
+  | .literal => ⟨8734524666179584, false⟩
+  | .number => ⟨844424930263040, false⟩
+  | .outerSend => ⟨4, false⟩
+  | .tuple => ⟨4294967296, false⟩
+  | .block => ⟨17179869184, false⟩
+  | .pattern => ⟨8796093022208, false⟩
+  | .patternLiteral => ⟨8725728573128704, false⟩
+  | .patternValue => ⟨8734524666445824, false⟩
+  | .objectLiteral => ⟨576460752303423488, false⟩
+  | .classFactory => ⟨4467604916252180478, false⟩
+  | .clauseUnaryMessage => ⟨4467711568846651390, false⟩
+  | .clauseBinaryMessage => ⟨174822365462528, false⟩
+  | .clauseKeywordArgument => ⟨2188476763573846014, false⟩
+  | .interpolation => ⟨18014398509481984, false⟩
+  | .receiverClause => ⟨4467570832432037886, false⟩
+  | .implicitKeywordMessage => ⟨2161868559649734654, false⟩
+  | .implicitGenericKeyword => ⟨2161727822144602110, false⟩
+
+/-- What a derivation of each nonterminal may begin with in a dialect,
+computed once a dialect and checked closed under every constructor of
+`Derives` (`dialect_derives_accounted`). A dialect's first shapes are
+its own where a word one reserves is a name in the other: NewspeakNext's
+`return` begins no expression, Newspeak3's may
+(`r[syntax.next.return]`). -/
+def dialectLookahead : Dialect → Nonterminal → Lookahead
+  | .newspeak3 => relationLookaheadNewspeak3
+  | .newspeakNext => relationLookaheadNewspeakNext
 
 /-- A node whose items' lookahead is within its nonterminal's begins as
 its nonterminal may. -/
@@ -326,7 +525,7 @@ says: the kernel checks the table closed under each constructor. -/
 theorem derives_accounted (dialect : Dialect) :
     ∀ size, NodesAccounted relationLookahead dialect size := by
   intro size
-  induction size with
+  cases dialect <;> induction size with
   | zero => intro _ _ _ _ small; omega
   | succ size inductionHypothesis =>
     intro nonterminal input rest tree small derived
@@ -343,6 +542,33 @@ theorem DerivesItems.lookahead {dialect : Dialect} {items : List Item}
     (derived : DerivesItems dialect items input rest children) :
     (itemsLookahead relationLookahead items).Accounts input rest :=
   DerivesItems.accounted (derives_accounted dialect (children.walkWeight + 1)) derived
+    (fun child member => by
+      have below := DerivationForest.walkWeight_lt_of_mem children member
+      omega)
+
+/-- Every derivation of a nonterminal in a dialect begins as
+`dialectLookahead` says: the kernel checks each dialect's table closed
+under each constructor. -/
+theorem dialect_derives_accounted (dialect : Dialect) :
+    ∀ size, NodesAccounted (dialectLookahead dialect) dialect size := by
+  intro size
+  cases dialect <;> induction size with
+  | zero => intro _ _ _ _ small; omega
+  | succ size inductionHypothesis =>
+    intro nonterminal input rest tree small derived
+    cases derived <;>
+      first
+        | exact .inr ⟨by decide, rfl⟩
+        | exact node_accounted inductionHypothesis (Nat.le_of_lt_succ small)
+            ‹DerivesItems _ _ _ _ _› (by decide)
+
+/-- A derivation of an item list in a dialect begins with one of its
+first shapes in that dialect, or reads nothing. -/
+theorem DerivesItems.dialectAccounted {dialect : Dialect} {items : List Item}
+    {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems dialect items input rest children) :
+    (itemsLookahead (dialectLookahead dialect) items).Accounts input rest :=
+  DerivesItems.accounted (dialect_derives_accounted dialect (children.walkWeight + 1)) derived
     (fun child member => by
       have below := DerivationForest.walkWeight_lt_of_mem children member
       omega)
@@ -504,40 +730,53 @@ Written by hand, they are kept in step with those constructors --
 `instanceSide`, `slotSectionSequential`, `slotDefinitionWithModifier`,
 `slotDefinitionWithoutModifier`, `lazySlotAlone`, `lazySlotLazyFirst`,
 `lazySlotModifierFirst`, `methodWithModifier`,
-`methodWithoutModifier`, `primarySuper` and `doubleBarSelector` --
+`methodWithoutModifier`, `methodWithModifierNext`,
+`methodWithoutModifierNext`, `primaryName`, `primaryNameNext`,
+`primarySuper`, `doubleBarSelector`, `classFactory`,
+`classFactoryExtends`, `messageWithNext` and `clauseUnaryMessageWith` --
 whenever one changes: a place missing here leaves `Follows` without
 an input `PointComplete` needs there, and its hypothesis false. -/
-def pointItems : Nonterminal → List (List Item)
-  | .compilationUnit =>
+def pointItems : Dialect → Nonterminal → List (List Item)
+  | _, .compilationUnit =>
     [[.rule .languageId, .optional [.rule .classCategory], .rule .classDeclaration],
       [.optional [.rule .classCategory], .rule .classDeclaration]]
-  | .classDeclaration =>
+  | .newspeak3, .classDeclaration =>
     [[.optional [.terminal .accessModifier], .token .classWord, .terminal .name,
       .optional [.rule .classTypeParameters], .token .equals, .rule .inheritanceListAndOrBody]]
-  | .inheritanceClause =>
+  | _, .classFactory => [[.rule .messagePattern], [.word "extends"]]
+  | _, .inheritanceClause =>
     [[.terminal .name, .optional [.rule .typeArguments], .optional [.rule .message]]]
-  | .instanceSide =>
+  | _, .instanceSide =>
     [[.many [.choice [[.rule .nestedClass], [.choice [[.rule .lazySlot], [.rule .method]]]]]]]
-  | .slotSection =>
+  | _, .slotSection =>
     [[.terminal .expectedBar, .many [.rule .slotDefinition], .terminal .expectedBar]]
-  | .slotDefinition =>
+  | _, .slotDefinition =>
     [[.terminal .accessModifier, .rule .slotName, .slotInitializer],
       [.rule .slotName, .slotInitializer]]
-  | .lazySlot =>
+  | _, .lazySlot =>
     [[.word "lazy", .rule .slotName, .choice [[.token .equals], [.token .colonColonEquals]],
         .rule .expression, .token .dot],
       [.word "lazy", .terminal .accessModifier, .rule .slotName,
         .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot],
       [.terminal .accessModifier, .word "lazy", .rule .slotName,
         .choice [[.token .equals], [.token .colonColonEquals]], .rule .expression, .token .dot]]
-  | .method =>
+  | .newspeak3, .method =>
     [[.terminal .accessModifier, .rule .messagePattern, .token .equals,
         .token .leftParenthesis, .rule .codeBody, .token .rightParenthesis],
       [.rule .messagePattern, .token .equals, .token .leftParenthesis, .rule .codeBody,
         .token .rightParenthesis]]
-  | .primary => [[.word "super", .optional [.rule .typeArguments]]]
-  | .doubleBarSelector => [[.token .doubleBar, .many [.touching [.rule .specialToken]]]]
-  | _ => []
+  | .newspeakNext, .method =>
+    [[.terminal .accessModifier, .word "method", .rule .messagePattern, .token .leftBrace,
+        .rule .codeBody, .token .rightBrace],
+      [.word "method", .rule .messagePattern, .token .leftBrace, .rule .codeBody,
+        .token .rightBrace]]
+  | dialect, .primary =>
+    [[.terminal (primaryNameTerminal dialect), .optional [.rule .typeArguments]],
+      [.word "super", .optional [.rule .typeArguments]]]
+  | .newspeakNext, .message => [[.word "with"]]
+  | _, .clauseUnaryMessage => [[.optional [.token .eventualSendOperator], .word "with"]]
+  | _, .doubleBarSelector => [[.token .doubleBar, .many [.touching [.rule .specialToken]]]]
+  | _, _ => []
 
 /-! ## The follow -/
 
@@ -587,7 +826,7 @@ inductive Follows (dialect : Dialect) (start : Nonterminal) :
       Follows dialect start called depth middle
   | point {owner called : Nonterminal} {items later : List Item}
       {middle rest : List GrammarToken} {children : DerivationForest} {ownerDepth depth : Nat}
-      (listed : items ∈ pointItems owner)
+      (listed : items ∈ pointItems dialect owner)
       (occurs : (called, later) ∈ occurrencesInItems items [])
       (derived : DerivesItems dialect later middle rest children)
       (shallow : ShallowAt ownerDepth children.toList)
@@ -601,100 +840,205 @@ inductive Follows (dialect : Dialect) (start : Nonterminal) :
       (seeded : (seedShapes called).has (headShape middle) = true) :
       Follows dialect start called depth middle
 
-/-- What a derivation of each nonterminal may leave begins with one of
-these shapes: the least solution over every place a nonterminal stands,
-both start symbols' end included, computed once and checked closed
-(`follows_accounted`). -/
-def relationFollow : Nonterminal → ShapeSet
+/-- `relationFollow`'s table in Newspeak3. -/
+def relationFollowNewspeak3 : Nonterminal → ShapeSet
   | .compilationUnit => 9007199254740992
   | .languageId => 3377700727160832
   | .classCategory => 1006632960
-  | .classDeclaration => 18013848753668095
-  | .inheritanceListAndOrBody => 18013848753668095
+  | .classDeclaration => 4611685468671574015
+  | .inheritanceListAndOrBody => 4611685468671574015
   | .inheritanceClause => 70507256872960
-  | .inheritancePrefix => 1006764030
+  | .inheritancePrefix => 4467570831358296062
   | .message => 70507256872960
-  | .mixinApplications => 18013848753668095
-  | .classBody => 18013848753668095
+  | .mixinApplications => 4611685468671574015
+  | .classBody => 4611685468671574015
   | .classHeader => 2147483648
   | .instanceSide => 2147483648
-  | .nestedClass => 34088048132094
+  | .nestedClass => 4467604918399664126
   | .classSide => 2147483648
-  | .slotSection => 18014398509481983
-  | .slotDefinition => 3299541647358
-  | .slotName => 43019399200766
-  | .lazySlot => 34088048132094
-  | .method => 34088048132094
+  | .slotSection => 4611686018427387903
+  | .slotDefinition => 4467574129893179390
+  | .slotName => 4467613849750732798
+  | .lazySlot => 4467604918399664126
+  | .method => 4467604918399664126
   | .messagePattern => 4398046511104
   | .keywordPattern => 4466765987904
   | .binaryPattern => 4466765987904
   | .unaryPattern => 4466765987904
   | .parameter => 8315073462336
   | .returnType => 4398046511168
-  | .type => 43637891268606
+  | .type => 4467614468242800638
   | .typeExpr => 18324482686976
   | .typeTerm => 19698873270272
-  | .typeFactor => 19699930365950
-  | .typePrimary => 19699930365950
-  | .typeArguments => 9253399665049598
-  | .tupleType => 19699930365950
-  | .blockType => 19699930365950
+  | .typeFactor => 4467590530281897982
+  | .typePrimary => 4467590530281897982
+  | .typeArguments => 4584910621073473534
+  | .tupleType => 4467590530281897982
+  | .blockType => 4467590530281897982
   | .nonEmptyBlockArgList => 8589934592
   | .blockArgTypes => 1108101562368
-  | .keywordTerm => 23572119550
+  | .keywordTerm => 4467570853923651582
   | .blockReturnType => 8589934592
-  | .classTypeParameters => 34085900648446
-  | .typeParameterDecl => 34085900648446
+  | .classTypeParameters => 4467604916252180478
+  | .typeParameterDecl => 4467604916252180478
   | .typeParameter => 8590458880
   | .selectorTypeParameters => 4466765987904
   | .whereClause => 4398046511104
   | .whereClauseEntry => 34360262656
-  | .setterBound => 34085900648446
-  | .setterTerm => 34085900648446
+  | .setterBound => 4467604916252180478
+  | .setterTerm => 4467604916252180478
   | .inferenceExpr => 36507746304
   | .argInferenceExpr => 36507746304
   | .receiverTypeInferenceExpr => 36507746304
   | .returnTypeInferenceExpr => 36507746304
   | .messageInferenceExpr => 36507746304
   | .messageSelector => 2048
-  | .genericKeyword => 8734543926525950
-  | .genericKeywordMessage => 9007657742499840
+  | .genericKeyword => 4476305374278057982
+  | .genericKeywordMessage => 117094048799391744
   | .genericKeywordPattern => 4466765987904
-  | .keywordArgument => 9078026503454720
+  | .keywordArgument => 117164417560346624
   | .codeBody => 9007209992159232
   | .statements => 9007209992159232
-  | .expression => 9007381790851072
-  | .sendExpression => 9007381790851072
-  | .messages => 9007381790851072
-  | .unaryMessage => 9252849875681278
-  | .binaryMessage => 9252849875681278
-  | .keywordMessage => 9007657742499840
-  | .binaryOperator => 8734543926525950
-  | .doubleBarSelector => 8734543926525950
-  | .specialToken => 8759832710479870
-  | .cascade => 9007381790851072
-  | .primary => 9252849875681278
-  | .literal => 9252849875681278
-  | .number => 9252849875681278
-  | .outerSend => 9252849875681278
-  | .tuple => 9252849875681278
-  | .block => 9252849875681278
-  | .pattern => 9252849875681278
+  | .expression => 117093772847742976
+  | .sendExpression => 117093772847742976
+  | .messages => 117093772847742976
+  | .unaryMessage => 4584910071284105214
+  | .binaryMessage => 4584910071284105214
+  | .keywordMessage => 117094048799391744
+  | .binaryOperator => 4476305374278057982
+  | .doubleBarSelector => 4476305374278057982
+  | .specialToken => 4476330663062011902
+  | .cascade => 117093772847742976
+  | .primary => 4584910071284105214
+  | .literal => 4584910071284105214
+  | .number => 4584910071284105214
+  | .outerSend => 4584910071284105214
+  | .tuple => 4584910071284105214
+  | .block => 4584910071284105214
+  | .pattern => 4584910071284105214
   | .patternLiteral => 17592207015936
   | .patternValue => 17592207015936
   | .objectLiteral => 0
+  | .classFactory => 0
+  | .clauseUnaryMessage => 4467745653723758590
+  | .clauseBinaryMessage => 174822365462528
+  | .clauseKeywordArgument => 0
+  | .interpolation => 0
+  | .receiverClause => 0
+  | .implicitKeywordMessage => 0
+  | .implicitGenericKeyword => 4476305374278057982
+
+/-- `relationFollow`'s table in NewspeakNext. -/
+def relationFollowNewspeakNext : Nonterminal → ShapeSet
+  | .compilationUnit => 9007199254740992
+  | .languageId => 3377700727160832
+  | .classCategory => 1006632960
+  | .classDeclaration => 4611685468671574015
+  | .inheritanceListAndOrBody => 4611685468671574015
+  | .inheritanceClause => 288300899514712064
+  | .inheritancePrefix => 4467570831358296062
+  | .message => 288300899514712064
+  | .mixinApplications => 0
+  | .classBody => 4611685468671574015
+  | .classHeader => 34359738368
+  | .instanceSide => 34359738368
+  | .nestedClass => 35366436896
+  | .classSide => 34359738368
+  | .slotSection => 4611686018427387903
+  | .slotDefinition => 4467574129893179390
+  | .slotName => 4467613849750732798
+  | .lazySlot => 35366436896
+  | .method => 35366436896
+  | .messagePattern => 144115205255725056
+  | .keywordPattern => 144115205257822272
+  | .binaryPattern => 144115205257822272
+  | .unaryPattern => 144115205257822272
+  | .parameter => 144119053565296704
+  | .returnType => 144115205255725120
+  | .type => 4467614416705290238
+  | .typeExpr => 18324482686976
+  | .typeTerm => 19698873270272
+  | .typeFactor => 4467590530281897982
+  | .typePrimary => 4467590530281897982
+  | .typeArguments => 4584910637179600894
+  | .tupleType => 4467590530281897982
+  | .blockType => 4467590530281897982
+  | .nonEmptyBlockArgList => 34359738368
+  | .blockArgTypes => 1133871366144
+  | .keywordTerm => 4467570853923651582
+  | .blockReturnType => 34359738368
+  | .classTypeParameters => 4467604933432049662
+  | .typeParameterDecl => 4467604933432049662
+  | .typeParameter => 8590458880
+  | .selectorTypeParameters => 144115205257822272
+  | .whereClause => 144115205255725056
+  | .whereClauseEntry => 34360262656
+  | .setterBound => 4467604916252180478
+  | .setterTerm => 4467604916252180478
+  | .inferenceExpr => 36507746304
+  | .argInferenceExpr => 36507746304
+  | .receiverTypeInferenceExpr => 36507746304
+  | .returnTypeInferenceExpr => 36507746304
+  | .messageInferenceExpr => 36507746304
+  | .messageSelector => 2048
+  | .genericKeyword => 4494319772787539966
+  | .genericKeywordMessage => 117094047725649920
+  | .genericKeywordPattern => 144115205257822272
+  | .keywordArgument => 117094047742427136
+  | .codeBody => 9007233614479360
+  | .statements => 9007233614479360
+  | .expression => 117093772847742976
+  | .sendExpression => 117093772847742976
+  | .messages => 117093772847742976
+  | .unaryMessage => 4584839701466185726
+  | .binaryMessage => 4584839701466185726
+  | .keywordMessage => 117094047725649920
+  | .binaryOperator => 4494319772787539966
+  | .doubleBarSelector => 4494319772787539966
+  | .specialToken => 4494345061571493886
+  | .cascade => 117093772847742976
+  | .primary => 4584910087390232574
+  | .literal => 4584910087390232574
+  | .number => 4584910087390232574
+  | .outerSend => 4584910087390232574
+  | .tuple => 4584910087390232574
+  | .block => 4584910087390232574
+  | .pattern => 4584910087390232574
+  | .patternLiteral => 17592207015936
+  | .patternValue => 17592207015936
+  | .objectLiteral => 0
+  | .classFactory => 144115205255725056
+  | .clauseUnaryMessage => 4467816177103536126
+  | .clauseBinaryMessage => 288475721896951808
+  | .clauseKeywordArgument => 288300899531489280
+  | .interpolation => 4584910087390232574
+  | .receiverClause => 288230530770534400
+  | .implicitKeywordMessage => 117093772847742976
+  | .implicitGenericKeyword => 2188476763573846014
+
+/-- What a derivation of each nonterminal may leave begins with one of
+these shapes: the least solution over every place a nonterminal stands
+in a dialect's alternatives and constructors, both start symbols' end
+included, computed once a dialect and checked closed
+(`follows_accounted`). A dialect's follow is its own, since a closing
+bracket of one ends a code body the other's predicates do not stop
+at. -/
+def relationFollow : Dialect → Nonterminal → ShapeSet
+  | .newspeak3 => relationFollowNewspeak3
+  | .newspeakNext => relationFollowNewspeakNext
 
 /-- The shapes an input may begin with where `later` derives from it,
 in an alternative of `owner`, and `owner`'s follow holds after. -/
-def lookaheadSet (owner : Nonterminal) (later : List Item) : ShapeSet :=
-  if (itemsLookahead relationLookahead later).nullable then
-    (itemsLookahead relationLookahead later).first ||| relationFollow owner
-  else (itemsLookahead relationLookahead later).first
+def lookaheadSet (dialect : Dialect) (owner : Nonterminal) (later : List Item) : ShapeSet :=
+  if (itemsLookahead (dialectLookahead dialect) later).nullable then
+    (itemsLookahead (dialectLookahead dialect) later).first ||| relationFollow dialect owner
+  else (itemsLookahead (dialectLookahead dialect) later).first
 
 /-- Whether the follow table is closed at a place `called` stands in an
 alternative of `owner`, `after` the items after it. -/
-def placeClosed (owner : Nonterminal) (place : Nonterminal × List Item) : Bool :=
-  (lookaheadSet owner place.2).within (relationFollow place.1)
+def placeClosed (dialect : Dialect) (owner : Nonterminal) (place : Nonterminal × List Item) :
+    Bool :=
+  (lookaheadSet dialect owner place.2).within (relationFollow dialect place.1)
 
 /-- Whether the follow table is closed at every place in an alternative
 that is no PEG point and in a PEG point's constructor. -/
@@ -704,9 +1048,10 @@ def followClosed (dialect : Dialect) : Bool :=
     ((List.range alternatives.length).all fun index =>
       pegPoint owner index ||
         match alternatives[index]? with
-        | some expression => (occurrencesIn expression []).all (placeClosed owner)
+        | some expression => (occurrencesIn expression []).all (placeClosed dialect owner)
         | none => true) &&
-      (pointItems owner).all fun items => (occurrencesInItems items []).all (placeClosed owner)
+      (pointItems dialect owner).all fun items =>
+        (occurrencesInItems items []).all (placeClosed dialect owner)
 
 theorem followClosed_holds : followClosed .newspeak3 = true ∧ followClosed .newspeakNext = true :=
   by decide
@@ -715,7 +1060,7 @@ theorem followClosed_plain {dialect : Dialect} {owner : Nonterminal} {alternativ
     {expression : PegExpression}
     (found : (grammarTable dialect owner).alternativesOf.1[alternative]? = some expression)
     (notPoint : pegPoint owner alternative = false) {place : Nonterminal × List Item}
-    (member : place ∈ occurrencesIn expression []) : placeClosed owner place = true := by
+    (member : place ∈ occurrencesIn expression []) : placeClosed dialect owner place = true := by
   have closed : followClosed dialect = true := by
     cases dialect
     · exact followClosed_holds.1
@@ -730,13 +1075,13 @@ theorem followClosed_plain {dialect : Dialect} {owner : Nonterminal} {alternativ
   exact List.all_eq_true.mp atIndex place member
 
 /-- The follow table holds every input a seed allows. -/
-theorem followClosed_seed (called : Nonterminal) :
-    (seedShapes called).within (relationFollow called) = true := by
-  cases called <;> decide
+theorem followClosed_seed (dialect : Dialect) (called : Nonterminal) :
+    (seedShapes called).within (relationFollow dialect called) = true := by
+  cases dialect <;> cases called <;> decide
 
 theorem followClosed_point {dialect : Dialect} {owner : Nonterminal} {items : List Item}
-    (listed : items ∈ pointItems owner) {place : Nonterminal × List Item}
-    (member : place ∈ occurrencesInItems items []) : placeClosed owner place = true := by
+    (listed : items ∈ pointItems dialect owner) {place : Nonterminal × List Item}
+    (member : place ∈ occurrencesInItems items []) : placeClosed dialect owner place = true := by
   have closed : followClosed dialect = true := by
     cases dialect
     · exact followClosed_holds.1
@@ -753,10 +1098,10 @@ lookahead set. -/
 theorem lookaheadSet_has {dialect : Dialect} {owner : Nonterminal}
     {later : List Item} {middle rest : List GrammarToken} {children : DerivationForest}
     (derived : DerivesItems dialect later middle rest children)
-    (follows : (relationFollow owner).has (headShape rest) = true) :
-    (lookaheadSet owner later).has (headShape middle) = true := by
+    (follows : (relationFollow dialect owner).has (headShape rest) = true) :
+    (lookaheadSet dialect owner later).has (headShape middle) = true := by
   unfold lookaheadSet
-  rcases DerivesItems.lookahead derived with first | ⟨nullable, same⟩
+  rcases DerivesItems.dialectAccounted derived with first | ⟨nullable, same⟩
   · split <;> simp [ShapeSet.has_or, first]
   · subst same
     simp [nullable, ShapeSet.has_or, follows]
@@ -764,10 +1109,10 @@ theorem lookaheadSet_has {dialect : Dialect} {owner : Nonterminal}
 /-- Whatever a nonterminal may leave begins with a shape of
 `relationFollow`, where the start symbol's end is among its shapes. -/
 theorem follows_accounted {dialect : Dialect} {start : Nonterminal}
-    (startEnds : (relationFollow start).has 53 = true) {nonterminal : Nonterminal}
+    (startEnds : (relationFollow dialect start).has 53 = true) {nonterminal : Nonterminal}
     {depth : Nat} {rest : List GrammarToken}
     (follows : Follows dialect start nonterminal depth rest) :
-    (relationFollow nonterminal).has (headShape rest) = true := by
+    (relationFollow dialect nonterminal).has (headShape rest) = true := by
   induction follows with
   | atEnd isEnd => simpa [headShape, shapeOf, isEnd, otherShape] using startEnds
   | plain found notPoint occurs derived _ _ _ inductionHypothesis =>
@@ -777,7 +1122,7 @@ theorem follows_accounted {dialect : Dialect} {start : Nonterminal}
     have closed := followClosed_point (dialect := dialect) listed occurs
     exact ShapeSet.has_of_within closed (lookaheadSet_has derived inductionHypothesis)
   | shallower _ inductionHypothesis => exact inductionHypothesis
-  | @seed called _ _ seeded => exact ShapeSet.has_of_within (followClosed_seed called) seeded
+  | @seed called _ _ seeded => exact ShapeSet.has_of_within (followClosed_seed dialect called) seeded
 
 /-- What a derivation entered at one depth may leave, it may leave
 entered at every shallower depth. -/
@@ -794,19 +1139,19 @@ theorem Follows.shallower_of_le {dialect : Dialect} {start called : Nonterminal}
       · rw [same]; exact follows
 
 /-- Both start symbols' follow holds the end of input. -/
-theorem relationFollow_start_ends {start : Nonterminal}
+theorem relationFollow_start_ends {dialect : Dialect} {start : Nonterminal}
     (startSymbol : isStartSymbol start = true) :
-    (relationFollow start).has 53 = true := by
-  cases start <;> first | decide | simp [isStartSymbol] at startSymbol
+    (relationFollow dialect start).has 53 = true := by
+  cases dialect <;> cases start <;> first | decide | simp [isStartSymbol] at startSymbol
 
 /-- Where what follows a place goes on, under `Follows`, its input
 begins with a shape of the place's lookahead set. -/
 theorem Continued.lookaheadSet {dialect : Dialect} {start owner : Nonterminal}
-    (startEnds : (relationFollow start).has 53 = true) {later : List Item}
+    (startEnds : (relationFollow dialect start).has 53 = true) {later : List Item}
     {middle : List GrammarToken} {ownerDepth : Nat}
     (continued : Continued dialect (Follows dialect start) owner later middle
       ownerDepth) :
-    (lookaheadSet owner later).has (headShape middle) = true := by
+    (lookaheadSet dialect owner later).has (headShape middle) = true := by
   obtain ⟨rest, children, derived, -, follows⟩ := continued
   exact lookaheadSet_has derived (follows_accounted startEnds follows)
 

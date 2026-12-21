@@ -23,12 +23,14 @@
 //!
 //! - `Module`: the language id, the category string; ‹the root class›.
 //! - `ClassDeclaration`: the access modifier, `class`, the name, the type
-//!   parameters -- `<` when angled, `[`, each name, `<:` ‹its bound›, the
+//!   parameters -- `<` when angled, `[`, each name, `<:` -- NewspeakNext's
+//!   `satisfies` -- ‹its bound›, the
 //!   `,` between them, `]`, `>` when angled --, the factory pattern's
 //!   tokens (as a method's pattern below), `^` ‹the factory's return
-//!   type›, the factory's `where` clause (as a method's below), `=`; ‹the
-//!   superclass clause›; per
-//!   mixin application `<:` ‹its clause›; then `.` (a mixin application
+//!   type›, the factory's `where` clause (as a method's below), `=` --
+//!   NewspeakNext's `extends`, or nothing where it has no superclass
+//!   clause --; ‹the superclass clause›; per mixin application `<:` --
+//!   NewspeakNext's `with` -- ‹its clause›; then `.` (a mixin application
 //!   without a body) or ‹the instance side›; then `:` ‹the class side›.
 //! - `ClassBody`, instance side: `(`, the slot section's opening bar or
 //!   two, ‹each header slot› and its `.`, its closing bar or two, ‹each
@@ -43,7 +45,8 @@
 //!   binary selector, its parameter's name and ‹its type›, or each
 //!   keyword (a generic one's name, its type arguments and its `:`), its
 //!   parameter's name and ‹its type›; `^` ‹the return type›; the `where`
-//!   clause's `where`, `{`, and per entry its name, `<:` ‹its bound›, its
+//!   clause's `where`, `{`, and per entry its name, `<:` -- NewspeakNext's
+//!   `satisfies` -- ‹its bound›, its
 //!   `:` `:` (none of its own where a setter keyword spells the name and
 //!   the `::`), every token of its inference expression, the `,` between
 //!   entries, `}`; `=`, `(` ‹the code body› and the `.` after its last
@@ -59,7 +62,13 @@
 //!   keyword `name::` before ‹the assigned value›, a tuple's `{` ‹each
 //!   element› followed by its `.` `}`, a cascade's ‹receiver› ‹first
 //!   message› then `;` ‹message› for each further one, a send's ‹receiver›
-//!   ‹message› and a block's ‹block› with no own token between; then the
+//!   ‹message› and a block's ‹block› with no own token between, an
+//!   interpolated string's head token, then per interpolation ‹its
+//!   expression› and the middle or tail token after it, an object
+//!   literal's `object`, `extends` ‹its superclass clause›, per mixin
+//!   application `with` ‹its clause›, ‹its instance side› and `:` ‹its
+//!   class side› (`r[syntax.next.interpolation]`,
+//!   `r[syntax.next.object-literal]`); then the
 //!   type arguments after the shape (`Box[Integer]`); then each `)`,
 //!   innermost first. An expression the parser made up (the implicit
 //!   receiver, `synthesized`) has no token.
@@ -71,8 +80,9 @@
 //!   parameters' `|`; ‹the code body› and the `.` after its last
 //!   statement; `]`.
 //! - `SuperclassClause`: `self`, `super`, or `outer` and the name after
-//!   it; the receiver's name and the type arguments after it; ‹the
-//!   message›.
+//!   it, or NewspeakNext's parenthesized receiver, ‹its expression› with
+//!   its parentheses; the receiver's name and the type arguments after
+//!   it; ‹the message›.
 //! - `TypeExpression`: a primary's name and type arguments; a term's
 //!   ‹factor› and each primary after it; a combination's ‹operands› with
 //!   each `|`, `;` or `/` between them; a block type's `[`, each argument
@@ -97,9 +107,10 @@
 //!
 //! The tokens counted are the parser's final ones (`Parser::into_parts`):
 //! `3 -4` is the three tokens `3`, `-`, `4`, as a printer prints it, and a
-//! slot section's `||` the two bars the parser split it into
+//! Newspeak3 slot section's `||` the two bars the parser split it into
 //! (`r[syntax.vertical-bar]`), each its own token as the printer writes
-//! it, a comment between them standing between them. The
+//! it, a comment between them standing between them; a NewspeakNext
+//! simultaneous section's `||` is one token (`r[syntax.next.vertical-bar]`). The
 //! tokens of an *empty part*, which a reprint drops, are nobody's: a slot
 //! section or temporaries without a declaration and without a comment
 //! between the bars (`| |`, `||`, `|| ||`), and a class side without a
@@ -107,6 +118,18 @@
 //! The tree keeps such a part as written (`Module::without_positions`
 //! reads it as absent); counting none of its tokens attaches every comment
 //! as it attaches in the source without the part.
+//!
+//! That is the attachment of a module [`crate::parse`] accepts. The
+//! editor's module of a refused source is attached over the lexer's
+//! tokens instead (`crate::parse_for_editor`,
+//! `crate::attach_comments_for_editor`): a comment stands in the text, so
+//! it is placed beside the text's own tokens, never beside a closer the
+//! repair pass wrote or a token it dropped. A module the language server
+//! put together from an older version and regions read afresh ends
+//! attached as the whole source's would be, though only the comments of the
+//! regions are placed (`crate::attach_read_members_comments`): every other
+//! comment keeps the node it had, since its rule reads only the tokens
+//! around it and its own line, which the regions leave as they were.
 //!
 //! # Where a comment goes
 //!
@@ -148,7 +171,8 @@ use crate::token::{Token, TokenKind};
 mod reference;
 
 /// Attaches each of `comments` (in source order, as the lexer answers
-/// them) to its node of `module`, parsed from `source` into `tokens`.
+/// them) to its node of `module`, read from `source`, whose tokens are
+/// `tokens`: the lexer's for the editor's module of a refused source.
 pub(crate) fn attach_comments(
     module: &mut Module,
     tokens: &[Token],
@@ -213,6 +237,289 @@ pub(crate) fn attach_clean_comments(
             attached_by_node(module) == attached_by_node(&mut walked),
             "the clean path attached unlike the walk"
         );
+    }
+}
+
+/// Attaches the comments of a side whose members `read` -- each a run of
+/// member indices and the span of `source` they were read from -- were
+/// read afresh into a module whose every other node holds the comments the
+/// whole module's walk ([`attach_comments`]) attached, so that afterwards
+/// the side holds what the walk would attach to the whole module: the
+/// comments lying in each read span are placed among the read members,
+/// the members beside them and the side, and the count of every `Inner`
+/// comment of the side after the first read span is taken afresh, since a
+/// read may leave tokens no member holds. Before the call the read members
+/// hold no comment, nor does any node hold one lying in a read span, the
+/// spans lie in the side's members' group in source order, and the side's
+/// emptiness as a class side is what it was when the walk attached.
+///
+/// Its work grows with the read members, the comments in the spans and the
+/// side's members, never with the rest of the module: the language
+/// server's incremental entry keeps every other member with its comments.
+pub(crate) fn attach_read_members(
+    side: &mut ClassBody,
+    read: &[(std::ops::Range<usize>, Span)],
+    tokens: &[Token],
+    comments: &[Comment],
+    source: &str,
+) {
+    if comments.is_empty() || read.is_empty() {
+        return;
+    }
+    let mut work = 0;
+    let mut parts = Parts::new(tokens, comments);
+    // Each read member's subtree measured as the walk measures it, by its
+    // own records; the read members by side index.
+    let mut read_records = Vec::new();
+    let mut read_member = vec![None; side.members.len()];
+    for (members, _) in read {
+        for index in members.clone() {
+            read_member[index] = Some(read_records.len());
+            let root = member_pending(&mut side.members[index]);
+            read_records.push(prepass_from(root, 0, &mut parts, &mut work));
+        }
+    }
+    // The side's own empty slot section and an empty class side ending a
+    // member beside a span change which tokens a comment is counted among,
+    // as the walk's prepass records them.
+    if side.header_slots.is_empty() {
+        parts.drop_if_empty(side.slot_delimiters);
+    }
+    for (members, _) in read {
+        for neighbour in members
+            .start
+            .checked_sub(1)
+            .into_iter()
+            .chain([members.end])
+        {
+            if let Some(Member::Class(class)) = side.members.get(neighbour)
+                && read_member[neighbour].is_none()
+                && let Some(class_side) = &class.class_side
+                && class_side.members.is_empty()
+            {
+                parts.drop_empty_class_side(class_side.delimiters);
+            }
+        }
+    }
+    let changes = parts.sorted();
+    let kept = Tokens::kept(tokens, &changes);
+    let entries: Vec<Vec<Entry>> = read_records
+        .iter()
+        .map(|records| measure(records, &kept, &mut work))
+        .collect();
+    let context = Context {
+        tokens: &kept,
+        entries: None,
+        comments,
+        source,
+    };
+    let extent_of_member =
+        |index: usize, member: &Member, work: &mut usize| match read_member[index] {
+            Some(read) => entries[read][0].extent(),
+            None => local_extent(member_node(member), &kept, work),
+        };
+    // Every child of the side with its extent, for the counts of `Inner`
+    // comments, made only where one is placed or counted.
+    let full_children = |work: &mut usize| {
+        let mut children = Vec::new();
+        let header = side.header_slots.iter().map(Node::Slot);
+        let initializers = side.initializer_expressions.iter().map(Node::Statement);
+        let mut position = 0;
+        for node in header.chain(initializers) {
+            if let Some((first, last)) = local_extent(node, &kept, work) {
+                children.push(Child {
+                    first,
+                    last,
+                    index: usize::MAX,
+                    position,
+                });
+            }
+            position += 1;
+        }
+        for (index, member) in side.members.iter().enumerate() {
+            if let Some((first, last)) = extent_of_member(index, member, work) {
+                children.push(Child {
+                    first,
+                    last,
+                    index: usize::MAX,
+                    position,
+                });
+            }
+            position += 1;
+        }
+        children.sort_by_key(|child| child.first);
+        let (known, shape) = known_and_shape(Node::Side(side));
+        let children_extent = children
+            .iter()
+            .map(|child| (child.first, child.last))
+            .reduce(merge);
+        let first = extent_of(
+            &kept,
+            &mut Cursors::default(),
+            known,
+            shape,
+            children_extent,
+        )
+        .map_or(0, |(first, _)| first);
+        OwnTokens::new(&context, first, &children)
+    };
+    let mut own_tokens: Option<OwnTokens> = None;
+    // What each comment of the spans was given, decided before any node
+    // is changed: by read member, by kept member beside a span, and the
+    // side's own.
+    let mut placed_in_read: Vec<Placed> =
+        (0..read_records.len()).map(|_| Placed::default()).collect();
+    let mut placed_beside: Vec<(usize, Placed)> = Vec::new();
+    let mut inner: Vec<(usize, u32)> = Vec::new();
+    for (members, span) in read {
+        let mut children = Vec::new();
+        let around = members
+            .start
+            .checked_sub(1)
+            .into_iter()
+            .chain(members.clone())
+            .chain((members.end < side.members.len()).then_some(members.end));
+        for index in around {
+            if let Some((first, last)) = extent_of_member(index, &side.members[index], &mut work) {
+                children.push(Child {
+                    first,
+                    last,
+                    index,
+                    position: index,
+                });
+            }
+        }
+        children.sort_by_key(|child| child.first);
+        let first_comment = comments.partition_point(|comment| comment.span.start < span.start);
+        let in_span = comments[first_comment..]
+            .iter()
+            .take_while(|comment| comment.span.end <= span.end)
+            .count();
+        for comment in first_comment..first_comment + in_span {
+            let (slot, kind) = match context.place(&children, comment) {
+                Target::Inside(slot) => (slot, 0),
+                Target::Before(slot) => (slot, 1),
+                Target::After(slot) => (slot, 2),
+                Target::Inner(gap) => {
+                    let own_tokens = own_tokens.get_or_insert_with(|| full_children(&mut work));
+                    inner.push((comment, own_tokens.before(gap)));
+                    continue;
+                }
+            };
+            let index = children[slot].index;
+            let placed = match read_member[index] {
+                Some(read) => &mut placed_in_read[read],
+                None => {
+                    if placed_beside.last().is_none_or(|(last, _)| *last != index) {
+                        placed_beside.push((index, Placed::default()));
+                    }
+                    let last = placed_beside.len() - 1;
+                    &mut placed_beside[last].1
+                }
+            };
+            match kind {
+                0 => {
+                    debug_assert!(
+                        read_member[index].is_some(),
+                        "a span lies outside kept members"
+                    );
+                    placed.inside.push(comment);
+                }
+                1 => placed.before.push(comment),
+                _ => placed.after.push(comment),
+            }
+        }
+    }
+    // The side's `Inner` comments after the first span, outside every
+    // span, counted afresh.
+    let first_span = read[0].1.start;
+    let mut recounted = Vec::new();
+    for (position, attached) in side.comments.iter().enumerate() {
+        let start = attached.span.start;
+        if matches!(attached.anchor, Anchor::Inner(_))
+            && start >= first_span
+            && !read
+                .iter()
+                .any(|(_, span)| span.start <= start && start < span.end)
+        {
+            let gap = kept
+                .starts
+                .partition_point(|token_start| *token_start < start);
+            let own_tokens = own_tokens.get_or_insert_with(|| full_children(&mut work));
+            recounted.push((position, own_tokens.before(gap)));
+        }
+    }
+    drop(own_tokens);
+    for (position, count) in recounted {
+        side.comments[position].anchor = Anchor::Inner(count);
+    }
+    for (comment, count) in inner {
+        context.push(&mut side.comments, &[comment], Anchor::Inner(count));
+    }
+    side.comments.sort_by_key(|attached| attached.span.start);
+    for (index, Placed { before, after, .. }) in placed_beside {
+        let description = describe(
+            member_pending(&mut side.members[index]),
+            &mut Vec::new(),
+            None,
+        );
+        context.push(description.comments, &before, Anchor::Before);
+        context.push(description.comments, &after, Anchor::After);
+        description
+            .comments
+            .sort_by_key(|attached| attached.span.start);
+    }
+    for (members, _) in read {
+        for index in members.clone() {
+            let Some(read) = read_member[index] else {
+                continue;
+            };
+            let Placed {
+                inside,
+                before,
+                after,
+            } = std::mem::take(&mut placed_in_read[read]);
+            let node = member_pending(&mut side.members[index]);
+            if inside.is_empty() {
+                let description = describe(node, &mut Vec::new(), None);
+                context.push(description.comments, &before, Anchor::Before);
+                context.push(description.comments, &after, Anchor::After);
+                continue;
+            }
+            let member_context = Context {
+                tokens: &kept,
+                entries: Some(&entries[read]),
+                comments,
+                source,
+            };
+            let root = Expansion {
+                node,
+                index: 0,
+                extent: entries[read][0].extent(),
+                inside,
+                before,
+                after,
+            };
+            descend_from(root, &member_context, &mut work);
+        }
+    }
+}
+
+/// A member as a node still to describe.
+fn member_pending(member: &mut Member) -> Pending<'_> {
+    match member {
+        Member::Class(class) => Pending::Class(class),
+        Member::LazySlot(slot) => Pending::Slot(slot),
+        Member::Method(method) => Pending::Method(method),
+    }
+}
+
+/// A member as a node to read.
+fn member_node(member: &Member) -> Node<'_> {
+    match member {
+        Member::Class(class) => Node::Class(class),
+        Member::LazySlot(slot) => Node::Slot(slot),
+        Member::Method(method) => Node::Method(method),
     }
 }
 
@@ -356,7 +663,13 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             .messages
             .last()
             .map(Node::Message)
-            .or_else(|| last_argument(&clause.receiver_type_arguments)),
+            .or_else(|| last_argument(&clause.receiver_type_arguments))
+            .or(match &clause.receiver {
+                SuperclassReceiver::Parenthesized { expression, .. } => {
+                    Some(Node::Expression(expression))
+                }
+                SuperclassReceiver::Name { .. } => None,
+            }),
         Node::Slot(slot) => slot.initializer.as_ref().map(Node::Expression).or_else(|| {
             slot.type_annotation
                 .as_ref()
@@ -386,6 +699,17 @@ fn last_child(node: Node<'_>) -> Option<Node<'_>> {
             ExpressionKind::Assign { value, .. } => Some(Node::Expression(value)),
             ExpressionKind::Block(block) => Some(Node::Block(block)),
             ExpressionKind::DynamicArray { elements, .. } => elements.last().map(Node::Expression),
+            ExpressionKind::Interpolation(interpolation) => interpolation
+                .parts
+                .iter()
+                .rev()
+                .find_map(|part| match part {
+                    InterpolationPart::Expression(expression) => Some(Node::Expression(expression)),
+                    InterpolationPart::Text { .. } => None,
+                }),
+            ExpressionKind::ObjectLiteral(literal) => Some(Node::Side(
+                literal.class_side.as_ref().unwrap_or(&literal.body),
+            )),
         },
         Node::Message(message) => message
             .arguments
@@ -753,7 +1077,10 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
         }
         Node::Statement(statement) => {
             if let StatementKind::Return(_) = statement.kind {
-                // The `^` the statement starts at.
+                // The `^` the statement starts at, or NewspeakNext's
+                // `return`: its first byte covers the whole token, since an
+                // extent is counted in the tokens a span touches
+                // (`Tokens::covering`).
                 let start = statement.span.start;
                 widen(&mut known, Span::new(start, start.saturating_add(1)));
             }
@@ -773,6 +1100,10 @@ fn known_and_shape(node: Node<'_>) -> (Option<Span>, Shape) {
                     ExpressionKind::Literal(literal) => widen(&mut known, literal_span(literal)),
                     ExpressionKind::Assign { target, .. } => widen(&mut known, target.span),
                     ExpressionKind::DynamicArray { span, .. } => widen(&mut known, *span),
+                    ExpressionKind::Interpolation(interpolation) => {
+                        widen(&mut known, interpolation.span);
+                    }
+                    ExpressionKind::ObjectLiteral(literal) => widen(&mut known, literal.span),
                     ExpressionKind::Send(_)
                     | ExpressionKind::Cascade(_)
                     | ExpressionKind::Block(_) => {}
@@ -831,6 +1162,9 @@ fn describe<'tree>(
         Pending::Class(class) => describe_class(class, children, parts),
         Pending::Side(side) => describe_side(side, children, parts),
         Pending::Superclass(clause) => {
+            if let SuperclassReceiver::Parenthesized { expression, .. } = &mut clause.receiver {
+                children.push(Pending::Expression(expression));
+            }
             push_arguments(&mut clause.receiver_type_arguments, children);
             children.extend(clause.messages.iter_mut().map(Pending::Message));
             &mut clause.comments
@@ -1021,6 +1355,32 @@ fn describe_expression<'tree>(
         ExpressionKind::DynamicArray { elements, .. } => {
             children.extend(elements.iter_mut().map(Pending::Expression));
         }
+        ExpressionKind::Interpolation(interpolation) => {
+            children.extend(
+                interpolation
+                    .parts
+                    .iter_mut()
+                    .filter_map(|part| match part {
+                        InterpolationPart::Expression(expression) => {
+                            Some(Pending::Expression(expression))
+                        }
+                        InterpolationPart::Text { .. } => None,
+                    }),
+            );
+        }
+        ExpressionKind::ObjectLiteral(literal) => {
+            let ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body,
+                class_side,
+                ..
+            } = &mut **literal;
+            children.extend(superclass.as_mut().map(Pending::Superclass));
+            children.extend(mixin_applications.iter_mut().map(Pending::Superclass));
+            children.push(Pending::Side(body));
+            children.extend(class_side.as_mut().map(Pending::Side));
+        }
     }
     comments
 }
@@ -1195,8 +1555,19 @@ struct Record {
 fn prepass(module: &mut Module, parts: &mut Parts<'_>, work: &mut usize) -> Vec<Record> {
     // A module has about as many commentable nodes as tokens; reserving
     // that spares the records' growth its copies.
-    let mut records = Vec::with_capacity(parts.tokens.len());
-    let mut stack = vec![(Pending::Module(module), NO_PARENT)];
+    let capacity = parts.tokens.len();
+    prepass_from(Pending::Module(module), capacity, parts, work)
+}
+
+/// [`prepass`] over the subtree of `root`, `capacity` records reserved.
+fn prepass_from(
+    root: Pending<'_>,
+    capacity: usize,
+    parts: &mut Parts<'_>,
+    work: &mut usize,
+) -> Vec<Record> {
+    let mut records = Vec::with_capacity(capacity);
+    let mut stack = vec![(root, NO_PARENT)];
     let mut children = Vec::new();
     while let Some((node, parent)) = stack.pop() {
         let index = records.len();
@@ -1450,7 +1821,9 @@ enum Target {
     Inside(usize),
     Before(usize),
     After(usize),
-    Holder(Anchor),
+    /// Rule 4: `Inner` on the holder, the comment standing before the
+    /// token at this index, as [`OwnTokens::before`] counts it.
+    Inner(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -1462,14 +1835,20 @@ enum Neighbour {
 /// Places every comment of `placed` from the module down, expanding a node
 /// only when a comment lies inside it.
 fn descend(module: &mut Module, context: &Context<'_>, placed: Vec<usize>, work: &mut usize) {
-    let mut expansions = vec![Expansion {
+    let root = Expansion {
         node: Pending::Module(module),
         index: 0,
         extent: context.tokens.len().checked_sub(1).map(|last| (0, last)),
         inside: placed,
         before: Vec::new(),
         after: Vec::new(),
-    }];
+    };
+    descend_from(root, context, work);
+}
+
+/// [`descend`] from `root`, whose `index` names its entry in the context's.
+fn descend_from(root: Expansion<'_>, context: &Context<'_>, work: &mut usize) {
+    let mut expansions = vec![root];
     // Held across the expansions, so that one allocates only the comment
     // lists it fills for its children.
     let mut declared = Vec::new();
@@ -1495,12 +1874,17 @@ fn descend(module: &mut Module, context: &Context<'_>, placed: Vec<usize>, work:
         let mut own_tokens = None;
         context.push(description.comments, &before, Anchor::Before);
         for comment in inside {
-            let first = extent.map_or(0, |(first, _)| first);
-            match context.place(first, &children, comment, &mut own_tokens) {
+            match context.place(&children, comment) {
                 Target::Inside(slot) => decided[slot].inside.push(comment),
                 Target::Before(slot) => decided[slot].before.push(comment),
                 Target::After(slot) => decided[slot].after.push(comment),
-                Target::Holder(anchor) => context.push(description.comments, &[comment], anchor),
+                Target::Inner(gap) => {
+                    let first = extent.map_or(0, |(first, _)| first);
+                    let own_tokens =
+                        own_tokens.get_or_insert_with(|| OwnTokens::new(context, first, &children));
+                    let anchor = Anchor::Inner(own_tokens.before(gap));
+                    context.push(description.comments, &[comment], anchor);
+                }
             }
         }
         context.push(description.comments, &after, Anchor::After);
@@ -1598,15 +1982,9 @@ impl Context<'_> {
         children.sort_by_key(|child| child.first);
     }
 
-    /// Where the comment at `comment` goes among a holder whose first token
-    /// is `holder_first` and its `children`, by rules 1 to 4.
-    fn place(
-        &self,
-        holder_first: usize,
-        children: &[Child],
-        comment: usize,
-        own_tokens: &mut Option<OwnTokens>,
-    ) -> Target {
+    /// Where the comment at `comment` goes among a holder's `children`, by
+    /// rules 1 to 4.
+    fn place(&self, children: &[Child], comment: usize) -> Target {
         let span = self.comments[comment].span;
         let tokens = self.tokens;
         // The comment stands before token `gap`, after token `gap - 1`.
@@ -1648,11 +2026,7 @@ impl Context<'_> {
             (Some(Neighbour::Child(slot)), _) if !line_break_before => Target::After(slot),
             (_, Some(Neighbour::Child(slot))) => Target::Before(slot),
             (Some(Neighbour::Child(slot)), _) if !next_closes => Target::After(slot),
-            _ => {
-                let own_tokens =
-                    own_tokens.get_or_insert_with(|| OwnTokens::new(self, holder_first, children));
-                Target::Holder(Anchor::Inner(own_tokens.before(gap)))
-            }
+            _ => Target::Inner(gap),
         }
     }
 
@@ -1979,8 +2353,9 @@ mod tests {
     /// attached: the module, the parser's tokens, the comments and the
     /// exclusions the parser recorded.
     pub(super) fn unattached(source: &str) -> (Module, Vec<Token>, Vec<Comment>, Exclusions) {
-        let lexed = crate::lexer::Lexer::new(source).run_keeping_comments();
-        let mut parser = crate::parser::Parser::new(source, lexed.tokens);
+        let dialect = crate::lexer::dialect_of(source);
+        let lexed = crate::lexer::Lexer::new(source, dialect).run_keeping_comments();
+        let mut parser = crate::parser::Parser::in_dialect(source, lexed.tokens, dialect);
         let module = parser.parse_module();
         let exclusions = parser.take_exclusions();
         let (tokens, _) = parser.into_parts();

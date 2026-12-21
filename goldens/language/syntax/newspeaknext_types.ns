@@ -1,0 +1,126 @@
+NewspeakNext
+/// NewspeakNext's types (the book's syntax.next.type,
+/// syntax.next.type-parameters, syntax.next.where-clause,
+/// syntax.next.type-arguments and syntax.next.closing-angle): a block type
+/// in braces, `<{:A | R}>`, `<{R}>` and `<{}>`, a tuple type in brackets,
+/// `<[A. B]>` and `<[]>`, a type parameter's bound after `satisfies`, in a
+/// class's `[...]` and in a where clause's entry, type arguments after a
+/// name, and a closing `>` that is a token of its own, so that it stands
+/// apart from what follows: `<Integer> =`, `<A> |` and, closing nested
+/// pattern literals, `> >`. A type is never checked where it stands, so
+/// each line prints what the typed code computes: Pair's slots and
+/// methods, Mapper's block types and where clause, typed temporaries and
+/// closure parameters, a type applied to a name in an expression, and a
+/// pattern literal no statement evaluates.
+class NewspeakNextTypes {
+  |
+    transcript ::= nil.
+  |
+} {
+  class Ordered {} {}
+
+  class Pair[A satisfies Object, B] first: given second: other {
+    |
+      first <A> = given.
+      second <B> = other.
+      swaps <Integer> ::= 0.
+      tally <Integer | nil> ::= nil.
+    |
+  } {
+    public method asTuple -> <[A. B]> {
+      return [first. second].
+    }
+
+    public method swapped -> <Pair[B, A]> {
+      swaps:: swaps + 1.
+      return Pair[B, A] first: second second: first.
+    }
+
+    public method swapCount -> <Integer> {
+      return swaps.
+    }
+
+    public method -> other -> <[A. B. B]> {
+      return [first. second. other].
+    }
+  }
+
+  class Mapper[K satisfies Ordered, V] {} {
+    public method apply: action <{:K | V}> to: key <K> -> <V> {
+      return action value: key.
+    }
+
+    public method run: action <{V}> -> <V> {
+      return action value.
+    }
+
+    public method nothing: action <{}> -> <Object> {
+      return action value.
+    }
+
+    public method both: action <{:K :K | V}> with: key <K> -> <V> {
+      return action value: key value: key.
+    }
+
+    public method none -> <[]> {
+      return [].
+    }
+
+    public method echo: item <E> -> <E> where { E satisfies Object :: arg 1 } {
+      return item.
+    }
+
+    public method keyed: item <E>
+        using: key <K> -> <E> where { E satisfies Ordered:: arg 1, K :: arg 2 } {
+      return item.
+    }
+  }
+
+  method report: text {
+    transcript
+        show: text printString;
+        newLine.
+  }
+
+  method reportTuple: tuple {
+    transcript show: 'tuple'.
+    tuple do: {:each | transcript show: ' ' , each printString}.
+    transcript newLine.
+  }
+
+  public method main: platform args: arguments {
+    |
+      pair <Pair[Integer, String]> = Pair[Integer, String] first: 1 second: 'one'.
+      count <Integer> = 1.
+      total <Integer> ::= 0.
+      mapper = Mapper new.
+    |
+    transcript:: platform transcript.
+    reportTuple: pair asTuple.
+    reportTuple: pair swapped asTuple.
+    reportTuple: pair swapped swapped asTuple.
+    report: pair swapCount.
+    report: pair swapped swapCount.
+    reportTuple: (pair -> 3).
+    report: (mapper apply: {:key <Integer> | key * 2} to: 21).
+    report: (mapper apply: {:key <Integer> |
+      |
+        doubled <Integer>
+      |
+      doubled:: key + key.
+      doubled + 1.
+    } to: 5).
+    report: (mapper run: {7}).
+    report: (mapper nothing: {}).
+    report: (mapper both: {:left <Integer> :right <Integer> | left * right} with: 6).
+    reportTuple: mapper none.
+    report: (mapper echo: 'echoed').
+    report: (mapper keyed: 4 using: 5).
+    reportTuple: (Pair first: 8 second: 9) asTuple.
+    total:: total + count.
+    report: total.
+    false ifTrue: {<x: <y: 1> >}.
+    false ifTrue: {<x: 1>}.
+    report: 'done'.
+  }
+}

@@ -14,7 +14,10 @@ directory:
 
 - `lake build`, which elaborates the library `FormalModel`, the kernel
   checking every declaration, and with `warningAsError` refuses a
-  `sorry`, which Lean reports only as a warning;
+  `sorry`, which Lean reports only as a warning; each module's peak
+  private memory, its mapped `.olean`s left out, is measured as it
+  builds, every figure printed, and a module over 3 GB fails the gate
+  (`xtask/src/lean_memory.rs`);
 - `lake exe check-axioms`, which fails naming every constant a module of
   the model declares -- theorems, definitions and instances alike,
   whatever its namespace and `private` ones included -- that depends on
@@ -30,9 +33,11 @@ directory:
   with what `lake exe generate-grammar` prints, each that differs
   named; `cargo xtask grammar-blocks` writes them
   (`xtask/src/grammar_blocks.rs`);
-- `lex-file` over three long texts, then the differential run over
-  them, then a chain of 100,000 messages and every kind the nesting
-  limit counts at 128 and 129 levels deep through the grammar's
+- `lex-file` over six long texts, then the differential run over
+  them, then a chain of 100,000 messages in a module of each dialect,
+  every kind the nesting limit counts at 128 and 129 levels deep,
+  NewspeakNext's braces and brackets among them, and a NewspeakNext
+  interpolation 10,000 deep through the grammar's
   differential run, each run refused after 60 seconds
   (`xtask/src/long_inputs.rs`);
 - the differential run, `ns-next-analyzer dump-tokens` over every source
@@ -52,8 +57,9 @@ directory:
   log prints and the variable `NS_NEXT_SYNTAX_SEED` repeats, each walked
   over the table of the dialect its header selects, their near misses,
   and every sequence of up to three tokens over the reduced token
-  alphabet in five frames, a code body read in both dialects and a
-  class header and an instance side in a module of each dialect --
+  alphabet in seven frames, a code body read in both dialects and a
+  class declaration's head, a class header and an instance side in a
+  module of each dialect, each in its dialect's brackets --
   compared as the grammar's differential run compares the sources
   (`xtask/src/generated_programs.rs`);
 - the plugin's `lexerComparisonTest`, once over the generated texts and
@@ -61,16 +67,25 @@ directory:
   `NS_NEXT_GENERATED_LEXER_TEXTS` and
   `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` point at.
 
-On the development machine the group takes about four minutes where
-the model is built, three and a half of them the generated inputs, and
+On the development machine the group takes about seven minutes where
+the model is built, six of them the generated inputs, and
 `lake build` about two minutes more from a clean library.
 
 ## The layout
 
 - `FormalModel.lean`, the library's root, imports every module of the
   model.
-- `FormalModel/Lexical/`, the lexical structure: the character classes
-  (`Characters.lean`); the tokens with their adjacency bit and the pieces
+- `FormalModel/Dialect.lean`, the dialects and the one a language id
+  selects, which both layers import.
+- `FormalModel/ProveApart.lean`, `prove_apart`, which proves a goal in
+  a metavariable context of its own and closes it by an auxiliary
+  theorem, so that a large proof's steps are dropped once it is found;
+  the grammar's examples and the generated-text steps use it.
+- `FormalModel/Lexical/`, the lexical structure, every relation and
+  function choosing among the productions taking the dialect: the
+  character classes
+  (`Characters.lean`); the positions in a text and their facts
+  (`Positions.lean`); the tokens with their adjacency bit and the pieces
   of a text (`Token.lean`); the declarative segmentation
   (`Segmentation.lean`), its determinism (`Determinism.lean`) and its
   examples, the near ties and the refusals (`Examples.lean`); the lexer
@@ -78,29 +93,40 @@ the model is built, three and a half of them the generated inputs, and
   (`LexerProofs.lean`); the projection of the model's pieces onto
   `ns-syntax`'s tokens, proved to hide no token, and `lexReading`, `lex`
   with the pieces before a refusal kept (`Projection.lean`); the
+  dialect a text decides before its first token, `dialectOfText`
+  (`TextDialect.lean`); the
   lexical chapter's productions as data, `production`, with their
   meaning, `Matches` (`Productions.lean`), the facts about reading them
   (`ProductionsProofs.lean`), and each proved equal to the
   segmentation's relation for its rule (`ProductionsEquivalence.lean`);
   and the generated texts: a catalogue of atoms -- a token, whitespace or a
-  comment, each spelled -- and what may follow each, `arrange`, which
+  comment, each spelled -- for each dialect, and what may follow each, `arrange`, which
   separates atoms that may not touch, the random sequences drawn with
   Plausible, their near misses, and the reduced alphabet the exhaustive
   texts are spelled in (`Generate.lean`), each atom read as itself
-  before whatever may follow it (`GenerateSteps.lean`), and every
+  before whatever may follow it (`GenerateSteps.lean`, the selectors
+  and the punctuation `GenerateOperatorSteps.lean`, the numbers
+  `GenerateNumberSteps.lean`, NewspeakNext's numbers
+  `GenerateNextNumberSteps.lean`, each dialect's other own atoms and
+  the whole catalogue `GenerateOwnSteps.lean`), and every
   arranged sequence read back as its pieces (`lex_print_arranged`,
-  `GenerateProofs.lean`).
+  `GenerateProofs.lean`), and a NewspeakNext program's atoms with the
+  interpolated strings' parts among them read back as their pieces
+  where every interpolation closes (`lex_print_interpolated`,
+  `GenerateInterpolations.lean`).
 - `FormalModel/Grammar/`, the grammar, in the order the root imports it:
   - the alphabet, the lexer's tokens with their spellings, and the two
     token splits, each proved to cover the token it splits
-    (`Alphabet.lean`); the rules a refusal names, the dialect a language
-    id selects, and the abstract syntax with its JSON (`Syntax.lean`);
+    (`Alphabet.lean`); the rules a refusal names and the abstract syntax
+    with its JSON (`Syntax.lean`);
   - the grammar as a declarative relation, `Derives`, one constructor
     an alternative, each PEG point a premise of the alternative it
     decides (`Derivation.lean`); the side conditions on a derived tree
     and a valid module, `Valid` (`Conditions.lean`); and the texts the
     book decides by its PEG points and its splits, each a named theorem
-    (`Examples.lean`);
+    (`Examples.lean`, from the splits on `SplitExamples.lean`,
+    NewspeakNext's `NextExamples.lean`), proved by the
+    search and the inversion of `ExampleTactics.lean`;
   - the book's PEG as data with labeled failures and its interpreter,
     `evaluate` (`Peg.lean`), memoized (`PegMemo.lean`); the book's
     table, `grammarTable` (`PegTable.lean`); its admissibility, a
@@ -158,11 +184,13 @@ the model is built, three and a half of them the generated inputs, and
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
 - `Differential/GenerateLexical.lean`, `lake exe generate-lexical
-  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
-  random texts and their near misses into `random/`, every text of each
-  length up to `<length>` into `exhaustive/<length>/`, each a `.ns`
-  file of its exact bytes. The `lean` gate writes them into
-  `target/formal-model/generated/` at every run and compares them with
+  [--dialect <dialect>] --random <count> --seed <seed> --exhaustive
+  <length> <out-dir>`: the random texts of the dialect and their near
+  misses into `random/`, every text of each length up to `<length>`
+  over the dialect's reduced alphabet into `exhaustive/<length>/`,
+  each a `.ns` file of its exact bytes. The `lean` gate writes each
+  dialect's into its directory of `target/formal-model/generated/` at
+  every run and compares them with
   `ns-syntax` and with the plugin's lexer; none is committed.
 - `Differential/SyntaxRoundTrip.lean`, `lake exe syntax-round-trip
   <dump.jsonl>`: decodes each line `ns-next-analyzer dump-syntax`
@@ -197,8 +225,8 @@ the model is built, three and a half of them the generated inputs, and
   refusal and characters no module holds, byte for byte
   (`.gitattributes`), formatted by no one; its `README.md` says what
   each pins.
-- `fixtures/syntax/`, texts the grammar's differential run compares
-  beside the repository's modules: a refusal under every rule a text
+- `fixtures/syntax/`, texts the grammar's differential run compares,
+  and the lexer's too, beside the repository's modules: a refusal under every rule a text
   can break, the headers and their dialects, the ordered choices, the
   split `>`, the `-` beside a number, and code bodies under
   `code-bodies/<dialect>/`; its `README.md` says what each pins.

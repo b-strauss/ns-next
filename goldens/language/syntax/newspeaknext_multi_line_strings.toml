@@ -1,0 +1,29 @@
+stdout = '''
+[    deeper
+  flush]
+18
+[one
+two]
+7
+[before
+
+
+after]
+14
+[]
+0
+[]
+0
+[a "quoted" word, two "" and one """ of three]
+44
+[tab	here A \ end]
+16
+[one twothree]
+12
+[sum 3 done
+  and 12]
+19
+[tabbed]
+6
+'''
+rules = ["lex.next.string.multi-line", "lex.next.string.indentation", "lex.next.string.line-ending", "lex.next.string.continuation", "lex.next.string.interpolation", "lex.next.string.escape", "lex.next.dialect"]

@@ -19,7 +19,7 @@ use crate::interpreter::{Mutator, Step};
 use std::rc::Rc;
 
 use crate::mixin::{Mixin, MixinApplication};
-use crate::types::{BuiltinClass, Value};
+use crate::types::{BuiltinClass, ClauseEvaluation, Value};
 
 /// A class object the commit re-parents, and what over.
 pub(super) struct Reparenting<'gc> {
@@ -50,11 +50,14 @@ pub(super) struct Reparenting<'gc> {
 
 impl<'gc> Mutator<'gc> {
     /// The evaluation leaf's step for `class`, one of the class objects
-    /// the preparation of `entries` at `epoch` answered: the activation of
-    /// its declaration's fresh superclass clause on its enclosing object,
-    /// as part of the class that declares it, which delivers its value and
-    /// caches nothing; `Object` itself for a declaration that now writes
-    /// no clause. `None` for a moved epoch and for any other object.
+    /// the preparation of `entries` at `epoch` answered: the activations of
+    /// its declaration's fresh clauses on its enclosing object, each in
+    /// turn, as part of the class that declares it, which deliver their
+    /// answers -- the superclass alone, or with `<:` clauses every class in
+    /// clause order, as one array -- and cache nothing; `Object` itself for
+    /// a declaration that now writes no clause. Every clause runs again
+    /// when any changed, as one creation runs them. `None` for a moved
+    /// epoch and for any other object.
     pub(crate) fn clause_evaluation(
         &mut self,
         entries: &[InstallEntry],
@@ -67,16 +70,18 @@ impl<'gc> Mutator<'gc> {
         let prepared = self.prepare_install(entries).ok()?;
         let id = self.clause_declaration(&prepared, class)?;
         let fresh = prepared.fresh_version(id)?;
-        let Some(code) = fresh.superclass_clause_code.clone() else {
+        if fresh.clause_codes.is_empty() {
             let object = self.builtin_class(BuiltinClass::Object);
             return Some(Step::Value(Value::object(object)));
-        };
+        }
         let (enclosing, declaring_class) = self.clause_context(class)?;
-        Some(Step::ClauseEvaluation {
-            code,
+        Some(Step::ClauseEvaluation(Box::new(ClauseEvaluation {
+            codes: fresh.clause_codes.clone(),
+            clause: 0,
+            classes: Vec::new(),
             enclosing,
             declaring_class,
-        })
+        })))
     }
 
     /// The enclosing object and the declaring class `class`'s declaration
@@ -217,7 +222,14 @@ impl<'gc> Mutator<'gc> {
         let superclass = superclass_of(elements[0])?;
         let mut applied = Vec::with_capacity(elements.len() - 1);
         for (index, element) in elements[1..].iter().enumerate() {
-            class_of(*element)?;
+            // Each clause answered on its own, so its own refusal names it.
+            class_of(*element).map_err(|_| {
+                format!(
+                    "mixin clause {} of {name} answered {}, which is no class",
+                    index + 1,
+                    self.heap.describe(*element)
+                )
+            })?;
             applied.push((index, *element));
         }
         Ok((superclass, applied))

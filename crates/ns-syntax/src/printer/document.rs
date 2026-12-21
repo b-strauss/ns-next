@@ -84,6 +84,13 @@ pub(crate) enum Document {
     /// decided: then its alternatives are measured again.
     Choice(Vec<Document>),
     Concat(Vec<Document>),
+    /// Its content on the line it starts on, whatever it holds: every group
+    /// flat, every `Choice` its first alternative, a `HardLine`, a
+    /// `FreshLine` and a `LeadingEnd` a space, a `LineSuffix` written where
+    /// it stands. What it holds breaks no group around it. An interpolation
+    /// inside a one-line string, which the lexer refuses to see broken
+    /// (`r[lex.next.string.interpolation]`).
+    Flat(Box<Document>),
     /// A document that stands in several alternatives of `Choice`s, held
     /// once: written and measured as its content. Each alternative of a
     /// message with block arguments holds the same arguments, so without
@@ -119,6 +126,10 @@ pub(crate) fn hard_line() -> Document {
     Document::HardLine
 }
 
+pub(crate) fn flat(content: Document) -> Document {
+    Document::Flat(Box::new(content))
+}
+
 /// A document is as deep as the source it is lowered from (a chain of
 /// messages nests a level per link), so the derived drop, which recurses
 /// per level, could overflow the stack; its children are dropped from a
@@ -138,7 +149,8 @@ fn take_children(document: &mut Document, pending: &mut Vec<Document>) {
     match document {
         Document::Indent(_, content)
         | Document::IndentAfterFreshLine(_, content)
-        | Document::Group(content) => {
+        | Document::Group(content)
+        | Document::Flat(content) => {
             pending.push(std::mem::replace(
                 &mut **content,
                 Document::Concat(Vec::new()),
@@ -224,6 +236,8 @@ fn shifted(line: &str, shift: i64) -> String {
 enum Mode {
     Flat,
     Break,
+    /// Inside a `Flat`: flat whatever the content holds.
+    Forced,
 }
 
 /// A part of the document still to be written, with the indentation and the
@@ -287,7 +301,9 @@ pub(crate) fn layout(document: &Document, width: u32, line_ending: &str) -> Stri
             // form of the level after it, as a line break inside the
             // receiver would. Its line break is still to be written, so it
             // is a waiting fresh line, not a line break counted.
-            let decided = if writer.fresh_line || (broke && !writer.ends_after_block()) {
+            let decided = if mode != Mode::Forced
+                && (writer.fresh_line || (broke && !writer.ends_after_block()))
+            {
                 // The receiver broke by the rules of its own messages: the
                 // messages sent to it are the outer level, broken first.
                 let content = match &**rest {
@@ -317,20 +333,21 @@ pub(crate) fn layout(document: &Document, width: u32, line_ending: &str) -> Stri
             Document::Shifted { lines, column } => {
                 writer.write_shifted(lines, *column, indentation)
             }
+            Document::FreshLine if mode == Mode::Forced => writer.write(" ", indentation),
             Document::FreshLine => writer.fresh_line = true,
             Document::Trailing(content) => writer.write(content, indentation),
             Document::LeadingStart => {
                 writer.leading_starts_line = writer.fresh_line || !writer.line_has_content;
             }
             Document::LeadingEnd => {
-                if writer.leading_starts_line {
+                if writer.leading_starts_line && mode != Mode::Forced {
                     writer.fresh_line = true;
                 } else {
                     writer.write(" ", indentation);
                 }
             }
             Document::Line => match mode {
-                Mode::Flat => writer.write(" ", indentation),
+                Mode::Flat | Mode::Forced => writer.write(" ", indentation),
                 Mode::Break => writer.break_line(indentation),
             },
             Document::SoftLine => {
@@ -338,14 +355,18 @@ pub(crate) fn layout(document: &Document, width: u32, line_ending: &str) -> Stri
                     writer.break_line(indentation);
                 }
             }
+            Document::HardLine if mode == Mode::Forced => writer.write(" ", indentation),
             Document::HardLine => writer.break_line(indentation),
             Document::IfBreak { broken, flat } => writer.write(
                 match mode {
-                    Mode::Flat => flat,
+                    Mode::Flat | Mode::Forced => flat,
                     Mode::Break => broken,
                 },
                 indentation,
             ),
+            Document::LineSuffix(content) if mode == Mode::Forced => {
+                writer.write(content, indentation);
+            }
             Document::LineSuffix(content) => writer.line_suffixes.push(content),
             Document::BreakParent => {}
             Document::BlockEnd => {
@@ -389,6 +410,18 @@ pub(crate) fn layout(document: &Document, width: u32, line_ending: &str) -> Stri
                 document: content,
                 follows: None,
             }),
+            Document::Flat(content) => commands.push(Command {
+                indentation,
+                mode: Mode::Forced,
+                document: content,
+                follows: None,
+            }),
+            Document::Group(content) if mode == Mode::Forced => commands.push(Command {
+                indentation,
+                mode,
+                document: content,
+                follows: None,
+            }),
             Document::Group(content) => {
                 let flat = Command {
                     indentation,
@@ -411,6 +444,14 @@ pub(crate) fn layout(document: &Document, width: u32, line_ending: &str) -> Stri
                     mode: group_mode,
                     ..flat
                 });
+            }
+            Document::Choice(alternatives) if mode == Mode::Forced => {
+                commands.extend(alternatives.first().map(|first| Command {
+                    indentation,
+                    mode,
+                    document: first,
+                    follows: None,
+                }));
             }
             Document::Choice(alternatives) => {
                 let Some((last, others)) = alternatives.split_last() else {
@@ -697,6 +738,8 @@ fn fits(
             Document::Trailing(content) => content.as_str(),
             Document::LeadingStart => "",
             Document::LeadingEnd => " ",
+            Document::FreshLine | Document::HardLine if mode == Mode::Forced => " ",
+            Document::LineSuffix(content) if mode == Mode::Forced => content.as_str(),
             Document::FreshLine => {
                 // Past what is being decided, a comment that must end its
                 // line ends the measured line like a line break.
@@ -707,16 +750,16 @@ fn fits(
                 ""
             }
             Document::Line => match mode {
-                Mode::Flat => " ",
+                Mode::Flat | Mode::Forced => " ",
                 Mode::Break => return true,
             },
             Document::SoftLine => match mode {
-                Mode::Flat => "",
+                Mode::Flat | Mode::Forced => "",
                 Mode::Break => return true,
             },
             Document::HardLine => return true,
             Document::IfBreak { broken, flat } => match mode {
-                Mode::Flat => flat,
+                Mode::Flat | Mode::Forced => flat,
                 Mode::Break => broken,
             },
             Document::LineSuffix(_) | Document::BreakParent | Document::BlockEnd => "",
@@ -745,8 +788,14 @@ fn fits(
                 pending.push((indentation, mode, &**content));
                 ""
             }
+            Document::Flat(content) => {
+                pending.push((indentation, Mode::Forced, &**content));
+                ""
+            }
             Document::Group(content) => {
-                let group_mode = if broken_groups.contains(&std::ptr::from_ref(document)) {
+                let group_mode = if mode == Mode::Forced {
+                    mode
+                } else if broken_groups.contains(&std::ptr::from_ref(document)) {
                     Mode::Break
                 } else {
                     mode
@@ -758,7 +807,7 @@ fn fits(
             // when broken, the last, the one every other falls back to.
             Document::Choice(alternatives) => {
                 let alternative = match mode {
-                    Mode::Flat => alternatives.first(),
+                    Mode::Flat | Mode::Forced => alternatives.first(),
                     Mode::Break => alternatives.last(),
                 };
                 pending.extend(alternative.map(|alternative| (indentation, mode, alternative)));
@@ -878,6 +927,13 @@ fn broken_groups(document: &Document) -> BrokenGroups {
                 enclosing.push(Enclosing::Choice);
                 visits.push(Visit::Leave);
                 visits.extend(alternatives.iter().map(Visit::Enter));
+                false
+            }
+            // Nothing inside breaks, so nothing breaks the groups around.
+            Document::Flat(content) => {
+                enclosing.push(Enclosing::Choice);
+                visits.push(Visit::Leave);
+                visits.push(Visit::Enter(content));
                 false
             }
             Document::Shared(content) => {

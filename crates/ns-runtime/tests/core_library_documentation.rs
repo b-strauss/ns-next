@@ -321,7 +321,7 @@ fn parameters_of(pattern: &MessagePattern) -> Vec<String> {
 /// documentation: the house style is the line comment, whose text a reader
 /// such as a hover takes.
 fn comments_of(source: &str) -> Vec<Comment> {
-    ns_syntax::lexer::Lexer::new(source)
+    ns_syntax::lexer::Lexer::new(source, ns_syntax::lexer::dialect_of(source))
         .run_keeping_comments()
         .comments
         .iter()
@@ -419,15 +419,16 @@ fn selector_of(pattern: &MessagePattern) -> (String, u32) {
 /// `:module:` stands below its class's doc comment
 /// (`docs/design/modules.md`, decision 2).
 fn comment_above(source: &str, comments: &[Comment], start: usize) -> Option<Comment> {
-    let metadata: Vec<Comment> = ns_syntax::lexer::Lexer::new(source)
-        .run_keeping_comments()
-        .comments
-        .into_iter()
-        .filter(|comment| {
-            comment.kind == CommentKind::Block
-                && ns_syntax::Metadata::read(comment.span, source).is_some()
-        })
-        .collect();
+    let metadata: Vec<Comment> =
+        ns_syntax::lexer::Lexer::new(source, ns_syntax::lexer::dialect_of(source))
+            .run_keeping_comments()
+            .comments
+            .into_iter()
+            .filter(|comment| {
+                comment.kind == CommentKind::Block
+                    && ns_syntax::Metadata::read(comment.span, source).is_some()
+            })
+            .collect();
     let mut start = start;
     while let Some(above) = right_above(source, &metadata, start) {
         start = above.span.start as usize;

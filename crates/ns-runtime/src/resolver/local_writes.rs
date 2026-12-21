@@ -24,8 +24,8 @@ use std::collections::HashSet;
 
 use ns_syntax::Span;
 use ns_syntax::ast::{
-    ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Identifier, Member,
-    MessageSend, Module, Selector, StatementKind,
+    ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Identifier,
+    InterpolationPart, Member, MessageSend, Module, Selector, StatementKind, SuperclassReceiver,
 };
 
 /// The local an implicit-receiver send of `message` would write, named
@@ -87,6 +87,11 @@ fn rewrite(root: Pending<'_>, writes: &HashSet<Span>) {
                     .iter_mut()
                     .chain(&mut class.mixin_applications)
                 {
+                    if let SuperclassReceiver::Parenthesized { expression, .. } =
+                        &mut clause.receiver
+                    {
+                        pending.push(Pending::Expression(expression));
+                    }
                     pending.extend(clause.messages.iter_mut().map(Pending::Message));
                 }
                 pending.push(Pending::Side(&mut class.instance_side));
@@ -124,7 +129,21 @@ fn rewrite(root: Pending<'_>, writes: &HashSet<Span>) {
             Pending::Expression(expression) => {
                 assign_if_a_write(expression, writes);
                 match &mut expression.kind {
-                    ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+                    // Neither runs anything that writes; `parse` refuses an
+                    // object literal (`r[syntax.gap.object-literal]`).
+                    ExpressionKind::Identifier(_)
+                    | ExpressionKind::Literal(_)
+                    | ExpressionKind::ObjectLiteral(_) => {}
+                    ExpressionKind::Interpolation(interpolation) => {
+                        pending.extend(interpolation.parts.iter_mut().filter_map(
+                            |part| match part {
+                                InterpolationPart::Expression(expression) => {
+                                    Some(Pending::Expression(expression))
+                                }
+                                InterpolationPart::Text { .. } => None,
+                            },
+                        ));
+                    }
                     ExpressionKind::Send(send) => {
                         pending.push(Pending::Expression(&mut send.receiver));
                         pending.push(Pending::Message(&mut send.message));

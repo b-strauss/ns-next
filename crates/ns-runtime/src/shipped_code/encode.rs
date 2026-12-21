@@ -112,7 +112,7 @@ fn write_mixin(out: &mut Out, mixin: &Mixin) {
         initializer_code,
         own_initializer_code,
         standalone_initializer_code,
-        superclass_clause_code,
+        clause_codes,
         root_clause_defect,
         root_shape,
         // Set by the decoder from the module's name
@@ -189,7 +189,10 @@ fn write_mixin(out: &mut Out, mixin: &Mixin) {
     out.option(standalone_initializer_code.as_ref(), |out, code| {
         out.code(code);
     });
-    out.option(superclass_clause_code.as_ref(), |out, code| out.code(code));
+    out.length(clause_codes.len());
+    for code in clause_codes {
+        out.code(code);
+    }
     out.option(root_shape.as_ref(), |out, shape| {
         let RootShape {
             over_value,

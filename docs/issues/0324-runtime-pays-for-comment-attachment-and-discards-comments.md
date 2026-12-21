@@ -25,10 +25,12 @@ nothing ([issue 101](0101-boot-from-source-spends-3-4-ms-parsing.md)).
 
 Under mimalloc, the allocator of both binaries, `parse` of `Kernel.ns`
 takes 0.81-0.84 ms, and 0.51 ms with its 3,230 lines of `///` comments stripped,
-so the comments cost about 0.3 ms, 38 % of the parse (`cargo bench -p
-ns-syntax --bench corpus -- <directory> --rounds 100` from `crates/ns-syntax`,
-the benchmark built with a `#[global_allocator]` of mimalloc added; 2026-10-17,
-the measuring workstation, Windows 11, release with the alignment pin).
+so the comments cost about 0.3 ms, 38 % of the parse (each file timed
+on its own over 100 rounds under mimalloc; 2026-10-17, the measuring
+workstation, Windows 11, release with the alignment pin).
+`ns-next-analyzer bench-parse --per-file --rounds 100 <directory>`
+measures it again ([frontend.md](../design/frontend.md),
+"Benchmarks").
 
 ### Proposal or hypotheses
 

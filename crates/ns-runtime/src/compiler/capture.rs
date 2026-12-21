@@ -591,7 +591,14 @@ impl<'a> Walker<'a> {
         self.nodes += 1;
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.reference(identifier),
-            ExpressionKind::Literal(_) => {}
+            // An object literal is refused by `parse`
+            // (`r[syntax.gap.object-literal]`).
+            ExpressionKind::Literal(_) | ExpressionKind::ObjectLiteral(_) => {}
+            ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.expression(inner);
+                }
+            }
             ExpressionKind::Assign { target, value, .. } => {
                 self.expression(value);
                 self.assign(target);

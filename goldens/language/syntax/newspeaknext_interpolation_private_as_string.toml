@@ -1,0 +1,9 @@
+rules = ["semantics.interpolation", "semantics.send.self", "semantics.send.outer", "semantics.access.private"]
+stdout = '''
+PRIVATE
+PRIVATE
+OUTER PRIVATE
+OUTER PRIVATE
+PUBLIC
+PUBLIC
+'''

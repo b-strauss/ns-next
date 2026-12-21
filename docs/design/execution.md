@@ -1160,9 +1160,6 @@ reviewer has to catch. The same holds for the `HostResult` a host receives
 `HostSignal` and `HostError` have no `Debug` either. Tests unwrap through a
 local `expect_ok` helper.
 
-Open: [issue 354](../issues/0354-no-test-aims-at-superclass-clause-own-activation.md),
-no test aims a `^` at a superclass clause's own activation.
-
 ## Measurements
 
 `ns-next bench` times the entry send alone — parsing, resolving, bootstrapping and
@@ -13543,6 +13540,11 @@ computes. `verify::verify` holds every graph, in a debug build, to its
 SSA form: a value read only where its definition dominates, a phi with
 an input for each way in.
 
+Open: [issue 435](../issues/0435-optimized-code-builds-an-array-literal-through-a-frame-node.md),
+optimized code builds an array literal through a frame node;
+[issue 436](../issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md),
+optimized code loads a literal made once through a frame node.
+
 ### The allocation and the write-back
 
 `liveness.rs` orders the blocks in reverse postorder (`block_order`),
@@ -14361,6 +14363,19 @@ application, any other by the scope's known receiver, `self`, whose
 application the arm must be -- and the `value`-family send of a block
 the compile eliminates have one arm taken without a test
 (`FallThrough::Unguarded`, `Planner::unguarded`), the receiver known.
+A lexical send past depth 0 is sent, its callee never taken
+(`Planner::gather`): its receiver is the enclosing object the send's
+own walk out finds, which the graph does not test
+(`build::Laying::lowered`), so a block handed to it escapes through it
+and is created. The plan and the graph must agree on every site that
+inlines: the escape analysis counts a block handed to an inlined site
+as reaching only inlined code, and a site the plan took but the graph
+sends hands its callee the `nil` the eliminated block's register holds
+-- in a release build wrong output, a `doesNotUnderstand: #value`
+where the callee values it, with nothing to refuse it. A debug build
+refuses both sides: the graph builder a site it sends at which the
+plan inlined a scope, and the built graph a read of an eliminated
+block (`r[vm.machine.eliminated-block-made-once]`).
 
 **Always inlined**, charged nothing: a slot's getter and setter, a load
 (`Node::FieldLoad`) and a store through the inline write barrier

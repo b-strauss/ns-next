@@ -271,11 +271,18 @@ fn a_recovered_parse_attaches_without_panicking() {
     let editor = ns_syntax::parse_for_editor("class A = ( (* x *) public m = ( ^");
     assert!(!editor.diagnostics.is_empty());
     assert_eq!(editor.comments.len(), 1);
-    // The recovery reads `public m = ( ^` as an initializer expression.
+    // R closes the header before `public m`, which begins a member, with
+    // a closer standing where the header's `(` ends: the class ends
+    // there. The comments are attached over the lexer's tokens, which
+    // R's closer is none of, so the class's last token is its `(`, and the
+    // comment on its line after it trails the class.
     let side = &editor.module.root_class.instance_side;
-    let statement = &side.initializer_expressions[0];
-    assert_eq!(statement.comments.len(), 1);
-    assert_eq!(statement.comments[0].anchor, Anchor::Before);
+    assert!(side.initializer_expressions.is_empty());
+    assert!(side.comments.is_empty());
+    assert!(editor.module.comments.is_empty());
+    let comments = &editor.module.root_class.comments;
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].anchor, Anchor::After);
 }
 
 #[test]
@@ -552,4 +559,32 @@ fn a_comment_beside_a_cascades_semicolon_trails_the_message_before_it() {
         assert!(cascade.rest[0].comments.is_empty());
     }
     assert_eq!(before.without_positions(), after.without_positions());
+}
+
+/// A comment above a NewspeakNext method's word attaches to the method,
+/// whose span starts at the word.
+// spec: syntax.next.method
+#[test]
+fn a_comment_above_method_attaches_to_the_method() {
+    let source = indoc! {"
+        NewspeakNext
+        class A {} {
+          /// doc
+          method foo { }
+        }
+    "};
+    let module = parsed(source);
+    let method = module
+        .root_class
+        .instance_side
+        .methods()
+        .next()
+        .expect("foo");
+    assert_eq!(method.comments.len(), 1);
+    assert_eq!(method.comments[0].anchor, Anchor::Before);
+    assert_eq!(lines_of(&method.comments[0]), [" doc"]);
+    assert_eq!(
+        method.span.start as usize,
+        source.find("method foo").expect("the method")
+    );
 }

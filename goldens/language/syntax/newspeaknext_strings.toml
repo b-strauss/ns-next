@@ -1,0 +1,32 @@
+stdout = '''
+it's
+it's
+say "hi"
+say "hi"
+back\slash
+a	b
+two
+lines
+9
+13
+0
+10
+9
+AAAA
+true
+true
+1
+128512
+1114111
+0
+0
+0
+true
+3
+true
+4
+true
+true
+8
+'''
+rules = ["lex.next.string", "lex.next.string.escape", "lex.next.string.one-line", "lex.next.symbol.quoted", "lex.next.dialect"]

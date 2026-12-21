@@ -362,7 +362,7 @@ mod tests {
     use indoc::indoc;
 
     fn parsed(source: &str) -> DocComment {
-        let comments = crate::lexer::Lexer::new(source)
+        let comments = crate::lexer::Lexer::new(source, crate::ast::Dialect::Newspeak3)
             .run_keeping_comments()
             .comments;
         let Some(&comment) = comments.first() else {
@@ -399,7 +399,7 @@ mod tests {
             /// of the receiver.
             size = (^0)
         "};
-        let comments = crate::lexer::Lexer::new(source)
+        let comments = crate::lexer::Lexer::new(source, crate::ast::Dialect::Newspeak3)
             .run_keeping_comments()
             .comments;
         let doc = parsed(source);

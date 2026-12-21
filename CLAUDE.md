@@ -9,8 +9,8 @@ Rust 1.100.0, edition 2024, seven crates:
   structured types by the canonical type grammar (`parser/types.rs`),
   structured pattern literals, the
   closing `>` of a type or a pattern touching what follows and a `||`
-  where a `|` is expected split in two places (`Parser::take_closing_angle`,
-  `Parser::take_bar`), the prologue, `<-:`, members in
+  where a `|` is expected split in two places in Newspeak3
+  (`Parser::take_closing_angle`, `Parser::take_bar`), the prologue, `<-:`, members in
   source order,
   a message's selector tokens' spans -- and every comment is attached to its node (`attach.rs`;
   `docs/design/frontend.md`, "AST", "Comments"); a doc comment's tags and
@@ -22,20 +22,57 @@ Rust 1.100.0, edition 2024, seven crates:
   by `metadata.rs`'s `metadata_of`, the lexer, the attachment and the
   printer unchanged (`docs/design/modules.md`, decision 6); `parse` refuses a source
   with errors, `parse_for_editor` answers a recovered module for the editor,
-  its recovery bounded by a work budget (`docs/design/frontend.md`,
+  its recovery a repair pass over the tokens (`parser/repair.rs`), which
+  places each class's skeleton and its members from evidence, and the
+  parser's local repair inside those placements, held to contract A's
+  promises (`docs/design/frontend.md`,
   "Recovery"), and `parse_code_body` parses a code body that is the whole
   input -- the debugger's evaluated expression -- in the dialect of the
   module it stands in; a module's language id selects its dialect
   (`ast::Dialect`, `Module::dialect`), Newspeak3 for `Newspeak3` or no
-  id and NewspeakNext, whose grammar is Newspeak3's for now, for
-  `NewspeakNext`, and any other id is refused; every diagnostic names
+  id and NewspeakNext for `NewspeakNext`, whose grammar is its own
+  where a `syntax.next.*` rule says -- its class header without
+  `=`, its superclass clause after `extends` and each mixin application
+  after `with`, which ends the clause's message, its class bodies and
+  method bodies in braces without `=`, its closures in braces, its
+  tuples in brackets, a `[` after a name opening type arguments
+  (`Dialect::brackets`), its block types in braces and tuple types in
+  brackets, a bound after `satisfies`, a closing `>` that splits no
+  token, a `||` read as one token, a simultaneous slot section's
+  delimiter, and never as two `|`, its interpolated strings, whose value is
+  that of the sends `'h' , e asString , 't'` the compiler lowers them to
+  (`r[semantics.interpolation]`), a superclass clause's or mixin
+  application's receiver an expression in parentheses before the
+  class's name, each inheritance clause evaluated on its own as an
+  instance method of the enclosing class on the enclosing object, a
+  `return` in it ending that clause alone (`r[semantics.superclass.parenthesized-receiver]`),
+  its contextual words, `extends` before a
+  `{` a factory's pattern, `with` before a `{` a clause's unary message,
+  `object` before a `{` or `extends` an object literal, refused as
+  a gap, `satisfies` after a type parameter's or a where clause entry's
+  name a bound's word and `method` at a member's start the word every
+  method begins with, each a name elsewhere, its return the word
+  `return` and its return type after `->` -- and Newspeak3's
+  elsewhere, and any other id
+  is refused; the lexer decides the
+  same dialect before the first token (`lexer::dialect_of`) and reads
+  NewspeakNext's lexical structure, which is its own -- its numbers,
+  bars, strings with escapes and interpolations, raw and multi-line
+  strings and quoted symbols, `return` reserved as a name and `^`
+  refused, the `lex.next.*` rules --, its tokens
+  mirrored by the plugin's lexer; every diagnostic names
   the rule of the book that refuses its text (`Diagnostic::rule`),
   `parse`'s in the formal
   model's reference parser's order, so that the grammar's differential
   run compares refusals by rule (`docs/design/frontend.md`, "Errors");
   the printer (`printer/`: `print_module` writes a module back
   as source, `format` parses and reprints one) has one layout and no options
-  (`docs/design/formatting.md`).
+  (`docs/design/formatting.md`), and the converter (`convert.rs`:
+  `convert`, `convert_source`) writes a module of one dialect as the
+  module of the other that means the same, or refuses what has no form
+  there with its rule and place, and refuses its own output where it
+  reads back otherwise than the converted module
+  (`r[syntax.next.conversion]`).
 - `crates/ns-runtime` — resolver, object model, dispatch, the compiler (`compiler/`,
   checked against the reference lowering in `compiler/reference.rs`; a
   parameterless block with temporaries inlined as control flow, its
@@ -504,17 +541,34 @@ Rust 1.100.0, edition 2024, seven crates:
   reads it -- an id not ending in the class's name, a malformed version,
   an id under `newspeak.` outside the core library's own sources, and as
   a warning a malformed expectation before a parameter
-  (`module_metadata.rs`) --, a negative radix number written with a
-  leading `-` as a warning with the fix that writes the sign after the
-  `r` (`radix_sign.rs`), and a hover with a declaration's signature,
+  (`module_metadata.rs`) --, the re-parse after an edit reusing the
+  last accepted version's members outside the changed region
+  (`incremental.rs`, `attach_read_members_comments`, an in-place splice
+  that `give_back` undoes), falling back to `parse_for_editor` when the
+  region would cover more than 80% of the text (`REGION_SHARE_PERCENT`)
+  or the change touches a header, a delimiter or the dialect
+  (`editor-support.md`, "Incremental recovery"), a negative radix number
+  written with a leading `-` as a warning with the fix that writes the
+  sign after the `r` (`radix_sign.rs`), and a hover with a declaration's signature,
   doc comment and `:module:`);
   `dump-tokens`, which the JetBrains plugin's lexer is checked against;
   `dump-syntax`, each file's abstract syntax or refusal as one JSON line
   the formal model reads back byte for byte, a module's with what
   `parse_for_editor` answered beside it (`syntax_dump.rs`);
-  `parse`, `parse-corpus`, `disasm` and `inspect`; and `fmt`, the one command
+  `parse`, `parse-corpus`, `disasm` and `inspect`;
+  `bench-parse`, which times the lexer, `parse` (NewspeakNext apart) and
+  `parse_for_editor` over the `.ns` files `parse` accepts below
+  `corpus`, `goldens`, the core library and `benchmarks`, in a release
+  build only (a debug build refused with exit status 2 but under
+  `NS_NEXT_BENCH_PARSE_DEBUG=1`), `--json` its figures for the nightly
+  run's summary, or with `--per-file` each file's medians (`--csv` for
+  comparing two trees) (`commands/bench_parse.rs`; `frontend.md`,
+  "Benchmarks"); and `fmt`, the one command
   that writes, which rewrites `.ns` files in the formatter's layout
-  (`--check` only lists the files that would change). The server's own
+  (`--check` only lists the files that would change), converting each
+  module first into the dialect `--to` names, `Newspeak3` or
+  `NewspeakNext`, a file the converter refuses reported with its rule
+  and place and left as it was. The server's own
   request `newspeak/breakableLines` answers the lines a line breakpoint
   can stand on, and their block variants, from
   `Interpreter::breakable_statements` (`breakable.rs`), and for a shipped
@@ -528,7 +582,11 @@ Rust 1.100.0, edition 2024, seven crates:
   (`method_names.rs`) answer a document's methods by the tools' names,
   with their ranges, and its module's id and version as the loader gives
   them, by which the plugin watches methods (`editor-support.md`,
-  "Method names"); and `newspeak/expressionAt` (`expression_at.rs`) the
+  "Method names"); its command `newspeak.convertDialect`
+  (`workspace/executeCommand`) an open document, or a text the command
+  carries, converted into a
+  dialect, the edit or the refusals (`editor-support.md`, "Converting
+  between the dialects"); and `newspeak/expressionAt` (`expression_at.rs`) the
   expression the debugger's value hint evaluates at a position, a
   selector's send with its receiver, a name read, a cascade's later
   message after the variable it goes to, `null` where nothing is, with
@@ -618,8 +676,8 @@ between `<!-- generated: <rule> -->` and `<!-- end generated -->`, a
 `lex.` rule's in the lexical chapter) as the formal model's
 `generate-grammar` prints them, which the `lean` group checks current,
 each under its own rule and no code block outside one but the lexical
-chapter's three tables, `reserved-words`, `words-with-tokens` and
-`special-characters`, which `ns-syntax`'s tests read, the blocks read by
+chapter's four tables, `reserved-words`, `words-with-tokens`,
+`special-characters` and `next-reserved-words`, which `ns-syntax`'s tests read, the blocks read by
 `pulldown-cmark` at mdBook 0.5.4's version and with its options, a
 dependency of xtask's alone (`grammar_blocks.rs`; formal-model.md, "The
 book"); and `issues`, which writes the index
@@ -663,88 +721,95 @@ and productive
 and the printer's round trip
 (`docs/issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md`);
 its later layers -- the static semantics, the dynamic semantics, the
-runtime's algorithms and a type checker, issues 425 to 428 -- follow
-NewspeakNext's own syntax (issue 421), splitting at a fast path's merge
-and hot swap (`docs/OPEN-WORK.md`, "Next"). The library
-`FormalModel`, whose root `FormalModel.lean` imports every module of
-the model, holds the lexical structure under `FormalModel/Lexical/`
-(formal-model.md, "The lexical model"): the book's lexical rules as a
-declarative segmentation, `Segments`, proved deterministic, and the
-lexer `lex`, proved to compute its one solution (`lex_sound`,
-`lex_complete`, `segmentation_exists_unique`); the lexical chapter's
-productions as data, `production`, each a `CharacterExpression` read
-as a parsing expression grammar over characters by `Matches`, and each
-proved equal to the segmentation's relation for its rule
-(`identifier_matches` to `symbol_matches`,
+runtime's algorithms and a type checker, issues 425 to 428 -- come
+after splitting at a fast path's merge and hot swap (`docs/OPEN-WORK.md`,
+"Next"). The library `FormalModel`,
+whose root `FormalModel.lean` imports every module of the model, holds
+the dialects, `Dialect` and `dialectOfLanguageId`
+(`FormalModel/Dialect.lean`), and the lexical structure under
+`FormalModel/Lexical/` (formal-model.md, "The lexical model"), which
+takes the dialect: the book's lexical rules as a declarative
+segmentation, `Segments dialect`, proved deterministic, and the lexer
+`lex dialect`, proved in every dialect to compute its one solution
+(`lex_sound`, `lex_complete`, `segmentation_exists_unique`), and
+`dialectOfText`, the dialect a text decides before its first token, as
+`ns-syntax`'s `dialect_of` does (`TextDialect.lean`); the lexical
+chapter's productions as data, `production`, each a
+`CharacterExpression` read as a parsing expression grammar over
+characters by `Matches`, and each proved equal to the segmentation's
+relation for its rule (`identifier_matches` to `symbol_matches`,
 `ProductionsEquivalence.lean`; formal-model.md, decision 45);
-`projectToRust`, the
-model's tokens projected onto `ns-syntax`'s, proved to hide no token
-and compiled as one pass over the text (`@[csimp]`
+`projectToRust`, the model's tokens projected onto `ns-syntax`'s, proved
+to hide no token and compiled as one pass over the text (`@[csimp]`
 `projectToRust_eq_projectToRustLoop`); `lexReading`'s pieces of a
 refused text, which the differential run compares, proved a chain of
-lexemes up to where the refusal holds (`lexReading_refused`);
-and the generated texts' catalogue of atoms, proved to read back as
-themselves (`lex_print_arranged`); and under `FormalModel/Grammar/`
+steps and the refusal the reading meets after them, the
+interpolations open carried as a stack (`lexReading_refused`,
+`StepChain`, `RefusedAt`); and the
+generated texts' catalogue of atoms, proved to read back as themselves
+(`lex_print_arranged`); and under `FormalModel/Grammar/`
 (formal-model.md, "The grammar's alphabet and the abstract syntax") the
 grammar's alphabet -- `GrammarToken`, a token with its spelling, and
 `tokensOf`, proved to keep the lexer's tokens (`tokensOf_covers`) --
-decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`,
-each proved to cover the token it splits with what `lex` reads after
-its first character (`SplitCovers`), the rules a refusal names
-(`RefusalRule`), `Dialect` and `dialectOfLanguageId`, and the abstract
-syntax, `ns-syntax`'s AST without layout, a chain of messages one send,
-with the JSON `dump-syntax` writes and `FromJson` reads strictly
-(formal-model.md, "The abstract syntax as JSON"), and `abstractOf`, a
-derivation tree's abstract syntax, layout changing nothing it says
-(`abstractOf_layout_free`, `Abstract.lean`), every valid tree having
-one (`abstractOf_of_valid`, `AbstractTotal.lean`), and a float
-literal's value the nearest binary64 number, a tie to even
-(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar as a
-declarative relation, `Derives`, one constructor an alternative, each
+decision 28's two splits, `splitClosingAngle` and `splitDoubleBar`, each
+proved to cover the token it splits with what `lex` reads after its
+first character in the module's dialect (`SplitCovers`), the rules a
+refusal names (`RefusalRule`), and the abstract syntax, `ns-syntax`'s
+AST without layout, a chain of messages one send, with the JSON
+`dump-syntax` writes and `FromJson` reads strictly (formal-model.md,
+"The abstract syntax as JSON"), and `abstractOf`, a derivation tree's
+abstract syntax, layout changing nothing it says
+(`abstractOf_layout_free`, `Abstract.lean`), every valid tree having one
+(`abstractOf_of_valid`, `AbstractTotal.lean`), and a float literal's
+value the nearest binary64 number, a tie to even
+(`nearestBinary64_isNearest`, `NearestBinary64.lean`); the grammar of
+both dialects as a declarative relation, `Derives dialect`, one
+constructor an alternative, a rule of NewspeakNext's own a constructor
+holding in its dialect alone, each
 point where the PEG's order, a predicate or a greedy part decides a
 premise of its alternative (`Derivation.lean`), its side conditions on
 the derived tree and a valid module, `Valid` (`Conditions.lean`; "The
 grammar as a declarative relation"); the book's PEG with labeled
-failures as data, `grammarTable` (`PegTable.lean`), its interpreter
+failures as data, `grammarTable` (`PegTable.lean`), one table whose
+NewspeakNext arms hold in its dialect alone, its interpreter
 (`Peg.lean`) and the reference parser `parse`, the table proved
 admissible (`Admissible.lean`; "The reference parser"); the reference
-parser proved sound and strongly complete for the relation
+parser proved, in both dialects, sound and strongly complete for the
+relation
 (`parse_sound`, `parse_complete`, `Exclusion.lean`, on `Weight`,
 `Levels`, `Stability`, `Brackets`, `Semantics`, `FrameLoop`,
 `Soundness`, `Completeness`, `Shapes`, `FirstFollow`, `Starts`,
 `Lockstep`, `SiteCheck`, `Points`, `Deeper` and `ClassSide`), the
-grammar unambiguous
-(`valid_unique`), the labels changing no derivation
+grammar unambiguous (`valid_unique`), the labels changing no derivation
 (`labels_change_no_derivation`), its refusals sound
-(`parse_refusal_sound`, `Unambiguity.lean`), and the lexer composed
-with it, `parseText` and `parseCodeBodyText` (`parseText_spec`,
+(`parse_refusal_sound`, `Unambiguity.lean`), and the lexer composed with
+it, `parseText` and `parseCodeBodyText` (`parseText_spec`,
 `Composition.lean`; "The reference parser's theorems"); each premise's
 predicate as the book writes it, proved to read the same declaratively
 and as the PEG (`PremisePredicate`, `Lookaheads.lean`); and the
 generated programs, each it writes proved to parse back as exactly its
 tree (`parseText_print`, `Generate.lean`, `GenerateProofs.lean`);
 `formal-model/README.md`, "The layout", names each module. Eight
-executables run it:
-`lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every
-constant a module of the model declares -- theorems, definitions and
-instances alike, whatever its namespace, `private` ones included --
-that depends on an axiom beyond `propext`, `Classical.choice` and
-`Quot.sound`, a `sorry` or a `native_decide` among them, every one
-whose compiled code another function replaces (`implemented_by` or
-`extern`, but the `ctorIdx` Lean generates for an inductive type), and
-every file under `FormalModel/` the root does not import
-(formal-model.md, "Trust"); `lake exe lex-file <path>`
-(`LexFile.lean`), the compiled lexer, which prints a file's pieces one
-a line; `lake exe lexer-differential <dump.jsonl>`
+executables run it: `lake exe check-axioms` (`CheckAxioms.lean`), which
+fails naming every constant a module of the model declares -- theorems,
+definitions and instances alike, whatever its namespace, `private` ones
+included -- that depends on an axiom beyond `propext`,
+`Classical.choice` and `Quot.sound`, a `sorry` or a `native_decide`
+among them, every one whose compiled code another function replaces
+(`implemented_by` or `extern`, but the `ctorIdx` Lean generates for an
+inductive type), and every file under `FormalModel/` the root does not
+import (formal-model.md, "Trust"); `lake exe lex-file <path>`
+(`LexFile.lean`), the compiled lexer, which prints a file's pieces one a
+line; `lake exe lexer-differential <dump.jsonl>`
 (`Differential/Lexer.lean`), which compares `ns-next-analyzer
-dump-tokens`' documents with the model -- every token and every
-comment, its kind, bytes and metadata bit, where the model accepts a
-text, the first refusal by rule and byte and the tokens and comments
-before it where it refuses one -- and fails on any disagreement; and
-`lake exe generate-lexical --random <count> --seed <seed> --exhaustive
-<length> <out-dir>` (`Differential/GenerateLexical.lean`), which writes
-the generated texts (formal-model.md, "The differential run"); and
-`lake exe syntax-round-trip <dump.jsonl>`
+dump-tokens`' documents with the model -- every token and every comment,
+its kind, bytes and metadata bit, where the model accepts a text, the
+first refusal by rule and byte and the tokens and comments before it
+where it refuses one -- and fails on any disagreement; and `lake exe
+generate-lexical [--dialect <dialect>] --random <count> --seed <seed>
+--exhaustive <length> <out-dir>` (`Differential/GenerateLexical.lean`),
+which writes the generated texts of a dialect (formal-model.md, "The
+differential run"); and `lake exe syntax-round-trip <dump.jsonl>`
 (`Differential/SyntaxRoundTrip.lean`), which decodes each line
 `dump-syntax` prints with `FromJson` and writes it again with `ToJson`,
 failing on any byte that differs; and `lake exe syntax-differential
@@ -764,24 +829,26 @@ premise as its predicate in `Grammar/Lookaheads.lean`, proved to hold
 where the premise does read declaratively and as the PEG reads it, a
 constructor or premise it cannot print failing the build -- and the PEG
 as `grammarTable` states it, and the lexical chapter's productions as
-`production` states them (formal-model.md, "The book"). The
-library and the executables build with `warningAsError`, so a `sorry`
-already fails `lake build`. Its
-toolchain is pinned by `lean-toolchain` to a stable release, Batteries
-and Plausible by `lake-manifest.json` at the tags made for it, an
-upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A
-declaration that states a rule names it in a line `-- spec: <rule>`
-directly above its `theorem`, `def`, `inductive`, `structure` or
-`abbrev` -- never an `example`, which no check sees -- attributes and
-modifiers allowed before the keyword and a line inside a block comment
-not read, which `cargo xtask spec` holds to the book as a test's
-`// spec:` line, the book listing the declaration beside the rule's
-tests.
+`production` states them (formal-model.md, "The book"). The library and
+the executables build with `warningAsError`, so a `sorry` already fails
+`lake build`. Its toolchain is pinned by `lean-toolchain` to a stable
+release, Batteries and Plausible by `lake-manifest.json` at the tags
+made for it, an upgrade a commit of its own; Lake's directory `.lake/`
+is gitignored. A declaration that states a rule names it in a line `--
+spec: <rule>` directly above its `theorem`, `def`, `inductive`,
+`structure` or `abbrev` -- never an `example`, which no check sees --
+attributes and modifiers allowed before the keyword and a line inside a
+block comment not read, which `cargo xtask spec` holds to the book as a
+test's `// spec:` line, the book listing the declaration beside the
+rule's tests.
 
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
 module (`LexerComparisonTest`), the connection to `ns-next-analyzer` (Reformat
-Code included, through the server's formatting), a structure view of its
+Code included, through the server's formatting, and Convert to
+NewspeakNext and to Newspeak3, through its `newspeak.convertDialect`, in a
+"Newspeak" submenu of the Code menu, the editor's and the project view's
+context menus, the last converting the selected files and folders), a structure view of its
 own over the server's document symbols, the shipped modules as the
 library "Newspeak Core Library", written by the `ns-next` it runs
 (`library/`), and the debugger (`debugger/`): a
@@ -1257,7 +1324,7 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
 Newspeak, so no depth guard bounds it: never recurse along a receiver —
 walk `Send::receiver_chain`; `Send` drops itself iteratively. The compiler
 still recurses (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`)
-(`frontend.md`, "Recovery", rule 7).
+(`frontend.md`, "Recovery", "Depth guards", rule 7).
 
 ## Working in this repository
 
@@ -1267,8 +1334,8 @@ and the commit gate builds the specification with mdBook 0.5.4
 The gates need, beyond that, the rustup targets of `memory`
 (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-pc-windows-msvc`) and `release-checks`
 (`aarch64-pc-windows-msvc`, `aarch64-apple-darwin`), `cargo-show-asm` for
-`codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`
-and a JDK for `lean`. `linux` and `aarch64` need Docker
+`codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`,
+`cargo-nextest` and a JDK for `lean`. `linux` and `aarch64` need Docker
 (Docker Desktop, or a Docker engine on x86_64); everything else they need,
 QEMU included, is the pinned image `xtask/docker/Dockerfile` describes,
 which the groups build themselves, so nothing is set up by hand.
@@ -1315,11 +1382,11 @@ share the machine's threads among them by their measured lengths
 
 | Group | Runs | When |
 |---|---|---|
-| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo check --workspace --all-targets --profile release-checks`, the workspace type-checked without debug assertions, where code under `cfg(not(debug_assertions))` compiles, which no debug step builds (about 3 s after a Rust edit, 0.2 s warm); `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those, `corpus/modules` and the formal model's fixtures (`formal-model/fixtures/lexical/`), the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
-| `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
+| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo check --workspace --all-targets --profile release-checks`, the workspace type-checked without debug assertions, where code under `cfg(not(debug_assertions))` compiles, which no debug step builds (about 3 s after a Rust edit, 0.2 s warm); `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those, `corpus/modules` and the formal model's fixtures (`formal-model/fixtures/lexical/` and `formal-model/fixtures/syntax/`), the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
+| `analyzer` | the hints' behaviour oracle and the incremental entry's shapes, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
-| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), then `lake exe check-axioms`, every constant the model's modules declare held to Lean's three standard axioms and to no `implemented_by` or `extern` of its own, every file under `FormalModel/` imported by the root, then the grammar and lexical chapters' generated regions held to what `lake exe generate-grammar` prints, failing naming each that differs, `cargo xtask grammar-blocks` writing them (`xtask/src/grammar_blocks.rs`), then the compiled lexer, `lex-file`, over a comment nested 10,000 deep, an identifier of one mebibyte and a mebibyte of signed numbers that xtask writes into `target/formal-model/`, its pieces checked, and the differential run over the three, then a chain of 100,000 messages, each kind `r[syntax.nesting-limit]` counts at 128 and 129 levels deep and a mebibyte each of four texts that split a token -- a closing `>>`, a type's `>` touching a method's `=`, a `||` before a block's temporaries and a negative number -- and four number literals of a mebibyte of digits each, decimal and radix, integer and float, through `dump-syntax` and the grammar's differential run, the first of each pair, the texts of splits and the literals accepted and the second of each pair refused naming the rule, every run, each `dump-syntax` process among them, refused after 60 seconds, so that a lexer or parser recursing as deep as its input, or a lexer, a projection or a parser taking time quadratic in it, fails (`xtask/src/long_inputs.rs`), then the differential run, every `.ns` under `corpus`, `goldens`, `crates/ns-runtime/core-library`, `benchmarks` and `formal-model/fixtures/lexical` (near ties and refused texts) dumped by `ns-next-analyzer dump-tokens` into `target/formal-model/dump-tokens.jsonl` and compared by the compiled `lexer-differential` with the proved lexer, token by token and comment by comment, each comment's metadata bit among what is compared, any disagreement failing it (`xtask/src/lexer_differential.rs`), then the grammar's differential run, the same sources and `formal-model/fixtures/syntax` (a refusal under every rule, the headers, the ordered choices, the split `>`, the `-` beside a number and code bodies in both dialects) dumped by `ns-next-analyzer dump-syntax` into `target/formal-model/dump-syntax.jsonl` and compared by the compiled `syntax-differential` with the reference parser and `abstractOf`, the abstract syntax on acceptance and the rule on refusal, and `parse_for_editor` held to decision 16's two properties, then `syntax-round-trip` over the same dump and the analyzer's recorded line of `every_node_kind.ns` (`xtask/src/syntax_differential.rs`), then the generated texts, `lake exe generate-lexical`'s 10,000 random sequences of atoms from a seed fresh at every run, which the log prints and `NS_NEXT_LEXICAL_SEED` repeats, each with six near misses, and every text of up to four characters over the reduced alphabet, written into `target/formal-model/generated/`, never committed, and compared the same way, about 100 seconds (`xtask/src/generated_texts.rs`), then the generated programs, `lake exe generate-syntax`'s 10,000 random derivations of the grammar from a seed fresh at every run, which the log prints and `NS_NEXT_SYNTAX_SEED` repeats, each walked over the table of the dialect its header selects and with four near misses, and every sequence of up to three tokens over the reduced token alphabet in five frames, a code body read in both dialects and a class header and an instance side in a module of each dialect, written into `target/formal-model/generated-programs/`, never committed, and compared by `dump-syntax` and `syntax-differential`, about 90 seconds (`xtask/src/generated_programs.rs`), then the plugin's `lexerComparisonTest` (`gradlew --no-daemon`) once over both directories, which `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, the run never up to date, about 25 seconds; the group about four minutes where the model is built, `lake build` about two more from a clean library; needs `elan`, which installs the toolchain `lean-toolchain` pins, and a JDK | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`, `commands/dump_syntax.rs`, the runtime's reader of number literals and the arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`, `crates/ns-runtime/src/arbitrary_integer/`), whose values the dump writes, or the analyzer's syntax fixtures (`crates/ns-analyzer/tests/fixtures/syntax/`), which `syntax-round-trip` reads, a source the differential runs compare, the plugin's lexer (`lexer/`), `NewspeakDocComments.kt`, `LexerComparisonTest` or Gradle build, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
+| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), each module's peak private memory measured as it builds -- the process table polled, `RssAnon` and `RssShmem` on Linux and the private working set on Windows, never the pages of the `.olean`s it maps -- every figure printed, the largest first, and the gate failing naming each module over 3 GB and each module Lake rebuilt that no measurement saw (`xtask/src/lean_memory.rs`), then `lake exe check-axioms`, every constant the model's modules declare held to Lean's three standard axioms and to no `implemented_by` or `extern` of its own, every file under `FormalModel/` imported by the root, then the grammar and lexical chapters' generated regions held to what `lake exe generate-grammar` prints, failing naming each that differs, `cargo xtask grammar-blocks` writing them (`xtask/src/grammar_blocks.rs`), then the compiled lexer, `lex-file`, over a comment nested 10,000 deep, an identifier of one mebibyte, a mebibyte of signed numbers, a NewspeakNext multi-line string of a mebibyte, a NewspeakNext string interpolated 10,000 deep and a NewspeakNext multi-line string of 16,384 lines with an interpolation on each that xtask writes into `target/formal-model/`, its pieces checked, and the differential run over the six, then a chain of 100,000 messages in a module of each dialect, each kind `r[syntax.nesting-limit]` counts at 128 and 129 levels deep, NewspeakNext's nested classes, closures, tuples, block types and tuple types in its own braces and brackets among them, a NewspeakNext interpolation nested 10,000 deep and a mebibyte each of four texts that split a token -- a closing `>>`, a type's `>` touching a method's `=`, a `||` before a block's temporaries and a negative number -- and four number literals of a mebibyte of digits each, decimal and radix, integer and float, through `dump-syntax` and the grammar's differential run, the chains, the first of each pair, the texts of splits and the literals accepted and the second of each pair and the deep interpolation refused naming the rule, every run, each `dump-syntax` process among them, refused after 60 seconds, so that a lexer or parser recursing as deep as its input, or a lexer, a projection or a parser taking time quadratic in it, fails (`xtask/src/long_inputs.rs`), then the differential run, every `.ns` under `corpus`, `goldens`, `crates/ns-runtime/core-library`, `benchmarks`, `formal-model/fixtures/lexical` (near ties and refused texts) and `formal-model/fixtures/syntax` dumped by `ns-next-analyzer dump-tokens` into `target/formal-model/dump-tokens.jsonl` and compared by the compiled `lexer-differential` with the proved lexer, token by token and comment by comment, each comment's metadata bit among what is compared, any disagreement failing it (`xtask/src/lexer_differential.rs`), then the grammar's differential run, the same sources and `formal-model/fixtures/syntax` (a refusal under every rule, the headers, the ordered choices, the split `>`, the `-` beside a number and code bodies in both dialects) dumped by `ns-next-analyzer dump-syntax` into `target/formal-model/dump-syntax.jsonl` and compared by the compiled `syntax-differential` with the reference parser and `abstractOf`, the abstract syntax on acceptance and the rule on refusal, and `parse_for_editor` held to decision 16's two properties, then `syntax-round-trip` over the same dump and the analyzer's recorded line of `every_node_kind.ns` (`xtask/src/syntax_differential.rs`), then the generated texts, `lake exe generate-lexical`'s 10,000 random sequences of atoms from a seed fresh at every run, which the log prints and `NS_NEXT_LEXICAL_SEED` repeats, each with seven near misses, in each dialect, and every text of up to four characters over the reduced alphabet, written into `target/formal-model/generated/newspeak3/`, and every NewspeakNext text of up to three characters over its alphabet of 31 characters, the reduced one, the base prefixes' `x`, `o` and `b` and the escape's `\`, each after its language id, written into `target/formal-model/generated/newspeakNext/`, never committed, and compared the same way, about 120 seconds (`xtask/src/generated_texts.rs`), then the generated programs, `lake exe generate-syntax`'s 10,000 random derivations of the grammar from a seed fresh at every run, which the log prints and `NS_NEXT_SYNTAX_SEED` repeats, each walked over the table of the dialect its header selects and with six near misses, and every sequence of up to three tokens over the reduced token alphabet in seven frames, a code body read in both dialects and a class declaration's head, a class header and an instance side in a module of each dialect, each in its dialect's brackets, written into `target/formal-model/generated-programs/`, never committed, and compared by `dump-syntax` and `syntax-differential`, then every one of both directories `parse` accepts, each also nested in an outer class, placed by the editor's bracket-repair pass where `parse` reads its headers, sides, bodies and members, the check run by nextest in the profile `release-checks`, failing where its filter matches no test (`ns-syntax`'s `on_generated_programs_the_placements_are_parses_members`, about 30 seconds), about 190 seconds (`xtask/src/generated_programs.rs`), then the plugin's `lexerComparisonTest` (`gradlew --no-daemon`) once over both directories, which `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, the run never up to date, about 25 seconds; the group about seven minutes where the model is built, `lake build` about two more from a clean library; needs `elan`, which installs the toolchain `lean-toolchain` pins, `cargo-nextest` and a JDK | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`, `commands/dump_syntax.rs`, the runtime's reader of number literals and the arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`, `crates/ns-runtime/src/arbitrary_integer/`), whose values the dump writes, or the analyzer's syntax fixtures (`crates/ns-analyzer/tests/fixtures/syntax/`), which `syntax-round-trip` reads, a source the differential runs compare, the plugin's lexer (`lexer/`), `NewspeakDocComments.kt`, `LexerComparisonTest` or Gradle build, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |

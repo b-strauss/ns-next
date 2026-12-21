@@ -278,8 +278,8 @@ fn collect_side(side: &Rc<Mixin>, bodies: &mut Vec<Checked>, seen: &mut HashSet<
             roots.push((code, Member::Initializer(kind)));
         }
     }
-    if let Some(code) = &side.superclass_clause_code {
-        roots.push((Rc::clone(code), Member::SuperclassClause));
+    for (index, code) in side.clause_codes.iter().enumerate() {
+        roots.push((Rc::clone(code), Member::Clause(index)));
     }
     for (root, member) in roots {
         // A worklist: an image's body chooses how deep its blocks nest.
@@ -330,7 +330,7 @@ fn describe(level: &str, body: &Checked) -> String {
     let member = match &body.member {
         Member::Method(selector) => format!(">>{selector}"),
         Member::Initializer(kind) => format!(" {}", initializer_member(kind.named_as(&body.side))),
-        Member::SuperclassClause => " superclass clause".to_string(),
+        Member::Clause(index) => crate::interpreter::nested::clause_name("", *index),
         Member::Factory => " factory".to_string(),
     };
     let block = if body.enclosing.is_empty() {
@@ -457,19 +457,21 @@ fn body_items(
         } else {
             initializer_items(declaration, *kind)
         }),
-        Member::SuperclassClause => {
-            let clause = declaration
-                .superclass
-                .as_ref()
-                .ok_or("a superclass clause's body without a clause in the text")?;
-            // The clause's expression, one returned statement: its
-            // receiver alone, or with the `<:` clauses' an array of them
-            // at the clause's span (`superclass_clause_expression`).
-            Ok(vec![if declaration.mixin_applications.is_empty() {
-                clause.receiver.span
-            } else {
-                clause.span
-            }])
+        Member::Clause(index) => {
+            let clause = crate::interpreter::nested::inheritance_clauses(
+                declaration.superclass.as_ref(),
+                &declaration.mixin_applications,
+            )
+            .nth(*index)
+            .ok_or("a clause's body without its clause in the text")?;
+            // The clause's receiver, one returned statement, as
+            // `clause_receiver`, the one definition of what a clause
+            // evaluates, builds it.
+            Ok(vec![
+                crate::interpreter::nested::clause_receiver(clause)
+                    .kind
+                    .span(),
+            ])
         }
     }
 }
@@ -503,7 +505,7 @@ fn block_items(
     let source = text
         .get(block.start as usize..block.end as usize)
         .ok_or_else(unparsed)?;
-    if source.starts_with('[') {
+    if source.starts_with(dialect.brackets().block.open_text) {
         let body = ns_syntax::parse_code_body(source, dialect).map_err(|_| unparsed())?;
         let [statement] = &body.statements[..] else {
             return Err(unparsed());

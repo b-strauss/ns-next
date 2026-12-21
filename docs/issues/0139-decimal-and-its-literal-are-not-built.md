@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-23
 origin: "Decided with the user on 2026-11-23; `specification.md`, \"The second batch's deviations\", decision 1."
+related: [421]
 ---
 
 ### What the specification says

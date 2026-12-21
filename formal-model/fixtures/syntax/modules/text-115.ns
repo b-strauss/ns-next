@@ -1,0 +1,1 @@
+NewspeakNext class A { | a = [1. 2]. | a } { method m: x { return {:y | y} value: x } method n { return List[E] new } } : { method make { return self new } }

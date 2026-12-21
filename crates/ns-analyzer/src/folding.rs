@@ -25,6 +25,7 @@ const COMMENT_PREVIEW_CHARACTERS: usize = 60;
 pub fn folds(module: &ast::Module, comments: &[Comment], text: &str) -> Vec<Fold> {
     let mut collector = Collector {
         text,
+        brackets: module.dialect.brackets(),
         folds: Vec::new(),
     };
     collector.class(&module.root_class);
@@ -82,10 +83,18 @@ fn comment_preview(comment: Comment, text: &str) -> String {
 
 struct Collector<'a> {
     text: &'a str,
+    /// The module's dialect's brackets, which the placeholders write.
+    brackets: ast::Brackets,
     folds: Vec<Fold>,
 }
 
 impl Collector<'_> {
+    /// A body's placeholder, `(...)`, `{...}` in NewspeakNext.
+    fn body_placeholder(&self) -> String {
+        let body = self.brackets.body;
+        format!("{}...{}", body.open_text, body.close_text)
+    }
+
     fn push(&mut self, span: Span, collapsed_text: String, comment: bool) {
         let folded = self
             .text
@@ -111,19 +120,32 @@ impl Collector<'_> {
     }
 
     fn class(&mut self, class: &ast::ClassDeclaration) {
-        let instance = &class.instance_side;
-        let class_side = class
-            .class_side
-            .as_ref()
-            .and_then(|class_side| class_side.delimiters);
-        // The whole class, from the header's `(` to its last `)`.
+        self.sides(
+            &class.instance_side,
+            class.class_side.as_ref(),
+            class.span.end,
+        );
+        self.clauses(class.superclass.as_ref(), &class.mixin_applications);
+    }
+
+    /// A class's or an object literal's sides: the whole, from the
+    /// header's `(` to its last `)`, the instance side's members, the
+    /// class side, the slot section, and the code inside them. `node_end`
+    /// is where the class or the literal ends.
+    fn sides(
+        &mut self,
+        instance: &ast::ClassBody,
+        class_side_body: Option<&ast::ClassBody>,
+        node_end: u32,
+    ) {
+        let class_side = class_side_body.and_then(|class_side| class_side.delimiters);
         let whole = instance.delimiters.map(|delimiters| Delimiters {
             open: delimiters.open,
             close: class_side.map_or(delimiters.close, |class_side| class_side.close),
         });
-        self.bracketed(whole, class.span.end, "(...)");
+        self.bracketed(whole, node_end, &self.body_placeholder());
         let class_side_folds = class_side.filter(|class_side| {
-            let end = class_side.close.map_or(class.span.end, |close| close.end);
+            let end = class_side.close.map_or(node_end, |close| close.end);
             !self.on_one_line(class_side.open.start, end)
         });
         self.members(instance, class_side_folds);
@@ -134,24 +156,41 @@ impl Collector<'_> {
         for statement in &instance.initializer_expressions {
             self.statement(statement);
         }
-        for clause in class.superclass.iter().chain(&class.mixin_applications) {
-            for message in &clause.messages {
-                message
-                    .arguments
-                    .iter()
-                    .for_each(|argument| self.expression(argument));
-            }
-        }
         for method in instance.methods() {
             self.method(method);
         }
         for nested in instance.nested_classes() {
             self.class(nested);
         }
-        if let Some(class_side) = &class.class_side {
-            self.bracketed(class_side.delimiters, class_side.span.end, "(...)");
+        if let Some(class_side) = class_side_body {
+            self.bracketed(
+                class_side.delimiters,
+                class_side.span.end,
+                &self.body_placeholder(),
+            );
             for method in class_side.methods() {
                 self.method(method);
+            }
+        }
+    }
+
+    /// The code in a class's or an object literal's clauses.
+    fn clauses(
+        &mut self,
+        superclass: Option<&ast::SuperclassClause>,
+        mixin_applications: &[ast::SuperclassClause],
+    ) {
+        for clause in superclass.into_iter().chain(mixin_applications) {
+            // NewspeakNext's parenthesized receiver is code, a closure in
+            // it as foldable as one anywhere else.
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                self.expression(expression);
+            }
+            for message in &clause.messages {
+                message
+                    .arguments
+                    .iter()
+                    .for_each(|argument| self.expression(argument));
             }
         }
     }
@@ -184,9 +223,9 @@ impl Collector<'_> {
                     "internal: folding runs over a parsed module, whose source is at most u32::MAX bytes (source_too_long)",
                 );
                 let span = Span::new(members.open.start, end.max(members.open.end));
-                self.push(span, "(...".to_string(), false);
+                self.push(span, format!("{}...", self.brackets.body.open_text), false);
             }
-            None => self.bracketed(Some(members), instance.span.end, "(...)"),
+            None => self.bracketed(Some(members), instance.span.end, &self.body_placeholder()),
         }
     }
 
@@ -211,8 +250,9 @@ impl Collector<'_> {
         }
     }
 
-    /// A method's body folds from the spaces before its `(`, when the `(`
-    /// follows its header on its line, and collapses to ` (...)`. An editor
+    /// A method's body folds from the spaces before its `(` (`{` in
+    /// NewspeakNext), when the `(` follows its header on its line, and
+    /// collapses to ` (...)` (` {...}`). An editor
     /// that shows a one-line method on its header's line as Java's
     /// one-liners do (the JetBrains plugin's) hides those spaces with the
     /// `(`, and refuses a fold that partly overlaps another: starting here,
@@ -234,11 +274,11 @@ impl Collector<'_> {
             );
             self.push(
                 Span::new(start, end.max(delimiters.open.end)),
-                " (...)".to_string(),
+                format!(" {}", self.body_placeholder()),
                 false,
             );
         } else {
-            self.bracketed(Some(delimiters), method.span.end, "(...)");
+            self.bracketed(Some(delimiters), method.span.end, &self.body_placeholder());
         }
         self.body(&method.body);
     }
@@ -264,6 +304,18 @@ impl Collector<'_> {
     fn expression(&mut self, expression: &ast::Expression) {
         match &expression.kind {
             ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            // Folding is syntactic: an object literal's class body folds as
+            // a class's does, though the resolver leaves the construct a
+            // gap (`r[syntax.gap.object-literal]`).
+            ast::ExpressionKind::ObjectLiteral(literal) => {
+                self.sides(&literal.body, literal.class_side.as_ref(), literal.span.end);
+                self.clauses(literal.superclass.as_ref(), &literal.mixin_applications);
+            }
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                interpolation
+                    .expressions()
+                    .for_each(|inner| self.expression(inner));
+            }
             // A chain of messages is walked link by link: it nests as deep
             // as the source is long.
             ast::ExpressionKind::Send(send) => {
@@ -287,15 +339,21 @@ impl Collector<'_> {
             }
             ast::ExpressionKind::Assign { value, .. } => self.expression(value),
             ast::ExpressionKind::Block(block) => {
+                let brackets = self.brackets.block;
                 let collapsed = if block.parameters.is_empty() {
-                    "[...]".to_string()
+                    format!("{}...{}", brackets.open_text, brackets.close_text)
                 } else {
                     let parameters: Vec<String> = block
                         .parameters
                         .iter()
                         .map(|parameter| format!(":{}", parameter.name.name))
                         .collect();
-                    format!("[{} | ...]", parameters.join(" "))
+                    format!(
+                        "{}{} | ...{}",
+                        brackets.open_text,
+                        parameters.join(" "),
+                        brackets.close_text
+                    )
                 };
                 self.bracketed(block.delimiters, block.span.end, &collapsed);
                 self.body(&block.body);
@@ -437,6 +495,114 @@ mod tests {
                 fold(1, 6, " (...)"),
                 fold(2, 3, "|...|"),
                 fold(4, 5, "[:each | ...]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newspeaknext_module_folds_to_its_own_brackets() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+                method run {
+                    return {:each |
+                        each}
+                }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 6, "{...}"),
+                fold(2, 5, " {...}"),
+                fold(3, 4, "{:each | ...}"),
+            ]
+        );
+    }
+
+    /// Every construct NewspeakNext writes in braces folds between them --
+    /// the whole class, its instance side's members, its class side, a
+    /// method's body, the header's slot section, a closure, a closure in a
+    /// clause's parenthesized receiver -- and collapses to its own brackets.
+    // spec: syntax.next.class-body
+    // spec: syntax.next.method
+    // spec: syntax.next.block
+    // spec: syntax.next.inheritance-clause.parenthesized
+    #[test]
+    fn folding_ranges_follow_braces() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {
+              |
+                first.
+              |
+            } {
+              class Inner extends ({:unused |
+                  Object} value: nil) Object {} {}
+              method run {
+                |
+                  local
+                |
+                return local
+              }
+            } : {
+              method make {
+                return self new
+              }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 18, "{...}"),
+                fold(2, 4, "|...|"),
+                fold(5, 13, "{..."),
+                fold(6, 7, "{:unused | ...}"),
+                fold(8, 13, " {...}"),
+                fold(9, 11, "|...|"),
+                fold(14, 18, "{...}"),
+                fold(15, 17, " {...}"),
+            ]
+        );
+    }
+
+    /// An object literal's class body folds as a class's does: the
+    /// whole, its members, its class side and its methods' bodies.
+    // spec: syntax.next.object-literal
+    // spec: syntax.gap.object-literal
+    #[test]
+    fn an_object_literals_body_folds_as_a_classs() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module {} {
+              method make {
+                return object extends Object {
+                  |
+                    first.
+                  |
+                } {
+                  method run {
+                    return first
+                  }
+                } : {
+                  method build {
+                    return self new
+                  }
+                }
+              }
+            }
+        "};
+        assert_eq!(
+            lines_of(text),
+            [
+                fold(1, 17, "{...}"),
+                fold(2, 16, " {...}"),
+                fold(3, 15, "{...}"),
+                fold(4, 6, "|...|"),
+                fold(7, 10, "{..."),
+                fold(8, 10, " {...}"),
+                fold(11, 15, "{...}"),
+                fold(12, 14, " {...}"),
             ]
         );
     }

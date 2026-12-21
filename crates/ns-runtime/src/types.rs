@@ -358,10 +358,10 @@ pub enum FrameKind<'gc> {
     /// §6.1's `ec`) running on the enclosing object, on behalf of the class
     /// that *declares* the clause.
     ///
-    /// Distinct from `Initializer` even though the two look alike, because
-    /// a frame kind is how `image::decode::frame_body` names the field an
-    /// activation's compiled body lives in: this one's body comes from
-    /// `Mixin::superclass_clause_code`, and verifying it against the
+    /// Distinct from `Initializer` even though the two look alike: a clause
+    /// frame's body is one of a nested declaration's clause bodies
+    /// (`Mixin::clause_codes`), found by the body itself, which says which
+    /// clause the frame ran, never by the kind, and verifying it against the
     /// class's instance initializer would reconcile a frame against a body
     /// that never ran in it.
     SuperclassClause(ClassReference<'gc>),
@@ -426,6 +426,10 @@ pub enum Continuation<'gc> {
     /// superclass: build, cache and answer the class
     /// (`interpreter::nested::after_clause`).
     NestedClass(Box<NestedClassCreation<'gc>>),
+    /// A clause an install evaluates returned its class: evaluate the next
+    /// clause, or deliver every clause's answer once the last has returned
+    /// (`interpreter::install::superclasses`).
+    ClauseEvaluation(Box<ClauseEvaluation<'gc>>),
     /// An `ensure:` or `ifCurtailed:` block the unwinder started returned:
     /// carry the unwind on (`interpreter::unwind`). Abandoned with its
     /// activation when a newer unwind or an error pops it first.
@@ -518,8 +522,9 @@ pub enum UnwindAction<'gc> {
 }
 
 /// A nested class being created for one enclosing object
-/// (`interpreter::nested`): what the accessor needs once the declaration's
-/// superclass clause has been evaluated.
+/// (`interpreter::nested`): what the accessor needs while the declaration's
+/// inheritance clauses are evaluated one after another, and once the last
+/// has returned.
 ///
 /// Boxed in its continuation, and owned by exactly one activation.
 #[derive(Debug, Clone)]
@@ -542,6 +547,33 @@ pub struct NestedClassCreation<'gc> {
     /// `begin_creation` writes into the slot as the in-progress marker: the
     /// end of a creation resets only the marker that is its own.
     pub(crate) serial: u64,
+    /// The index in `nested.clause_codes` of the clause whose activation
+    /// runs: each clause is evaluated in an activation of its own, left to
+    /// right, under the one marker `begin_creation` wrote for the first.
+    pub(crate) clause: usize,
+    /// What the clauses before `clause` answered, in clause order: the
+    /// superclass first, then each `<:` clause's class.
+    pub(crate) classes: Vec<Value<'gc>>,
+}
+
+/// An install's evaluation of a declaration's new clauses for one class
+/// object that exists (`Step::ClauseEvaluation`): each clause's body run in
+/// an activation of its own on the class object's enclosing object, left
+/// to right, as a creation runs them, the answers delivered together once
+/// the last has returned (`interpreter::install::superclasses`).
+#[derive(Debug, Clone)]
+pub struct ClauseEvaluation<'gc> {
+    /// The fresh version's clause bodies (`Mixin::clause_codes`).
+    pub(crate) codes: Vec<Rc<crate::bytecode::CompiledCode>>,
+    /// The index in `codes` of the clause whose activation runs.
+    pub(crate) clause: usize,
+    /// What the clauses before `clause` answered.
+    pub(crate) classes: Vec<Value<'gc>>,
+    /// The class object's enclosing object, each clause's receiver.
+    pub(crate) enclosing: ObjectReference<'gc>,
+    /// The class that declares the class object's declaration, each
+    /// clause's activation running as part of it.
+    pub(crate) declaring_class: ClassReference<'gc>,
 }
 
 // ---------- Errors ----------

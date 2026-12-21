@@ -52,8 +52,9 @@ def Obligation.Holds (dialect : Dialect) (tokens : Array GrammarToken)
       placement labeled earlier chosen later
 
 /-- Whether `expression` surely succeeds wherever `later` may go on. -/
-def succeedsChecked (owner : Nonterminal) (expression : PegExpression) (later : List Item) : Bool :=
-  (lookaheadSet owner later).within (sureOf expression)
+def succeedsChecked (dialect : Dialect) (owner : Nonterminal) (expression : PegExpression)
+    (later : List Item) : Bool :=
+  (lookaheadSet dialect owner later).within (sureOf expression)
 
 /-- Whether an expression enters a level before it does anything else:
 a level, or a sequence whose first part does. -/
@@ -110,7 +111,7 @@ wherever `later` may go on: by the first token, or, at an alternative's
 entry, by the lockstep clause. -/
 def succeedsSettled (dialect : Dialect) (owner : Nonterminal) (placement : Placement)
     (expression : PegExpression) (later : List Item) : Bool :=
-  succeedsChecked owner expression later ||
+  succeedsChecked dialect owner expression later ||
     (placement == Placement.entry &&
       lockstep dialect lockstepFuel [] []
         ⟨owner, .succeeds, false, true, false, [expression], [], later⟩)
@@ -214,7 +215,7 @@ section Checks
 variable {dialect : Dialect} {tokens : Array GrammarToken} {start owner : Nonterminal}
 
 /-- The checked failure is a failure the PEG reads. -/
-theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
+theorem failsBefore_of_checked (startEnds : (relationFollow dialect start).has 53 = true)
     {placement : Placement} {expression : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner expression later = true) :
     FailsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
@@ -230,9 +231,9 @@ theorem failsBefore_of_checked (startEnds : (relationFollow start).has 53 = true
   exact evaluated
 
 /-- The checked success is a success the PEG reads. -/
-theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = true)
+theorem succeedsBefore_of_checked (startEnds : (relationFollow dialect start).has 53 = true)
     {placement : Placement} {expression : PegExpression} {later : List Item}
-    (checked : succeedsChecked owner expression later = true) :
+    (checked : succeedsChecked dialect owner expression later = true) :
     SucceedsBefore (grammarTable dialect) tokens dialect (Follows dialect start) owner
       placement expression later := by
   intro _ _ _ middle position _ depth _ _ _ continued placed
@@ -246,7 +247,7 @@ theorem succeedsBefore_of_checked (startEnds : (relationFollow start).has 53 = t
 
 /-- The checked exclusion holds: the earlier alternative fails wherever
 the chosen one derives and the rest goes on. -/
-theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
+theorem excludes_of_checked (startEnds : (relationFollow dialect start).has 53 = true)
     {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
     (checked : failsChecked dialect owner earlier (chosen.items ++ later) = true) :
     Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
@@ -272,9 +273,9 @@ theorem excludes_of_checked (startEnds : (relationFollow start).has 53 = true)
 theorem Evaluates.head_of_sequence {table : Nonterminal → PegExpression}
     {first : PegExpression} {parts : List PegExpression} {position : Position} {depth : Nat}
     {result : Result}
-    (evaluated : Evaluates table tokens (.sequence (first :: parts)) position depth result)
+    (evaluated : Evaluates table tokens dialect (.sequence (first :: parts)) position depth result)
     (succeeded : result.failed = none) :
-    ∃ headResult, Evaluates table tokens first position depth headResult ∧
+    ∃ headResult, Evaluates table tokens dialect first position depth headResult ∧
       headResult.failed = none := by
   cases evaluated with
   | sequence items =>
@@ -287,7 +288,7 @@ below the limit: a level entered at the limit throws. -/
 theorem Evaluates.below_of_entersLevelFirstPlain {table : Nonterminal → PegExpression} :
     (expression : PegExpression) → {position : Position} → {depth : Nat} → {result : Result} →
     expression.entersLevelFirstPlain = true →
-    Evaluates table tokens expression position depth result → result.failed = none →
+    Evaluates table tokens dialect expression position depth result → result.failed = none →
       depth < nestingLimit
   | .level _, _, _, _, _, evaluated, succeeded => by
     cases evaluated with
@@ -319,7 +320,7 @@ theorem EvaluatesAlternatives.below_of_all {table : Nonterminal → PegExpressio
     {rest : Position}
     (all : alternatives.all PegExpression.entersLevelFirstPlain = true) :
     {alternative : Nat} → {result : NodeResult} →
-    EvaluatesAlternatives table tokens nonterminal alternatives labeled alternative pending
+    EvaluatesAlternatives table tokens dialect nonterminal alternatives labeled alternative pending
       position depth result → result = .success tree rest →
       depth < nestingLimit
   | _, _, .outside _, equal => by cases equal
@@ -335,7 +336,7 @@ unfolded once, was entered below the limit. -/
 theorem Evaluates.below_of_entersLevelFirst {table : Nonterminal → PegExpression}
     {expression : PegExpression} {position : Position} {depth : Nat} {result : Result}
     (enters : expression.entersLevelFirst table = true)
-    (evaluated : Evaluates table tokens expression position depth result)
+    (evaluated : Evaluates table tokens dialect expression position depth result)
     (succeeded : result.failed = none) :
     depth < nestingLimit := by
   cases expression with
@@ -355,10 +356,10 @@ holds fails by the first token. -/
 theorem fails_of_checkedBelow :
     (expression : PegExpression) → {later : List Item} → {position : Position} → {depth : Nat} →
     failsCheckedBelow dialect owner expression later = true →
-    (lookaheadSet owner later).has (shapeAt tokens position) = true → depth < nestingLimit →
-      Evaluates (grammarTable dialect) tokens expression position depth .failure
+    (lookaheadSet dialect owner later).has (shapeAt tokens position) = true → depth < nestingLimit →
+      Evaluates (grammarTable dialect) tokens dialect expression position depth .failure
   | .level inner, _, _, depth, checked, member, below => by
-    have inside : Evaluates (grammarTable dialect) tokens inner _ (depth + 1) .failure :=
+    have inside : Evaluates (grammarTable dialect) tokens dialect inner _ (depth + 1) .failure :=
       fails_of_checked_at (owner := owner) checked member
     have entered := Evaluates.level (tokens := tokens) (table := grammarTable dialect)
       (by unfold nestingLimit at *; omega) inside
@@ -384,7 +385,7 @@ theorem fails_of_checkedBelow :
 first, its success shows the depth below the limit, so the earlier
 alternative fails wherever the chosen one succeeds and the rest goes on
 if what the earlier one's first level holds cannot begin there. -/
-theorem excludes_of_checkedBelow (startEnds : (relationFollow start).has 53 = true)
+theorem excludes_of_checkedBelow (startEnds : (relationFollow dialect start).has 53 = true)
     {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
     (enters : chosen.entersLevelFirst (grammarTable dialect) = true)
     (checked : failsCheckedBelow dialect owner earlier (chosen.items ++ later) = true) :
@@ -402,7 +403,7 @@ theorem excludes_of_checkedBelow (startEnds : (relationFollow start).has 53 = tr
   · simp [Declines, Result.failed]
 
 /-- An exclusion `excludesChecked` settles holds. -/
-theorem excludes_of_excludesChecked (startEnds : (relationFollow start).has 53 = true)
+theorem excludes_of_excludesChecked (startEnds : (relationFollow dialect start).has 53 = true)
     {placement : Placement} {labeled : Bool} {earlier chosen : PegExpression} {later : List Item}
     (checked : excludesChecked dialect owner earlier chosen later = true) :
     Excludes (grammarTable dialect) tokens dialect (Follows dialect start) owner
@@ -489,7 +490,7 @@ theorem Placement.Allows.entry_depth {ownerDepth depth : Nat}
 
 /-- A failure the lockstep clause settles at an alternative's entry is a
 failure the PEG reads. -/
-theorem failsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+theorem failsBefore_of_lockstep (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : (placement == Placement.entry &&
@@ -520,7 +521,7 @@ theorem failsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = tru
 
 /-- A success the lockstep clause settles at an alternative's entry is a
 success the PEG reads. -/
-theorem succeedsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+theorem succeedsBefore_of_lockstep (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : (placement == Placement.entry &&
@@ -552,7 +553,7 @@ theorem succeedsBefore_of_lockstep (startEnds : (relationFollow start).has 53 = 
 /-- An exclusion the lockstep clause settles at an alternative's entry
 holds: the earlier alternative declines wherever the chosen one derives,
 the PEG reads it so, and the rest goes on. -/
-theorem excludes_of_lockstep (startEnds : (relationFollow start).has 53 = true)
+theorem excludes_of_lockstep (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement} {labeled : Bool}
     {earlier chosen : PegExpression} {later : List Item}
     (placedIn : PlacedIn root (chosen.items ++ later))
@@ -589,7 +590,7 @@ theorem excludes_of_lockstep (startEnds : (relationFollow start).has 53 = true)
     | thrown => simp [Aim.Holds, Result.failed] at holds
   · simpa [Declines, Aim.Holds] using holds
 
-theorem failsBefore_of_settled (startEnds : (relationFollow start).has 53 = true)
+theorem failsBefore_of_settled (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : failsSettled dialect owner placement expression later = true) :
@@ -599,7 +600,7 @@ theorem failsBefore_of_settled (startEnds : (relationFollow start).has 53 = true
   · exact failsBefore_of_checked startEnds plain
   · exact failsBefore_of_lockstep startEnds places placedIn stepped
 
-theorem succeedsBefore_of_settled (startEnds : (relationFollow start).has 53 = true)
+theorem succeedsBefore_of_settled (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement}
     {expression : PegExpression} {later : List Item} (placedIn : PlacedIn root later)
     (checked : succeedsSettled dialect owner placement expression later = true) :
@@ -609,7 +610,7 @@ theorem succeedsBefore_of_settled (startEnds : (relationFollow start).has 53 = t
   · exact succeedsBefore_of_checked startEnds plain
   · exact succeedsBefore_of_lockstep startEnds places placedIn stepped
 
-theorem excludes_of_settled (startEnds : (relationFollow start).has 53 = true)
+theorem excludes_of_settled (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) {placement : Placement} {labeled : Bool}
     {earlier chosen : PegExpression} {later : List Item}
     (placedIn : PlacedIn root (chosen.items ++ later))
@@ -626,7 +627,7 @@ mutual
 /-- An expression's obligations, where everything the check leaves
 holds: `wrap` places it in an alternative whose places `Follows`
 follows, and every place after it stands there too. -/
-theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
+theorem sites_of_residue (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) (placement : Placement) :
     (expression : PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn expression later placement called after placed →
@@ -698,7 +699,7 @@ theorem sites_of_residue (startEnds : (relationFollow start).has 53 = true)
 
 /-- A sequence's parts' obligations, where everything the check leaves
 holds. -/
-theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = true)
+theorem sitesSequence_of_residue (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) (placement : Placement) :
     (parts : List PegExpression) → (later : List Item) →
       (∀ called after placed, OccursIn (.sequence parts) later placement called after placed →
@@ -724,7 +725,7 @@ theorem sitesSequence_of_residue (startEnds : (relationFollow start).has 53 = tr
 
 /-- A choice's alternatives' obligations, where everything the check
 leaves holds. -/
-theorem sitesChoice_of_residue (startEnds : (relationFollow start).has 53 = true)
+theorem sitesChoice_of_residue (startEnds : (relationFollow dialect start).has 53 = true)
     (places : PlacesFollowed dialect start owner root) (placement : Placement)
     (labeled : Bool) :
     (earlier alternatives : List PegExpression) → (later : List Item) →
@@ -759,7 +760,7 @@ end Checks
 /-- A nonterminal's obligations at its alternatives that are no PEG
 point, where everything the check leaves of them holds. -/
 theorem nodeSites_of_residue {dialect : Dialect} {tokens : Array GrammarToken}
-    {start owner : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
+    {start owner : Nonterminal} (startEnds : (relationFollow dialect start).has 53 = true)
     (given : ∀ obligation ∈ nodeResidue dialect owner,
       obligation.Holds dialect tokens start owner) :
     NodeSites dialect tokens (Follows dialect start) owner := by
@@ -804,7 +805,18 @@ nonterminal's alternatives that are no PEG point leave one, in either
 dialect. -/
 theorem nodeResidue_empty_check (dialect : Dialect) :
     (allNonterminals.all fun owner => (nodeResidue dialect owner).isEmpty) = true := by
-  cases dialect <;> decide
+  -- a quarter of the nonterminals at a time, each its own evaluation:
+  -- the kernel keeps what one evaluation computes until it ends, so
+  -- that all of them at once would take gigabytes
+  cases dialect <;>
+  · rw [← List.take_append_drop 22 allNonterminals, List.all_append, Bool.and_eq_true]
+    refine ⟨by decide +kernel, ?_⟩
+    rw [← List.take_append_drop 22 (List.drop 22 allNonterminals), List.all_append,
+      Bool.and_eq_true]
+    refine ⟨by decide +kernel, ?_⟩
+    rw [← List.take_append_drop 22 (List.drop 22 (List.drop 22 allNonterminals)),
+      List.all_append, Bool.and_eq_true]
+    exact ⟨by decide +kernel, by decide +kernel⟩
 
 /-- Every nonterminal's obligations the checks settle. -/
 theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :
@@ -819,7 +831,7 @@ theorem nodeResidue_empty (dialect : Dialect) (owner : Nonterminal) :
 the follow `Follows` from a start symbol whose follow holds the end of
 input: the checks settle every one (`nodeResidue_empty`). -/
 theorem nodeSites_of_start {dialect : Dialect} {tokens : Array GrammarToken}
-    {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true) :
+    {start : Nonterminal} (startEnds : (relationFollow dialect start).has 53 = true) :
     ∀ owner, NodeSites dialect tokens (Follows dialect start) owner :=
   fun _ => nodeSites_of_residue startEnds (fun obligation member => by
     rw [nodeResidue_empty] at member
@@ -829,7 +841,7 @@ theorem nodeSites_of_start {dialect : Dialect} {tokens : Array GrammarToken}
 `Follows` from a start symbol whose follow holds the end of input, from
 completeness at every PEG point (`nodeSites_of_start`). -/
 theorem completenessObligations_of_points {dialect : Dialect} {tokens : Array GrammarToken}
-    {start : Nonterminal} (startEnds : (relationFollow start).has 53 = true)
+    {start : Nonterminal} (startEnds : (relationFollow dialect start).has 53 = true)
     (points : ∀ nonterminal alternative, pegPoint nonterminal alternative = true →
       PointComplete dialect tokens (Follows dialect start) nonterminal alternative) :
     CompletenessObligations dialect tokens (Follows dialect start) :=

@@ -82,6 +82,9 @@
                                implementationClass="io.github.bstrauss.newspeak.parser.NewspeakParserDefinition"/>
         <lang.syntaxHighlighterFactory language="Newspeak"
                                        implementationClass="io.github.bstrauss.newspeak.highlighting.NewspeakSyntaxHighlighterFactory"/>
+        <!-- The incremental highlighter, relexing the whole text when an edit changes its dialect. -->
+        <editorHighlighterProvider filetype="Newspeak"
+                                   implementationClass="io.github.bstrauss.newspeak.highlighting.NewspeakEditorHighlighterProvider"/>
         <platform.backend.documentation.inlineDocumentationProvider
                 implementation="io.github.bstrauss.newspeak.editor.NewspeakInlineDocumentationProvider"/>
         <colorSettingsPage implementation="io.github.bstrauss.newspeak.highlighting.NewspeakColorSettingsPage"/>
@@ -196,5 +199,22 @@
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorGutterPopupMenu" anchor="last"/>
         </action>
+        <!--
+          The "Newspeak" submenu: a Newspeak source, or the selected files and
+          folders, converted into the other dialect by the language server.
+          In the main menu it stands under Code, where Kotlin's "Convert Java
+          File to Kotlin File" stands.
+        -->
+        <group id="io.github.bstrauss.newspeak.NewspeakMenu"
+               class="io.github.bstrauss.newspeak.lsp.NewspeakActionGroup"
+               popup="true">
+            <action id="io.github.bstrauss.newspeak.ConvertToNewspeakNext"
+                    class="io.github.bstrauss.newspeak.lsp.ConvertToNewspeakNextAction"/>
+            <action id="io.github.bstrauss.newspeak.ConvertToNewspeak3"
+                    class="io.github.bstrauss.newspeak.lsp.ConvertToNewspeak3Action"/>
+            <add-to-group group-id="CodeMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </group>
     </actions>
 </idea-plugin>

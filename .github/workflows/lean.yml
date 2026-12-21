@@ -1,7 +1,8 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
-# gates") on Linux: the proofs built and every constant of the model held
-# to Lean's standard axioms (`docs/design/formal-model.md`, "The project
-# and its gate", "Trust"), the book's grammar blocks held to what the
+# gates") on Linux: the proofs built, each module's peak memory held to
+# 3 GB as it builds, and every constant of the model held to Lean's
+# standard axioms (`docs/design/formal-model.md`, "The project and its
+# gate", "Trust"), the book's grammar blocks held to what the
 # model prints ("The book"), the compiled lexer and parser over long
 # inputs, the lexer's differential run over every source and over
 # generated texts ("The differential run"), and the grammar's over every
@@ -141,6 +142,12 @@ jobs:
 
       # v5, for the reason `tests.yml`'s commit gate says.
       - uses: gradle/actions/setup-gradle@v5
+
+      # The group's placement step runs `ns-syntax`'s check on the generated
+      # programs through nextest (`xtask/src/generated_programs.rs`).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
 
       - name: Build the tasks
         run: cargo build --package xtask

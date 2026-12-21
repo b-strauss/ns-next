@@ -1,0 +1,8 @@
+rules = ["semantics.superclass.parenthesized-receiver", "runtime.install.superclass", "semantics.reflection.atomic-install"]
+stdout = '''
+installed [first second ]
+true true true true #other
+installed [first second ]
+no receiver yet
+true #other
+'''

@@ -1289,10 +1289,20 @@ impl<'tree> Planner<'tree> {
                         self.unguarded(scope, program_counter, candidates, |owner, arm| {
                             owner.plan.receiver == Some(arm.application)
                         })
-                    } else {
-                        // The guard is the receiver's: a type-case on the
-                        // enclosing object at the send's depth.
+                    } else if depth == 0 {
+                        // The guard is the receiver's, `self`'s: a
+                        // type-case on it.
                         self.type_case(scope, program_counter, candidates)
+                    } else {
+                        // The receiver is the enclosing object at the
+                        // send's depth, which only the send's own walk
+                        // out finds: the graph tests no such receiver and
+                        // sends the site (`build::Laying::lowered`), so
+                        // the plan sends it too. Taken as a type-case, a
+                        // block handed to it would count as reaching only
+                        // inlined scopes and be eliminated, and the send
+                        // the graph makes would read its register.
+                        SiteDecision::Unguarded(None)
                     }
                 }
                 SendShape::Super => {
@@ -3074,6 +3084,53 @@ mod tests {
         let site = &plan.sites[&(ScopeId::ROOT, send_of(&tree.root, "answer"))];
         assert!(site.arms.is_empty());
         assert_eq!(site.fall_through, FallThrough::Send);
+    }
+
+    const LEXICAL_PAST_DEPTH_ZERO: &str = indoc! {"
+        class Outer = () (
+          public class Holder = () (
+            public chosen = (
+              ^(evaluate: [^7]) + 100
+            )
+          )
+          evaluate: block = (
+            block value.
+            ^0
+          )
+          public run = (
+            ^Holder new chosen
+          )
+        )
+    "};
+
+    /// A lexical send past depth 0 is sent, its receiver one the graph
+    /// does not test (`build::Laying::lowered`): the plan inlines nothing
+    /// there, though its one cached callee would fit, and the block handed
+    /// to it escapes through it and is created.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn a_lexical_send_past_depth_zero_is_sent_and_its_block_created() {
+        let (mut interpreter, class) = run(LEXICAL_PAST_DEPTH_ZERO);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let holder = expect_ok(
+            interpreter.send(&instance, Symbol::intern("Holder"), &[]),
+            "Holder",
+        );
+        let tree = tree_of(&mut interpreter, &holder, "chosen", &Limits::STANDARD);
+        let plan = plan(&tree, Speculation::Traps);
+        let evaluate = send_of(&tree.root, "evaluate:");
+        assert!(matches!(
+            tree.root.instructions[evaluate as usize],
+            SnapshotInstruction::SendLexical { depth: 1, .. }
+        ));
+        let site = &plan.sites[&(ScopeId::ROOT, evaluate)];
+        assert!(site.arms.is_empty(), "{site:?}");
+        assert_eq!(site.fall_through, FallThrough::Send);
+        assert_eq!(plan.scopes.len(), 1);
+        assert_eq!(
+            plan.blocks[&(ScopeId::ROOT, closure_of(&tree.root))],
+            BlockPlan::Created
+        );
     }
 
     const VALUES: &str = indoc! {"

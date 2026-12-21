@@ -7,9 +7,12 @@ import com.intellij.psi.tree.IElementType
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes as Types
 
 /**
- * `()`, `[]` and `{}`. Not `<>`: `<` and `>` are also binary selectors, and
+ * `()`, `[]` and `{}`, in both dialects: in NewspeakNext the braces hold
+ * class bodies, method bodies and closures, and the brackets tuples and
+ * type arguments. Not `<>`: `<` and `>` are also binary selectors, and
  * pairing a comparison with a type's closing bracket would be worse than
- * pairing nothing.
+ * pairing nothing. A NewspeakNext interpolation's `\(` and `)` stand inside
+ * its string's head and tail tokens, so they pair with nothing.
  */
 class NewspeakBraceMatcher : PairedBraceMatcher {
     override fun getPairs(): Array<BracePair> = arrayOf(

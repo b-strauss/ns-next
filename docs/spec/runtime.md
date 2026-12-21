@@ -179,10 +179,17 @@ Makes a class object
 4. Answer *K*.
 
 A nested class's accessor, sent the first time to an object *r*,
-evaluates the declaration's superclass clause with *r* as `self`, runs
-ApplyMixin for it and for each `<:` clause in turn with *r*'s
-corresponding enclosing object, and keeps the last class for *r*; every
-later send to *r* answers it.
+evaluates the declaration's inheritance clauses with *r* as `self`,
+runs ApplyMixin for the superclass clause's class and for each `<:`
+clause's in turn with *r*'s corresponding enclosing object, and keeps
+the last class for *r*; every later send to *r* answers it. Each
+clause's receiver, a NewspeakNext clause's expression in parentheses
+among them, is evaluated on its own, as a parameterless instance method
+of the enclosing class would be, from left to right, each receiver
+before the name sent to its value; a `return` in a block of an
+expression in parentheses ends its own clause, its value that clause's
+class, and the clauses after it are evaluated as usual
+([`semantics.superclass.parenthesized-receiver`](language/semantics.md#r-semantics.superclass.parenthesized-receiver)).
 
 ### Instantiate(class, arguments)
 
@@ -504,10 +511,15 @@ install begins, in the order the class objects were made -- a class
 object nothing reaches is never evaluated, however long the memory
 still holds it: each as program code in the enclosing object its
 declaration was evaluated in, as part of the class that declares it,
-against the world as it is before the install, and caching nothing. A
-clause that signals ends the install with what it signals, changing
-nothing. If an answer is no class, signal
-`the superclass clause of Inner answered 3, which is no class`; if its
+against the world as it is before the install, and caching nothing --
+every clause of the declaration evaluated again, each on its own and
+from left to right, an expression in parentheses with its clause, as
+the accessor evaluates them. A declaration whose clauses' text is
+unchanged evaluates none of them again. A clause that signals ends the
+install with what it signals, changing nothing. If an answer is no
+class, signal `the superclass clause of Inner answered 3, which is no
+class`, or for a `<:` clause `mixin clause 1 of Inner answered 3, which
+is no class`, the clause numbered from 1 in source order; if its
 superclass is a metaclass, signal `the superclass clause of Inner
 answered the class Base class, a metaclass, which no class may inherit
 from`; if it

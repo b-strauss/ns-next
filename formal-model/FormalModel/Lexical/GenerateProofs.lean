@@ -1,4 +1,4 @@
-import FormalModel.Lexical.GenerateSteps
+import FormalModel.Lexical.GenerateOwnSteps
 import FormalModel.Lexical.LexerProofs
 
 /-!
@@ -10,13 +10,16 @@ that a failed comparison of a generated text is never the generator's
 fault.
 
 Each atom of the catalogue reads as itself before whatever its boundary
-allows (`GenerateSteps.lean`). A sequence whose every two neighbours may
-touch (`chainJoinable`) then reads as itself by induction (`lex_print`),
+allows (`GenerateSteps.lean`, `GenerateOwnSteps.lean`). A sequence whose
+every two neighbours may touch (`chainJoinable`) then reads as itself by
+induction (`lex_print`),
 and `arrange` makes every sequence of the catalogue's atoms such a
 sequence (`arrange_joinable`).
 -/
 
 namespace FormalModel.Lexical
+
+variable {dialect : Dialect}
 
 /-! ## A sequence -/
 
@@ -51,31 +54,29 @@ theorem no_sign_after_joinable {atom next : Atom} (joined : joinable atom next =
 /-- A sequence of catalogued atoms whose every two neighbours may touch
 reads, from any position after any piece, as its pieces -- the first
 one's start no number after a sign where it is a radix number. -/
-theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
+theorem lexFrom_spellingOf (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogueOf dialect)
     (chain : chainJoinable atoms = true) (previous : Option Piece) (previousFirst : Option Char)
     (position : Nat) (read : List Piece)
     (noSign : ∀ atom ∈ atoms.head?, atom.isRadix = true →
       signBefore previous previousFirst (spellingOf atoms) position = false) :
-    lexFrom previous previousFirst (spellingOf atoms) position read =
+    lexFrom dialect [] previous previousFirst (spellingOf atoms) position read =
       .ok (read.reverse ++ readingFrom previous position atoms) := by
   induction atoms generalizing previous previousFirst position read with
   | nil =>
     simp [spellingOf, lexFrom, readingFrom]
   | cons atom rest inductionHypothesis =>
-    have member : atom ∈ catalogue := catalogued atom List.mem_cons_self
+    have member : atom ∈ catalogueOf dialect := catalogued atom List.mem_cons_self
     obtain ⟨first, others, spelled, _⟩ := catalogue_spellings_begin atom member
     have atomSign : atom.isRadix = true →
         signBefore previous previousFirst (atom.spelling ++ spellingOf rest) position = false := by
       intro radix
       rw [← spellingOf_cons]
       exact noSign atom rfl radix
-    have reads : longest (candidatesAt previous previousFirst (atom.spelling ++ spellingOf rest)
-        position) =
-        some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling,
-          spellingOf rest⟩ := by
+    have itself : ReadsAsItself dialect atom (spellingOf rest) := by
       cases rest with
       | nil =>
-        exact catalogue_reads_as_itself.1 atom member previous previousFirst position atomSign
+        exact catalogueOf_reads_as_itself.1 atom member
       | cons next more =>
         obtain ⟨nextFirst, nextOthers, nextSpelled, nextMember⟩ :=
           catalogue_spellings_begin next (catalogued next (by simp))
@@ -89,15 +90,20 @@ theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
           exact joined.1
         have restSpelled : spellingOf (next :: more) = nextFirst :: (nextOthers ++ spellingOf more) := by
           rw [spellingOf_cons, nextSpelled, List.cons_append]
-        rw [restSpelled] at atomSign ⊢
-        exact catalogue_reads_as_itself.2 atom member nextFirst nextMember allowed _ previous
-          previousFirst position atomSign
+        rw [restSpelled]
+        exact catalogueOf_reads_as_itself.2 atom member nextFirst nextMember allowed _
+    have reads := itself.reads previous previousFirst position atomSign
+    have noHead := itself.noHead position
     have text : atom.spelling ++ spellingOf rest = first :: (others ++ spellingOf rest) := by
       rw [spelled, List.cons_append]
     rw [spellingOf_cons, text]
-    rw [text] at reads
-    rw [lexFrom_found reads]
-    dsimp only
+    rw [text] at reads noHead
+    rw [lexFrom]
+    simp only [closingSegment]
+    rw [noHead]
+    simp only
+    rw [reads]
+    simp only [brokenLine_nil, countOpen_nil]
     have restChain : chainJoinable rest = true := by
       cases rest with
       | nil => rfl
@@ -121,12 +127,14 @@ theorem lexFrom_spellingOf (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
       restChain _ _ _ _ restSign]
     simp [readingFrom]
 
-/-- A sequence of catalogued atoms whose every two neighbours may touch,
-printed, reads as its pieces: `lex (print atoms) = .ok (reading atoms)`. -/
-theorem lex_print (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
+/-- A sequence of atoms of a dialect's catalogue whose every two
+neighbours may touch, printed, reads as its pieces in that dialect:
+`lex dialect (print atoms) = .ok (reading atoms)`. -/
+theorem lex_print (dialect : Dialect) (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogueOf dialect)
     (chain : chainJoinable atoms = true)
     (short : (print atoms).utf8ByteSize ≤ maximumSourceBytes) :
-    lex (print atoms) = .ok (reading atoms) := by
+    lex dialect (print atoms) = .ok (reading atoms) := by
   unfold lex
   split
   · rename_i long
@@ -137,13 +145,17 @@ theorem lex_print (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈
 
 /-! ## The arrangement -/
 
-/-- The separators are atoms of the catalogue. -/
-theorem separators_catalogued : ∀ separator ∈ separators, ∀ atom ∈ separator, atom ∈ catalogue := by
-  decide +kernel
+/-- The separators are atoms of every dialect's catalogue. -/
+theorem separators_catalogued :
+    ∀ separator ∈ separators, ∀ atom ∈ separator, atom ∈ catalogueOf dialect := by
+  have inCatalogue : ∀ separator ∈ separators, ∀ atom ∈ separator, atom ∈ catalogue := by
+    decide +kernel
+  exact fun separator member atom inside =>
+    catalogue_subset_catalogueOf dialect atom (inCatalogue separator member atom inside)
 
 /-- What goes between two atoms is nothing or one of the separators. -/
 theorem separatorBetween_catalogued (atom next : Atom) :
-    ∀ separating ∈ separatorBetween atom next, separating ∈ catalogue := by
+    ∀ separating ∈ separatorBetween atom next, separating ∈ catalogueOf dialect := by
   intro separating member
   unfold separatorBetween at member
   split at member
@@ -155,12 +167,35 @@ theorem separatorBetween_catalogued (atom next : Atom) :
       rw [found] at member
       exact separators_catalogued separator (List.mem_of_find?_eq_some found) separating member
 
-/-- Between any two atoms of the catalogue, what `separatorBetween` puts
-lets each atom touch its neighbour. -/
+-- Each group's evaluation is checked on its own, which costs the kernel
+-- more steps than one evaluation of every pair but holds far less: the
+-- theorem needs between 200,000 and 300,000 heartbeats (measured on
+-- 2026-12-21), the default being 200,000, so the limit stands at about
+-- twice that.
+set_option maxHeartbeats 500000 in
+/-- Between any two atoms of a dialect's catalogue, what
+`separatorBetween` puts lets each atom touch its neighbour. -/
 theorem separatorBetween_joins :
-    ∀ atom ∈ catalogue, ∀ next ∈ catalogue,
+    ∀ atom ∈ catalogueOf dialect, ∀ next ∈ catalogueOf dialect,
       chainJoinable (atom :: separatorBetween atom next ++ [next]) = true := by
-  decide +kernel
+  -- the pairs checked as Booleans the kernel evaluates, never as a
+  -- decision procedure over both memberships, whose instances it would
+  -- unfold pair by pair, and one group of first atoms at a time, each
+  -- an evaluation of its own, so that no evaluation holds every pair
+  have checked : (catalogueOf dialect).all (fun atom => (catalogueOf dialect).all fun next =>
+      chainJoinable (atom :: separatorBetween atom next ++ [next])) = true := by
+    cases dialect
+    · show (wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++
+        stringAtoms ++ whitespaceAtoms ++ commentAtoms ++ newspeak3Atoms).all _ = true
+      simp only [List.all_append, Bool.and_eq_true]
+      and_intros <;> decide +kernel
+    · show (wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++
+        stringAtoms ++ whitespaceAtoms ++ commentAtoms ++ nextNumberAtoms ++ nextBarAtoms ++
+        nextStringAtoms ++ nextMultiLineAtoms ++ nextRawAtoms).all _ = true
+      simp only [List.all_append, Bool.and_eq_true]
+      and_intros <;> decide +kernel
+  intro atom member next nextMember
+  exact List.all_eq_true.mp (List.all_eq_true.mp checked atom member) next nextMember
 
 theorem chainJoinable_split (atom next : Atom) (separator rest : List Atom) :
     chainJoinable (atom :: separator ++ next :: rest) =
@@ -178,8 +213,9 @@ theorem arrange_head (atom : Atom) (rest : List Atom) :
   | cons next more => exact ⟨_, rfl⟩
 
 /-- An arranged sequence of catalogued atoms holds catalogued atoms only. -/
-theorem arrange_catalogued (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue) :
-    ∀ atom ∈ arrange atoms, atom ∈ catalogue := by
+theorem arrange_catalogued (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogueOf dialect) :
+    ∀ atom ∈ arrange atoms, atom ∈ catalogueOf dialect := by
   induction atoms with
   | nil => simp [arrange]
   | cons atom rest inductionHypothesis =>
@@ -198,7 +234,8 @@ theorem arrange_catalogued (atoms : List Atom) (catalogued : ∀ atom ∈ atoms,
 
 /-- In an arranged sequence of catalogued atoms every two neighbours may
 touch. -/
-theorem arrange_joinable (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue) :
+theorem arrange_joinable (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogueOf dialect) :
     chainJoinable (arrange atoms) = true := by
   induction atoms with
   | nil => rfl
@@ -217,12 +254,15 @@ theorem arrange_joinable (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, a
       rfl
 
 /-- The generator's correctness: every sequence it yields -- catalogued
-atoms, arranged (`randomSequence`) -- prints as a text `lex` reads back
-into exactly its pieces, so that a failed comparison of a generated text
-is never the generator's fault. -/
-theorem lex_print_arranged (atoms : List Atom) (catalogued : ∀ atom ∈ atoms, atom ∈ catalogue)
+atoms of its dialect's catalogue, arranged (`randomSequence`) -- prints
+as a text `lex` reads back in that dialect into exactly its pieces, so
+that a failed comparison of a generated text is never the generator's
+fault. -/
+theorem lex_print_arranged (dialect : Dialect) (atoms : List Atom)
+    (catalogued : ∀ atom ∈ atoms, atom ∈ catalogueOf dialect)
     (short : (print (arrange atoms)).utf8ByteSize ≤ maximumSourceBytes) :
-    lex (print (arrange atoms)) = .ok (reading (arrange atoms)) :=
-  lex_print _ (arrange_catalogued atoms catalogued) (arrange_joinable atoms catalogued) short
+    lex dialect (print (arrange atoms)) = .ok (reading (arrange atoms)) :=
+  lex_print dialect _ (arrange_catalogued atoms catalogued)
+      (arrange_joinable atoms catalogued) short
 
 end FormalModel.Lexical

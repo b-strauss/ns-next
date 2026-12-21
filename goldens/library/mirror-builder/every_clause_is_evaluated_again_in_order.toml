@@ -1,0 +1,7 @@
+rules = ["runtime.install.superclass", "semantics.superclass.parenthesized-receiver"]
+stdout = '''
+[first:a second:a ]
+installed [first:a first:b second:a second:b ]
+installed [first:c second:c ]
+#base #trait
+'''

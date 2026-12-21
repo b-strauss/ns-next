@@ -1,0 +1,5 @@
+rules = ["semantics.module.root-rule", "semantics.superclass.parenthesized-receiver"]
+status = 1
+stderr = '''
+resolve error: a module's root class may inherit only Object or Value, or write Object <: Value, and its superclass clause names Base sent to an expression in parentheses, which a root class has no enclosing object to evaluate
+'''

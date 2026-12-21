@@ -47,7 +47,7 @@ variable {table : Nonterminal → PegExpression} {tokens : Array GrammarToken}
 /-- What a run reaches lies no further back than where it began. -/
 theorem Visits.position_le {expression : PegExpression} {input : Position} {depth : Nat}
     {target : Nonterminal} {position : Position} {reached : Nat}
-    (visits : Visits table tokens expression input depth target position reached) :
+    (visits : Visits table tokens dialect expression input depth target position reached) :
     weightAt tokens position ≤ weightAt tokens input := by
   induction visits with
   | node => exact Nat.le_refl _
@@ -76,8 +76,8 @@ theorem Visits.position_le {expression : PegExpression} {input : Position} {dept
 terminal's token. -/
 theorem Visits.lighter_after_terminal {terminal : Terminal} {later : List PegExpression}
     {input : Position} {depth : Nat} {target : Nonterminal} {position : Position} {reached : Nat}
-    (visits : Visits table tokens (.sequence (.terminal terminal :: later)) input depth target
-      position reached) :
+    (visits : Visits table tokens dialect (.sequence (.terminal terminal :: later)) input depth
+      target position reached) :
     weightAt tokens position < weightAt tokens input := by
   cases visits with
   | sequenceHead _ inner => cases inner
@@ -90,7 +90,7 @@ reaches nothing before the second terminal's token. -/
 theorem Visits.lighter_after_optional_terminal {optionalTerminal terminal : Terminal}
     {later : List PegExpression} {input : Position} {depth : Nat} {target : Nonterminal}
     {position : Position} {reached : Nat}
-    (visits : Visits table tokens
+    (visits : Visits table tokens dialect
       (.sequence (.optional (.terminal optionalTerminal) :: .terminal terminal :: later)) input
       depth target position reached) :
     weightAt tokens position < weightAt tokens input := by
@@ -114,17 +114,20 @@ theorem firstAlternative_visits_lighter {nonterminal : Nonterminal} {first : Peg
     (negative : hasNegativePremise nonterminal 1 = true)
     (found : (grammarTable dialect nonterminal).alternativesOf.1[0]? = some first)
     {input : Position} {depth : Nat} {target : Nonterminal} {position : Position} {reached : Nat}
-    (visits : Visits (grammarTable dialect) tokens first input depth target position reached) :
+    (visits : Visits (grammarTable dialect) tokens dialect first input depth target
+        position reached) :
     weightAt tokens position < weightAt tokens input := by
   cases nonterminal <;> simp only [hasNegativePremise, reduceCtorEq] at negative
-  · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-      Option.some.injEq] at found
-    subst found
-    exact visits.lighter_after_optional_terminal
-  · simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
-      Option.some.injEq] at found
-    subst found
-    exact visits.lighter_after_terminal
+  · cases dialect <;>
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at found <;>
+      subst found <;>
+      exact visits.lighter_after_optional_terminal
+  · cases dialect <;>
+      simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_zero,
+        Option.some.injEq] at found <;>
+      subst found <;>
+      exact visits.lighter_after_terminal
 
 /-- The first alternatives are sound on inputs no heavier than `bound`
 wherever the question holds at every lighter evaluation: a success of
@@ -139,11 +142,11 @@ theorem firstAlternativesSound_step {bound : Nat}
     FirstAlternativesSoundBelow dialect tokens (bound + 1) := by
   intro nonterminal first position depth children rest newDepth negative found heavy light within
     evaluated
-  have node : EvaluatesNode (grammarTable dialect) tokens nonterminal position depth
+  have node : EvaluatesNode (grammarTable dialect) tokens dialect nonterminal position depth
       (.success (.node nonterminal 0 (.ofReversed children .nil)) rest) :=
     EvaluatesAlternatives.reach found evaluated
       (fun _ _ below _ => absurd below (Nat.not_lt_zero _)) 0 0 none rfl
-  have asked : AtVisited (grammarTable dialect) tokens
+  have asked : AtVisited (grammarTable dialect) tokens dialect
       (FirstAlternativeExcluded dialect tokens (validReadings tokens)) (.nonterminal nonterminal)
       position depth := by
     intro target reachedPosition reached visits
@@ -193,7 +196,7 @@ theorem firstAlternativeExcluded_of {bound : Nat}
     have placed : Placed (validReadings tokens) dialect depth (position.input tokens)
         (.node nonterminal 0 children) :=
       placed_levels_agree negative derived (by omega) (by omega) placedBelow
-    have startEnds := relationFollow_start_ends (start := .compilationUnit) rfl
+    have startEnds := relationFollow_start_ends (dialect := dialect) (start := .compilationUnit) rfl
     obtain ⟨restPosition, node, _⟩ := calls_complete_upTo (nodeSites_of_start startEnds)
       (points_upTo startEnds sound bounded) (inputWeight (position.input tokens)) light
       (DerivationTree.walkWeight (.node nonterminal 0 children) + 1) nonterminal _ after _
@@ -213,13 +216,13 @@ theorem firstAlternativeExcluded_of {bound : Nat}
       simpa using seeded
     by_cases isClass : nonterminal = .classDeclaration
     · subst isClass
-      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 54 →
+      exact (classSide_excluded taken derived ((by decide : ∀ shape, shape < 62 →
         (seedShapes .classDeclaration).has shape = false → shape = 39) _ (headShape_lt after)
         unseeded)).elim
     · have isSlot : nonterminal = .slotSection := by
         cases nonterminal <;> simp_all [hasNegativePremise]
       subst isSlot
-      have everything := (by decide : ∀ shape, shape < 54 → (seedShapes .slotSection).has shape =
+      have everything := (by decide : ∀ shape, shape < 62 → (seedShapes .slotSection).has shape =
         true) _ (headShape_lt after)
       rw [unseeded] at everything
       cases everything

@@ -216,8 +216,16 @@ pub const LITERAL_UNBUILT_PATTERN_LITERAL: u8 = 15;
 /// tag-7 bytes would otherwise decode as whatever literal took the number.
 /// 8 was `MalformedInteger`, an integer literal beyond `i64`, until every
 /// integer literal became representable (2026-09-29); it carried the
-/// literal's text, which today's `LITERAL_LARGE_INTEGER` does not.
-pub const RETIRED_LITERALS: [u8; 3] = [6, 7, 8];
+/// literal's text, which today's `LITERAL_LARGE_INTEGER` does not. 16 was
+/// `Unbuilt(Interpolation)`, the deferred NewspeakNext interpolated string,
+/// until interpolation was built (2026-12-20) and became the sends of
+/// `r[semantics.interpolation]`; a stale artifact's tag-16 literal would
+/// otherwise raise the gap's error where the program now runs. 17 was
+/// `Unbuilt(ParenthesizedReceiver)`, the deferred body of a NewspeakNext
+/// superclass clause whose receiver is parenthesized, until the receiver
+/// was built (2026-12-20) and ran in the clause's activation
+/// (`r[semantics.superclass.parenthesized-receiver]`), for the same reason.
+pub const RETIRED_LITERALS: [u8; 5] = [6, 7, 8, 16, 17];
 
 // ---------------------------------------------------------------------------
 // Graph-section tags. Same rule as above: assigned once, never renumbered.

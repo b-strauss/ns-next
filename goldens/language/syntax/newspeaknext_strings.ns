@@ -1,0 +1,73 @@
+NewspeakNext
+/// NewspeakNext's strings and quoted symbols (the book's lex.next.string,
+/// lex.next.string.escape and lex.next.symbol.quoted): a string stands
+/// between two `'` or two `"`, never a quote doubled, the other quote in
+/// it freely and its own written `\'` or `\"`; `\n`, `\t`, `\r`, `\0`,
+/// `\\` and `\u{H...}` of one to six hexadecimal digits, upper or lower
+/// case, name one character each; and `#` before a one-line string is a
+/// symbol of its value. Lines print the strings, their sizes and the code
+/// points of the characters an escape names.
+class NewspeakNextStrings {} {
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: 'it\'s';
+        newLine;
+        show: "it's";
+        newLine;
+        show: 'say "hi"';
+        newLine;
+        show: "say \"hi\"";
+        newLine;
+        show: 'back\\slash';
+        newLine;
+        show: 'a\tb';
+        newLine;
+        show: 'two\nlines';
+        newLine;
+        show: 'two\nlines' size printString;
+        newLine;
+        show: ('a\rb' at: 2) asInteger printString;
+        newLine;
+        show: ('a\0b' at: 2) asInteger printString;
+        newLine;
+        show: ('\n' at: 1) asInteger printString;
+        newLine;
+        show: ('\t' at: 1) asInteger printString;
+        newLine;
+        show: '\u{41}\u{0041}\u{000041}A';
+        newLine;
+        show: ('\u{41}' = 'A') printString;
+        newLine;
+        show: ('\u{e9}' = '\u{E9}') printString;
+        newLine;
+        show: '\u{1F600}' size printString;
+        newLine;
+        show: ('\u{1F600}' at: 1) asInteger printString;
+        newLine;
+        show: ('\u{10FFFF}' at: 1) asInteger printString;
+        newLine;
+        show: ('\u{0}' at: 1) asInteger printString;
+        newLine;
+        show: '' size printString;
+        newLine;
+        show: "" size printString;
+        newLine;
+        show: ('it\'s' = "it's") printString;
+        newLine;
+        show: #'a b' size printString;
+        newLine;
+        show: (#'a b' == #"a b") printString;
+        newLine;
+        show: #'it\'s' size printString;
+        newLine;
+        show: (#'foo' == #foo) printString;
+        newLine;
+        show: (#"at:put:" == #at:put:) printString;
+        newLine;
+        show: #'tab\there' size printString;
+        newLine.
+  }
+}

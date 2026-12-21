@@ -8,19 +8,6 @@ piece of work.
 
 ## Next
 
-**NewspeakNext's own syntax** (the user's decision of 2026-12-14, after
-the formal model's grammar layer; [issue
-421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md);
-[formal-model.md](design/formal-model.md), decision 33). The language id
-already selects the dialect -- `Newspeak3` or none, or `NewspeakNext`,
-whose grammar is for now Newspeak3's -- and the formal model,
-`ns-syntax`, the dumps and the differential runs carry it, so that
-NewspeakNext's own productions are added without rebuilding them. Which
-syntax that is, is a design question: the issue records the special
-rules the grammar layer had to build where Newspeak3's syntax is
-ambiguous. It needs its decisions taken with the user and a plan of its
-own.
-
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
@@ -111,9 +98,24 @@ the dynamic semantics as an executable reference interpreter ([issue
 algorithms of the runtime ([issue
 427](issues/0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md))
 and a checker of the optional types proved sound ([issue
-428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)).
+428](issues/0428-no-checker-of-the-optional-types-is-proved-sound.md)),
+before which the where clause's future is decided ([issue
+431](issues/0431-a-where-clause-is-a-type-language-of-its-own.md)).
 Each needs its design questions decided with the user and a plan of its
 own.
+
+**The layout of a NewspeakNext class body** ([issue
+438](issues/0438-a-newspeaknext-class-bodys-layout-is-not-decided.md)):
+NewspeakNext's own syntax is built (2026-12-20; [issue
+421](issues/0421-newspeaknext-has-no-syntax-of-its-own.md), closed),
+its class body three groups in braces as Newspeak3's are three in
+parentheses, since the user deferred how a class body is laid out --
+the three groups or one body -- and decided that everything is built
+regardless. The question waits for the user, unscheduled; its answer
+changes the class body's rule and what reads or writes it, nothing
+else. A map literal, which NewspeakNext's syntax left out, is a
+question of its own, also waiting for the user ([issue
+429](issues/0429-there-is-no-map-literal.md)).
 
 **Road step 9, an optimizing JIT with type feedback, inlining and
 deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled along

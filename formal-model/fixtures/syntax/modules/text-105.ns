@@ -1,0 +1,5 @@
+NewspeakNext class A {} { method m { return r#"""
+    C:\temp\
+      \n """ "q"
+
+    """# } }

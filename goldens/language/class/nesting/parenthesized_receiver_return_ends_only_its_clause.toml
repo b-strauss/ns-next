@@ -1,0 +1,7 @@
+rules = ["semantics.superclass.clause", "semantics.superclass.parenthesized-receiver", "semantics.mixin.application"]
+stdout = '''
+base trait
+base trait
+[superclass mixin mixin ]
+the superclass clause of class Tupled did not evaluate to a class object
+'''

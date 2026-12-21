@@ -48,9 +48,11 @@ A body's kind is one of four:
   block's parameters;
 - `Initializer`: one of a class's initializer bodies, run on a new
   instance with the factory's arguments;
-- `SuperclassClause`: a class declaration's superclass clause, the
-  expression Bracha's §6.1 calls `ec`, run in a frame of the enclosing
-  class with no arguments, answering the class it denotes.
+- `SuperclassClause`: one of a class declaration's inheritance clauses,
+  its superclass clause or a `<:` clause, the expression Bracha's §6.1
+  calls `ec`, run in a frame of the enclosing class with no arguments,
+  as a parameterless instance method of that class would be, answering
+  the class it denotes.
 
 r[bytecode.body.statement-map]
 The statement map gives, for each statement of the body, the half-open
@@ -964,97 +966,99 @@ retires its number rather than freeing it, so that bytes written under an
 old assignment meet a refusal rather than decode into another program.
 
 ```spec-table wire-tags
-instruction        LoadLiteral                  0
-instruction        LoadSelf                     1
-instruction        retired                      2
-instruction        Move                         3
-instruction        StoreLocal                   4
-instruction        LoadOuterLocal               5
-instruction        StoreOuterLocal              6
-instruction        retired                      7
-instruction        retired                      8
-instruction        retired                      9
-instruction        retired                      10
-instruction        retired                      11
-instruction        MakeArray                    12
-instruction        InitializeSlot               13
-instruction        Return                       14
-instruction        ImplicitReturn               15
-instruction        NonLocalReturn               16
-instruction        Jump                         17
-instruction        JumpIfNotBoolean             18
-instruction        BranchIfFalse                19
-instruction        BranchIfTrue                 20
-instruction        retired                      21
-instruction        retired                      22
-instruction        retired                      23
-instruction        retired                      24
-instruction        retired                      25
-instruction        retired                      26
-instruction        retired                      27
-instruction        retired                      28
-instruction        MakeClosure                  29
-instruction        MakeVector                   30
-instruction        LoadVector                   31
-instruction        StoreVector                  32
-instruction        IntegerBinary                33
-instruction        ReturnSlotIfFilled           34
-instruction        LoadEnclosingObject          35
-instruction        MakeFuture                   36
-instruction        ResolveFuture                37
-instruction        LoadOwnSlot                  38
-instruction        InitializeSlotProvisionally  39
-instruction        SignalNonBoolean             40
-instruction        AllocateInstance             41
-instruction        InitializeInstance           42
-instruction        CheckAppliedClause           43
-instruction        retired                      44
-instruction        retired                      45
-instruction        SendLexical                  46
-instruction        SendPublic                   47
-instruction        SendInlinable                48
-instruction        SendSuper                    49
-instruction        InitializeSuperclass         50
-instruction        InitializeAppliedLevel       51
-instruction        CompleteInstance             52
-literal            Nil                          0
-literal            Boolean                      1
-literal            SmallInteger                 2
-literal            Float                        3
-literal            String                       4
-literal            Symbol                       5
-literal            retired                      6
-literal            retired                      7
-literal            retired                      8
-literal            UnresolvedIdentifier         9
-literal            LargeInteger                 10
-literal            BodyTooLarge/Registers       11
-literal            BodyTooLarge/Arguments       12
-literal            BodyTooLarge/Instructions    13
-literal            Unbuilt/AsynchronousSend     14
-literal            Unbuilt/PatternLiteral       15
-integer-operation  Add                          0
-integer-operation  Subtract                     1
-integer-operation  Multiply                     2
-integer-operation  FloorDivide                  3
-integer-operation  Less                         4
-integer-operation  Greater                      5
-integer-operation  LessOrEqual                  6
-integer-operation  GreaterOrEqual               7
-integer-operation  Equal                        8
-code-kind          retired                      0
-code-kind          retired                      1
-code-kind          retired                      2
-code-kind          retired                      3
-code-kind          retired                      4
-code-kind          retired                      5
-code-kind          retired                      6
-code-kind          retired                      7
-code-kind          retired                      8
-code-kind          Method                       9
-code-kind          Block                        10
-code-kind          Initializer                  11
-code-kind          SuperclassClause             12
+instruction        LoadLiteral                    0
+instruction        LoadSelf                       1
+instruction        retired                        2
+instruction        Move                           3
+instruction        StoreLocal                     4
+instruction        LoadOuterLocal                 5
+instruction        StoreOuterLocal                6
+instruction        retired                        7
+instruction        retired                        8
+instruction        retired                        9
+instruction        retired                        10
+instruction        retired                        11
+instruction        MakeArray                      12
+instruction        InitializeSlot                 13
+instruction        Return                         14
+instruction        ImplicitReturn                 15
+instruction        NonLocalReturn                 16
+instruction        Jump                           17
+instruction        JumpIfNotBoolean               18
+instruction        BranchIfFalse                  19
+instruction        BranchIfTrue                   20
+instruction        retired                        21
+instruction        retired                        22
+instruction        retired                        23
+instruction        retired                        24
+instruction        retired                        25
+instruction        retired                        26
+instruction        retired                        27
+instruction        retired                        28
+instruction        MakeClosure                    29
+instruction        MakeVector                     30
+instruction        LoadVector                     31
+instruction        StoreVector                    32
+instruction        IntegerBinary                  33
+instruction        ReturnSlotIfFilled             34
+instruction        LoadEnclosingObject            35
+instruction        MakeFuture                     36
+instruction        ResolveFuture                  37
+instruction        LoadOwnSlot                    38
+instruction        InitializeSlotProvisionally    39
+instruction        SignalNonBoolean               40
+instruction        AllocateInstance               41
+instruction        InitializeInstance             42
+instruction        CheckAppliedClause             43
+instruction        retired                        44
+instruction        retired                        45
+instruction        SendLexical                    46
+instruction        SendPublic                     47
+instruction        SendInlinable                  48
+instruction        SendSuper                      49
+instruction        InitializeSuperclass           50
+instruction        InitializeAppliedLevel         51
+instruction        CompleteInstance               52
+literal            Nil                            0
+literal            Boolean                        1
+literal            SmallInteger                   2
+literal            Float                          3
+literal            String                         4
+literal            Symbol                         5
+literal            retired                        6
+literal            retired                        7
+literal            retired                        8
+literal            UnresolvedIdentifier           9
+literal            LargeInteger                   10
+literal            BodyTooLarge/Registers         11
+literal            BodyTooLarge/Arguments         12
+literal            BodyTooLarge/Instructions      13
+literal            Unbuilt/AsynchronousSend       14
+literal            Unbuilt/PatternLiteral         15
+literal            retired                        16
+literal            retired                        17
+integer-operation  Add                            0
+integer-operation  Subtract                       1
+integer-operation  Multiply                       2
+integer-operation  FloorDivide                    3
+integer-operation  Less                           4
+integer-operation  Greater                        5
+integer-operation  LessOrEqual                    6
+integer-operation  GreaterOrEqual                 7
+integer-operation  Equal                          8
+code-kind          retired                        0
+code-kind          retired                        1
+code-kind          retired                        2
+code-kind          retired                        3
+code-kind          retired                        4
+code-kind          retired                        5
+code-kind          retired                        6
+code-kind          retired                        7
+code-kind          retired                        8
+code-kind          Method                         9
+code-kind          Block                          10
+code-kind          Initializer                    11
+code-kind          SuperclassClause               12
 ```
 
 The layouts, an instruction's or a literal's operands after its tag:

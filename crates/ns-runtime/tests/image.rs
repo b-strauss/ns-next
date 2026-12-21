@@ -517,7 +517,7 @@ fn write_mixin_row_with_method_shapes(
     writer.write_boolean(false); // no full initializer
     writer.write_boolean(false); // no own part of the initializer
     writer.write_boolean(false); // no standalone initializer
-    writer.write_boolean(false); // no superclass clause body
+    writer.write_u32(0); // no clause bodies
 }
 
 /// A hand-crafted mixin table of exactly one leaf row, and no obsolete tree.
@@ -1455,7 +1455,9 @@ fn the_retired_load_builtin_class_tag_is_refused() {
 // spec: bytecode.verify.tags
 #[test]
 fn an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic() {
-    let mut payloads = vec![vec![LITERAL_UNBUILT_PATTERN_LITERAL + 1]];
+    // 18, the first number no literal has ever had: 17, the last
+    // assigned, is retired.
+    let mut payloads = vec![vec![18]];
     for tag in RETIRED_LITERALS {
         payloads.push(vec![tag, 0x41, 0x00, 0x00, 0x00]);
     }
@@ -12272,11 +12274,159 @@ fn a_reloaded_superclass_clause_message_still_passes_its_arguments() {
         });
 }
 
+const PARENTHESIZED_RECEIVER_MODULE: &str = indoc! {"
+    NewspeakNext
+    class Counting usingPlatform: platform {
+      |
+        ticks ::= 0.
+      |
+    } {
+      public class Base {} {
+        public method kind {
+          return 'base'.
+        }
+      }
+
+      public class Made extends (self tick) Base {} {}
+
+      public class Later extends (self tick) Base {} {}
+
+      public method tick {
+        ticks:: ticks + 1.
+        return self.
+      }
+
+      public method count {
+        return ticks.
+      }
+    }
+"};
+
+/// An image records a class whose superclass a parenthesized receiver
+/// answered as it records every class, by its superclass, and a load
+/// evaluates nothing: the receiver ran once for Made before the snapshot,
+/// so after the load the count is still 1 and Made is the same class,
+/// whose instances answer Base's `kind`; Later, not made before the
+/// snapshot, runs its reloaded clause, receiver included, at its first
+/// send, and only then the count reaches 2.
+// spec: semantics.superclass.parenthesized-receiver
+// spec: image.run
+#[test]
+fn a_parenthesized_receiver_is_not_evaluated_again_by_a_load() {
+    let (mut interpreter, class, _platform, root) =
+        instantiated_world(PARENTHESIZED_RECEIVER_MODULE);
+    let made = expect_ok(interpreter.send(&root, Symbol::intern("Made"), &[]), "Made");
+    let bytes = snapshot_world(&mut interpreter, &class, &[root, made]);
+
+    let mut loaded = image::load(&bytes).expect("load");
+    let (reloaded, reloaded_made) = match loaded.roots.as_slice() {
+        [root, made] => (root.clone(), made.clone()),
+        _ => panic!("expected the snapshotted root and Made"),
+    };
+    let count = |interpreter: &mut Interpreter, root: &Root| {
+        let count = expect_ok(
+            interpreter.send(root, Symbol::intern("count"), &[]),
+            "count",
+        );
+        interpreter.enter(|mutator| mutator.fetch(&count).as_small_integer())
+    };
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(1));
+    let made_again = expect_ok(
+        loaded
+            .interpreter
+            .send(&reloaded, Symbol::intern("Made"), &[]),
+        "Made after the load",
+    );
+    loaded.interpreter.enter(|mutator| {
+        assert!(
+            object(mutator.fetch(&made_again)).same(object(mutator.fetch(&reloaded_made))),
+            "the loaded root answers the class it had made"
+        );
+    });
+    let instance = expect_ok(
+        loaded.interpreter.instantiate(&made_again, &[]),
+        "instantiate Made",
+    );
+    let kind = expect_ok(
+        loaded
+            .interpreter
+            .send(&instance, Symbol::intern("kind"), &[]),
+        "kind",
+    );
+    loaded.interpreter.enter(|mutator| {
+        assert_eq!(
+            string_contents(mutator.heap(), mutator.fetch(&kind)),
+            "base"
+        );
+    });
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(1));
+    expect_ok(
+        loaded
+            .interpreter
+            .send(&reloaded, Symbol::intern("Later"), &[]),
+        "Later after the load",
+    );
+    assert_eq!(count(&mut loaded.interpreter, &reloaded), Some(2));
+}
+
+/// A block a mixin clause's receiver creates keeps that clause's frame, its
+/// home, so a program can carry it into an image: a frame standing in a
+/// `<:` clause, of the declaring class, written by code id and loaded,
+/// its body checked to be a clause of a declaration nested in the frame's
+/// class -- Kept's mixin clause -- and its kind a clause's.
+// spec: image.verify.frames
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_frame_standing_in_a_mixin_clause_round_trips() {
+    let source = indoc! {"
+        NewspeakNext
+        class Keeping usingPlatform: platform {
+          |
+            public kept ::= nil.
+          |
+        } {
+          public class Base {} {}
+
+          public class Trait {} {}
+
+          public class Kept extends Base with (keep: {return 7}) Trait {} {}
+
+          public method keep: block {
+            kept:: block.
+            return self.
+          }
+        }
+    "};
+    let (mut interpreter, class, _platform, root) = instantiated_world(source);
+    expect_ok(interpreter.send(&root, Symbol::intern("Kept"), &[]), "Kept");
+    let block = expect_ok(interpreter.send(&root, Symbol::intern("kept"), &[]), "kept");
+    let bytes = snapshot_world(&mut interpreter, &class, &[root, block]);
+    let mut loaded = image::load(&bytes).expect("load");
+    let (reloaded, block) = match loaded.roots.as_slice() {
+        [root, block] => (root.clone(), block.clone()),
+        _ => panic!("expected the snapshotted root and the block"),
+    };
+    loaded.interpreter.enter(|mutator| {
+        let heap = mutator.heap();
+        let home = heap
+            .closure_home(object(mutator.fetch(&block)))
+            .expect("the block's home, the clause's frame");
+        let FrameKind::SuperclassClause(frame_class) = heap.frame_kind(home) else {
+            panic!("the block's home is a clause's frame")
+        };
+        let root_class = heap.object_class(object(mutator.fetch(&reloaded)));
+        assert!(
+            frame_class.same(root_class),
+            "the clause ran in the declaring class"
+        );
+    });
+}
+
 /// The clause's *receiver* side of the same shape: a mixin-table row that
 /// declares a superclass clause, in an image carrying no compiled code for
 /// it, would panic when the first nested-class access pushes the clause's
-/// activation (`nested::superclass_clause_code`). `verify_mixins` is the only
-/// place that sees both halves, so it refuses.
+/// activation (`nested::clause_code`). `verify_mixins` is the only place
+/// that sees both halves, so it refuses.
 // spec: image.verify.initializers
 #[test]
 fn an_image_with_no_superclass_clause_for_a_clause_that_needs_one_is_refused() {
@@ -12289,31 +12439,38 @@ fn an_image_with_no_superclass_clause_for_a_clause_that_needs_one_is_refused() {
             .into_iter()
             .find(|nested| nested.name.as_str() == "Derived")
             .expect("Args declares Derived");
-        assert!(
-            derived.superclass_clause_code.is_some(),
+        assert_eq!(
+            derived.clause_codes.len(),
+            1,
             "Derived's clause really does compile a clause body"
         );
         let doctored = with_nested(mutator.heap(), class, "Derived", |nested| Mixin {
-            superclass_clause_code: None,
+            clause_codes: Vec::new(),
             ..nested
         });
         install_mixin(mutator, class, doctored);
         let (_table, decoded_mixins, _ids) = round_trip_code_table(mutator.heap(), class);
         let error = decode::verify_mixins(&decoded_mixins).expect_err("no clause body");
-        assert_eq!(error, decode::DecodeError::MissingSuperclassClause);
+        assert_eq!(
+            error,
+            decode::DecodeError::ClauseBodyCountMismatch {
+                clauses: 1,
+                bodies: 0
+            }
+        );
         assert_eq!(
             error.to_string(),
-            "the image declares a superclass clause it has no compiled code for"
+            "a class in the image writes 1 inheritance clauses but carries 0 compiled clause bodies"
         );
     });
 }
 
 /// The superclass clause frame kind shares `Initializer`'s shape on the wire
-/// (a class tag) but not its tag, which is what lets `image::decode`'s
-/// `frame_body` resolve it against the code table its own body actually lives
-/// in. Nothing leaves such a frame reachable from an image's roots -- a clause
-/// body contains no `MakeClosure`, so nothing can capture one -- so only a
-/// hand-written section reaches the decoder's tag-4 branch.
+/// (a class tag) but not its tag, which keeps it apart from an initializer's
+/// frame when the decoder holds the body to its kind. A hand-written section
+/// reaches the decoder's tag-4 branch with no source around it; a frame a
+/// program keeps through a parenthesized receiver's block reaches it too
+/// (`a_frame_standing_in_a_mixin_clause_round_trips`).
 // spec: image.graph.record
 #[test]
 fn the_superclass_clause_frame_kind_decodes() {
@@ -12338,6 +12495,99 @@ fn the_superclass_clause_frame_kind_decodes() {
             FrameKind::SuperclassClause(_)
         ));
     });
+}
+
+/// A clause's frame names the class it ran in, the declaring class, and not
+/// which clause body of the declarations nested there it runs, so it is
+/// never named by declaration: the decoder refuses one so named, even on a
+/// shipped class, rather than hand it a body it never ran.
+// spec: image.verify.frames
+#[test]
+fn a_clause_frame_named_by_declaration_is_refused() {
+    let mut writer = one_frame_prefix();
+    writer.write_u8(FRAME_SUPERCLASS_CLAUSE);
+    writer.write_shipped(OBJECT_NAME);
+    writer.write_u8(FRAME_BODY_DECLARED);
+    frame_tail(&mut writer, 0, 0);
+    writer.write_u32(0); // no roots
+    let bytes = writer.into_bytes();
+    let mut fixture = GraphFixture::new();
+    assert_eq!(
+        fixture.decode_error(&bytes),
+        decode::DecodeError::DeclaredBodyNotShipped
+    );
+}
+
+/// A clause frame's body says which clause it ran, so a body a mixin row
+/// names must be a clause of a declaration nested in the frame's class,
+/// the class whose instance the clause ran on: a frame of `Object`
+/// running Kept's mixin clause is refused, since `Object`'s mixin nests
+/// no declaration, and the debugger would name the frame for a class it
+/// never stood in.
+// spec: image.verify.frames
+#[test]
+fn a_clause_frame_of_a_class_not_declaring_its_clause_is_refused() {
+    let mut fixture = GraphFixture::with_source(indoc! {"
+        NewspeakNext
+        class Holder {} {
+          public class Base {} {}
+
+          public class Trait {} {}
+
+          public class Kept extends Base with Trait {} {}
+        }
+    "});
+    let clause = fixture
+        .mixins
+        .iter()
+        .find(|mixin| mixin.clause_codes.len() == 2)
+        .map(|mixin| mixin.clause_codes[1].clone())
+        .expect("Kept's mixin clause body");
+    fixture.codes = vec![clause];
+    let mut writer = one_frame_prefix();
+    writer.write_u8(FRAME_SUPERCLASS_CLAUSE);
+    writer.write_shipped(OBJECT_NAME);
+    runs_body(&mut writer, 0);
+    frame_tail(&mut writer, 0, 0);
+    writer.write_u32(0); // no roots
+    let bytes = writer.into_bytes();
+    let mixins = fixture.mixins.clone();
+    fixture.decoded(&bytes, "a clause frame of Object", |heap, graph| {
+        assert_eq!(
+            decode::verify_clause_frames(heap, graph, &mixins),
+            Err(decode::DecodeError::ClauseFrameBodyMismatch)
+        );
+    });
+}
+
+/// A row carries at most one clause body per inheritance clause it
+/// writes, none without a superclass clause: a count past that is refused
+/// as it is read, before anything is reserved for it or any id read.
+// spec: image.verify.initializers
+#[test]
+fn a_clause_body_count_past_the_rows_clauses_is_refused_as_it_is_read() {
+    let mut writer = encode::Writer::new();
+    writer.write_u32(1);
+    write_mixin_row(&mut writer, 0, &[], &[]);
+    writer.write_u32(0); // no obsolete tree
+    let mut table = writer.into_bytes();
+    // The row has no superclass clause and ends with its clause bodies'
+    // count, 0, before the obsolete count: write 2 there instead.
+    let count = table.len() - 8;
+    assert_eq!(
+        table[count..count + 4],
+        [0; 4],
+        "the row's clause body count"
+    );
+    table[count..count + 4].copy_from_slice(&2u32.to_le_bytes());
+    let mut reader = decode::Reader::new(&table);
+    assert_eq!(
+        mixins::decode(&mut reader, &table_with(&["X"]), &[]).err(),
+        Some(decode::DecodeError::ClauseBodyCountMismatch {
+            clauses: 0,
+            bodies: 2
+        })
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -13755,12 +14005,12 @@ fn mixin_row_with_class_side(name_id: u32, methods: &[MethodShape], class_side: 
     let mut writer = encode::Writer::new();
     write_mixin_row_with_method_shapes(&mut writer, name_id, &[], methods, &[]);
     let mut row = writer.into_bytes();
-    // The row ends with the class side's presence and the four bodies',
-    // all absent.
-    let presence = row.len() - 5;
+    // The row ends with the class side's presence, the three initializer
+    // bodies', all absent, and the clause bodies' count, 0.
+    let presence = row.len() - 8;
     assert_eq!(
         row[presence..],
-        [0; 5],
+        [0; 8],
         "the helper's row has no class side and no body"
     );
     row[presence] = 1;
@@ -18806,15 +19056,14 @@ fn verify_doctored_applied(edit: impl FnOnce(Mixin) -> Mixin) -> Result<(), deco
     })
 }
 
-/// `<:` follows a superclass clause in the grammar, and it is the superclass
-/// clause's body that evaluates every `<:` receiver; a row with clauses but
+/// `<:` follows a superclass clause in the grammar; a row with clauses but
 /// no superclass clause describes a declaration no source has.
 // spec: image.verify.mixin-rows
 #[test]
 fn a_row_applying_mixins_without_a_superclass_clause_is_refused_at_load() {
     let error = verify_doctored_applied(|applied| Mixin {
         superclass: None,
-        superclass_clause_code: None,
+        clause_codes: Vec::new(),
         ..applied
     })
     .expect_err("clauses with no superclass clause");

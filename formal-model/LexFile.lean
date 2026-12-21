@@ -1,10 +1,11 @@
-import FormalModel.Lexical.Lexer
+import FormalModel.Lexical.TextDialect
 
 /-!
 # `lex-file`
 
-Prints the pieces `lex` reads a file into, one a line, or the refusal
-that ends them: the compiled smoke test of the lexer, and the runner by
+Prints the pieces `lex` reads a file into, in the dialect the file's
+first token decides (`dialectOfText`), one a line, or the refusal that
+ends them: the compiled smoke test of the lexer, and the runner by
 which a long input is seen to lex without exhausting the stack.
 
 A line is one of
@@ -43,7 +44,7 @@ def main (arguments : List String) : IO UInt32 := do
   match arguments with
   | [path] =>
     let text ← IO.FS.readFile path
-    IO.print (LexFile.output (lex text))
+    IO.print (LexFile.output (lex (dialectOfText text) text))
     return 0
   | _ =>
     IO.eprintln "usage: lex-file <path>"

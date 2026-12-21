@@ -142,7 +142,7 @@ fn clause_message_of(clause: &ast::SuperclassClause) -> ClauseMessage {
 fn mixin_application_clause_of(clause: &ast::SuperclassClause) -> MixinApplicationClause {
     MixinApplicationClause {
         message: clause_message_of(clause),
-        receiver: Some(Symbol::intern(&clause.receiver.name)),
+        receiver: Some(Symbol::intern(&clause.name().name)),
     }
 }
 
@@ -578,7 +578,7 @@ impl<'gc> Mutator<'gc> {
             superclass_receiver: declaration
                 .superclass
                 .as_ref()
-                .map(|clause| Symbol::intern(&clause.receiver.name)),
+                .map(|clause| Symbol::intern(&clause.name().name)),
             mixin_applications: declaration
                 .mixin_applications
                 .iter()
@@ -603,7 +603,7 @@ impl<'gc> Mutator<'gc> {
             initializer_code: None,
             own_initializer_code: None,
             standalone_initializer_code: None,
-            superclass_clause_code: None,
+            clause_codes: Vec::new(),
             root_clause_defect: None,
             root_shape: None,
             // A root's is set by `build_root_mixin`.

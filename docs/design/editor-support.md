@@ -112,7 +112,8 @@ crates/ns-analyzer/     binary `ns-next-analyzer`: its `lsp` command serves
                         over LSP; `dump-tokens` is for
                         the lexer comparison; `parse`, `parse-corpus`, `disasm`
                         and `inspect` look at a module or an image from the
-                        shell; `fmt` formats sources
+                        shell; `bench-parse` times the front end; `fmt`
+                        formats sources
 crates/ns-syntax/       + an editor entry, `parse_for_editor`: a module for
                         every source, recovered, with its comments; the
                         printer, `format`
@@ -185,7 +186,10 @@ The editor tooling is a crate of its own with a binary of its own,
 commands are `lsp`, the language server; `dump-tokens`, for the lexer
 comparison; `dump-syntax`, for the formal model's differential run
 ([formal-model.md](formal-model.md), "The abstract syntax of a
-derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `disasm`,
+derivation tree"); `parse` and `parse-corpus` ([frontend.md](frontend.md)); `bench-parse`,
+which times the lexer, `parse` and `parse_for_editor` over fixed sets, or
+with `--per-file` each file on its own, in a release build
+([frontend.md](frontend.md), "Benchmarks"); `disasm`,
 which prints one compiled body ([compiler.md](compiler.md)); `inspect`,
 which prints an image's structure ([image-format.md](image-format.md),
 "Reading an artifact"); and `fmt`, the one command that writes, which
@@ -209,7 +213,10 @@ Modules:
   command. With no command, an unknown one or arguments after `lsp` it prints
   its usage on stderr and exits with status 2; it never starts the server
   without `lsp`. `lsp` speaks LSP on stdin and stdout. `dump-tokens <files…>`
-  prints each file's tokens and comments as JSON (`token_dump.rs`), for
+  prints each file's dialect, as the lexer decides it before the first
+  token (`dialect`, `Newspeak3` or `NewspeakNext`;
+  `ns_syntax::lexer::dialect_of`), and its tokens and comments, lexed in
+  that dialect, as JSON (`token_dump.rs`), for
   the lexer comparison: UTF-16 offsets, the unit the plugin's documents
   use, and the UTF-8 byte offsets (`bytes`) beside them; each comment
   with its kind, `Block` or `Line`, a block of `///` lines one entry a
@@ -243,7 +250,10 @@ Modules:
   `Hash`/`Eq` only ever read the string. A `semanticTokens/full` or
   `foldingRange` request for a URI the server never opened, or has since
   closed, answers an empty set rather than an error; a `documentSymbol`
-  request for one reads the file from disk ("Structure").
+  request for one reads the file from disk ("Structure"). Each open
+  document keeps its last accepted version, which a `didChange` hands to
+  the next version's analysis and a `didOpen` and a document read from
+  disk start without ("Incremental recovery").
 - `file_uri.rs` — the file a `file` URI names: the scheme checked, the path
   percent-decoded as a whole (so `file:///c%3A/…` is a drive), and on Windows
   a drive letter (`file:///C:/…` → `C:\…`), a host (`file://server/share/…`
@@ -261,8 +271,10 @@ Modules:
 - `documents.rs` — the open text per URI with its version, and a line index
   converting a `Span`'s byte offsets to LSP positions in UTF-16 code units,
   the one encoding every LSP client must accept.
-- `analysis.rs` — run once per document version and cached:
-  `ns_syntax::parse_for_editor`, then the resolver entry below on its module
+- `analysis.rs` — run once per document version and cached: the
+  incremental entry's parse ("Incremental recovery"), which is
+  `ns_syntax::parse_for_editor`'s wherever the document has no accepted
+  version to read from, then the resolver entry below on its module
   whether or not it was recovered, then the classification over the editor
   parse's tokens and the folds over its module and comments, and the hints
   of a source that parses without error ("Hints"). Its
@@ -270,6 +282,10 @@ Modules:
   then the resolver's, then the doc-tag warnings and the module
   metadata's findings -- so a lexer error does not hide a parser error
   after it.
+- `incremental.rs` — the incremental entry, `parse_with_history`: a
+  refused document read from its last accepted version, the members a
+  change touched read again and every other kept ("Incremental
+  recovery").
 - `module_metadata.rs` — the `:module:` metadata (§4.3;
   [modules.md](modules.md), decisions 2, 7 and 9), "Module metadata"
   below.
@@ -304,6 +320,236 @@ and sends the client a `window/logMessage` of type `Error` -- the client's
 log for the server, not a `window/showMessage` popup, since the defect is
 the client's, not the user's text -- and keeps serving the documents already
 open.
+
+### Incremental recovery
+
+A document is mostly refused while it is typed, and the editor's parse
+of a refused text alone cannot know what the user had: `m = ( ^1` above
+`n = ( ^2 )` may be a method that lost its closer or one that swallows
+`n`, and `class Foo = (` typed between two methods takes every member
+after it ([frontend.md](frontend.md), "Recovery", contract A). The
+user's last valid text is the evidence: the server keeps, per open
+document, the last version `parse` accepted -- its text, the lexer's
+tokens and `parse`'s module with its comments
+(`incremental::AcceptedVersion`) -- and reads a refused change from it
+(`incremental::parse_with_history`, decided with the user 2026-12-18 as
+part (c) of the editor's recovery).
+
+- *An accepted text* answers `accepted_for_editor`'s parse, `parse`'s
+  module and no error, and becomes the version kept: the resolver hands
+  the module back unchanged, so the version holds the parse's own
+  module, not a copy.
+- *The changes.* A refused text is compared with the kept version token
+  by token, each token by its kind, its spelling and whether it touches
+  the token before it -- the parser reads `::`, and a `||` with the
+  special characters touching it, otherwise than tokens apart. The
+  common prefix and suffix are the tokens that stand at one place in the
+  bytes both texts share at their ends, the prefix's at the same offset
+  and the suffix's at the same distance from the end, each compared and
+  both ending at the first that differs, since the lexer may read a token
+  otherwise by what follows it and a string opened earlier swallows the
+  rest: a token of the same spelling elsewhere may stand for another --
+  `public` typed before a member starting with `public`, or the `(`
+  after a comment `(* c *)` written against it -- and the change is
+  placed where its bytes are. Between them Myers' diff finds the changes, its
+  edit distance capped at 64 (`EDIT_DISTANCE_CAP`) and its token
+  comparisons at twice the tokens it compares besides the cap's square
+  (`DIFF_WORK_PER_TOKEN`), since on tokens that repeat (`1 + 1 + …`)
+  every diagonal's snake runs long; past either cap the one range
+  between the prefix and the suffix stands in for the changes (ruled
+  2026-12-18): so several edits delivered as one change keep the members
+  between them. Where that one range already lies in a single member
+  that is no class, or in the gap between two members, the diff does not
+  run, since finer changes give no smaller region, and none where the
+  lengths differ by more than the cap, which a string or a comment
+  opened makes them. A comment inserted, removed or changed is a change
+  of its own: two kept tokens whose whitespace and comments between them
+  changed, and the last token and the text's end, are a change between
+  them where either text holds a comment there. A change of whitespace
+  alone between two kept tokens, of any length, moves what follows and
+  no comment's anchor or placement, which read no further than the tokens
+  around the comment and the whitespace between; a block comment's
+  column, which reads every byte before it on its line, is what such a
+  change can move -- a line break added, removed or moved, or the line
+  indented again, even where no offset after it moves --, and it is
+  checked (below).
+- *The safe region.* Each change is widened in the kept module to the
+  innermost side -- an instance side's members' group or a class side's,
+  at any depth -- that holds it without touching its opener or closer,
+  then to the members of that side it overlaps, each member's tokens
+  reaching to the next member's first, so that a lazy slot's `.` is its
+  own; or, for tokens inserted between two members, to the gap between
+  them, from the end of the member before (or the side's opener) to the
+  start of the member after (or the side's closer). A change inside a
+  nested class's side widens to that side; one to the nested class's
+  head or header, to the nested class as a member. Regions of one side
+  that overlap or touch merge; a region inside another's tokens is
+  dropped. Each region's new tokens are read with
+  `ns_syntax::parse_members_for_editor`, at the side's depth.
+- *The answer* is the kept module with each region's old members taken
+  out, every other position from the first change on moved to the new
+  text's (`Module::shift_offsets`, one walk for every place where the
+  tokens moved, leaving out the members before the first), and the
+  reads put in. A class side whose members a region starts at starts at
+  the token after its opener, as `parse_class_side_body` starts it. Every
+  member kept keeps its comments; only the comments lying in the
+  regions' spans are placed, among the read members, the members beside
+  them and their side, and the side's `Inner` comments after the first
+  region are counted afresh (`ns_syntax::attach_read_members_comments`),
+  so that the module holds what `attach_comments_for_editor` would
+  attach to the whole of it. Its tokens and comments are the new text's
+  lexer's, its diagnostics the lexer's, then each region's. A region's
+  read ends at an end of input that is no end of the text, where R
+  closes every group the region left open, each with a diagnostic; where
+  the member loop skips the run those groups stand in, its one
+  diagnostic covers them and R's go with the closers
+  (`docs/design/frontend.md`, "The parser's local repair"), so that an
+  unbalanced bracket typed into a member shows one error, as the whole
+  module's read does, not one per bracket.
+- *Every fallback.* The answer is `parse_for_editor`'s where there is no
+  kept version (a document opened or read from disk with errors, and
+  changed into no accepted text since), where the language id's dialect
+  changed, where no change was found in the tokens (a lexer error in a
+  comment), where a change stands outside every side of the module's
+  class (the language id, the class's head or header, a side's opener or
+  closer, the class side's `:`, what stands after the class, a comment
+  among them) -- as a change that rewrites the lexing of the rest, an
+  opened string or comment, does where its range runs past the side's
+  closer; one the next quote ends inside the side is read --, where
+  the regions of two sides overlap otherwise than one inside the other,
+  where a block comment the regions do not hold would change its
+  column, which counts from its line's start -- the bytes that differ
+  between the texts lie in the regions and in the gaps between two kept
+  tokens whose whitespace differs, in length or not, each such stretch
+  ending at a kept token, and the comments a byte in it can move stand
+  between that token and the end of its line, in both texts alike, since
+  the bytes between are the same --, where the regions hold more than
+  80 per cent of the old tokens (`REGION_SHARE_PERCENT`, below), where
+  a region's tokens, old or new, close a group they did not open or close
+  one with another group's closer (an interpolation counted as a group),
+  where a class side a region reads into becomes empty or stops being so
+  -- an empty class side's `: ( )` is no node's tokens, which changes
+  where the comments around its class go --, and where neither the lexer
+  nor any region's read reports an error. A region may leave groups open:
+  its read closes them at the region's end, which is what keeps the
+  members after a `class Foo = (` typed between two methods in their
+  class; a closer of a group opened before the region would end a group
+  of the text around it, which the region's read cannot see.
+- *Decision 16* holds: an accepted text gets `parse`'s module and no
+  error; a refused one an error, the lexer's or a region's, and where
+  neither reports one the fallback's. Members the region's reads accept,
+  where the lexer refuses nothing, are those of a text `parse` accepts
+  around them, so a refused text whose regions all read clean is one the
+  change reaches beyond.
+- *Two answers for one text.* The same refused text answers differently
+  with a history and without, since the history is evidence the text
+  alone lacks: `class Foo = (` between two methods keeps them in their
+  class from the history and gives them to `Foo` without it. Each answer
+  keeps its own promises; the pure entry's are contract A's. So
+  everything that must be a function of the text alone uses the pure
+  entry: `dump-syntax` and the formal model's differential run, and a
+  `documentSymbol` request for a document read from disk.
+- *Cost.* The text is lexed once: `ns_syntax::lexed_for_editor`, then
+  `accepted_for_editor_lexed`, which gives the lexer's answer back where
+  the text is refused, then the regions or `parse_for_editor_lexed`. The
+  answer's module is the kept version's own, lent rather than copied --
+  a copy of a large module costs about as much as reading it -- and
+  `AcceptedVersion::give_back` undoes the change once the analysis is
+  done: the read members taken out and dropped, the shift back, the
+  comment lists of the members beside the regions and of their sides and
+  a class side's start put back as they were, the old members put back;
+  a version whose module a panic kept is dropped. Besides the lexer, the
+  bracket scan or the first read up to its failure, and the diff, what
+  the history's answer costs grows with the regions -- their read, the
+  attachment of their comments -- and with what stands after the first
+  change -- the two walks that move it and move it back, which leave out
+  every member before --, never with the members before the first
+  change; the diff's prefix and suffix are compared at a slice
+  comparison per 256 bytes and a step per token. Measured 2026-12-19 on
+  a release build, the medians of 41 runs, each answer's tree dropped
+  within its time as the server drops one per change, a change in a
+  method in the middle of the core library's `Kernel.ns` (368 KB, 12,438
+  tokens), with history against `parse_for_editor` alone: an accepted
+  change 2.36 ms against 2.38 to 2.40; a method's closer deleted 0.56
+  against 3.18 to 3.21; ` +` before it, which the bracket scan does not
+  refuse, 0.99 to 1.00 against 3.50 to 3.58; `class Foo = (` typed
+  before it 0.55 against 3.05 to 3.10; a `///` comment before it edited
+  and its closer deleted 0.51 against 2.68; and the method removed and
+  typed back a character at a time, 86 texts, 0.55 to 0.56 ms a text
+  against 2.36. On `MirrorsFactory.ns` (105 KB) the refused changes take
+  0.13 to 0.28 ms against 0.62 to 0.77, on a NewspeakNext golden of
+  3.7 KB 0.016 to 0.022 against 0.049 to 0.052. A region that holds most
+  of the module costs its read as much as the pure entry's read of the whole,
+  and the history's work besides: on a module of 20,000 additions, a
+  method holding a share of them and methods of 100 the rest, its closer
+  deleted, the history takes 0.48 of the pure entry's time at 30 per
+  cent, 0.63 at 50, 0.76 at 60, 0.79 at 70, 0.93 at 80, and 1.01 to 1.04
+  at 90 and 95 when read: past 80 per cent the pure entry answers. A
+  fallback costs the pure entry and a small fixed cost of the history --
+  the byte comparison, the prefix and the suffix, Myers' diff where it
+  runs and locating the changes -- about 0.05 ms, 2 per cent, on every
+  class of `Kernel.ns` nested in one, that class's header damaged (2.29
+  to 2.30 against 2.24 to 2.25), and 1 to 2 µs, 2 to 4 per cent, on the
+  NewspeakNext golden with a string opened (0.051 against 0.050); on the
+  method of 20,000 additions holding all of them, its closer deleted
+  with up to 70 other edits, and on 40 and 70 additions changed with a
+  `)` too many, which a region closes without opening, the history lies
+  between 9 per cent below and 2 per cent above the pure entry over four
+  interleaved runs (4.92 to 9.14 ms against 4.92 to 9.02). The history's
+  work there is 2 to 50 µs whatever the number of edits: the diff keeps
+  a row only for each pair Myers' diff kept, so a diff Myers' diff did
+  not run on -- the whole middle lying in one member -- costs the scans
+  alone, where a row per middle token cost up to 0.26 ms on the
+  method's 40,000 tokens.
+- *Tests.* `crates/ns-analyzer/tests/incremental.rs` holds it over every
+  well-formed module of `goldens/language/syntax` and the formal model's
+  syntax fixtures, both dialects: every fifth single deletion and Σ
+  insertion inside a member, a member removed and typed back a character
+  at a time, a member deleted from its end, the history carried step by
+  step, 24 texts a module with two or three damages each drawn from a
+  seed, tokens deleted and inserted inside members and members, class
+  heads, comments and line breaks inserted at member boundaries, and 48
+  texts a module with a token deleted inside a member and one or two
+  damages more written without spaces around them: a comment against a
+  token's start or end, a token deleted or inserted against its
+  neighbours, and whitespace alone changed on a line that holds a
+  comment, before it or in the line's indentation; the modules include
+  two of block comments beside code, one a dialect. A member a change
+  touches without a space between counts as changed. At
+  each step an accepted text answers `parse`'s module, a refused one an
+  error and, read from the history, every member the changed bytes do
+  not overlap at its index, equal to the kept member moved and with its
+  text, the whole answer's spans in order inside their sides and its
+  names spelling themselves (promise 2), its comments as
+  `attach_comments_for_editor` attaches them over the whole module, and
+  the module given back `parse`'s of the kept text, comments and all
+  (58,000 refused steps, 28,800 read from the history, 30,000 members
+  checked kept); every refused text of those scripts answers the pure
+  entry's module without a history; and the fixed cases: a class head
+  typed between methods, the fallbacks for a header, a delimiter, a
+  nested class's opener, an opened string, comment or interpolation and
+  a changed language id, two edits in one change, and an edit in the
+  instance side with one in the class side's first method, the class
+  side's span held to the pure entry's.
+  `crates/ns-analyzer/tests/incremental_shapes.rs`, in the `analyzer`
+  group (the nextest profile `hints`, a few seconds), enumerates rather
+  than draws: at every token a line or block comment written against it
+  on either side and the token deleted, at every comment a line break, a
+  space or a tab at every position on its line before it, the line break
+  before its line removed, replaced by a space or moved past its
+  indentation -- the two that move a column and no offset --, a blank
+  line before it, a line break directly before or after it and its text
+  edited, and over the whole text every space to a tab or removed, every
+  tab to spaces and every line ending to the others, each alone and with
+  each of two drawn damages elsewhere, over modules of block, doc and
+  line comments beside code, of NewspeakNext's interpolations beside
+  comments and of tabs, each also with CRLF, and two goldens; every
+  answer read from the history is held to the whole module's attachment
+  and to the give-back.
+  `the_diff_keeps_a_longest_common_subsequence_within_the_cap` holds the
+  diff to an oracle, and `protocol.rs`'s
+  `a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version`
+  the server's keeping of the version across a `didChange`.
 
 ### The resolver entry
 
@@ -346,7 +592,23 @@ recognizes, by its position before or after an access modifier. The server
 finds it among the tokens between a lazy slot's start and its name, where it
 is the only identifier; a slot or method that is merely named `lazy` stays a
 slot or a send. Until the server answers, `lazy` shows the neutral identifier
-colour, never a wrong one.
+colour, never a wrong one. A NewspeakNext module has more such words, and
+the server colours each as `keyword` where its tree reads it so, found
+among the tokens beside the node it begins: the `class` that begins a
+declaration, the `extends` before a superclass clause and the `with`
+before each mixin application, of a class or an object literal, whose
+`object` too, a type parameter's or a where clause entry's `satisfies`,
+the `method` before a method's pattern, the `->` before a return type
+and the `return` that begins a return statement
+(`r[syntax.next.unreserved-word]`).
+The same word as a name -- a method `class` or `method`, a factory
+`extends` before a `{`, a clause's unary message `with`, a slot `with`, a
+send `extends` -- stands at none of those places and keeps a name's
+colour. Inside an object literal only the names stay uncoloured, since
+colouring a name needs its binding and the resolver leaves the construct
+unresolved, a gap (`r[syntax.gap.object-literal]`); its words are
+coloured, and its body folds ("Folding"). An interpolation's expression
+is code, coloured as any other.
 A keyword message's span starts at its receiver, so the receiver's span is
 excluded when the selector's tokens are found.
 
@@ -445,6 +707,13 @@ it folds:
   The server collapses nothing: whether a range starts collapsed is the
   platform's decision, from the kind and the IDE's folding settings.
 - A parenthesized expression and a tuple do not fold.
+- **NewspeakNext** folds the same constructs between its own brackets --
+  a class, its sides and a method's body between braces, a closure between
+  braces -- and collapses each to them, `{...}`, `{:x | ...}`; a closure in
+  a clause's parenthesized receiver folds as one anywhere else. Folding is
+  syntactic, so an object literal's class body, its members, its class
+  side and its methods' bodies fold as a class's do, though the resolver
+  leaves the construct a gap.
 - Positions are a line and a UTF-16 character at each end, through the line
   index; the ranges are ordered by start, an enclosing one before those
   inside it.
@@ -498,7 +767,22 @@ on its line by the instance side's `(`, and a parenthesised slot initializer
 by its `.`; a `)` that does not end its line is therefore no method's. A
 body with a `///` (it would hide the `)` shown after it), a body that is
 only a comment, one whose brackets do not balance, and one longer folded
-than the formatter's 100 columns stay open.
+than the formatter's 100 columns stay open. A NewspeakNext method has no
+`=` and its body is in braces (`r[syntax.next.method]`), and the folds
+show ` { ` and ` }`: `public method size {`, `return size_`, `}` reads as
+`public method size { return size_ }`. The word `method` is also a name,
+so one pass over the tokens follows the braces: a member begins with
+`method` only directly in a side -- the instance or class side of a class
+declaration, or of an object literal, `object` before `{` or `extends` --
+and never in a method body, a closure or a class's header, where a local
+named `method` stands. Only access modifiers may stand before the word,
+so `lazy method = 2.` is a lazy slot named `method`, and a member ends at
+a `.` at the side's own level only, never inside its initializer's
+parentheses or brackets or its type's angle brackets. A pattern's type
+may hold a block type's braces, so the body is the first `{` outside the
+pattern's angle brackets. Each token's lines are counted once and a body
+is the one line after its opening's, so the folds are found in time
+linear in the text.
 
 ### Hover
 
@@ -533,6 +817,10 @@ module declares has no hover.
 | Factory | the header's factory pattern: `usingPlatform: platform`, or `new` for a class whose header names none |
 | Slot, local | the declaration, its `.` left out; past 80 characters its initializer is `...`: `private count ::= 0` |
 | Parameter | the name and its type: `amount <Integer>` |
+
+In NewspeakNext the signature is the header as written too, up to the
+body's `{`: `class Box extends Object`, `method at: index <Integer> ->
+<Element>`.
 
 **The doc comment** is the plugin's (`NewspeakDocComments`): a block of two
 or more `///` lines, attached before the declaration (`Anchor::Before`,
@@ -716,7 +1004,11 @@ Every fix preserves behaviour; where that cannot be proved from the source
 alone, no hint is given. The hints are syntactic: everything a rule needs is
 in the tree, so they need neither the resolver nor a running program, and
 only a module that parses without error gets them. The formatter stays as it
-is: it changes layout only, and these hints change code.
+is: it changes layout only, and these hints change code. A fix writes only
+what both dialects spell alike -- a slot's ` ::= value.` and its `=`, a
+statement deleted, a declaration moved within its slot section -- so every
+fix of a NewspeakNext module, its methods and closures in braces, reads
+back in NewspeakNext.
 
 **Sections.** A *section* is a code body, a method's or a closure's, with
 its temporaries and statements; the hints are given for the locals of
@@ -929,7 +1221,22 @@ selector: `x -16r1F` is `x - (16 r1F)`. A warning rather than a hint,
 and not among "Apply all hints in this file": a hint's fix keeps what the
 program does, and this one changes a send that fails into the number
 meant. It is found on the lexer's tokens, so a file with other errors
-gets it too.
+gets it too. A NewspeakNext module has the same mistake, a radix number
+never following a sign there either, and its own spelling of the number
+meant: a prefixed number after a sign, `-0x1F`, one token
+(`r[lex.next.number.prefix]`), which gets no warning. So the fix writes
+that spelling where the radix has a prefix -- 16, 8 or 2: `-0x1F`, and
+`- 0x1F` where an operand ends just before, never after `return`, which
+begins a statement -- and the radix number's own elsewhere, `36r-Z`. Its
+radix and digits may hold the separators `r[lex.next.number.separator]`
+allows, one `_` between two digits, and the fix keeps the digits',
+`-16rF_F` written `-0xF_F` and `-3_6rZ` written `3_6r-Z`.
+
+Open: [issue 437](../issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md),
+the server does not warn where a name read in a superclass or mixin
+clause's receiver is also a factory parameter, which §6.3 keeps out of
+scope there; [issue 443](../issues/0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md),
+no action rewrites a string concatenation as an interpolation.
 
 ### Structure
 
@@ -1241,6 +1548,67 @@ server's one thread under `catch_unwind`, as the analysis does
 ("Robustness"): a panic in the printer answers no edit and leaves the
 document as it is.
 
+### Converting between the dialects
+
+`workspace/executeCommand` with the command `newspeak.convertDialect`,
+which the server announces in `executeCommandProvider`, converts a
+document into the dialect its arguments name with
+`ns_syntax::convert_source` ([formatting.md](formatting.md), "Entry
+points"; `r[syntax.next.conversion]`): `[uri, "Newspeak3" |
+"NewspeakNext"]` an open document, and `[uri, dialect, text]` the text
+sent with it, a file the client holds and the server has not opened. It
+answers `{ "version", "edit", "refusals" }`: the open document's version
+it converted, null for a text sent with the command, the workspace edit
+replacing the whole text -- null where the text is already as the
+conversion writes it or something is refused -- and each refusal with its
+range, message and rule, the parser's for a text that does not parse and
+otherwise the converter's of what has no form in the dialect. Like
+formatting it converts only text the client holds, never a file on disk,
+and runs under `catch_unwind`: a panic answers an internal error and
+leaves the document as it is.
+
+The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
+(`lsp/DialectConversion.kt`) stand in a "Newspeak" submenu
+(`NewspeakActionGroup`), in the main menu's *Code*, where Kotlin's
+"Convert Java File to Kotlin File" stands, in the editor's context menu
+and in the project view's, hidden wherever neither action is shown:
+beside another language's file and on a folder of a project whose index
+holds no Newspeak file. A Newspeak file shows the action into the other
+dialect only, the dialect read for up to 20 selected files. In
+an editor an action is shown for a Newspeak source written in the other
+dialect -- the plugin's lexer decides the dialect as `dialect_of` does --
+and sends the command for the open document off the event dispatch
+thread, applying the answered edit as one undoable command; an answer
+for another version of the document than the client holds, a document
+changed while the answer was on its way -- its modification stamp
+compared again inside the command, so that nothing typed meanwhile is
+overwritten --, no answer in time, or no server yet applies nothing and
+says so, and a refusal is shown with its line, message and rule.
+
+Elsewhere -- the project view -- an action converts every selected `.ns`
+file and every `.ns` file under a selected folder (`newspeakFilesOf`), in
+a background task with its progress. A file is a Newspeak source by its
+extension, so that no other file's content is sniffed; ignored, excluded
+and library files and folders -- the "Newspeak Core Library" among them
+-- are passed over, and no symbolic link is followed. The walk is a
+non-blocking read action, which a write action restarts, and checks for
+cancellation at every file. Each file's text is read from the platform's
+document of it, whether an editor shows it or not, and sent with the
+command, so that a file no editor shows needs no document opened in the
+server; the wait for each answer is cancellable, and once the server
+leaves a file unanswered the files after it are not asked about. A file
+already in the dialect asked for is skipped unsent. The answered edits
+are applied on the event dispatch thread as one command undoable as a
+whole from wherever the user stands (`withGlobalUndo`), the files made
+writable first (`ReadonlyStatusHandler`); a file that stays read-only, a
+file changed since its text was read and a refused file are left as they
+are, and the rest of the batch goes on. One notification then says how
+many files were converted, or that there was nothing to convert, and
+lists each refusal with its file, line, message and rule and each file
+left for another reason, at most 20 lines and a count of the rest
+(`reportText`). The plugin parses no Newspeak, so the conversion is the
+server's, as formatting is.
+
 ### Breakable lines
 
 The custom request `newspeak/breakableLines` answers the lines of an open
@@ -1355,7 +1723,9 @@ id is the one the loader gives the module
 (`ns_runtime::modules::declared_identity`: the `:module:` id, else the
 root class's name), the version left out, since a name without one
 covers every version; a module the loader would refuse an identity
-answers no names. The JetBrains plugin watches a method by this name
+answers no names. A NewspeakNext method's range begins at its access
+modifier or its `method`, and its name is the one the same module
+converted into Newspeak3 has. The JetBrains plugin watches a method by this name
 and decorates nothing from a parse of its own
 ([developer-tool.md](developer-tool.md), decision 23). Beside it,
 `newspeak/moduleIdentity` answers a document's `{ "id", "version" }`,
@@ -1405,11 +1775,10 @@ receiver.
 | `outer N` | `outer N` over `N`, an outer send with its message |
 | the target of an assignment, a slot's, a temporary's or a parameter's name in its declaration | the name, a read of what it declares |
 | a cascade on `self`, `super`, `outer N` or the implicit receiver | nothing: alone, its message would be a self, super or outer send, which reaches members the cascade's ordinary send does not (`r[semantics.send.cascade]`) |
-| `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, a superclass clause, punctuation | nothing |
+| the name of a superclass or mixin application clause | the clause's receiver send from the clause's start: `Panel` in `extends (platform ui) Panel` is `(platform ui) Panel`, `Base` in `extends outer Module Base` is `outer Module Base`, a name without a prefix the name; a parenthesized receiver's expression as any expression |
+| `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, punctuation | nothing |
 
-A literal needs no evaluation: the editor shows its value already. A
-superclass clause runs before the instance it would read exists, in no
-frame the debugger stops in.
+A literal needs no evaluation: the editor shows its value already.
 
 **The scope.** An expression means what its text means only in a frame
 that reads its names as the text does. Its scope is the innermost code
@@ -1418,7 +1787,14 @@ slots and the initializer expressions, which see the factory's
 parameters; the factory's pattern and the superclass clause before it
 run in frames of other receivers, the class object and the enclosing
 object, and lie outside), a lazy slot's
-initializer, or a block -- that declares a name the expression reads,
+initializer, a declaration's clause -- the superclass clause's or a
+mixin application clause's receiver, over the clause's span, each clause
+a body of its own evaluated in an activation of its own whose receiver
+is the enclosing object and which sees no factory parameter
+(`r[semantics.superclass.clause]`,
+`r[semantics.superclass.parenthesized-receiver]`); a clause's messages
+run in the initializer and are not hovered -- or a block -- that
+declares a name the expression reads,
 its own blocks' parameters left out; where it reads no body's name --
 only slots, members, `self` -- the method, initializer or lazy slot it
 stands in, since a frame of another may have another receiver's class.
@@ -1442,8 +1818,8 @@ yet, a guess from the text would evaluate a selector without its
 receiver, or a word in a comment ([debugger.md](debugger.md), "The
 JetBrains plugin"). Tested in `expression_at.rs` (every row of the
 table, the scopes and shadows of a block's parameter, a shadowed
-temporary, a slot and a factory's parameter, a broken source, a chain
-of 20,000 links), `tests/protocol.rs`
+temporary, a slot and a factory's parameter, a clause's receivers, a
+broken source, a chain of 20,000 links), `tests/protocol.rs`
 (`expression_at_answers_the_send_a_selector_belongs_to`) and the
 plugin's `testEvaluateAnswersALocalsValue` (a frame outside the scope,
 in a shadow and in another file shown nothing, and no hint where no
@@ -1463,12 +1839,15 @@ The release profile unwinds (`Cargo.toml` deliberately does not set
 ### Testing
 
 `cargo nextest run -p ns-analyzer`, and for the hints' behaviour oracle
-`cargo nextest run -p ns-analyzer --profile hints` ("Hints"). Besides the
+and the incremental entry's shapes `cargo nextest run -p ns-analyzer
+--profile hints` ("Hints", "Incremental recovery"). Besides the
 language server's tests, the
 crate's suite holds the command-line tests (`command_line.rs`: the usage, exit
 status 2 for no command or an unknown one, `lsp` taking no argument) and the
-tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots) and
-`inspect`:
+tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots),
+`inspect` and `bench-parse` (`bench_parse.rs`: a record a set with its counts
+and a positive median, `--per-file`'s CSV row a file with positive medians,
+and a debug build refused with exit status 2):
 
 - positions — byte offset to UTF-16 with non-ASCII text, umlauts and emoji
   (surrogate pairs), at line ends and at the end of the file, and back: every
@@ -1647,9 +2026,37 @@ Components:
 - **Lexer** — hand-written Kotlin, a `LexerBase` that mirrors the Rust lexer
   function by function, so the two can be reviewed side by side and no
   generator step exists (JFlex was considered and rejected for that reason).
+  It reads both dialects: the dialect is the whole buffer's, decided before
+  its first token from its offset 0 as `lexer::dialect_of` decides it
+  (`NewspeakLexer.dialect`, `r[lex.next.dialect]`), and read again only
+  when the buffer changes, so that a token in the middle of a NewspeakNext
+  module is lexed as NewspeakNext whichever offset the editor starts at;
+  in NewspeakNext it reads the numbers, bars, strings, raw and multi-line
+  strings, interpolations and quoted symbols of the `lex.next.*` rules.
   Every `(* … *)` comment — nested ones included — and every string is a
-  single token, so the lexer restarts in state 0 at any token boundary, which
-  the platform's incremental lexing needs. A `///` comment is one token per
+  single token, so the lexer restarts in state 0 at any token boundary outside
+  a NewspeakNext interpolation, which the platform's incremental lexing needs.
+  An interpolated string is a head, the expression's own tokens and a tail,
+  a middle between two (`r[lex.next.string.interpolation]`), and which
+  `)` closes an interpolation depends on the
+  interpolations open before it, which the lexer keeps as a stack of its
+  own, as the Rust lexer does: an immutable list, the innermost first, a
+  counted parenthesis a new innermost frame sharing the outer ones, so
+  that the highlighting lexer keeps the interpolations open at a token
+  in one step at any depth. A token inside one has a state from 2 up, a
+  hash of the open interpolations kept with the innermost so that it costs
+  one step at any depth, so that the editor restarts its relex only outside
+  every interpolation and stops it only at a token whose interpolations
+  the edit left as they were; a start in such a state, which the editor
+  asks only where no token in state 0 stands before the offset, lexes the
+  buffer from its start to the offset to find them again. No state holds
+  the dialect: the platform's highlighter stores no lexer state but
+  whether a token may be restarted at, so an edit of the language id
+  would stop its relex at the line break after it and leave the rest in
+  the old dialect's tokens. The editor's highlighter,
+  `NewspeakEditorHighlighter` (an `editorHighlighterProvider`), relexes
+  the whole text when an edit changes the dialect the text's start
+  decides, and otherwise as the platform does. A `///` comment is one token per
   line, of its own type `LINE_COMMENT`: this lexer -- the parser's, the
   PSI's, the TODO search's -- mirrors the Rust lexer token for token, which
   the lexer comparison holds, so it merges nothing and leaves blocks to the
@@ -1691,7 +2098,10 @@ Components:
   annotator runs only after the file is shown, so every doc comment would
   show grey first. The lexer reads whether a `///` starts its line from
   the buffer, so it restarts at any token; its state says whether a token
-  starts its line (0) or not (1), because the editor relexes an edit from
+  starts its line (0) or not (1) -- inside an interpolation it is the
+  parsing lexer's own, from 2 up, and a block read ahead of the token
+  resumes the parsing lexer with the interpolations open at its end --,
+  because the editor relexes an edit from
   two tokens before it, walked back to a token in state 0, and stops only
   at one in state 0 that matches the old tokens: a `///` typed on the line
   under a single one relexes from that line, which starts its line, not
@@ -1701,7 +2111,33 @@ Components:
   which each of its lines is a `///` line of its own; Enter in a `///`
   comment, which continues the caret's line of a block; and the TODO
   index, which reads the highlighter's tokens against the parser
-  definition's comment set, `DOC_COMMENT` included.
+  definition's comment set, `DOC_COMMENT` included. NewspeakNext's `return`,
+  which the parsing lexer answers as a reserved word, the highlighting lexer
+  answers as a `RETURN` of its own, mirrored as an `Identifier`, coloured as
+  Newspeak3's `^` is, the statement it begins being the same
+  (`r[syntax.next.return]`). An interpolated string's head, middles and
+  tail it answers as the string's text and the interpolations' delimiters
+  apart: the `\(` that ends a head or a middle an `INTERPOLATION_OPENING`,
+  the `)` that begins a middle or a tail an `INTERPOLATION_CLOSING`, and
+  what stands between them a head, a middle or a tail as before, none
+  where nothing does, so that the text is coloured as a string, the
+  expression as code and the delimiters by the key "String interpolation"
+  (*Editor | Color Scheme | Newspeak*), the valid escape colour by default,
+  as Kotlin colours its template delimiters, since `\(` begins with the
+  escape character. The
+  color settings page's demo text is two modules, a Newspeak3 one with its
+  `^` and a NewspeakNext one with its `return` and an interpolated string,
+  every colour but the bad character's shown in one of them; a lexer
+  decides one dialect for its buffer, so the page's lexer
+  (`TwoModulesLexer`) lexes each module as a buffer of its own. A piece
+  after a token's first cannot be restarted at, so its
+  state is never 0 or 1 -- the parsing lexer's own from 2 up inside an
+  interpolation, `PIECE`, 2, outside every one -- and a start in a state
+  from 2 up lexes the buffer from its start to the offset through the
+  pieces. The quote handler reads a tail as beginning past its `)`.
+  `method` and NewspeakNext's other contextual words are the server's to
+  colour ("Classification"), since the lexer cannot tell a word from a
+  name.
 - **Rendered doc comments** — every doc comment, and only those, renders in
   place as Java's do: `NewspeakInlineDocumentationProvider`, the platform's
   `inlineDocumentationProvider` extension point (every language's, so it
@@ -1723,10 +2159,27 @@ Components:
   (`DocumentSymbolCache.currentForDaemon`, which the module's play button
   reads the same way). LSP has no rendered comments of its own: the server's
   only part is the symbols.
-- **Editor features** — a `BraceMatcher` for `()`, `[]` and `{}`, a
-  `Commenter` for `///` lines and `(* *)` blocks, a `QuoteHandler`. Not for `<>`: `<` and `>` are
-  also binary selectors, and pairing a comparison with a type's closing
-  bracket would be worse than pairing nothing. TODO markers need only a
+- **Editor features** — a `BraceMatcher` for `()`, `[]` and `{}`, in
+  NewspeakNext its bodies' and closures' braces and its tuples' and type
+  arguments' brackets too, a `Commenter` for `///` lines and `(* *)` blocks, a
+  `QuoteHandler`. Not for `<>`: `<` and `>` are also binary selectors, and
+  pairing a comparison with a type's closing bracket would be worse than
+  pairing nothing. An interpolation's `\(` and `)`, tokens of the
+  highlighting lexer's own, pair with nothing. The quote handler pairs and
+  steps over the quotes of every string: Newspeak3's, and NewspeakNext's of
+  either quote, a raw string's after its `r` and `#`s and before as many `#`s,
+  and an interpolated string's, opened by its head and closed by its tail,
+  neither a head nor a middle a string left open, and a NewspeakNext string
+  closed only by its own delimiter that no `\` escapes
+  (`NewspeakNextStrings`), so that a lone `"""` is left open. Typing `"""`
+  leaves the three quotes: the second steps over the quote the first paired,
+  the third pairs nothing, and the closing `"""`, which needs a line of its
+  own (`lex.next.string.multi-line`), is the user's to write. Spell checking
+  reads a Newspeak3 string as it stands, having no escapes, and a NewspeakNext
+  string -- each piece around an interpolation on its own -- between its
+  delimiters, its escapes read and a continuation dropped
+  (`EscapeSequenceTokenizer`), so that `'one\ntwo'` is two words. TODO markers
+  need only a
   `NewspeakIndexPatternBuilder` (the `indexPatternBuilder` extension point,
   pointed at the lexer's own comment tokens) — no dedicated `todoIndexer` was
   needed. Spell checking is wired the same shallow way, but as an *optional*
@@ -1814,11 +2267,13 @@ and the formatter's own answer comes only from Reformat Code
 
 1. After a line whose last code token, comments after it aside, is an
    opening `(`, `[` or `{`, or the `|` closing a block's parameters
-   (`[:each |`, `[:key :value |`, a parameter's type included), the new
+   (`[:each |`, `[:key :value |`, a parameter's type included; in
+   NewspeakNext a closure's, `{:each |`), the new
    line stands at the opener line's indentation + 2. A `|` of temporaries
    or slots is no block's parameters.
 2. Enter between an opener and its closer with nothing between them on the
-   line -- `= (<caret>)`, `[<caret>]`, `{<caret>}`, and `[:each |<caret>]`
+   line -- `= (<caret>)`, `[<caret>]`, `{<caret>}`, and `[:each |<caret>]`,
+   in NewspeakNext `method foo {<caret>}` and `{:each |<caret>}`
    -- gives three lines: the opener's, the caret's at +2, and the closer's
    at the opener line's indentation.
 3. A closer typed as the first character of a line moves to the
@@ -1843,8 +2298,9 @@ unindents, in place of a formatter -- Newspeak has no
 an `EnterBetweenBracesDelegate` for the language, makes the platform's
 `EnterBetweenBracesFinalHandler` open the pair: the platform's default takes
 only `()` and `{}` and places the closer through a formatter; this one takes
-`[]` and `|]` too, places the closer through the line indent provider and
-reads the editor's highlighter instead of committing the document.
+`[]`, `|]` and NewspeakNext's `|}` too, places the closer through the line
+indent provider and reads the editor's highlighter instead of committing the
+document.
 `NewspeakClosingBracketTypedHandler`, a `TypedHandlerDelegate`, moves a
 typed closer: the platform does it for `)` and `}` through a formatter only,
 and for `]` not at all. All of them read the editor's highlighter, which is
@@ -2280,12 +2736,15 @@ The server's own tests are described under its section, above ("Testing").
   against the Kotlin lexer over every `.ns` in `corpus/modules`, `goldens/`,
   the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
   and over the texts no source has: the formal model's lexical fixtures
-  (`formal-model/fixtures/lexical/`), and, when the formal model's gate
-  runs it, the texts `generate-lexical` and the programs
-  `generate-syntax` wrote for that run, named by
+  (`formal-model/fixtures/lexical/`) and syntax fixtures
+  (`formal-model/fixtures/syntax/`), each dialect's, and, when the formal
+  model's gate runs it, the texts `generate-lexical` wrote in each
+  dialect and the programs `generate-syntax` wrote for that run, named by
   `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS`
   and compared in parallel batches
-  (`formal-model.md`, "The differential run"): kind and span of every
+  (`formal-model.md`, "The differential run"): the dialect the Kotlin
+  lexer reads from the buffer's offset 0 before its first token
+  (`NewspeakLexer.dialect`) must be the dump's; kind and span of every
   token must agree, the tokens of a refused text included; kind, span and metadata bit of every comment, the
   Kotlin side's `NewspeakDocComments.isMetadataText` held to
   `Metadata::read`; and the Kotlin lexer's whitespace and comment tokens
@@ -2452,14 +2911,20 @@ The server's own tests are described under its section, above ("Testing").
   holds counts as gone; and the page lists, applies and resets the
   entries and marks one whose file is gone;
 - restart (`LexerRestartTest`) — lexing from any token boundary answers the
-  same tokens, the platform test framework's standard check;
+  same tokens, the platform test framework's standard check, inside
+  interpolations too, and an edit of the first line between the dialects,
+  relexed as the platform relexes incrementally but wholly where the
+  dialect changes, answers a full lex's tokens, which the editor's own
+  highlighter does too (`NewspeakEditorHighlighterTest`);
 - the highlighting lexer (`NewspeakHighlightingLexerTest`) — which `///`
   lines merge into a doc comment (a block of two and of three, at the
   text's start and end, and not a single line, a block split by a blank
   line or code, a trailing remark, or a line beside a `(* *)` comment), the
-  state of each token, restarts over the goldens, and, over every golden,
+  state of each token, restarts over the goldens, an interpolation's
+  delimiters split off and restarts at every piece, and, over every golden,
   benchmark and core-library module, the parsing lexer's tokens wherever it
-  merges nothing and a block's lines where it does;
+  merges and splits nothing, a block's lines where it merges one and the
+  string's tokens where the delimiters, joined again, were split off;
 - plugin tests on `BasePlatformTestCase` (`NewspeakEditorTest`) — file type,
   brace matching, commenting; `NewspeakOneLineMethodFoldingTest`, the
   one-line methods' folds (which bodies fold and which stay open, the
@@ -2499,7 +2964,20 @@ The server's own tests are described under its section, above ("Testing").
   language's file); `NewspeakHoverSectionsTest`, the server's section table
   through the platform's converter, its classes kept and its cells'
   Markdown rendered;
-  `NewspeakColorSettingsPageTest` is plain JUnit,
+  `DialectConversionTest`, the editor's conversion (the edit applied and
+  undone as one, an answer for changed text or for another version, a
+  refusal, no answer), and `DialectConversionFilesTest`, the "Newspeak"
+  submenu's placement and when its actions show, and the project view's
+  conversion (a folder's files converted, refused or skipped, several
+  files undone as one, ignored, excluded and library folders passed over,
+  a symbolic link not followed, cancellation, the text sent as the third
+  argument, a file without a document, a read-only file and a file
+  changed meanwhile left as they are, a server that fails or does not
+  answer asked once, and the report cut at 20 lines), each with only the
+  round trip to the server faked (`ServerRoundTrip`), beside
+  `protocol.rs`'s tests of `newspeak.convertDialect` in both forms, its
+  malformed arguments refused; `NewspeakColorSettingsPageTest` is plain
+  JUnit,
   over the colour settings page directly, with no platform test case needed
   either — like `ServerBinaryLocatorTest` and `NewspeakSemanticTokensTest`,
   which cover the binary lookup order and the semantic-token classification,
@@ -2572,7 +3050,8 @@ The server's own tests are described under its section, above ("Testing").
   debugger's three tasks above do.
 
 **Gates.** There is one suite: `cargo nextest run --workspace` runs
-`ns-analyzer`'s tests, the hints' behaviour oracle aside ("Hints"), before
+`ns-analyzer`'s tests, the hints' behaviour oracle and the incremental
+entry's shapes aside ("Hints", "Incremental recovery"), before
 every commit and under every stress mode, like every other crate's (`CLAUDE.md`, "Working in this repository"). Besides the
 language server's, they are the tests of `disasm` and `inspect`, which guard
 the compiler's output (the disassembly snapshots) and the image format (an
@@ -2584,8 +3063,9 @@ plugin's `check` on every commit (Gradle reruns its tests only when the
 plugin, a source they read or, for the lexer comparison, the Rust sources
 `dump-tokens` runs or the build settings changed, and, for the debugger's
 three tasks, the runtime's sources or the build settings),
-the hints' behaviour oracle for a commit touching `crates/ns-analyzer/`
-("Hints"), and `verifyPlugin buildPlugin`, which downloads several IDEs, on
+the hints' behaviour oracle and the incremental entry's shapes for a
+commit touching `crates/ns-analyzer/` ("Hints", "Incremental recovery"),
+and `verifyPlugin buildPlugin`, which downloads several IDEs, on
 a pull request that changes `editors/jetbrains/`, in the CI. A change to
 `crates/ns-syntax/src/lexer.rs` must be mirrored in `NewspeakLexer.kt` in the
 same commit, or the comparison fails.

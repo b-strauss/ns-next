@@ -399,7 +399,7 @@ fn a_self_referential_nested_class_is_a_program_error() {
     );
     assert_eq!(
         message,
-        "cyclic class definition: evaluating the superclass clause of class Inner \
+        "cyclic class definition: evaluating the inheritance clauses of class Inner \
          requires class Inner itself"
     );
     // The guard is scoped to the evaluation, not latched: a second access

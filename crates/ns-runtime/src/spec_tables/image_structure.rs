@@ -846,10 +846,13 @@ fn every_frame<'gc>(
         };
     let marker_level = level_of(mutator, both, &marker_mixin);
     let both_level = level_of(mutator, again, &both_mixin);
-    let clause = module_mixin
-        .superclass_clause_code
-        .clone()
-        .expect("a superclass clause body");
+    // A clause frame runs a clause of a declaration nested in its class:
+    // `Both`'s `<:` clause, the last of its clause bodies.
+    let clause = both_mixin
+        .clause_codes
+        .last()
+        .cloned()
+        .expect("a mixin clause body");
     let factory = factory_code(mutator.heap(), module).expect("a factory body");
     let object_class = mutator.builtin_class(BuiltinClass::Object);
     let object_mixin = mixin_of(mutator, object_class);
@@ -1300,7 +1303,6 @@ fn check_ranges_and_references(walker: &Walker, name: &str) {
             ("initializer", "Initializer"),
             ("own_initializer", "Initializer"),
             ("standalone_initializer", "Initializer"),
-            ("superclass_clause", "SuperclassClause"),
         ] {
             if walker.number(&format!("{row}.has_{field}")) != 0 {
                 assert_eq!(
@@ -1309,6 +1311,13 @@ fn check_ranges_and_references(walker: &Walker, name: &str) {
                     "{name}: `{row}.{field}`"
                 );
             }
+        }
+        for clause in 0..walker.number(&format!("{row}.clause_count")) {
+            assert_eq!(
+                body_kind(walker, &format!("{row}.clause[{clause}]")),
+                "SuperclassClause",
+                "{name}: `{row}`'s clause {clause}"
+            );
         }
     }
     for object in 0..walker.number("graph.count") {

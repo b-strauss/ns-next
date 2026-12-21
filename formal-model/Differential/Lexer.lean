@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import FormalModel.Lexical.Projection
+import FormalModel.Lexical.TextDialect
 
 /-!
 # `lexer-differential`
@@ -7,32 +7,38 @@ import FormalModel.Lexical.Projection
 `lake exe lexer-differential <dump.jsonl>` holds `ns-syntax`'s lexer to
 the proved lexer `lex` (`docs/design/formal-model.md`, "The differential
 run"). It reads the lines `ns-next-analyzer dump-tokens` prints, one JSON
-document a file: the file's name, its tokens with their UTF-8 byte
-offsets (`"bytes": [start, end]`, `EndOfInput` left out), its comments
-with their kinds, bytes and metadata bits -- a block of `///` lines one
-comment a line, as the model reads them -- and its refusals, each lexer
-diagnostic's rule and byte offset. It reads the
-named file itself, a name relative to the directory it runs in, reads it
-with `lexReading` -- `lex`, the pieces before a refusal kept
-(`lexReading_result`), those pieces proved to be lexemes read one after
-another from the text's start up to where the refusal holds
-(`lexReading_refused`), an accepted text's its segmentation's
-(`lexReading_accepted`) -- projects the pieces onto `ns-syntax`'s tokens
-(`projectToRust`, which hides no token: `lexReading_projection_covers`)
-and compares:
+document a file: the file's name, the dialect `ns-syntax` decided before
+its first token, its tokens with their UTF-8 byte offsets (`"bytes":
+[start, end]`, `EndOfInput` left out), its comments with their kinds,
+bytes and metadata bits -- a block of `///` lines one comment a line, as
+the model reads them -- and its refusals, each lexer diagnostic's rule
+and byte offset. It reads the named file itself, a name relative to the
+directory it runs in, reads it in the dump's dialect with `lexReading`
+-- `lex`, the pieces before a refusal kept (`lexReading_result`), those
+pieces proved to be lexemes read one after another from the text's
+start up to where the refusal holds (`lexReading_refused`), an accepted
+text's its segmentation's (`lexReading_accepted`) -- projects the pieces
+onto `ns-syntax`'s tokens (`projectToRust`, which hides no token:
+`lexReading_projection_covers`) and compares:
 
+- the dialect: the dump's and the one the model's lexer decides from the
+  text (`dialectOfText`);
 - where the model accepts the text: every token, kind and bytes, every
   comment, kind (block or line), bytes and whether it is a metadata
   comment, and that `ns-syntax` refuses nothing;
 - that every lexer diagnostic `ns-syntax` reports names its rule, the
   dump's `diagnostics` count the length of its `refusals`;
 - where the model refuses it: the first refusal, by its rule's
-  identifier and its byte, and the tokens and comments before it -- the
-  model's every token and comment before its refusal, `ns-syntax`'s
-  every one that ends at or before its first refusal. The model's reading ends at the first
-  refusal; what `ns-syntax` reads after it is its recovery, which the
-  book does not state. A token of `ns-syntax`'s that reaches past its
-  refusal is recovery too: it stands for the refused text.
+  identifier and its byte, and the tokens and comments before it --
+  each side's every one that ends at or before its first refusal. The
+  model's reading ends at the first refusal; what `ns-syntax` reads
+  after it is its recovery, which the book does not state. A token of
+  `ns-syntax`'s that reaches past its refusal is recovery too: it
+  stands for the refused text. A refusal may stand before pieces the
+  model read: an interpolation the text ends in is refused at its
+  string's head, and a line of a multi-line string at its start once
+  the closing line is read (`RefusedAt`), so that the model's pieces
+  that end past it are left out as `ns-syntax`'s are.
 
 The model's end-of-input token is dropped before the comparison, as the
 dump leaves `ns-syntax`'s out: both stand at the text's end. Each
@@ -43,13 +49,16 @@ disagreement fails the run; the last line counts the files, the tokens,
 the comments and the refusals compared.
 -/
 
-open Lean FormalModel.Lexical
+open Lean FormalModel FormalModel.Lexical
 
 namespace LexerDifferential
 
 /-- What `ns-syntax` read of one file, as the dump gives it. -/
 structure Dumped where
   file : String
+  /-- The dialect `ns-syntax` decided before the first token, which the
+  model reads the text in and compares with its own decision. -/
+  dialect : Dialect
   tokens : Array (String × Nat × Nat)
   refusals : Array (String × Nat)
   /-- The comments, each its kind (`Block` or `Line`), its bytes and
@@ -65,10 +74,23 @@ def readBytes (value : Json) : Except String (Nat × Nat) := do
   | [start, stop] => return (← start.getNat?, ← stop.getNat?)
   | _ => throw s!"bytes are not a pair: {value.compress}"
 
+/-- A dialect as the dump names it. -/
+def readDialect (name : String) : Except String Dialect :=
+  match name with
+  | "Newspeak3" => .ok .newspeak3
+  | "NewspeakNext" => .ok .newspeakNext
+  | other => .error s!"unknown dialect {other}"
+
+/-- A dialect's name, as the dump writes it. -/
+def dialectName : Dialect → String
+  | .newspeak3 => "Newspeak3"
+  | .newspeakNext => "NewspeakNext"
+
 /-- One line of the dump. -/
 def readDumped (line : String) : Except String Dumped := do
   let document ← Json.parse line
   let file ← document.getObjValAs? String "file"
+  let dialect ← readDialect (← document.getObjValAs? String "dialect")
   let tokens ← (← (← document.getObjVal? "tokens").getArr?).mapM fun token => do
     let kind ← token.getObjValAs? String "kind"
     let (start, stop) ← readBytes (← token.getObjVal? "bytes")
@@ -80,7 +102,7 @@ def readDumped (line : String) : Except String Dumped := do
     let (start, stop) ← readBytes (← comment.getObjVal? "bytes")
     return (kind, start, stop, ← comment.getObjValAs? Bool "metadata")
   let diagnostics ← document.getObjValAs? Nat "diagnostics"
-  return { file, tokens, refusals, comments, diagnostics }
+  return { file, dialect, tokens, refusals, comments, diagnostics }
 
 /-- A token as both sides print it. -/
 def showToken (kind : String) (start stop : Nat) : String :=
@@ -168,13 +190,20 @@ structure Outcome where
 
 /-- One file compared. -/
 def compare (dumped : Dumped) (text : String) : Outcome :=
-  let reading := lexReading text
+  let reading := lexReading dumped.dialect text
   let projected := projectToRust text reading.pieces
   let model := (modelKinds [] (tokensOf reading.pieces) projected).zip projected
     |>.filter (fun (_, token) => token.kind != .endOfInput)
     |>.map fun (kinds, token) => (kinds, token.kind.name, token.start, token.stop)
   let rustRefused := dumped.refusals[0]?
   let modelRefused := reading.refused.map fun refused => (refused.rule.identifier, refused.position)
+  -- Where the model refuses, only its tokens and comments that end at
+  -- or before the refusal are compared, as `ns-syntax`'s are below: a
+  -- refusal at an interpolated string's head or at a line of a
+  -- multi-line string stands before pieces read after it.
+  let model := match modelRefused with
+    | some (_, position) => model.filter fun (_, _, _, stop) => stop ≤ position
+    | none => model
   -- Before a refusal only the tokens `ns-syntax` read before its own
   -- first refusal are compared; a token that reaches past it -- the
   -- symbol of a refused `#'`, the string of a refused `'` -- is its
@@ -187,7 +216,10 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
   let rustComments := match rustRefused with
     | some (_, position) => dumped.comments.toList.filter fun (_, _, stop, _) => stop ≤ position
     | none => dumped.comments.toList
-  let comments := modelComments text.toUTF8 reading.pieces
+  let comments := match modelRefused with
+    | some (_, position) =>
+      (modelComments text.toUTF8 reading.pieces).filter fun (_, _, stop, _) => stop ≤ position
+    | none => modelComments text.toUTF8 reading.pieces
   let refusalDifference :=
     if modelRefused == rustRefused then none
     else some s!"model {showRefusal modelRefused}, ns-syntax {showRefusal rustRefused}"
@@ -198,8 +230,13 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
     if dumped.diagnostics == dumped.refusals.size then none
     else some s!"ns-syntax reported {dumped.diagnostics} lexer diagnostics, \
       {dumped.refusals.size} of them under a rule"
+  let modelDialect := dialectOfText text
+  let dialectDifference :=
+    if modelDialect == dumped.dialect then none
+    else some s!"model dialect {dialectName modelDialect}, ns-syntax {dialectName dumped.dialect}"
   let disagreements :=
-    [firstTokenDifference model rust, firstCommentDifference comments rustComments,
+    [dialectDifference, firstTokenDifference model rust,
+        firstCommentDifference comments rustComments,
       refusalDifference, unnamed].filterMap id
   { disagreements := disagreements.map (s!"{dumped.file}: " ++ ·),
     tokens := model.length,

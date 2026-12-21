@@ -1,5 +1,6 @@
 import Lean
 import FormalModel.Lexical.Determinism
+import FormalModel.ProveApart
 
 /-!
 # The segmentation of the near ties and the refusals
@@ -9,10 +10,18 @@ decides by a near tie or refuses (the plan's Review Focus 1 and 2). It is
 proved by constructing the derivation: every lexeme's candidate, and the
 absence of a longer candidate at its position, which an inversion of
 every production on the concrete text shows. `Segments.unique` makes the
-stated segmentation the only one.
+stated segmentation the only one. Each is Newspeak3's, the dialect the
+`lex.*` rules it names are written for.
 -/
 
+-- Each theorem is elaborated after the one before it, never beside it:
+-- the inversions' peaks, a few hundred megabytes each, would otherwise
+-- add up over the theorems elaborated at once.
+set_option Elab.async false
+
 namespace FormalModel.Lexical
+
+variable {dialect : Dialect}
 
 /-! ## Constructing and inverting derivations on a concrete text -/
 
@@ -27,16 +36,17 @@ theorem utf8Size_two {character : Char} (large : ¬ character.val ≤ 127)
 /-- An identifier's candidate, its kind given by an equation, so that a
 derivation for a stated token can be built. -/
 theorem Candidate.identifier_as {text : String} {previous : Option Piece} {start stop : Nat}
-    {kind : TokenKind} (name : Identifier text start stop) (named : wordKind text start stop = kind) :
-    Candidate text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
-  named ▸ Candidate.identifier name
+    {kind : TokenKind} (notRaw : rawPrefixStands dialect text start = false)
+    (name : Identifier text start stop) (named : wordKind text start stop = kind) :
+    Candidate dialect text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
+  named ▸ Candidate.identifier notRaw name
 
 /-- A block comment's candidate, its metadata bit given by an
 equation. -/
 theorem Candidate.blockComment_as {text : String} {previous : Option Piece} {start stop : Nat}
     {metadata : Bool} (comment : BlockComment text start stop)
     (read : isMetadataComment text start stop = metadata) :
-    Candidate text previous start (.comment start stop metadata) stop :=
+    Candidate dialect text previous start (.comment start stop metadata) stop :=
   read ▸ Candidate.blockComment comment
 
 /-- A punctuation token's candidate, its stop given by an equation. -/
@@ -45,9 +55,10 @@ theorem Candidate.punctuation_as {text : String} {previous : Option Piece} {star
     (listed : (spelling, kind) ∈ _root_.FormalModel.Lexical.punctuation)
     (stands : standsAt text start spelling.toList = true)
     (notGivingWay : punctuationGivesWay text start spelling = false)
+    (ofDialect : isPunctuationOf dialect spelling = true)
     (length : start + spelling.toList.length = stop) :
-    Candidate text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
-  length ▸ Candidate.punctuation listed stands notGivingWay
+    Candidate dialect text previous start (.token ⟨kind, start, stop, joins previous⟩) stop :=
+  length ▸ Candidate.punctuation listed stands notGivingWay ofDialect
 
 /-- The one-character form of a double-quoted string, its stop given by
 an equation. -/
@@ -58,6 +69,20 @@ theorem DoubleQuoted.oneCharacter_as {text : String} {start stop : Nat} {charact
     (length : start + 2 + character.utf8Size = stop) : DoubleQuoted text start stop :=
   length ▸ DoubleQuoted.oneCharacter opens inner closes
 
+/-- A Newspeak3 lexeme outside every interpolation is a step: no
+interpolation is open, and no string's head stands in Newspeak3. -/
+theorem Step.outside {text : String} {previous : Option Piece} {position next : Nat}
+    {piece : Piece} (lexeme : Lexeme .newspeak3 text previous position piece next) :
+    Step .newspeak3 text [] previous position piece next [] :=
+  Step.lexeme rfl (fun next => by cases next) lexeme (fun oneLine => by cases oneLine)
+
+/-- A Newspeak3 lexical refusal outside every interpolation is the
+reading's refusal. -/
+theorem RefusedAt.outside {text : String} {previous : Option Piece} {position : Nat}
+    {refused : Refusal} (refusal : LexicalRefusal .newspeak3 text previous position refused) :
+    RefusedAt .newspeak3 text [] previous position refused :=
+  RefusedAt.lexical rfl (fun next => by cases next) refusal
+
 /-- Evaluates the lookups of a concrete text in every hypothesis and the
 goal. -/
 syntax "evaluate_text" : tactic
@@ -67,12 +92,14 @@ macro_rules
         characterIs, isEnd, utf8Size_one, utf8Size_two, commentOpening, commentClosing,
         lineCommentOpening, doubledQuote, continuesSelector, fractionFollows, exponentFollows,
         oneCharacterStringAt, isSignBefore, punctuationGivesWay, symbolFormBegins, joins,
-        isPunctuationAlone] at *))
+        isPunctuationAlone, separates, selectorIsPunctuation, isPunctuationOf,
+        munchesBars] at *))
 
 /-- The productions an inversion takes apart. -/
 def invertible : List Lean.Name :=
   [``Run, ``NonemptyRun, ``Identifier, ``Keyword, ``SetterKeyword, ``Keywords, ``SelectorRest,
-    ``BinarySelector, ``SymbolSelector, ``OptionalMinus, ``Fraction, ``Exponent, ``DecimalNumber, ``RadixNumber,
+    ``BinarySelector, ``SymbolSelector, ``OptionalMinus, ``Digits, ``DigitsRest, ``Fraction,
+    ``Exponent, ``DecimalNumber, ``RadixNumber, ``PrefixedNumber,
     ``SingleQuotedRest, ``DoubleQuotedRest, ``DoubleQuoted, ``CommentItems, ``BlockComment,
     ``LineComment, ``SymbolBody]
 
@@ -131,7 +158,8 @@ syntax "derive" : tactic
 unknown character by reading it, or a production by `derive`. -/
 syntax "close_premise" : tactic
 macro_rules
-  | `(tactic| close_premise) => `(tactic| first | decide | rfl | derive)
+  | `(tactic| close_premise) =>
+    `(tactic| first | decide | rfl | (intro next; cases next; done) | derive)
 macro_rules
   | `(tactic| derive) =>
     `(tactic| first
@@ -149,6 +177,10 @@ macro_rules
       | (apply SymbolSelector.intro <;> close_premise)
       | (apply OptionalMinus.taken <;> close_premise)
       | (apply OptionalMinus.absent <;> close_premise)
+      | (apply Digits.intro <;> close_premise)
+      | (apply DigitsRest.digit <;> close_premise)
+      | (apply DigitsRest.separator <;> close_premise)
+      | (apply DigitsRest.stop <;> close_premise)
       | (apply Fraction.taken <;> close_premise)
       | (apply Fraction.absent <;> close_premise)
       | (apply Exponent.taken <;> close_premise)
@@ -217,21 +249,24 @@ macro_rules
       | (apply Candidate.doubleQuotedString <;> close_premise)
       | (apply Candidate.symbol <;> close_premise))
 
-/-- Builds the lexeme for a stated piece: its candidate, and no longer
-one. -/
+/-- Builds the step of a lexeme for a stated piece, outside every
+interpolation and in Newspeak3, where no string's head stands: its
+candidate, and no longer one. -/
 syntax "lexeme" : tactic
 macro_rules
   | `(tactic| lexeme) =>
     `(tactic| (
+      apply Step.outside
       apply Lexeme.longest
       · candidate
       · no_longer))
 
-/-- Builds a refusal at a position. -/
+/-- Builds a refusal at a position, outside every interpolation and in
+Newspeak3. -/
 syntax "refusal" : tactic
 macro_rules
   | `(tactic| refusal) =>
-    `(tactic| first
+    `(tactic| apply RefusedAt.outside <;> first
       | (apply LexicalRefusal.unexpectedCharacter <;> close_premise)
       | (apply LexicalRefusal.unterminatedComment <;> close_premise)
       | (apply LexicalRefusal.unterminatedSingleQuoted <;> close_premise)
@@ -242,11 +277,12 @@ macro_rules
       | (apply LexicalRefusal.symbolExpected <;> close_premise))
 
 /-- Builds the segmentation of a concrete text into stated pieces, or
-into a refusal that no lexeme precedes. -/
+into a refusal that no lexeme precedes, apart (`prove_apart`), so that
+what the inversions build is dropped once the segmentation is found. -/
 syntax "segments" : tactic
 macro_rules
   | `(tactic| segments) =>
-    `(tactic| (
+    `(tactic| prove_apart (
       refine Segments.read (by decide) ?_
       repeat (first
         | (apply SegmentsFrom.finish; decide)
@@ -269,18 +305,19 @@ is not followed by `=`. -/
 -- spec: lex.keyword
 -- spec: lex.assignment-refused
 theorem identifier_then_assignment :
-    Segments "a:=" (.error ⟨.assignment, 1⟩) := by
-  refine Segments.read (by decide) ?_
-  lexeme_then .token ⟨.identifier, 0, 1, false⟩
-  apply SegmentsFrom.refuse
-  refusal
+    Segments .newspeak3 "a:=" (.error ⟨.assignment, 1⟩) := by
+  prove_apart
+    refine Segments.read (by decide) ?_
+    lexeme_then .token ⟨.identifier, 0, 1, false⟩
+    apply SegmentsFrom.refuse
+    refusal
 
 /-- `x::=` is the identifier `x` and the punctuation `::=`: a setter
 keyword's `::` is not followed by `=`. -/
 -- spec: lex.setter-keyword
 -- spec: lex.punctuation
 theorem identifier_then_colon_colon_equals :
-    Segments "x::=" (.ok [.token ⟨.identifier, 0, 1, false⟩,
+    Segments .newspeak3 "x::=" (.ok [.token ⟨.identifier, 0, 1, false⟩,
       .token ⟨.colonColonEquals, 1, 4, true⟩, .token ⟨.endOfInput, 4, 4, true⟩]) := by
   segments
 
@@ -290,7 +327,7 @@ than the keyword, which a second `:` excludes. -/
 -- spec: lex.keyword
 -- spec: lex.longest-token
 theorem setter_keyword :
-    Segments "x:: y" (.ok [.token ⟨.setterKeyword, 0, 3, false⟩, .whitespace 3 4,
+    Segments .newspeak3 "x:: y" (.ok [.token ⟨.setterKeyword, 0, 3, false⟩, .whitespace 3 4,
       .token ⟨.identifier, 4, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩]) := by
   segments
 
@@ -298,7 +335,7 @@ theorem setter_keyword :
 -- spec: lex.number.radix
 -- spec: lex.longest-token
 theorem radix_number :
-    Segments "16r1F" (.ok [.token ⟨.radixNumber, 0, 5, false⟩,
+    Segments .newspeak3 "16r1F" (.ok [.token ⟨.radixNumber, 0, 5, false⟩,
       .token ⟨.endOfInput, 5, 5, true⟩]) := by
   segments
 
@@ -307,7 +344,7 @@ radix is the grammar's check (`syntax.literal.number`), not the
 lexer's. -/
 -- spec: lex.number.radix
 theorem radix_number_with_digits_past_its_radix :
-    Segments "16rZZ" (.ok [.token ⟨.radixNumber, 0, 5, false⟩,
+    Segments .newspeak3 "16rZZ" (.ok [.token ⟨.radixNumber, 0, 5, false⟩,
       .token ⟨.endOfInput, 5, 5, true⟩]) := by
   segments
 
@@ -315,7 +352,8 @@ theorem radix_number_with_digits_past_its_radix :
 follows the `r`. -/
 -- spec: lex.number.radix
 theorem radix_without_digits :
-    Segments "2r" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+    Segments .newspeak3 "2r" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩,
+      .token ⟨.identifier, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩]) := by
   segments
 
@@ -323,7 +361,8 @@ theorem radix_without_digits :
 only when complete. -/
 -- spec: lex.number
 theorem exponent_without_digits :
-    Segments "1e" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+    Segments .newspeak3 "1e" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩,
+      .token ⟨.identifier, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩]) := by
   segments
 
@@ -331,7 +370,7 @@ theorem exponent_without_digits :
 only when complete. -/
 -- spec: lex.number
 theorem fraction_without_digits :
-    Segments "1." (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.dot, 1, 2, true⟩,
+    Segments .newspeak3 "1." (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.dot, 1, 2, true⟩,
       .token ⟨.endOfInput, 2, 2, true⟩]) := by
   segments
 
@@ -340,7 +379,7 @@ theorem fraction_without_digits :
 or a negative number. -/
 -- spec: lex.number.sign
 theorem sign_after_an_operand :
-    Segments "3 -4" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .whitespace 1 2,
+    Segments .newspeak3 "3 -4" (.ok [.token ⟨.decimalNumber, 0, 1, false⟩, .whitespace 1 2,
       .token ⟨.binarySelector, 2, 3, false⟩, .token ⟨.decimalNumber, 3, 4, true⟩,
       .token ⟨.endOfInput, 4, 4, true⟩]) := by
   segments
@@ -350,7 +389,7 @@ number never follows a number's sign. -/
 -- spec: lex.number.sign
 -- spec: lex.number.radix
 theorem no_radix_after_a_sign :
-    Segments "-16rFF" (.ok [.token ⟨.binarySelector, 0, 1, false⟩,
+    Segments .newspeak3 "-16rFF" (.ok [.token ⟨.binarySelector, 0, 1, false⟩,
       .token ⟨.decimalNumber, 1, 3, true⟩, .token ⟨.identifier, 3, 6, true⟩,
       .token ⟨.endOfInput, 6, 6, true⟩]) := by
   segments
@@ -358,7 +397,7 @@ theorem no_radix_after_a_sign :
 /-- `>>` is one binary selector, longer than the punctuation `>`. -/
 -- spec: lex.binary-selector
 theorem two_greater_thans :
-    Segments ">>" (.ok [.token ⟨.binarySelector, 0, 2, false⟩,
+    Segments .newspeak3 ">>" (.ok [.token ⟨.binarySelector, 0, 2, false⟩,
       .token ⟨.endOfInput, 2, 2, true⟩]) := by
   segments
 
@@ -367,7 +406,7 @@ theorem two_greater_thans :
 -- spec: lex.binary-selector
 -- spec: lex.punctuation
 theorem three_bars :
-    Segments "|||" (.ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
+    Segments .newspeak3 "|||" (.ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
       .token ⟨.endOfInput, 3, 3, true⟩]) := by
   segments
 
@@ -376,7 +415,8 @@ theorem three_bars :
 -- spec: lex.symbol
 -- spec: lex.binary-selector
 theorem symbol_of_two_bars :
-    Segments "#||" (.ok [.token ⟨.symbol, 0, 3, false⟩, .token ⟨.endOfInput, 3, 3, true⟩]) := by
+    Segments .newspeak3 "#||" (.ok [.token ⟨.symbol, 0, 3, false⟩,
+      .token ⟨.endOfInput, 3, 3, true⟩]) := by
   segments
 
 /-- `#||///` is the symbol `#||` and a line comment: a symbol's binary
@@ -384,7 +424,7 @@ selector ends before `///` too. -/
 -- spec: lex.symbol
 -- spec: lex.comment.line
 theorem symbol_of_two_bars_before_a_line_comment :
-    Segments "#||///" (.ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
+    Segments .newspeak3 "#||///" (.ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
       .token ⟨.endOfInput, 6, 6, false⟩]) := by
   segments
 
@@ -392,7 +432,7 @@ theorem symbol_of_two_bars_before_a_line_comment :
 stands. -/
 -- spec: lex.comment.line
 theorem four_slashes :
-    Segments "////" (.ok [.comment 0 4 false, .token ⟨.endOfInput, 4, 4, false⟩]) := by
+    Segments .newspeak3 "////" (.ok [.comment 0 4 false, .token ⟨.endOfInput, 4, 4, false⟩]) := by
   segments
 
 /-- `""""` is the one-character string `"""` and the start of another,
@@ -400,17 +440,18 @@ which reaches the end unclosed. -/
 -- spec: lex.string.one-character
 -- spec: lex.string.double-quoted
 theorem four_double_quotes :
-    Segments "\"\"\"\"" (.error ⟨.doubleQuotedString, 3⟩) := by
-  refine Segments.read (by decide) ?_
-  lexeme_then .token ⟨.doubleQuotedString, 0, 3, false⟩
-  apply SegmentsFrom.refuse
-  refusal
+    Segments .newspeak3 "\"\"\"\"" (.error ⟨.doubleQuotedString, 3⟩) := by
+  prove_apart
+    refine Segments.read (by decide) ?_
+    lexeme_then .token ⟨.doubleQuotedString, 0, 3, false⟩
+    apply SegmentsFrom.refuse
+    refusal
 
 /-- `"""" "` is the one-character string `"""` and the one-character
 string holding a space. -/
 -- spec: lex.string.one-character
 theorem four_double_quotes_and_another_string :
-    Segments "\"\"\"\" \"" (.ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
+    Segments .newspeak3 "\"\"\"\" \"" (.ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
       .token ⟨.doubleQuotedString, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩]) := by
   segments
 
@@ -418,14 +459,14 @@ theorem four_double_quotes_and_another_string :
 closes, and the outer one reaches the end unclosed. -/
 -- spec: lex.comment.block
 theorem nested_comment_unclosed :
-    Segments "(* (* *)" (.error ⟨.blockComment, 0⟩) := by
+    Segments .newspeak3 "(* (* *)" (.error ⟨.blockComment, 0⟩) := by
   segments
 
 /-- `'it''s'` is one string: a doubled quote is taken whenever it
 stands. -/
 -- spec: lex.string.single-quoted
 theorem doubled_quote :
-    Segments "'it''s'" (.ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
+    Segments .newspeak3 "'it''s'" (.ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
       .token ⟨.endOfInput, 7, 7, true⟩]) := by
   segments
 
@@ -433,19 +474,19 @@ theorem doubled_quote :
 
 -- spec: lex.string.single-quoted
 theorem single_quoted_string_unclosed :
-    Segments "'abc" (.error ⟨.singleQuotedString, 0⟩) := by
+    Segments .newspeak3 "'abc" (.error ⟨.singleQuotedString, 0⟩) := by
   segments
 
 -- spec: lex.string.double-quoted
 theorem double_quoted_string_unclosed :
-    Segments "\"abc" (.error ⟨.doubleQuotedString, 0⟩) := by
+    Segments .newspeak3 "\"abc" (.error ⟨.doubleQuotedString, 0⟩) := by
   segments
 
 /-- `37r1` is one radix number: a radix past 36 is refused by the
 grammar (`syntax.literal.number`), not by the lexer. -/
 -- spec: lex.number.radix
 theorem radix_past_thirty_six :
-    Segments "37r1" (.ok [.token ⟨.radixNumber, 0, 4, false⟩,
+    Segments .newspeak3 "37r1" (.ok [.token ⟨.radixNumber, 0, 4, false⟩,
       .token ⟨.endOfInput, 4, 4, true⟩]) := by
   segments
 
@@ -453,16 +494,16 @@ theorem radix_past_thirty_six :
 the grammar (`syntax.literal.number`), not by the lexer. -/
 -- spec: lex.number.radix
 theorem digit_beyond_the_radix :
-    Segments "2r12" (.ok [.token ⟨.radixNumber, 0, 4, false⟩,
+    Segments .newspeak3 "2r12" (.ok [.token ⟨.radixNumber, 0, 4, false⟩,
       .token ⟨.endOfInput, 4, 4, true⟩]) := by
   segments
 
 -- spec: lex.assignment-refused
-theorem assignment_refused : Segments ":=" (.error ⟨.assignment, 0⟩) := by
+theorem assignment_refused : Segments .newspeak3 ":=" (.error ⟨.assignment, 0⟩) := by
   segments
 
 -- spec: lex.literal-array-refused
-theorem literal_array_refused : Segments "#(" (.error ⟨.literalArray, 0⟩) := by
+theorem literal_array_refused : Segments .newspeak3 "#(" (.error ⟨.literalArray, 0⟩) := by
   segments
 
 /-- `#'abc` is refused as its string is, under the string's rule, at the
@@ -470,29 +511,29 @@ string's quote. -/
 -- spec: lex.symbol
 -- spec: lex.string.single-quoted
 theorem symbol_string_unclosed :
-    Segments "#'abc" (.error ⟨.singleQuotedString, 1⟩) := by
+    Segments .newspeak3 "#'abc" (.error ⟨.singleQuotedString, 1⟩) := by
   segments
 
 /-- `#///` is a refused `#`: no binary selector begins at `///`. -/
 -- spec: lex.symbol
 -- spec: lex.comment.line
-theorem symbol_before_a_line_comment : Segments "#///" (.error ⟨.symbol, 0⟩) := by
+theorem symbol_before_a_line_comment : Segments .newspeak3 "#///" (.error ⟨.symbol, 0⟩) := by
   segments
 
 /-- `$` begins no token, whitespace or comment. -/
 -- spec: lex.source
-theorem dollar_refused : Segments "$" (.error ⟨.source, 0⟩) := by
+theorem dollar_refused : Segments .newspeak3 "$" (.error ⟨.source, 0⟩) := by
   segments
 
 /-- A character outside ASCII outside a comment and a string. -/
 -- spec: lex.source
-theorem non_ascii_refused : Segments "é" (.error ⟨.source, 0⟩) := by
+theorem non_ascii_refused : Segments .newspeak3 "é" (.error ⟨.source, 0⟩) := by
   segments
 
 /-- A text longer than a source may be is refused at its start. -/
 -- spec: lex.source
 theorem source_too_long {text : String} (long : maximumSourceBytes < text.utf8ByteSize) :
-    Segments text (.error ⟨.source, 0⟩) :=
+    Segments dialect text (.error ⟨.source, 0⟩) :=
   Segments.tooLong long
 
 /-! ## Further rules -/
@@ -500,20 +541,22 @@ theorem source_too_long {text : String} (long : maximumSourceBytes < text.utf8By
 /-- A metadata comment: past whitespace, `:`, a tag and `:`. -/
 -- spec: lex.comment.metadata
 theorem metadata_comment :
-    Segments "(* :module: a *)" (.ok [.comment 0 16 true,
+    Segments .newspeak3 "(* :module: a *)" (.ok [.comment 0 16 true,
       .token ⟨.endOfInput, 16, 16, false⟩]) := by
   segments
 
 /-- A comment nested in a comment closes before it. -/
 -- spec: lex.comment.block
 theorem nested_comment :
-    Segments "(*(**)*)" (.ok [.comment 0 8 false, .token ⟨.endOfInput, 8, 8, false⟩]) := by
+    Segments .newspeak3 "(*(**)*)" (.ok [.comment 0 8 false,
+      .token ⟨.endOfInput, 8, 8, false⟩]) := by
   segments
 
 /-- `#at:put` is `#at:` and the identifier `put`. -/
 -- spec: lex.symbol
 theorem symbol_of_keywords :
-    Segments "#at:put" (.ok [.token ⟨.symbol, 0, 4, false⟩, .token ⟨.identifier, 4, 7, true⟩,
+    Segments .newspeak3 "#at:put" (.ok [.token ⟨.symbol, 0, 4, false⟩,
+      .token ⟨.identifier, 4, 7, true⟩,
       .token ⟨.endOfInput, 7, 7, true⟩]) := by
   segments
 
@@ -521,7 +564,7 @@ theorem symbol_of_keywords :
 -- spec: lex.binary-selector
 -- spec: lex.comment.line
 theorem selector_before_a_line_comment :
-    Segments "a +/// x" (.ok [.token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
+    Segments .newspeak3 "a +/// x" (.ok [.token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
       .token ⟨.binarySelector, 2, 3, false⟩, .comment 3 8 false,
       .token ⟨.endOfInput, 8, 8, false⟩]) := by
   segments
@@ -529,7 +572,7 @@ theorem selector_before_a_line_comment :
 /-- `class` has a token of its own; `lazy` is an identifier. -/
 -- spec: lex.unreserved-words
 theorem words_with_tokens :
-    Segments "class lazy" (.ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
+    Segments .newspeak3 "class lazy" (.ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
       .token ⟨.identifier, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩]) := by
   segments
 

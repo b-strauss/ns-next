@@ -7,28 +7,40 @@
 use std::collections::HashSet;
 
 use ns_syntax::ast::{
-    CodeBody, Expression, ExpressionKind, MessageSend, Selector, SlotDeclaration, Statement,
+    CodeBody, Expression, ExpressionKind, MessageSend, Selector, Send, SlotDeclaration, Statement,
     StatementKind,
 };
 
 /// One node `each_node` hands over.
 enum Node<'tree> {
     Expression(&'tree Expression),
+    /// Every send of a chain of messages, its outermost one included,
+    /// which a receiver of another message is not handed over as an
+    /// expression of its own.
+    Send(&'tree Send),
     Message(&'tree MessageSend),
 }
 
-/// Hands `visit` every expression and every message in `expression`, the
-/// code of its closures included.
+/// Hands `visit` every expression, every send and every message in
+/// `expression`, the code of its closures included.
 fn each_node<'tree>(expression: &'tree Expression, visit: &mut dyn FnMut(Node<'tree>)) {
     visit(Node::Expression(expression));
     match &expression.kind {
-        ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::ObjectLiteral(_) => {}
+        ExpressionKind::Interpolation(interpolation) => {
+            for inner in interpolation.expressions() {
+                each_node(inner, visit);
+            }
+        }
         // A chain of messages is walked link by link: it nests as deep as
         // the source is long.
         ExpressionKind::Send(send) => {
             let (links, receiver) = send.receiver_chain();
             each_node(receiver, visit);
             for link in links.iter().rev() {
+                visit(Node::Send(link));
                 visit(Node::Message(&link.message));
                 for argument in &link.message.arguments {
                     each_node(argument, visit);
@@ -89,6 +101,7 @@ fn names(node: &Node<'_>, name: &str) -> bool {
             ExpressionKind::Assign { target, .. } => target.name == name,
             _ => false,
         },
+        Node::Send(_) => false,
         Node::Message(message) => {
             is_setter_of(message, name)
                 || matches!(&message.selector, Selector::Unary(selector) if selector == name)
@@ -103,6 +116,11 @@ pub(super) fn implicit_setter_send(expression: &Expression) -> Option<(&str, &Ex
     let ExpressionKind::Send(send) = &expression.kind else {
         return None;
     };
+    implicit_setter(send)
+}
+
+/// `implicit_setter_send` of a send, wherever it stands.
+fn implicit_setter(send: &Send) -> Option<(&str, &Expression)> {
     let receiver_is_implicit = send.receiver.synthesized
         && matches!(&send.receiver.kind, ExpressionKind::Identifier(identifier) if identifier.name == "self");
     let Selector::Keyword(selector) = &send.message.selector else {
@@ -136,20 +154,26 @@ pub(super) fn expression_mentions(expression: &Expression, name: &str) -> bool {
 /// included: with `name:: e`, or with the implicit-receiver send
 /// `name: e`, which writes a mutable local of that name as `name::` does
 /// (`ns-runtime`'s `resolver/local_writes.rs`) -- the only ways a local is
-/// written.
+/// written -- wherever it stands: a statement, an argument, or the
+/// receiver of a further message, `(name: e) printString`.
 pub(super) fn assigned_in<'tree>(
     slots: &'tree [SlotDeclaration],
     statements: &'tree [Statement],
 ) -> HashSet<&'tree str> {
     let mut assigned = HashSet::new();
-    let mut visit = |node: Node<'tree>| {
-        if let Node::Expression(expression) = node {
-            if let ExpressionKind::Assign { target, .. } = &expression.kind {
-                assigned.insert(target.name.as_str());
-            } else if let Some((name, _)) = implicit_setter_send(expression) {
+    let mut visit = |node: Node<'tree>| match node {
+        Node::Expression(Expression {
+            kind: ExpressionKind::Assign { target, .. },
+            ..
+        }) => {
+            assigned.insert(target.name.as_str());
+        }
+        Node::Send(send) => {
+            if let Some((name, _)) = implicit_setter(send) {
                 assigned.insert(name);
             }
         }
+        Node::Expression(_) | Node::Message(_) => {}
     };
     each_node_in_slots(slots, &mut visit);
     for statement in statements {

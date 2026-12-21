@@ -138,8 +138,9 @@ fn attribute_code(decoded: &mixins::Decoded, codes: &[Rc<CompiledCode>]) -> Vec<
         if let Some(id) = code.initializer {
             claim(id, &owner, &initializer_member(InitializerBody::Full));
         }
-        if let Some(id) = code.superclass_clause {
-            claim(id, &owner, "superclass clause");
+        for (index, id) in code.clauses.iter().enumerate() {
+            let name = crate::interpreter::nested::clause_name("", index);
+            claim(*id, &owner, name.trim_start());
         }
     }
     for (label, body) in labels.iter_mut().zip(codes.iter()) {
@@ -193,11 +194,14 @@ fn expand_mixin(mixin: &Rc<crate::mixin::Mixin>, code: &mixins::MixinCode) -> St
             initializer_member(InitializerBody::Standalone),
             code.standalone_initializer,
         ),
-        ("superclass clause".to_string(), code.superclass_clause),
     ] {
         if let Some(id) = id {
             let _ = writeln!(out, "      {what} -> code {id}");
         }
+    }
+    for (index, id) in code.clauses.iter().enumerate() {
+        let name = crate::interpreter::nested::clause_name("", index);
+        let _ = writeln!(out, "      {} -> code {id}", name.trim_start());
     }
     for (index, clause) in mixin.mixin_applications.iter().enumerate() {
         let _ = writeln!(

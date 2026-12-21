@@ -1,0 +1,1 @@
+NewspeakNext class A {} { method m: p <T> where { E satisfies

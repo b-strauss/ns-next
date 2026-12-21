@@ -14,21 +14,21 @@ use lsp_types::notification::{
     Notification as NotificationKind, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting, HoverRequest,
-    Request as RequestKind, SemanticTokensFullRequest,
+    CodeActionRequest, DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting,
+    HoverRequest, Request as RequestKind, SemanticTokensFullRequest,
 };
 use lsp_types::{
     CodeActionParams, CodeActionProviderCapability, Diagnostic, DiagnosticSeverity,
-    DocumentFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, FoldingRangeParams,
-    FoldingRangeProviderCapability, HoverParams, HoverProviderCapability, LogMessageParams,
-    MessageType, OneOf, PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensParams, SemanticTokensServerCapabilities,
-    ServerCapabilities, TextDocumentIdentifier, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextEdit, Uri,
+    DocumentFormattingParams, DocumentSymbolParams, DocumentSymbolResponse, ExecuteCommandOptions,
+    ExecuteCommandParams, FoldingRangeParams, FoldingRangeProviderCapability, HoverParams,
+    HoverProviderCapability, LogMessageParams, MessageType, OneOf, PublishDiagnosticsParams, Range,
+    SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    SemanticTokensServerCapabilities, ServerCapabilities, TextDocumentIdentifier,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit, Uri,
 };
 use ns_syntax::{Severity, Span};
 
-use crate::analysis::{Analysis, analyze_at};
+use crate::analysis::{Analysis, analyze_with_history};
 use crate::breakable::{self, Breakable};
 use crate::code_actions;
 use crate::document_symbols;
@@ -37,6 +37,7 @@ use crate::expression_at;
 use crate::file_uri::file_path_of;
 use crate::folding;
 use crate::hover;
+use crate::incremental::AcceptedVersion;
 use crate::method_names;
 use crate::semantic_tokens;
 
@@ -59,14 +60,26 @@ struct Document {
     /// The edit applying every hint, computed by the first code-action
     /// request that needs it: each round of it parses the text afresh.
     whole_file_edit: OnceCell<Option<(Span, String)>>,
+    /// The last version of the document `parse` accepted, this one or an
+    /// earlier one, from which a change is read (`incremental.rs`); `None`
+    /// for a document opened or read from disk with errors and changed
+    /// into no accepted version since.
+    last_accepted: Option<AcceptedVersion>,
 }
 
 impl Document {
     /// `path` is the file the document's URI names, if any: the module
     /// metadata's check tells the binary's own core library by it.
-    fn new(text: String, version: i32, path: Option<&std::path::Path>) -> Document {
+    /// `previous` is the last accepted version of the document this one
+    /// changes, `None` for one opened or read from disk.
+    fn new(
+        text: String,
+        version: i32,
+        path: Option<&std::path::Path>,
+        previous: Option<AcceptedVersion>,
+    ) -> Document {
         let line_index = LineIndex::new(&text);
-        let analysis = analyze_at(&text, path);
+        let (analysis, last_accepted) = analyze_with_history(&text, path, previous);
         Document {
             text,
             version,
@@ -74,6 +87,7 @@ impl Document {
             breakable_lines: OnceCell::new(),
             line_index,
             analysis,
+            last_accepted,
         }
     }
 }
@@ -94,6 +108,10 @@ fn capabilities() -> ServerCapabilities {
         document_formatting_provider: Some(OneOf::Left(true)),
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![CONVERT_DIALECT.to_string()],
+            ..ExecuteCommandOptions::default()
+        }),
         ..ServerCapabilities::default()
     }
 }
@@ -152,6 +170,7 @@ fn answer(
         method_names::METHOD => method_names_of(documents, request),
         method_names::IDENTITY_METHOD => module_identity_of(documents, request),
         expression_at::METHOD => expression_at_of(documents, request),
+        ExecuteCommand::METHOD => executed_command_of(documents, request),
         _ => Response::new_err(
             request.id,
             ErrorCode::MethodNotFound as i32,
@@ -223,6 +242,152 @@ fn formatting_of(documents: &HashMap<String, Document>, request: Request) -> Res
         .into_iter()
         .collect();
     Response::new_ok(request.id, edits)
+}
+
+/// The command that converts a document into the other dialect
+/// (`r[syntax.next.conversion]`), which the plugin's "Convert to
+/// NewspeakNext" and "Convert to Newspeak3" send: `[uri, dialect]` for an
+/// open document, or `[uri, dialect, text]` for a file the client holds
+/// and the server has not opened -- the project view's conversion of
+/// files no editor shows -- whose answer then names no version.
+pub const CONVERT_DIALECT: &str = "newspeak.convertDialect";
+
+/// A `workspace/executeCommand`: only `CONVERT_DIALECT` is one.
+fn executed_command_of(documents: &HashMap<String, Document>, request: Request) -> Response {
+    let params: ExecuteCommandParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                error.to_string(),
+            );
+        }
+    };
+    if params.command != CONVERT_DIALECT {
+        return Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            format!("ns-next-analyzer has no command {}", params.command),
+        );
+    }
+    let (uri, dialect, given_text) = match params.arguments.as_slice() {
+        [
+            serde_json::Value::String(uri),
+            serde_json::Value::String(dialect),
+        ] => (uri.as_str(), dialect.as_str(), None),
+        [
+            serde_json::Value::String(uri),
+            serde_json::Value::String(dialect),
+            serde_json::Value::String(text),
+        ] => (uri.as_str(), dialect.as_str(), Some(text.as_str())),
+        _ => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!(
+                    "{CONVERT_DIALECT} takes a document's URI, a dialect and optionally its text"
+                ),
+            );
+        }
+    };
+    let dialect = match dialect {
+        "Newspeak3" => ns_syntax::ast::Dialect::Newspeak3,
+        "NewspeakNext" => ns_syntax::ast::Dialect::NewspeakNext,
+        _ => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("{dialect} is no dialect: Newspeak3 or NewspeakNext"),
+            );
+        }
+    };
+    let answer = if let Some(text) = given_text {
+        converted_document(uri, text, &LineIndex::new(text), None, dialect)
+    } else {
+        let Some(document) = documents.get(uri) else {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("{uri} is not open"),
+            );
+        };
+        converted_document(
+            uri,
+            &document.text,
+            &document.line_index,
+            Some(document.version),
+            dialect,
+        )
+    };
+    match answer {
+        Some(answer) => Response::new_ok(request.id, answer),
+        None => Response::new_err(
+            request.id,
+            ErrorCode::InternalError as i32,
+            "the converter failed on this document".to_string(),
+        ),
+    }
+}
+
+/// A document's `text` converted into `dialect`: `{ "version", "edit",
+/// "refusals" }`. The version is the open document's, so that the plugin
+/// applies no edit to text the server has not heard of yet, and null for a
+/// text the client sent with the command, which the client checks itself.
+/// The edit replaces the whole text, and is null where the text is already
+/// as the conversion writes it or something refuses. Each refusal has its
+/// range, message and rule: the parser's, or the converter's of what has
+/// no form in `dialect`. Like formatting, it reads only text the
+/// client holds, an open editor buffer or the text sent with the command,
+/// never a file on disk, and a panic in the converter or the printer
+/// answers `None` (`formatted_guarded`).
+fn converted_document(
+    uri: &str,
+    text: &str,
+    line_index: &LineIndex,
+    version: Option<i32>,
+    dialect: ns_syntax::ast::Dialect,
+) -> Option<serde_json::Value> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ns_syntax::convert_source(text, dialect)
+    }))
+    .ok()?;
+    let position = |offset: u32| line_index.position(text, offset);
+    match outcome {
+        Ok(converted) => {
+            let edit = (converted != text).then(|| {
+                let end = position(u32::try_from(text.len()).unwrap_or(u32::MAX));
+                serde_json::json!({
+                    "changes": {
+                        uri: [TextEdit {
+                            range: Range::new(lsp_types::Position::new(0, 0), end),
+                            new_text: converted,
+                        }],
+                    },
+                })
+            });
+            Some(serde_json::json!({ "version": version, "edit": edit, "refusals": [] }))
+        }
+        Err(refusals) => {
+            let refusals: Vec<serde_json::Value> = refusals
+                .iter()
+                .map(|refusal| {
+                    let range =
+                        Range::new(position(refusal.span.start), position(refusal.span.end));
+                    serde_json::json!({
+                        "range": range,
+                        "message": refusal.message,
+                        "rule": refusal.rule,
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({
+                "version": version,
+                "edit": null,
+                "refusals": refusals,
+            }))
+        }
+    }
 }
 
 /// `text` as `formatter` writes it, or `None` when it does not parse or the
@@ -454,7 +619,7 @@ fn document_on_disk(uri: &Uri) -> Option<Document> {
     if text.starts_with('\u{feff}') {
         text.drain(..'\u{feff}'.len_utf8());
     }
-    Some(Document::new(text, 0, Some(&path)))
+    Some(Document::new(text, 0, Some(&path), None))
 }
 
 /// Whether a file of `length` bytes, a regular file or not, may be read as a
@@ -595,6 +760,7 @@ fn apply(
                     params.text_document.text,
                     params.text_document.version,
                     file_path_of(&uri).as_deref(),
+                    None,
                 ),
             );
             Ok(Some(uri))
@@ -606,12 +772,18 @@ fn apply(
             let Some(change) = params.content_changes.into_iter().last() else {
                 return Ok(None);
             };
+            // The change is read from the document's last accepted version,
+            // which the new document keeps unless the change is accepted.
+            let previous = documents
+                .remove(uri.as_str())
+                .and_then(|document| document.last_accepted);
             documents.insert(
                 uri.as_str().to_string(),
                 Document::new(
                     change.text,
                     params.text_document.version,
                     file_path_of(&uri).as_deref(),
+                    previous,
                 ),
             );
             Ok(Some(uri))

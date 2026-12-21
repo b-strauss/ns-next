@@ -1,0 +1,22 @@
+stdout = '''
+1000
+1000000
+65535
+255
+true
+1000.0001
+true
+31
+65535
+3735928559
+15
+10
+240
+true
+true
+true
+-31
+0
+31
+'''
+rules = ["lex.next.number.separator", "lex.next.number.prefix", "lex.number.sign", "lex.next.dialect"]

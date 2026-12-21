@@ -47,7 +47,10 @@ impl Tokens {
         self.before.len() + self.after.len()
     }
 
+    /// The token at `index`: every token the parser fetches or peeks at,
+    /// counted as a unit of work (`crate::work`).
     pub(crate) fn get(&self, index: usize) -> Option<&Token> {
+        crate::work::count(1);
         match index.checked_sub(self.before.len()) {
             None => self.before.get(index),
             Some(past_gap) => self
@@ -59,6 +62,7 @@ impl Tokens {
     }
 
     fn get_mut(&mut self, index: usize) -> Option<&mut Token> {
+        crate::work::count(1);
         match index.checked_sub(self.before.len()) {
             None => self.before.get_mut(index),
             Some(past_gap) => match self.after.len().checked_sub(past_gap + 1) {
@@ -69,7 +73,10 @@ impl Tokens {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Token> {
-        self.before.iter().chain(self.after.iter().rev())
+        self.before
+            .iter()
+            .chain(self.after.iter().rev())
+            .inspect(|_| crate::work::count(1))
     }
 
     /// Moves the gap to stand before the token at `index`.
@@ -82,6 +89,7 @@ impl Tokens {
             let from = self.after.len() - carried;
             self.before.extend(self.after.drain(from..).rev());
         }
+        crate::work::count(before.abs_diff(index));
         #[cfg(test)]
         {
             self.moves += before.abs_diff(index);

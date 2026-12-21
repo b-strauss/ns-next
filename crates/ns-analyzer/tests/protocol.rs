@@ -567,6 +567,61 @@ fn an_open_document_wins_over_the_file_on_disk() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// A document typed from a valid version into a half-written class keeps
+/// the members after the class where they were: the change is read from
+/// the last version `parse` accepted, so the methods after the class's
+/// head stay the module class's, where the document read alone would give
+/// them to the new class.
+// spec: syntax.class-body
+#[test]
+fn a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version() {
+    const URI: &str = "file:///typed/Module.ns";
+    let valid = indoc! {"
+        class Module = () (
+          first = ( 1 )
+          second = ( 2 )
+          third = ( 3 )
+        ) : ()
+    "};
+    let typed = indoc! {"
+        class Module = () (
+          first = ( 1 )
+          class Foo = (
+          second = ( 2 )
+          third = ( 3 )
+        ) : ()
+    "};
+    let (client, server_thread) = initialized_server();
+    open_document(&client, URI, valid);
+    notify(
+        &client,
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": typed }] }),
+    );
+    let published = next_diagnostics(&client);
+    assert!(
+        !published["diagnostics"]
+            .as_array()
+            .expect("the diagnostics")
+            .is_empty(),
+        "the half-written class is an error"
+    );
+    let symbols = request(
+        &client,
+        2,
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    let children: Vec<&str> = symbols[0]["children"]
+        .as_array()
+        .expect("the module class's children")
+        .iter()
+        .map(|child| child["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(children, ["new", "first", "Foo", "second", "third"]);
+    shut_down(&client, server_thread);
+}
+
 /// A file that cannot be read, or a URI that names no file, has no
 /// symbols, as before: the answer is empty, not an error.
 #[test]
@@ -1605,6 +1660,184 @@ fn expression_at_answers_the_send_a_selector_belongs_to() {
     assert_eq!(
         expression_at(&client, 7, "file:///C:/no/such/Missing.ns", 0, 0),
         Value::Null
+    );
+    shut_down(&client, server_thread);
+}
+
+#[track_caller]
+fn convert_request(client: &Connection, id: i32, uri: &str, dialect: &str) -> Value {
+    request(
+        client,
+        id,
+        "workspace/executeCommand",
+        json!({ "command": "newspeak.convertDialect", "arguments": [uri, dialect] }),
+    )
+}
+
+/// `newspeak.convertDialect` answers the edit that converts an open
+/// document into the dialect -- one replacement of its whole text -- or,
+/// where something has no form there, no edit and each refusal with its
+/// range, message and rule.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_answers_the_edit_or_the_refusals() {
+    let newspeak3 = "class Module = () ( run = ( ^'it''s' ) )";
+    let next = ns_syntax::convert_source(newspeak3, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let (client, server_thread) = initialized_server();
+    open_document(&client, URI, newspeak3);
+    let answer = convert_request(&client, 2, URI, "NewspeakNext");
+    assert_eq!(
+        answer,
+        json!({
+            "version": 1,
+            "edit": { "changes": { URI: [{
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": newspeak3.len() },
+                },
+                "newText": next,
+            }] } },
+            "refusals": [],
+        })
+    );
+
+    let refused = "NewspeakNext class Module {} { method run { return '\\r'. } }";
+    open_document(&client, URI, refused);
+    let start = refused.find('\'').expect("a string") as u64;
+    assert_eq!(
+        convert_request(&client, 3, URI, "Newspeak3")["refusals"],
+        json!([{
+            "range": {
+                "start": { "line": 0, "character": start },
+                "end": { "line": 0, "character": start + 4 },
+            },
+            "message": "a string holding U+000D, which is neither visible nor a space, a tab or \
+                        a line feed, has no Newspeak3 form: there it would stand as it is, unseen",
+            "rule": "syntax.next.conversion",
+        }])
+    );
+    assert_eq!(
+        convert_request(&client, 4, URI, "Newspeak3")["edit"],
+        json!(null)
+    );
+    // A document already as the conversion writes it needs no edit.
+    open_document(&client, URI, &next);
+    assert_eq!(
+        convert_request(&client, 5, URI, "NewspeakNext"),
+        json!({ "version": 1, "edit": null, "refusals": [] })
+    );
+    shut_down(&client, server_thread);
+}
+
+/// A file the server has not opened is converted from the text the
+/// client sends with the command, its answer naming no version, as the
+/// plugin's project view converts files no editor shows.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_converts_a_text_sent_with_the_command() {
+    let newspeak3 = "class Module = () ( run = ( ^1 ) )";
+    let next = ns_syntax::convert_source(newspeak3, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let (client, server_thread) = initialized_server();
+    let closed = "file:///C:/project/Closed.ns";
+    let convert = |id: i32, dialect: &str, text: &str| {
+        request(
+            &client,
+            id,
+            "workspace/executeCommand",
+            json!({ "command": "newspeak.convertDialect", "arguments": [closed, dialect, text] }),
+        )
+    };
+    assert_eq!(
+        convert(2, "NewspeakNext", newspeak3),
+        json!({
+            "version": null,
+            "edit": { "changes": { closed: [{
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": newspeak3.len() },
+                },
+                "newText": next,
+            }] } },
+            "refusals": [],
+        })
+    );
+    let refused = convert(
+        3,
+        "Newspeak3",
+        "NewspeakNext class Module {} { method run { return '\\r'. } }",
+    );
+    assert_eq!(refused["version"], json!(null));
+    assert_eq!(refused["edit"], json!(null));
+    assert_eq!(
+        refused["refusals"][0]["rule"],
+        json!("syntax.next.conversion")
+    );
+    shut_down(&client, server_thread);
+}
+
+/// `workspace/executeCommand` sent with `arguments`, its outcome as the
+/// server answered it, an error included.
+#[track_caller]
+fn execute_command(
+    client: &Connection,
+    id: i32,
+    arguments: Value,
+) -> Result<Value, lsp_server::ResponseError> {
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(id),
+            "workspace/executeCommand".to_string(),
+            json!({ "command": "newspeak.convertDialect", "arguments": arguments }),
+        )))
+        .expect("send a request");
+    loop {
+        if let Message::Response(response) = receive_within(client, TIMEOUT) {
+            assert_eq!(response.id, RequestId::from(id));
+            return response.response_result;
+        }
+    }
+}
+
+/// The command's text form refuses a text that is no string and a fourth
+/// argument, and a text sent for an open document converts that text and
+/// leaves the open document as it was.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_with_a_text_refuses_malformed_arguments_and_keeps_the_open_document() {
+    let (client, server_thread) = initialized_server();
+    let invalid = lsp_server::ErrorCode::InvalidParams as i32;
+    let not_a_string = execute_command(&client, 2, json!([URI, "NewspeakNext", 42]));
+    assert_eq!(not_a_string.err().map(|error| error.code), Some(invalid));
+    let four = execute_command(
+        &client,
+        3,
+        json!([URI, "NewspeakNext", "class M = () ()", "more"]),
+    );
+    assert_eq!(four.err().map(|error| error.code), Some(invalid));
+
+    let open = "class Module = () ( run = ( ^1 ) )";
+    open_document(&client, URI, open);
+    let sent = "class Other = () ()";
+    let answer = execute_command(&client, 4, json!([URI, "NewspeakNext", sent]))
+        .unwrap_or_else(|error| panic!("an answer: {error:?}"));
+    let converted = ns_syntax::convert_source(sent, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    assert_eq!(answer["version"], json!(null));
+    assert_eq!(
+        answer["edit"]["changes"][URI][0]["newText"],
+        json!(converted)
+    );
+    // The open document is still the text it was opened with, at its version.
+    let open_converted = ns_syntax::convert_source(open, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let unchanged = convert_request(&client, 5, URI, "NewspeakNext");
+    assert_eq!(unchanged["version"], json!(1));
+    assert_eq!(
+        unchanged["edit"]["changes"][URI][0]["newText"],
+        json!(open_converted)
     );
     shut_down(&client, server_thread);
 }

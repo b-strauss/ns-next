@@ -9,7 +9,7 @@ class ATypeIsATermOrTermsCombined = Object new () (
       t <Transcript> = platform transcript.
       names <JS Array[String]> = 'term'.
       either <Integer | nil> = 3.
-      all <A | B;C / D> = 4.
+      all <A | B; C / D> = 4.
       nested <Map[Symbol, List[Integer | String]]> = 5.
     |
     t

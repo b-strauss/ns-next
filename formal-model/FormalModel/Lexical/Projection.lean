@@ -28,6 +28,8 @@ keeps are the book's reading: a chain of lexemes up to the refusal.
 
 namespace FormalModel.Lexical
 
+variable {dialect : Dialect}
+
 /-! ## `ns-syntax`'s token kinds -/
 
 /-- `ns-syntax`'s token kinds (`crates/ns-syntax/src/token.rs`), one
@@ -63,6 +65,9 @@ inductive RustTokenKind where
   | number
   | string
   | symbol
+  | stringHead
+  | stringMiddle
+  | stringTail
   | endOfInput
   deriving DecidableEq, Repr
 
@@ -99,6 +104,9 @@ def RustTokenKind.name : RustTokenKind → String
   | .number => "Number"
   | .string => "String"
   | .symbol => "Symbol"
+  | .stringHead => "StringHead"
+  | .stringMiddle => "StringMiddle"
+  | .stringTail => "StringTail"
   | .endOfInput => "EndOfInput"
 
 /-- No two kinds share a name, so a name the dump prints names one
@@ -149,6 +157,9 @@ def TokenKind.toRust : TokenKind → RustTokenKind
   | .doubleQuotedString => .string
   | .symbol => .symbol
   | .endOfInput => .endOfInput
+  | .stringHead => .stringHead
+  | .stringMiddle => .stringMiddle
+  | .stringTail => .stringTail
 
 /-- The table of kinds, every model kind once with its `ns-syntax` kind,
 in `TokenKind`'s order: the rows a reader checks against `token.rs`. -/
@@ -164,7 +175,8 @@ def kindTable : List (TokenKind × RustTokenKind) :=
     (.colonColonEquals, .colonColonEquals), (.mixinOperator, .mixinOperator),
     (.eventualSendOperator, .eventualSendOperator), (.decimalNumber, .number),
     (.radixNumber, .number), (.singleQuotedString, .string), (.doubleQuotedString, .string),
-    (.symbol, .symbol), (.endOfInput, .endOfInput)]
+    (.symbol, .symbol), (.endOfInput, .endOfInput), (.stringHead, .stringHead),
+    (.stringMiddle, .stringMiddle), (.stringTail, .stringTail)]
 
 /-- Every row of the table is the function's: the projection maps each
 model kind as the table says, and the table names every model kind. -/
@@ -174,7 +186,7 @@ theorem kindTable_is_toRust (kind : TokenKind) : kindTable.lookup kind = some ki
 /-- The table has one row a model kind, none twice, so its rows are all
 of it. -/
 theorem kindTable_rows_are_every_kind_once :
-    kindTable.length = 32 ∧ (kindTable.map Prod.fst).Nodup := by
+    kindTable.length = 35 ∧ (kindTable.map Prod.fst).Nodup := by
   decide
 
 /-- Every `ns-syntax` kind is some model kind's, so the projection can
@@ -211,6 +223,9 @@ theorem TokenKind.toRust_reaches_every_kind (rustKind : RustTokenKind) :
   case number => exact ⟨.decimalNumber, rfl⟩
   case string => exact ⟨.singleQuotedString, rfl⟩
   case symbol => exact ⟨.symbol, rfl⟩
+  case stringHead => exact ⟨.stringHead, rfl⟩
+  case stringMiddle => exact ⟨.stringMiddle, rfl⟩
+  case stringTail => exact ⟨.stringTail, rfl⟩
   case endOfInput => exact ⟨.endOfInput, rfl⟩
 
 /-- Only the kinds of number and of string share an `ns-syntax` kind:
@@ -542,133 +557,274 @@ def Reading.result : Reading → Except Refusal (List Piece)
   | ⟨pieces, none⟩ => .ok pieces
   | ⟨_, some refused⟩ => .error refused
 
--- The hypothesis `chosen` is read by `decreasing_by`, which the linter
--- for unused variables does not see.
+-- The hypotheses `closing`, `headed` and `chosen` are read by
+-- `decreasing_by`, which the linter for unused variables does not see.
 set_option linter.unusedVariables false in
 /-- `lexFrom`, the pieces read before a refusal kept. -/
-def readFrom (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
-    (position : Nat) (read : List Piece) : Reading :=
+def readFrom (dialect : Dialect) (stack : List OpenInterpolation) (previous : Option Piece)
+    (previousFirst : Option Char) (rest : List Char) (position : Nat) (read : List Piece) :
+    Reading :=
   match rest with
-  | [] => ⟨(.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse, none⟩
+  | [] =>
+    match stack with
+    | [] => ⟨(.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse, none⟩
+    | (frame, _) :: _ => ⟨read.reverse, some ⟨.nextStringInterpolation, frame.opening⟩⟩
   | first :: others =>
-    match chosen : longest (candidatesAt previous previousFirst (first :: others) position) with
-    | some found =>
-      readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read)
-    | none => ⟨read.reverse, some (refusalAt (first :: others) position)⟩
+    match closing : closingSegment stack (first :: others) position with
+    | some (.ok (after, scan), outer) =>
+      let piece : Piece := .token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩
+      readFrom dialect (afterSegmentOpen outer after) (some piece) (some first) scan.2 scan.1
+        (piece :: read)
+    | some (.error refused, _) => ⟨read.reverse, some refused⟩
+    | none =>
+      match headed : headAt dialect (first :: others) position with
+      | some (opened, scan) =>
+        match brokenLine stack (first :: others) position scan.1 with
+        | some lineBreak => ⟨read.reverse, some ⟨.nextStringOneLine, lineBreak⟩⟩
+        | none =>
+          let piece : Piece := .token ⟨.stringHead, position, scan.1, joins previous⟩
+          readFrom dialect (opened :: stack) (some piece) (some first) scan.2 scan.1 (piece :: read)
+      | none =>
+        match chosen :
+            longest (candidatesAt dialect previous previousFirst (first :: others) position) with
+        | some found =>
+          match brokenLine stack (first :: others) position found.stop with
+          | some lineBreak => ⟨read.reverse, some ⟨.nextStringOneLine, lineBreak⟩⟩
+          | none =>
+            readFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
+              found.after found.stop (found.piece :: read)
+        | none => ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩
 termination_by bytesOf rest
-decreasing_by exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
+decreasing_by
+  · exact (closingSegment_advances closing).fewer_bytes
+  · exact (headAt_advances headed).fewer_bytes
+  · exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
 
 /-- `lex`, the pieces read before a refusal kept: a text past `u32`
 offsets is refused before any piece is read. -/
 -- spec: lex.source
-def lexReading (text : String) : Reading :=
+def lexReading (dialect : Dialect) (text : String) : Reading :=
   if maximumSourceBytes < text.utf8ByteSize then ⟨[], some ⟨.source, 0⟩⟩
-  else readFrom none none text.toList 0 []
+  else readFrom dialect [] none none text.toList 0 []
 
-theorem readFrom_result (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
-    (position : Nat) (read : List Piece) :
-    (readFrom previous previousFirst rest position read).result =
-      lexFrom previous previousFirst rest position read := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+theorem readFrom_result (stack : List OpenInterpolation) (previous : Option Piece)
+    (previousFirst : Option Char) (rest : List Char) (position : Nat) (read : List Piece) :
+    (readFrom dialect stack previous previousFirst rest position read).result =
+      lexFrom dialect stack previous previousFirst rest position read := by
+  induction stack, previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     simp [readFrom, lexFrom, Reading.result]
-  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
-    rw [lexFrom_found chosen, ← inductionHypothesis, readFrom.eq_2]
-    split <;> simp_all
-  | case3 previous previousFirst position read first others none =>
-    rw [lexFrom_refused none, readFrom.eq_2]
-    split
-    · simp_all
-    · rfl
+  | case2 previous previousFirst position read frame entries outer =>
+    simp [readFrom, lexFrom, Reading.result]
+  | case3 stack previous previousFirst position read first others after scan outer closing piece
+      inductionHypothesis =>
+    rw [readFrom, lexFrom, closing]
+    exact inductionHypothesis
+  | case4 stack previous previousFirst position read first others refused outer closing =>
+    rw [readFrom, lexFrom, closing]
+    rfl
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
+    rfl
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
+    exact inductionHypothesis
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
+    rfl
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
+    exact inductionHypothesis
+  | case9 stack previous previousFirst position read first others closing headed none =>
+    rw [readFrom, lexFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [none]
+    rfl
 
 /-- The reading answers what `lex` answers: its refusal where `lex`
 refuses, its pieces where `lex` accepts. -/
 -- spec: lex.source
 -- spec: lex.longest-token
-theorem lexReading_result (text : String) : (lexReading text).result = lex text := by
+theorem lexReading_result (dialect : Dialect) (text : String) :
+    (lexReading dialect text).result = lex dialect text := by
   unfold lexReading lex
   split
   · rfl
-  · exact readFrom_result none none text.toList 0 []
+  · exact readFrom_result [] none none text.toList 0 []
 
 /-- Every token a candidate is ends where the candidate stops. -/
 theorem Candidate.token_stop {text : String} {previous : Option Piece} {position stop : Nat}
-    {piece : Piece} (candidate : Candidate text previous position piece stop) {token : Token}
+    {piece : Piece} (candidate : Candidate dialect text previous position piece stop)
+    {token : Token}
     (same : piece = .token token) : token.stop = stop := by
   cases candidate <;> cases same <;> rfl
 
-theorem readFrom_ordered {text : String} (previous : Option Piece) (previousFirst : Option Char)
+theorem readFrom_ordered {text : String} (stack : List OpenInterpolation)
+    (previous : Option Piece) (previousFirst : Option Char)
     (rest : List Char) (position : Nat) (read : List Piece)
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
       characterAt text token.start = previousFirst)
     (readOrdered : ∀ token ∈ tokensOf read, token.ordered) :
-    ∀ token ∈ tokensOf (readFrom previous previousFirst rest position read).pieces,
+    ∀ token ∈ tokensOf (readFrom dialect stack previous previousFirst rest position read).pieces,
       token.ordered := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  induction stack, previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     intro token member
-    rw [readFrom.eq_1, mem_tokensOf_reverse, mem_tokensOf_cons] at member
+    rw [readFrom.eq_1] at member
+    simp only at member
+    rw [mem_tokensOf_reverse, mem_tokensOf_cons] at member
     rcases member with same | member
     · cases same
       exact Nat.le_refl _
     · exact readOrdered token member
-  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+  | case2 previous previousFirst position read frame entries outer =>
+    intro token member
+    simp only [readFrom] at member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case3 stack previous previousFirst position read first others after scan outer closing piece
+      inductionHypothesis =>
+    simp only [piece] at inductionHypothesis
+    have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+    rw [readFrom, closing]
+    refine inductionHypothesis (restAt_advances located (closingSegment_advances closing))
+      (fun token same => by
+        simp only [Option.some.injEq, Piece.token.injEq] at same
+        subst same
+        exact atFirst) fun token member => ?_
+    rcases mem_tokensOf_cons.mp member with same | member
+    · simp only [Piece.token.injEq] at same
+      subst same
+      have := (closingSegment_advances closing).2
+      simp only [Token.ordered]
+      omega
+    · exact readOrdered token member
+  | case4 stack previous previousFirst position read first others refused outer closing =>
+    rw [readFrom, closing]
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
+    simp only
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [broken]
+    simp only [piece] at inductionHypothesis
+    have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+    refine inductionHypothesis (restAt_advances located (headAt_advances headed))
+      (fun token same => by
+        simp only [Option.some.injEq, Piece.token.injEq] at same
+        subst same
+        exact atFirst) fun token member => ?_
+    rcases mem_tokensOf_cons.mp member with same | member
+    · simp only [Piece.token.injEq] at same
+      subst same
+      have := (headAt_advances headed).2
+      simp only [Token.ordered]
+      omega
+    · exact readOrdered token member
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
+    simp only
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [chosen]
+    simp only
+    rw [broken]
     have candidate := candidatesAt_sound located firstOfPrevious (longest_mem chosen)
     have advances := candidatesAt_advance found (longest_mem chosen)
-    have next := restAt_advances located advances
     have firstOfFound : ∀ token, some found.piece = some (.token token) →
         characterAt text token.start = some first := by
       intro token same
       simp only [Option.some.injEq] at same
       rw [candidate.token_start same, characterAt_of located]
       rfl
-    have foundOrdered : ∀ token ∈ tokensOf (found.piece :: read), token.ordered := by
-      intro token member
-      rcases mem_tokensOf_cons.mp member with same | member
-      · have starts := candidate.token_start same
-        have stops := candidate.token_stop same
-        have := advances.2
-        simp only [Token.ordered]
-        omega
-      · exact readOrdered token member
-    have reads := inductionHypothesis next firstOfFound foundOrdered
-    rw [readFrom.eq_2]
-    split
-    · rename_i found' chosen'
-      rw [chosen] at chosen'
-      cases chosen'
-      exact reads
-    · rename_i none
-      rw [chosen] at none
-      cases none
-  | case3 previous previousFirst position read first others none =>
-    rw [readFrom.eq_2]
-    split
-    · rename_i found chosen
-      rw [none] at chosen
-      cases chosen
-    · intro token member
-      exact readOrdered token (mem_tokensOf_reverse.mp member)
+    refine inductionHypothesis (restAt_advances located advances) firstOfFound
+      fun token member => ?_
+    rcases mem_tokensOf_cons.mp member with same | member
+    · have starts := candidate.token_start same
+      have stops := candidate.token_stop same
+      have := advances.2
+      simp only [Token.ordered]
+      omega
+    · exact readOrdered token member
+  | case9 stack previous previousFirst position read first others closing headed none =>
+    rw [readFrom, closing]
+    simp only
+    rw [headed]
+    simp only
+    rw [none]
+    intro token member
+    exact readOrdered token (mem_tokensOf_reverse.mp member)
 
 /-- Every token a reading has ends at or after its start, so that the
 coverage theorem holds of every reading the run compares. -/
-theorem lexReading_ordered (text : String) :
-    ∀ token ∈ tokensOf (lexReading text).pieces, token.ordered := by
+theorem lexReading_ordered (dialect : Dialect) (text : String) :
+    ∀ token ∈ tokensOf (lexReading dialect text).pieces, token.ordered := by
   unfold lexReading
   split
   · intro token member
     simp [tokensOf] at member
-  · exact readFrom_ordered (text := text) none none text.toList 0 [] (by simp [restAt, suffixAt])
+  · exact readFrom_ordered (text := text) [] none none text.toList 0 [] (by simp [restAt, suffixAt])
       (fun _ same => by cases same) (by simp [tokensOf])
 
 /-- The projection of every reading hides no token
 (`projectToRust_covers`, `lexReading_ordered`). -/
 -- spec: lex.number.sign
-theorem lexReading_projection_covers (text : String) :
-    (projectToRust text (lexReading text).pieces).flatMap RustToken.bytes =
-      (tokensOf (lexReading text).pieces).flatMap Token.bytes :=
-  projectToRust_covers text _ (lexReading_ordered text)
+theorem lexReading_projection_covers (dialect : Dialect) (text : String) :
+    (projectToRust text (lexReading dialect text).pieces).flatMap RustToken.bytes =
+      (tokensOf (lexReading dialect text).pieces).flatMap Token.bytes :=
+  projectToRust_covers text _ (lexReading_ordered dialect text)
 
 /-! ## What a reading keeps
 
@@ -676,58 +832,231 @@ theorem lexReading_projection_covers (text : String) :
 accepts with `lex`'s pieces, but `Reading.result` drops the pieces of a
 refused reading, which the differential run compares with `ns-syntax`'s
 tokens and comments before its refusal. The theorems below tie those
-pieces to the book too: they are lexemes read one after another from
-the text's start, each after the one before it, and the refusal holds
-where the last of them stops. -/
+pieces to the book too: they are steps read one after another from the
+text's start, each after the one before it, and the refusal holds where
+the last of them stops. -/
 
-/-- `pieces` are lexemes read one after another from `position`, the
-first after `previous` and each later one after the piece before it, so
-that each has the joined bit and the reading its rules give it after
-that piece; the last stops at `stop`. -/
+/-- `pieces` are steps read one after another from `position`, the
+interpolations `stack` open, the first after `previous` and each later
+one after the piece before it, so that each has the joined bit and the
+reading its rules give it after that piece; the last stops at `stop`
+with the interpolations `final` open, and `last` is the piece before
+`stop`: the last of them, or `previous` where there is none. -/
 -- spec: lex.longest-token
-inductive LexemeChain (text : String) : Nat → Option Piece → List Piece → Nat → Prop
-  | nil : LexemeChain text position previous [] position
-  | cons (lexeme : Lexeme text previous position piece next)
-      (rest : LexemeChain text next (some piece) pieces stop) :
-      LexemeChain text position previous (piece :: pieces) stop
+inductive StepChain (dialect : Dialect) (text : String) :
+    List Interpolation → Nat → Option Piece → List Piece → List Interpolation → Nat →
+      Option Piece → Prop
+  | nil : StepChain dialect text stack position previous [] stack position previous
+  | cons (step : Step dialect text stack previous position piece next after)
+      (rest : StepChain dialect text after next (some piece) pieces final stop last) :
+      StepChain dialect text stack position previous (piece :: pieces) final stop last
 
-/-- A chain of lexemes and a refusal where it stops are the reading
+/-- A chain of steps and a refusal where it stops are the reading
 `SegmentsFrom` states for that refusal: `readThenRefused` for each
-lexeme, then `refuse`. -/
-theorem LexemeChain.segments {text : String} {position stop : Nat} {previous : Option Piece}
-    {pieces : List Piece} {refused : Refusal} (chain : LexemeChain text position previous pieces stop)
-    (refusal : LexicalRefusal text stop refused) :
-    SegmentsFrom text position previous (.error refused) := by
+step, then `refuse`. -/
+theorem StepChain.segments {text : String} {stack final : List Interpolation}
+    {position stop : Nat} {previous last : Option Piece} {pieces : List Piece} {refused : Refusal}
+    (chain : StepChain dialect text stack position previous pieces final stop last)
+    (refusal : RefusedAt dialect text final last stop refused) :
+    SegmentsFrom dialect text stack position previous (.error refused) := by
   induction chain with
   | nil => exact SegmentsFrom.refuse refusal
-  | cons lexeme _ inductionHypothesis =>
-    exact SegmentsFrom.readThenRefused lexeme (inductionHypothesis refusal)
+  | cons step _ inductionHypothesis =>
+    exact SegmentsFrom.readThenRefused step (inductionHypothesis refusal)
 
-/-- A refusal stands at the byte where the refused text begins, but for
-a `#'` whose string is unclosed, which `lex.symbol` refuses as that
-string is, at its quote, one byte on. -/
-theorem LexicalRefusal.position_eq {text : String} {stop : Nat} {refused : Refusal}
-    (refusal : LexicalRefusal text stop refused) :
-    refused.position = stop ∨
-      (refused.rule = .singleQuotedString ∧ refused.position = stop + 1) := by
-  cases refusal <;> simp
+/-- A lexical refusal stands at the byte where the refused text begins
+or past it: at a `#'` whose string is unclosed, which `lex.symbol`
+refuses as that string is, at its quote, one byte on, and in
+NewspeakNext at the first problem of a string (`NextStringFails`,
+`MultiLineRefused`), its opening quote or the line break, the `\`, the
+misplaced `"""` or the line that refuses it. -/
+theorem LexicalRefusal.stop_le_position {text : String} {previous : Option Piece} {stop : Nat}
+    {refused : Refusal} (refusal : LexicalRefusal dialect text previous stop refused) :
+    stop ≤ refused.position := by
+  cases refusal with
+  | nextSingleQuotedString _ _ fails | nextDoubleQuotedString _ _ fails =>
+    exact fails.after_opening (by omega)
+  | nextSymbolSingleQuoted _ _ _ fails | nextSymbolDoubleQuoted _ _ _ fails =>
+    have := fails.after_opening (by omega)
+    omega
+  | multiLineString _ _ refusal | rawString _ _ refusal => exact refusal.after_opening
+  | _ => simp
 
-/-- A refused `readFrom` keeps, after what it had read, lexemes read one
+/-- Outside every interpolation the refusal is lexical, and stands where
+the reading does or past it. Inside one it may stand before: a string
+refused after an interpolation, or an interpolation left open, is
+refused at its opening quote or at a line of its text read before. -/
+theorem RefusedAt.stop_le_position {text : String} {previous : Option Piece} {stop : Nat}
+    {refused : Refusal} (refusal : RefusedAt dialect text [] previous stop refused) :
+    stop ≤ refused.position := by
+  cases refusal with
+  | lexical _ _ refusal => exact refusal.stop_le_position
+  | brokenLexeme oneLine => simp [innermostOneLine] at oneLine
+  | brokenHead _ oneLine => simp [innermostOneLine] at oneLine
+  | segment innermost => cases innermost
+  | unclosed innermost => cases innermost
+
+/-- A refused `readFrom` keeps, after what it had read, steps read one
 after another from `position`, and the refusal holds where the last of
 them stops. -/
-theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirst : Option Char)
+theorem readFrom_refused {text : String} (stack : List OpenInterpolation)
+    (previous : Option Piece) (previousFirst : Option Char)
     (rest : List Char) (position : Nat) (read : List Piece)
     (located : restAt text position = some rest)
     (firstOfPrevious : ∀ token, previous = some (.token token) →
-      characterAt text token.start = previousFirst) (refused : Refusal)
-    (refusedHere : (readFrom previous previousFirst rest position read).refused = some refused) :
-    ∃ pieces stop, (readFrom previous previousFirst rest position read).pieces =
+      characterAt text token.start = previousFirst)
+    (stackLocated : ∀ opened ∈ stack, OpenLocated text opened) (refused : Refusal)
+    (refusedHere :
+      (readFrom dialect stack previous previousFirst rest position read).refused = some refused) :
+    ∃ pieces final stop last,
+      (readFrom dialect stack previous previousFirst rest position read).pieces =
         read.reverse ++ pieces ∧
-      LexemeChain text position previous pieces stop ∧ LexicalRefusal text stop refused := by
-  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+      StepChain dialect text (stack.map Prod.fst) position previous pieces final stop last ∧
+          RefusedAt dialect text final last stop refused := by
+  induction stack, previous, previousFirst, rest, position, read using lexFrom.induct dialect with
   | case1 previous previousFirst position read =>
     simp [readFrom] at refusedHere
-  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+  | case2 previous previousFirst position read frame entries outer =>
+    simp only [readFrom, Option.some.injEq] at refusedHere ⊢
+    subst refusedHere
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.unclosed (frame := frame) (outer := outer.map Prod.fst) rfl
+        (by simp [isEnd_of located])⟩
+  | case3 stack previous previousFirst position read first others after scan outer closing piece
+      inductionHypothesis =>
+    simp only [piece] at inductionHypothesis
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        readFrom dialect (afterSegmentOpen outer after)
+          (some (.token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩))
+          (some first) scan.2 scan.1
+          (.token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩ :: read) := by
+      rw [readFrom, closing]
+    rw [reads] at refusedHere ⊢
+    obtain ⟨frame, entries, rfl, rfl, balanced, scanned⟩ := closingSegment_some closing
+    have atFirst : characterAt text position = some ')' := by simp [characterAt_of located]
+    obtain ⟨sound, _⟩ := segmentEnd_sound frame entries others (position + 1)
+      (restAt_one located rfl) (stackLocated _ (List.mem_cons_self ..))
+    obtain ⟨segmentRead, afterLocated⟩ := sound after scan scanned
+    have next := restAt_advances located (closingSegment_advances closing)
+    have nextLocated : ∀ opened ∈ afterSegmentOpen outer after, OpenLocated text opened := by
+      intro opened member
+      cases after with
+      | none => exact stackLocated opened (List.mem_cons_of_mem _ member)
+      | some inner =>
+        rcases List.mem_cons.mp member with rfl | member
+        · exact afterLocated _ rfl
+        · exact stackLocated opened (List.mem_cons_of_mem _ member)
+    obtain ⟨pieces, final, stop, last, kept, chain, refusal⟩ :=
+      inductionHypothesis next (fun token same => by
+        simp only [Option.some.injEq, Piece.token.injEq] at same
+        subst same
+        exact atFirst) nextLocated refusedHere
+    have step : Step dialect text (((frame, entries) :: outer).map Prod.fst) previous position
+        (.token ⟨segmentKind (after.map Prod.fst), position, scan.1, joins previous⟩) scan.1
+        ((afterSegmentOpen outer after).map Prod.fst) := by
+      rw [afterSegmentOpen_map]
+      exact Step.segment rfl atFirst balanced segmentRead
+    exact ⟨_ :: pieces, final, stop, last, by simp [kept], StepChain.cons step chain, refusal⟩
+  | case4 stack previous previousFirst position read first others refused' outer closing =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some refused'⟩ := by
+      rw [readFrom, closing]
+    rw [reads] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    obtain ⟨frame, entries, rfl, rfl, balanced, scanned⟩ := closingSegment_some closing
+    have atFirst : characterAt text position = some ')' := by simp [characterAt_of located]
+    obtain ⟨_, fails⟩ := segmentEnd_sound frame entries others (position + 1)
+      (restAt_one located rfl) (stackLocated _ (List.mem_cons_self ..))
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.segment (outer := outer.map Prod.fst) rfl atFirst balanced
+        (fails refused' scanned)⟩
+  | case5 stack previous previousFirst position read first others closing opened scan headed line
+      broken =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some ⟨.nextStringOneLine, line⟩⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    obtain ⟨next, found⟩ := headAt_some headed
+    obtain ⟨opens, _⟩ :=
+      (interpolationHeadEnd_sound (first :: others) position located).1 opened scan found
+    have notClosing := closingSegment_none located closing
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.brokenHead next oneLine notClosing opens between⟩
+  | case6 stack previous previousFirst position read first others closing opened scan headed broken
+      piece inductionHypothesis =>
+    simp only [piece] at inductionHypothesis
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        readFrom dialect (opened :: stack)
+          (some (.token ⟨.stringHead, position, scan.1, joins previous⟩)) (some first)
+          scan.2 scan.1 (.token ⟨.stringHead, position, scan.1, joins previous⟩ :: read) := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    obtain ⟨next, found⟩ := headAt_some headed
+    obtain ⟨opens, openedLocated⟩ :=
+      (interpolationHeadEnd_sound (first :: others) position located).1 opened scan found
+    have notClosing := closingSegment_none located closing
+    have afterHead := restAt_advances located (headAt_advances headed)
+    have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+    have nextLocated : ∀ other ∈ opened :: stack, OpenLocated text other := by
+      intro other member
+      rcases List.mem_cons.mp member with rfl | member
+      · exact openedLocated
+      · exact stackLocated other member
+    obtain ⟨pieces, final, stop, last, kept, chain, refusal⟩ :=
+      inductionHypothesis afterHead (fun token same => by
+        simp only [Option.some.injEq, Piece.token.injEq] at same
+        subst same
+        exact atFirst) nextLocated refusedHere
+    have step := Step.head (stack := stack.map Prod.fst) (previous := previous) next notClosing opens
+      (brokenLine_none located broken)
+    exact ⟨_ :: pieces, final, stop, last, by simp [kept], StepChain.cons step chain, refusal⟩
+  | case7 stack previous previousFirst position read first others closing headed found chosen line
+      broken =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some ⟨.nextStringOneLine, line⟩⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [chosen]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    simp only [Option.some.injEq] at refusedHere
+    subst refusedHere
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
+    have lexeme := longest_lexeme located firstOfPrevious chosen
+    obtain ⟨oneLine, between⟩ := brokenLine_some located broken
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.brokenLexeme oneLine notClosing noHead lexeme between⟩
+  | case8 stack previous previousFirst position read first others closing headed found chosen
+      broken inductionHypothesis =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        readFrom dialect (countOpen stack found.piece) (some found.piece) (some first)
+          found.after found.stop (found.piece :: read) := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [chosen]
+      simp only
+      rw [broken]
+    rw [reads] at refusedHere ⊢
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
     have lexeme := longest_lexeme located firstOfPrevious chosen
     have advances := candidatesAt_advance found (longest_mem chosen)
     have next := restAt_advances located advances
@@ -739,41 +1068,47 @@ theorem readFrom_refused {text : String} (previous : Option Piece) (previousFirs
         same
       rw [starts, characterAt_of located]
       rfl
-    have step : readFrom previous previousFirst (first :: others) position read =
-        readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read) := by
-      rw [readFrom.eq_2]
-      split <;> simp_all
-    rw [step] at refusedHere ⊢
-    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
-      inductionHypothesis next firstOfFound refusedHere
-    exact ⟨found.piece :: pieces, stop, by simp [kept], LexemeChain.cons lexeme chain, refusal⟩
-  | case3 previous previousFirst position read first others none =>
-    have step : readFrom previous previousFirst (first :: others) position read =
-        ⟨read.reverse, some (refusalAt (first :: others) position)⟩ := by
-      rw [readFrom.eq_2]
-      split <;> simp_all
-    rw [step] at refusedHere ⊢
+    obtain ⟨pieces, final, stop, last, kept, chain, refusal⟩ :=
+      inductionHypothesis next firstOfFound (countOpen_located stackLocated) refusedHere
+    have step := Step.lexeme notClosing noHead lexeme (brokenLine_none located broken)
+    rw [← countOpen_map] at step
+    exact ⟨found.piece :: pieces, final, stop, last, by simp [kept], StepChain.cons step chain,
+      refusal⟩
+  | case9 stack previous previousFirst position read first others closing headed none =>
+    have reads : readFrom dialect stack previous previousFirst (first :: others) position read =
+        ⟨read.reverse, some (refusalAt dialect (first :: others) position)⟩ := by
+      rw [readFrom, closing]
+      simp only
+      rw [headed]
+      simp only
+      rw [none]
+    rw [reads] at refusedHere ⊢
     simp only [Option.some.injEq] at refusedHere
     subst refusedHere
-    exact ⟨[], position, by simp, LexemeChain.nil,
-      refusalAt_sound located (no_candidate located firstOfPrevious none)⟩
+    have notClosing := closingSegment_none located closing
+    have noHead := headAt_none located headed
+    exact ⟨[], _, position, previous, by simp, StepChain.nil,
+      RefusedAt.lexical notClosing noHead
+        (refusalAt_sound located (no_candidate located firstOfPrevious none) noHead)⟩
 
 /-- What the differential run compares of a refused text is the book's
 reading of it: a text past `u32` offsets is refused at its start with
-no piece kept; any other is read, from its start, into lexemes one
-after another -- each after the piece before it, so with its joined
-bit -- up to the byte where the refusal holds (`LexicalRefusal`), which
-`LexicalRefusal.position_eq` places at the refusal's byte or, for an
-unclosed `#'`, one byte before it; and the chain with the refusal is
-the text's segmentation (`Segments`). -/
+no piece kept; any other is read, from its start, into steps one after
+another -- each after the piece before it, so with its joined bit -- up
+to the byte where the refusal holds (`RefusedAt`), which stands at the
+refusal's byte or before it where no interpolation is open
+(`RefusedAt.stop_le_position`); and the chain with the refusal is the
+text's segmentation (`Segments`). -/
 -- spec: lex.longest-token
 -- spec: lex.source
-theorem lexReading_refused (text : String) (refused : Refusal)
-    (refusedHere : (lexReading text).refused = some refused) :
-    (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading text).pieces = [] ∧
+theorem lexReading_refused (dialect : Dialect) (text : String) (refused : Refusal)
+    (refusedHere : (lexReading dialect text).refused = some refused) :
+    (maximumSourceBytes < text.utf8ByteSize ∧ (lexReading dialect text).pieces = [] ∧
         refused = ⟨.source, 0⟩) ∨
-      (∃ stop, LexemeChain text 0 none (lexReading text).pieces stop ∧
-        LexicalRefusal text stop refused ∧ Segments text (.error refused)) := by
+      (∃ final stop last,
+        StepChain dialect text [] 0 none (lexReading dialect text).pieces final stop last ∧
+        RefusedAt dialect text final last stop refused ∧
+        Segments dialect text (.error refused)) := by
   unfold lexReading at refusedHere ⊢
   split
   · rename_i long
@@ -781,20 +1116,20 @@ theorem lexReading_refused (text : String) (refused : Refusal)
     exact Or.inl ⟨long, rfl, refusedHere.symm⟩
   · rename_i within
     simp only [within, ↓reduceIte] at refusedHere
-    obtain ⟨pieces, stop, kept, chain, refusal⟩ :=
-      readFrom_refused (text := text) none none text.toList 0 [] (by simp [restAt, suffixAt])
-        (fun _ same => by cases same) refused refusedHere
+    obtain ⟨pieces, final, stop, last, kept, chain, refusal⟩ :=
+      readFrom_refused (text := text) [] none none text.toList 0 [] (by simp [restAt, suffixAt])
+        (fun _ same => by cases same) (fun _ member => by cases member) refused refusedHere
     simp only [List.reverse_nil, List.nil_append] at kept
     rw [kept]
-    exact Or.inr ⟨stop, chain, refusal,
+    exact Or.inr ⟨final, stop, last, chain, refusal,
       Segments.read (Nat.le_of_not_lt within) (chain.segments refusal)⟩
 
 /-- What the differential run compares of an accepted text is its
 segmentation's pieces. -/
 -- spec: lex.longest-token
-theorem lexReading_accepted (text : String)
-    (accepted : (lexReading text).refused = none) :
-    Segments text (.ok (lexReading text).pieces) := by
+theorem lexReading_accepted (dialect : Dialect) (text : String)
+    (accepted : (lexReading dialect text).refused = none) :
+    Segments dialect text (.ok (lexReading dialect text).pieces) := by
   apply lex_sound
   rw [← lexReading_result]
   unfold Reading.result

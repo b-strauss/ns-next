@@ -1,0 +1,1 @@
+NewspeakNext class A {} { class W extends B with C at: super outer. }

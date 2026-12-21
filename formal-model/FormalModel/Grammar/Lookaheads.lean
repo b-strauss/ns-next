@@ -52,7 +52,7 @@ throw and a level change nothing the grammar derives (`r[syntax.peg]`). -/
 -- spec: syntax.peg
 def Reads (dialect : Dialect) :
     PegExpression → List GrammarToken → List GrammarToken → Prop
-  | .terminal terminal, input, rest => ∃ token, Matches terminal input rest token
+  | .terminal terminal, input, rest => ∃ token, Matches dialect terminal input rest token
   | .nonterminal nonterminal, input, rest => ∃ tree, Derives dialect nonterminal input rest tree
   | .sequence parts, input, rest => ReadsSequence dialect parts input rest
   | .choice alternatives, input, rest => ReadsChoice dialect alternatives input rest
@@ -95,7 +95,7 @@ structure PremisePredicate (function : List GrammarToken → Bool) where
     function input = true ↔ ∃ rest, Reads dialect expression input rest
   parsed : ∀ (dialect : Dialect) (tokens : Array GrammarToken) (position : Position)
     (depth : Nat), function (position.input tokens) = true ↔
-      ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens expression position
+      ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens dialect expression position
         depth (.success children rest newDepth)
 
 /-! ## The grammar's reading of the parts -/
@@ -148,7 +148,8 @@ theorem reads_nonterminal {nonterminal : Nonterminal} :
 /-- A terminal no split applies to matches a token it accepts, whole. -/
 theorem matches_whole_iff {terminal : Terminal} {token : GrammarToken}
     (unsplit : terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar) :
-    Matches terminal input rest token ↔ input = token :: rest ∧ terminal.accepts token = true := by
+    Matches dialect terminal input rest token ↔ input = token :: rest ∧
+        terminal.accepts token = true := by
   constructor
   · intro matched
     cases matched with
@@ -285,8 +286,10 @@ variable {dialect : Dialect} {tokens : Array GrammarToken} {position : Position}
 theorem succeeds_of_not_fails {expression : PegExpression}
     (never : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayThrow = false)
-    (notFailed : ¬ Evaluates (grammarTable dialect) tokens expression position depth .failure) :
-    ∃ children rest newDepth, Evaluates (grammarTable dialect) tokens expression position depth
+    (notFailed : ¬ Evaluates (grammarTable dialect) tokens dialect expression position
+        depth .failure) :
+    ∃ children rest newDepth,
+      Evaluates (grammarTable dialect) tokens dialect expression position depth
       (.success children rest newDepth) := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression position depth
@@ -300,7 +303,7 @@ theorem succeeds_of_not_fails {expression : PegExpression}
 /-- A terminal no split applies to succeeds on a token it accepts. -/
 theorem terminal_succeeds_iff {terminal : Terminal}
     (unsplit : terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar) :
-    (∃ children rest newDepth, Evaluates (grammarTable dialect) tokens (.terminal terminal)
+    (∃ children rest newDepth, Evaluates (grammarTable dialect) tokens dialect (.terminal terminal)
       position depth (.success children rest newDepth)) ↔
       ∃ token later, position.input tokens = token :: later ∧ terminal.accepts token = true := by
   constructor
@@ -318,7 +321,7 @@ theorem terminals_succeed_iff {terminals : List Terminal}
     (unsplit : ∀ terminal ∈ terminals, terminal ≠ .closingAngle ∧ terminal ≠ .expectedBar)
     (never : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       (.choice (terminals.map .terminal))).mayThrow = false) :
-    (∃ children rest newDepth, Evaluates (grammarTable dialect) tokens
+    (∃ children rest newDepth, Evaluates (grammarTable dialect) tokens dialect
       (.choice (terminals.map .terminal)) position depth (.success children rest newDepth)) ↔
       ∃ token later, position.input tokens = token :: later ∧
         ∃ terminal ∈ terminals, terminal.accepts token = true := by
@@ -381,6 +384,64 @@ def newspeakNextPredicate : PremisePredicate beginsWithNewspeakNext where
   parsed dialect tokens position depth := by
     rw [terminal_succeeds_iff (by decide)]
     cases position.input tokens <;> simp [beginsWithNewspeakNext, Terminal.accepts]
+
+/-- `"extends"`, what `beginsWithExtends` asks
+(`r[syntax.next.class-declaration]`). -/
+-- spec: syntax.next.class-declaration
+def extendsPredicate : PremisePredicate beginsWithExtends where
+  expression := .word "extends"
+  declarative dialect input := by
+    rw [show (∃ rest, Reads dialect (.word "extends") input rest) ↔
+        ∃ rest token, input = token :: rest ∧ Terminal.accepts (.word "extends") token = true
+        from exists_congr fun _ => reads_terminal (by decide)]
+    cases input <;> simp [beginsWithExtends, Terminal.accepts, and_assoc, exists_eq_left']
+  parsed dialect tokens position depth := by
+    rw [terminal_succeeds_iff (by decide)]
+    cases position.input tokens <;> simp [beginsWithExtends, Terminal.accepts]
+
+/-- `"{"`, what `beginsWithLeftBrace` asks: the word before it is a
+factory's or a message's, not a clause's (`r[syntax.next.unreserved-word]`). -/
+-- spec: syntax.next.unreserved-word
+def leftBracePredicate : PremisePredicate beginsWithLeftBrace where
+  expression := .token .leftBrace
+  declarative dialect input := by
+    rw [show (∃ rest, Reads dialect (.token .leftBrace) input rest) ↔
+        ∃ rest token, input = token :: rest ∧ Terminal.accepts (.kind .leftBrace) token = true
+        from exists_congr fun _ => reads_terminal (by decide)]
+    cases input <;> simp [beginsWithLeftBrace, Terminal.accepts, and_assoc, exists_eq_left']
+  parsed dialect tokens position depth := by
+    rw [terminal_succeeds_iff (by decide)]
+    cases position.input tokens <;> simp [beginsWithLeftBrace, Terminal.accepts]
+
+/-- `"object" ("{" | "extends")`, what `beginsWithObjectLiteral` asks:
+where an object literal begins, `object` names nothing
+(`r[syntax.next.unreserved-word]`). -/
+-- spec: syntax.next.unreserved-word
+def objectLiteralPredicate : PremisePredicate beginsWithObjectLiteral where
+  expression := objectLiteralBegins
+  declarative dialect input := by
+    rcases input with _ | ⟨first, _ | ⟨second, later⟩⟩ <;>
+      simp [objectLiteralBegins, Reads, ReadsSequence, ReadsChoice, matches_whole_iff,
+        Terminal.accepts, beginsWithObjectLiteral, TokenCondition.isWord]
+    constructor
+    · rintro ⟨object, brace | extendsWord⟩
+      · exact ⟨later, _, ⟨first, ⟨rfl, rfl⟩, object⟩, .inl ⟨second, rfl, brace⟩⟩
+      · exact ⟨later, _, ⟨first, ⟨rfl, rfl⟩, object⟩, .inr ⟨second, rfl, extendsWord⟩⟩
+    · rintro ⟨rest, middle, ⟨token, ⟨rfl, rfl⟩, object⟩, ⟨token', same, brace⟩ | ⟨token', same,
+        extendsWord⟩⟩ <;>
+        (simp only [List.cons.injEq] at same; obtain ⟨rfl, rfl⟩ := same)
+      · exact ⟨object, .inl brace⟩
+      · exact ⟨object, .inr extendsWord⟩
+  parsed dialect tokens position depth := by
+    constructor
+    · intro begins
+      obtain ⟨_, _, succeeded⟩ := objectLiteralBegins_succeeds (table := grammarTable dialect)
+        (dialect := dialect) (depth := depth) begins
+      exact ⟨_, _, _, succeeded⟩
+    · rintro ⟨_, _, _, succeeded⟩
+      cases begins : beginsWithObjectLiteral (position.input tokens)
+      · cases Evaluates.deterministic succeeded (objectLiteralBegins_fails begins)
+      · rfl
 
 /-- `("class" | accessModifier)`, what `beginsWithClassOrAccessModifier`
 asks. -/
@@ -479,7 +540,7 @@ theorem classOrAccessModifier_reads {dialect : Dialect} {input middle : List Gra
 an access modifier. -/
 theorem classOrAccessModifier_evaluates {dialect : Dialect} {tokens : Array GrammarToken}
     {position rest : Position} {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates (grammarTable dialect) tokens
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect
       (.choice [.token .classWord, .terminal .accessModifier]) position depth
       (.success children rest newDepth)) :
     ∃ token, position.input tokens = token :: rest.input tokens ∧

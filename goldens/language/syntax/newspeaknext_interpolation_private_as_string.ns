@@ -1,0 +1,67 @@
+NewspeakNext
+/// An interpolation's `asString` is the send `e asString` is when written
+/// out (the book's semantics.interpolation): `"\(self)"`'s is a self send
+/// and `"\(outer N)"`'s an outer send, each of which reaches a private
+/// `asString`, and any other expression's a public send, which does not.
+/// Each method that interpolates answers what its written-out
+/// counterpart answers: the module's private `asString` from inside it
+/// and from its nested class through `outer`, and Shy's public
+/// `printString` through the public send to a Shy instance from outside.
+class NewspeakNextInterpolationPrivateAsString {} {
+  class Shy {} {
+    private method asString {
+      return 'PRIVATE'.
+    }
+
+    public method printString {
+      return 'PUBLIC'.
+    }
+
+    public method written {
+      return '' , self asString.
+    }
+
+    public method interpolated {
+      return "\(self)".
+    }
+  }
+
+  class Inner {} {
+    public method written {
+      return '' , outer NewspeakNextInterpolationPrivateAsString asString.
+    }
+
+    public method interpolated {
+      return "\(outer NewspeakNextInterpolationPrivateAsString)".
+    }
+  }
+
+  private method asString {
+    return 'OUTER PRIVATE'.
+  }
+
+  public method printString {
+    return 'OUTER PUBLIC'.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      shy = Shy new.
+      inner = Inner new.
+    |
+    transcript
+        show: shy written;
+        newLine;
+        show: shy interpolated;
+        newLine;
+        show: inner written;
+        newLine;
+        show: inner interpolated;
+        newLine;
+        show: '' , shy asString;
+        newLine;
+        show: "\(shy)";
+        newLine.
+  }
+}

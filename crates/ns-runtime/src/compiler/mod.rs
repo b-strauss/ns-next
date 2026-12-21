@@ -466,8 +466,7 @@ fn compile_mixin_bodies_optimized(
         compile_mixin_full_initializer(mixin, bindings, false, collector).map(Rc::new)
     };
     mixin.own_initializer_code = Some(own);
-    mixin.superclass_clause_code =
-        compile_superclass_clause(mixin, bindings, collector).map(Rc::new);
+    mixin.clause_codes = compile_clauses(mixin, bindings, collector);
 }
 
 /// A mixin's full instance initializer, or with `with_applied_clauses`
@@ -695,29 +694,44 @@ pub(crate) fn compile_lazy_slot_getter(
     })
 }
 
-/// A mixin's superclass clause as executable code: the expression
-/// `newspeak-spec.pdf` §6.1 calls `ec`, lowered as a single synthetic `^ec`
-/// so the body ends in the `Return` that hands the class object back.
+/// A mixin's inheritance clauses as executable code, one body per clause,
+/// the superclass clause's first, then each `<:` clause's in source order
+/// (`Mixin::clause_codes`): each the clause's receiver, the expression
+/// `newspeak-spec.pdf` §6.1 calls `ec`, lowered as a single synthetic
+/// `^ec` so the body ends in the `Return` that hands the class object
+/// back, as the body of a parameterless instance method of the enclosing
+/// class.
 ///
 /// The expression itself comes from `interpreter::nested`'s
-/// `superclass_clause_expression`, the *one* definition of what a superclass
-/// clause evaluates.
+/// `clause_receiver`, the *one* definition of what a clause evaluates.
 ///
-/// Returns `None` for a mixin with no clause (a class side, a builtin, or
+/// Empty for a mixin with no clause (a class side, a builtin, or
 /// `class C = (...)`), which the accessor answers with `Object` without
 /// running any code at all.
-fn compile_superclass_clause(
+fn compile_clauses(
     mixin: &Mixin,
     bindings: &Rc<HashMap<Span, Binding>>,
     collector: Option<&MetadataCollector>,
-) -> Option<CompiledCode> {
-    let declaration = mixin.declaration.as_ref()?;
-    let clause = declaration.superclass.as_ref()?;
-    let statements = vec![Statement::of_return(
-        crate::interpreter::nested::superclass_clause_expression(
-            clause,
-            &declaration.mixin_applications,
-        ),
+) -> Vec<Rc<CompiledCode>> {
+    let Some(declaration) = mixin.declaration.as_ref() else {
+        return Vec::new();
+    };
+    crate::interpreter::nested::inheritance_clauses(
+        declaration.superclass.as_ref(),
+        &declaration.mixin_applications,
+    )
+    .map(|clause| Rc::new(compile_clause(clause, bindings, collector)))
+    .collect()
+}
+
+/// One inheritance clause's body (`compile_clauses`).
+fn compile_clause(
+    clause: &ast::SuperclassClause,
+    bindings: &Rc<HashMap<Span, Binding>>,
+    collector: Option<&MetadataCollector>,
+) -> CompiledCode {
+    let statements = [Statement::of_return(
+        crate::interpreter::nested::clause_receiver(clause),
     )];
     let root = RootBody {
         argument_count: 0,
@@ -725,7 +739,7 @@ fn compile_superclass_clause(
         slot_initializers: Vec::new(),
         statements: &statements,
     };
-    Some(lower_family(root, bindings, collector, |captures| {
+    lower_family(root, bindings, collector, |captures| {
         let mut lowerer = Lowerer::new(
             CodeKind::SuperclassClause,
             BodyKey::Root,
@@ -740,7 +754,7 @@ fn compile_superclass_clause(
         );
         lowerer.lower_body(&statements);
         lowerer.finish(clause.span)
-    }))
+    })
 }
 
 fn merge_span(accumulator: Option<Span>, next: Span) -> Span {

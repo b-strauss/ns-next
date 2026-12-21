@@ -602,6 +602,40 @@ class Shapes = Object new
         );
     }
 
+    /// A NewspeakNext method's signature is its header as written, from
+    /// `method` through its return type after `->`, and a class's from
+    /// `class` through its clauses, the body's brace left out.
+    // spec: syntax.next.method
+    // spec: syntax.next.return-type
+    // spec: syntax.next.class-declaration
+    #[test]
+    fn a_newspeaknext_signature_reads_as_written() {
+        let module = indoc::indoc! {"
+            NewspeakNext
+            class Shapes {} {
+              class Box extends Object {} {}
+              /// Answers the element.
+              /// At its index.
+              method at: index <Integer> -> <Element> {
+                return index
+              }
+              public method run {
+                return (at: 1) , Box new
+              }
+            }
+        "};
+        assert_eq!(
+            hover_in(module, "at:", 1).as_deref(),
+            Some(
+                "```newspeak\nmethod at: index <Integer> -> <Element>\n```\n\nAnswers the element.\nAt its index.\n\n*In* `Shapes`"
+            )
+        );
+        assert_eq!(
+            hover_in(module, "Box", 1).as_deref(),
+            Some("```newspeak\nclass Box extends Object\n```\n\n*In* `Shapes`")
+        );
+    }
+
     #[test]
     fn a_send_to_an_object_and_an_inherited_member_have_none() {
         assert_eq!(hover_at("printString", 0), None);

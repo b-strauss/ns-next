@@ -733,30 +733,34 @@ fn origin_of<'gc>(
             })
         }
         ActivationKind::SuperclassClause(declaring) => {
+            let mut index = 0;
             let mixin = heap
                 .nested_mixins(&level_mixin(declaring)?)
                 .into_iter()
                 .find_map(|nested| {
                     running_version(heap, &nested, |version| {
-                        version
-                            .superclass_clause_code
-                            .as_ref()
-                            .is_some_and(|clause| Rc::ptr_eq(clause, code))
+                        match version
+                            .clause_codes
+                            .iter()
+                            .position(|clause| Rc::ptr_eq(clause, code))
+                        {
+                            Some(found) => {
+                                index = found;
+                                true
+                            }
+                            None => false,
+                        }
                     })
                 })?;
             Some(BodyOrigin {
                 mixin,
-                member: Member::SuperclassClause,
+                member: Member::Clause(index),
             })
         }
         ActivationKind::Factory(class) => Some(BodyOrigin {
             mixin: declaration(class)?,
             member: Member::Factory,
         }),
-        // No block is a superclass clause's: the clause evaluates only
-        // the names its receivers are (`nested::superclass_clause_expression`),
-        // and its message's arguments, blocks included, are lowered into
-        // the applying declaration's initializer.
         ActivationKind::Closure(_) => {
             let class = frame.current_class(heap)?;
             let body_less = heap.class_body_less_declaration(class).cloned();
@@ -774,9 +778,44 @@ fn origin_of<'gc>(
                         member: member?,
                     })
                 })
+                .or_else(|| clause_block_origin(heap, members, &level_mixin(class)?, code))
         }
         ActivationKind::TopLevel => None,
     }
+}
+
+/// The origin of a block a superclass clause creates, a block of a
+/// NewspeakNext parenthesized receiver
+/// (`r[semantics.superclass.parenthesized-receiver]`; a clause message's
+/// arguments are lowered into the applying declaration's initializer
+/// instead): its frame's current class is the clause's, the level that
+/// declares the nested class, so the clause is a member of one of that
+/// level's nested mixins, never of the level's own -- the one whose
+/// clause's family holds `code`. `None` for a block no clause of the
+/// level's nested declarations creates.
+fn clause_block_origin(
+    heap: &Heap<'_>,
+    members: &MemberIndexes,
+    declaring: &Rc<Mixin>,
+    code: &Rc<CompiledCode>,
+) -> Option<BodyOrigin> {
+    let mut member = None;
+    heap.nested_mixins(declaring)
+        .into_iter()
+        .find_map(|nested| {
+            running_version(heap, &nested, |version| {
+                member = members
+                    .member_holding(version, code)
+                    .filter(|found| matches!(found, Member::Clause(_)));
+                member.is_some()
+            })
+        })
+        .and_then(|mixin| {
+            Some(BodyOrigin {
+                mixin,
+                member: member?,
+            })
+        })
 }
 
 /// The version of `current`'s mixin `holds` accepts: `current` itself,
@@ -891,8 +930,8 @@ fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
             roots.push((body, Member::Initializer(kind)));
         }
     }
-    if let Some(clause) = &mixin.superclass_clause_code {
-        roots.push((Rc::clone(clause), Member::SuperclassClause));
+    for (index, clause) in mixin.clause_codes.iter().enumerate() {
+        roots.push((Rc::clone(clause), Member::Clause(index)));
     }
     let mut members: IdentityMap<usize, Member> = IdentityMap::default();
     for (root, member) in roots {
@@ -949,10 +988,10 @@ fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Memb
         }
     }
     mixin
-        .superclass_clause_code
-        .as_ref()
-        .is_some_and(|clause| family_holds(clause, code))
-        .then_some(Member::SuperclassClause)
+        .clause_codes
+        .iter()
+        .position(|clause| family_holds(clause, code))
+        .map(Member::Clause)
 }
 
 /// Whether `code` is `root` or a block `root` creates, transitively. A
@@ -1010,11 +1049,21 @@ pub(crate) fn frame_name<'gc>(
             Some(Member::Initializer(body)) => {
                 format!("[] in {}", initializer_name(&owner, named_as(*body)))
             }
-            Some(Member::SuperclassClause) => format!("[] in {owner} superclass clause"),
+            Some(Member::Clause(index)) => format!(
+                "[] in {}",
+                crate::interpreter::nested::clause_name(&owner, *index)
+            ),
             Some(Member::Factory) | None => format!("[] in {owner}"),
         },
         ActivationKind::Initializer(_, body) => initializer_name(&owner, named_as(body)),
-        ActivationKind::SuperclassClause(_) => format!("{owner} superclass clause"),
+        ActivationKind::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
+            Some(Member::Clause(index)) => crate::interpreter::nested::clause_name(&owner, *index),
+            // A body no version of the declaration holds yet -- the
+            // install's fresh clause bodies while it evaluates them -- does
+            // not say which clause it is, so the frame is named for the
+            // clauses together rather than for one it may not be.
+            _ => format!("{owner} inheritance clause"),
+        },
         ActivationKind::Factory(_) => {
             let selector = crate::mixin::factory_entry_selector(
                 origin.and_then(|origin| origin.mixin.factory),
@@ -1128,14 +1177,20 @@ pub(crate) fn call_name(mutator: &mut Mutator<'_>, call: RecordedCall) -> String
             .binary_search_by_key(&program_counter, |entry| entry.index)
             .ok()?;
         let entry = &metadata.sends[found];
-        let call = uncommented(text.get(entry.call.start as usize..entry.call.end as usize)?);
+        let dialect = ns_syntax::lexer::dialect_of(&text);
+        let call = uncommented(
+            text.get(entry.call.start as usize..entry.call.end as usize)?,
+            dialect,
+        );
         let receiver = entry
             .receiver
             .filter(|receiver| receiver.end <= entry.call.start);
         let named = match receiver {
             Some(receiver) => {
-                let receiver =
-                    uncommented(text.get(receiver.start as usize..receiver.end as usize)?);
+                let receiver = uncommented(
+                    text.get(receiver.start as usize..receiver.end as usize)?,
+                    dialect,
+                );
                 if entry.parenthesize_receiver {
                     format!("({receiver}) {call}")
                 } else {
@@ -1151,9 +1206,10 @@ pub(crate) fn call_name(mutator: &mut Mutator<'_>, call: RecordedCall) -> String
 
 /// `source`, a send's text, with every comment in it blanked out: a
 /// send's span starts and ends at a token, never inside a comment or a
-/// literal, so its text lexes alone as it does in its module.
-fn uncommented(source: &str) -> String {
-    let lexed = ns_syntax::lexer::Lexer::new(source).run_keeping_comments();
+/// literal, so its text lexes alone, in `dialect`, its module's, as it
+/// does in its module.
+fn uncommented(source: &str, dialect: ns_syntax::ast::Dialect) -> String {
+    let lexed = ns_syntax::lexer::Lexer::new(source, dialect).run_keeping_comments();
     let mut text = String::with_capacity(source.len());
     let mut from = 0;
     for comment in &lexed.comments {
@@ -1561,11 +1617,11 @@ mod tests {
                 &mixin.initializer_code,
                 &mixin.own_initializer_code,
                 &mixin.standalone_initializer_code,
-                &mixin.superclass_clause_code,
             ]
             .into_iter()
             .flatten()
-            .cloned(),
+            .cloned()
+            .chain(mixin.clause_codes.iter().cloned()),
         );
         while let Some(body) = pending.pop() {
             pending.extend(
@@ -1580,8 +1636,7 @@ mod tests {
     /// The index answers for every body what the walk of every member's
     /// family answers, over every mixin of every golden, benchmark and
     /// shipped module and every body of the same module -- a body of
-    /// another declaration of it answering no member -- and no superclass
-    /// clause creates a block, which `origin_of` places a block's frame by.
+    /// another declaration of it answering no member.
     #[test]
     fn the_member_index_answers_what_the_walk_answers() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1618,9 +1673,6 @@ mod tests {
             let mut bodies = Vec::new();
             for mixin in &mixins {
                 every_body(mixin, &mut bodies);
-                if let Some(clause) = &mixin.superclass_clause_code {
-                    assert_eq!(clause.body().created_blocks().count(), 0);
-                }
             }
             for mixin in &mixins {
                 for body in &bodies {

@@ -283,10 +283,10 @@ pub fn encode_code_table(
             &row.mixin.initializer_code,
             &row.mixin.own_initializer_code,
             &row.mixin.standalone_initializer_code,
-            &row.mixin.superclass_clause_code,
         ]
         .into_iter()
         .flatten()
+        .chain(&row.mixin.clause_codes)
         {
             collect_code(code, &mut order, &mut ids);
         }

@@ -9,13 +9,14 @@
 > attachment (`attach.rs`, held to the test-only
 > reference in `attach/reference.rs`) and the comparison
 > without positions (`positions.rs`); for an editor, `parse_for_editor`
-> (`lib.rs`), the recovery with its work budget (`parser/declaration.rs`,
-> `parser/mod.rs`), the AST's `Delimiters`, and `Send`'s link-by-link drop,
-> clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
+> (`lib.rs`), the bracket-repair pass (`parser/repair.rs`) and the
+> parser's local repair inside its placements (`parser/mod.rs`,
+> `parser/declaration.rs`), the AST's `Delimiters`, and `Send`'s link-by-link
+> drop, clone, equality, `Debug` and `receiver_chain` (`ast.rs`); for code
 > compiled outside any module -- the debugger's evaluated expression --
 > `parse_code_body` (`lib.rs`), a code body that is the whole input; the
 > recovery's tests in `tests/recovery.rs`, the attachment's in
-> `tests/attachment.rs`; the corpus benchmark in `benches/corpus.rs`. The
+> `tests/attachment.rs`. The
 > printer that writes a module back as source is
 > [formatting.md](formatting.md)'s.
 
@@ -57,29 +58,131 @@ expressions), the instance side, and — after `) : (` — the class side.
 
 ## The module header
 
-A module may open with §8.1's language id (`Newspeak3`) and its class
-category (`'App'`), in that order, and may leave out either or both. The
-specification requires the language id; ns-next does not, which the
-specification of ns-next adopts as its rule `r[syntax.language-id]`. The id
-names the dialect the compilation unit is written in, as §8.1 says it
-identifies its language: `Newspeak3`, or no id, selects Newspeak3, and
-`NewspeakNext` selects NewspeakNext (`ast::Dialect`, `Module::dialect`,
-decided by `Dialect::of_language_id`). Any other id is refused, under
+A module may open with §8.1's language id (`Newspeak3`) and its class category
+(`'App'`), in that order, and may leave out either or both. The specification
+requires the language id; ns-next does not, which the specification of ns-next
+adopts as its rule `r[syntax.language-id]`. The id names the dialect the
+compilation unit is written in, as §8.1 says it identifies its language:
+`Newspeak3`, or no id, selects Newspeak3, and `NewspeakNext` selects
+NewspeakNext (`ast::Dialect`, `Module::dialect`, decided by
+`Dialect::of_language_id`). Any other id is refused, under
 `r[syntax.language-id.unknown]`, a condition on the derived tree:
 `parse_module` reads the id first and refuses it afterwards, and the editor's
-recovered module of such a source is read as Newspeak3. The two dialects
-derive the same trees until a production of NewspeakNext's own says
-otherwise, and none does yet (`r[syntax.dialect]`): the parser carries the
-dialect as one field, set by the module's id, or for a code body standing
-alone by `parse_code_body`'s caller -- the debugger's evaluation passes the
-dialect of the module text its frame's metadata is compiled again from
-(`DeclarationChain::dialect`) -- and nothing branches on it yet. The printer
+recovered module of such a source is read as Newspeak3. The dialect itself has
+one owner, the lexer (below): `parse_module` checks the id and leaves the
+dialect as its caller handed it. The two dialects derive the same trees but
+where a production of NewspeakNext's own says otherwise, exactly where a
+`syntax.next.*` rule of the book says so (`r[syntax.dialect]`), each such
+production named below, and the editor's recovery is one for both, at each
+dialect's own brackets ("Recovery"):
+the parser carries the dialect as one field, set by `parse` and
+`parse_for_editor` to the dialect the lexer read the module in, or for a code
+body standing alone by `parse_code_body`'s caller -- the debugger's evaluation
+passes the dialect of the module text its frame's metadata is compiled again
+from (`DeclarationChain::dialect`). What it branches on is the dialect's
+brackets (`Dialect::brackets`): a class body's three groups and a method's
+body in braces with no `=` before it, a closure in braces and a tuple in
+brackets in NewspeakNext, Newspeak3's parentheses, brackets and braces
+otherwise (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
+`r[syntax.next.block]`, `r[syntax.next.tuple]`), and a refusal at one of those
+brackets names NewspeakNext's rule (`Dialect::bracket_rule`); a `[` after a
+name or a selector opens type arguments in both
+(`r[syntax.next.type-arguments]`). Beside the brackets, NewspeakNext's
+class header has no `=`, its superclass clause follows `extends` and
+each mixin application `with`, and `with` ends the clause's message
+wherever a unary message would stand outside the parentheses and
+closures its arguments open (`Parser::at_mixin_word`;
+`r[syntax.next.class-declaration]`,
+`r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`).
+NewspeakNext's contextual words are names but where the token after
+them decides otherwise (`r[syntax.next.unreserved-word]`): `extends`
+before a `{` is the factory's unary pattern and `with` before a `{` a
+clause's unary message, and `object` before a `{` or `extends`, where a
+primary stands, begins an object literal, refused as a gap where it
+begins and then read whole for the editor -- `object`, its clauses and
+its class body, `ExpressionKind::ObjectLiteral` -- so that `parse`
+names the gap first, as the model's primary does
+(`Parser::at_object_literal`, `parse_object_literal`;
+`r[syntax.next.object-literal]`). An interpolated string is a primary
+of NewspeakNext's, `ExpressionKind::Interpolation`: its head, each
+expression and the middle or tail after it, the texts valued by
+`literal_values::interpolation_values` as the model values them
+(`parse_interpolation`; `r[syntax.next.interpolation]`), opening one
+level as every primary does. A superclass clause or mixin application
+may name its receiver as an expression in parentheses before the name,
+`SuperclassReceiver::Parenthesized`, whose `(` opens no level
+(`parse_parenthesized_receiver`;
+`r[syntax.next.inheritance-clause.parenthesized]`). An interpolated
+string lowers to the sends of `r[semantics.interpolation]`
+([compiler.md](compiler.md), "Interpolation"), and a parenthesized
+receiver to the unary send of the clause's name to the expression, part
+of the clause's body (`r[semantics.superclass.parenthesized-receiver]`;
+[object-model.md](object-model.md), "The nested-class accessor").
+NewspeakNext's types write a block type
+in braces and a tuple type in brackets, a bound after `satisfies` --
+the word only after a type parameter's or a where clause entry's name
+(`Parser::at_bound_word`) -- and split no closing `>`
+(`Dialect::splits_closing_angle`), so that a type touching the binary
+selector after it is refused and nested patterns close with `> >`
+(`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
+`r[syntax.next.where-clause]`, `r[syntax.next.closing-angle]`). Nor
+does NewspeakNext split a `||` (`Dialect::splits_double_bar`): a
+delimiter `|` is the token `|` alone and a simultaneous section's the
+token `||`, the token at a section's start deciding its form with no
+second reading tried, and a `||` or a `|` where the other is expected
+refused, named as written (`Parser::expect_bar`,
+`Parser::expect_double_bar`; `r[syntax.next.vertical-bar]`,
+`r[syntax.next.slot-section]`). A NewspeakNext method begins with
+the contextual word `method` after its access modifier, a member
+without it no member, and the word a name everywhere else
+(`Parser::eat_method_word`; `r[syntax.next.method]`). A return is the
+word `return` and an expression (`Parser::at_return`;
+`r[syntax.next.return]`), and `return` is reserved as a name alone
+(`r[lex.next.reserved-words]`, `reserved_words`): no primary, slot,
+temporary, parameter or class is named so, no binary operator takes it
+as its operand (`Parser::at_binary_message`), and a generic keyword
+sent with no receiver before it never names it
+(`Parser::at_implicit_keyword_message`), so that `return[T]: x` begins
+a return, while after a receiver it is a selector -- `e return`,
+`self return[T]: x` -- and `return:` a keyword; the other reserved
+words name such a send as in Newspeak3. A return type is the arrow
+`->` and a type, after a method's or a factory's pattern
+(`Parser::take_return_type`; `r[syntax.next.return-type]`), and the
+lexer refuses a `^` outside strings and comments
+(`r[lex.next.caret-refused]`). Where
+the reference parser's optional parts give way to a closer's label --
+a block type's parameter type and result type, a tuple type's first
+element, a pattern keyword's value -- `parser/types.rs` and the
+pattern's parser read them only where they may begin
+(`type_begins_at`, `pattern_value_may_begin`), so that the refusal
+names the closer's rule as the model's does.
+The printer writes a module in its
+dialect's brackets, so that a NewspeakNext module formats as NewspeakNext. The
+lexer decides the same dialect before the module's first token, from the
+characters alone (`lexer::dialect_of`, `r[lex.next.dialect]`): the first token
+after whitespace and comments, the identifier `NewspeakNext`, selects
+NewspeakNext, anything else Newspeak3, so that a lexical rule of NewspeakNext's
+own can hold from the first token on. That decision is the module's dialect
+(`Parser::in_dialect`): on a source the lexer accepts the language id is the
+first token and the two agree, and on one it refuses -- a refused character,
+which leaves no token, before the id -- the id is checked and the lexer's
+decision stands, so that the tokens and the productions are always one
+dialect's. `Lexer::new` takes the dialect -- `dialect_of`'s for a whole source,
+the module's for a fragment of one, as the hints' edits, the debugger's call
+names and the parser's split of a closing `>` lex -- and the lexer branches on
+it for NewspeakNext's own lexical structure -- its numbers and bars, its strings
+with their escapes and interpolations, its raw and multi-line strings and its
+quoted symbols, the `lex.next.*` rules (`r[lex.next.number.separator]`,
+`r[lex.next.number.prefix]`, `r[lex.next.binary-selector]`,
+`r[lex.next.string]`) -- so that a split's rest is read as the
+module's own tokens are; `crates/ns-syntax/tests/dialects.rs`
+holds the lexer's decision to the parser's over every golden. The printer
 writes the id as the source wrote it. The category is the canonical IDE's
 grouping of modules, which the specification itself calls a temporary
-expedient, and nothing here reads it. The modules the repository writes --
-the core library, the benchmarks, the tests' inline modules -- leave both
-out, but for the goldens that pin a header; the corpus keeps its headers,
-every one `Newspeak3`.
+expedient, and nothing here reads it. The modules the repository writes -- the
+core library, the benchmarks, the tests' inline modules -- leave both out, but
+for the goldens that pin a header; the corpus keeps its headers, every one
+`Newspeak3`.
 
 Making the id optional makes the start of a module ambiguous, because `class`
 and the access modifiers are unreserved words (§4.1) and so names. A leading
@@ -139,7 +242,9 @@ its own prose decides, and otherwise the canonical grammar:
   section from any two bars. The reading a section takes is kept
   by where it starts (`Parser::slot_section_readings`), as a class
   header's is, so that a nest of sections whose simultaneous reading fails
-  is not read both ways afresh at every level.
+  is not read both ways afresh at every level. NewspeakNext needs no
+  fallback: its `||` opens a simultaneous section and its `|` a
+  sequential one (`r[syntax.next.slot-section]`).
 - `comma → ""` and the quoting inside `specialCharacter`, `twoDblQuotes` and
   `wildcardPattern` are transcription damage; the lexer reads them as a comma,
   a backslash, a doubled quote and an underscore.
@@ -213,7 +318,10 @@ The productions, and what the parser does with each:
   (`r[syntax.slot-section]`), over the token `|`: a `||` where a bar is
   expected is two (`r[syntax.vertical-bar]`), so `| |` delimits a
   simultaneous section as `||` does and `[:x || t | t]` ends the
-  parameters and opens the temporaries. `Parser::take_bar` splits the
+  parameters and opens the temporaries, in Newspeak3; NewspeakNext reads
+  `||` as one token there (`r[syntax.next.vertical-bar]`), its
+  simultaneous section's delimiter, which the attachment and the printer
+  count as one. `Parser::take_bar` splits the
   `||` in the parser's tokens, logged for `Parser::restore`, as
   `Parser::take_closing_angle` splits a closing `>` ("Splitting a
   token"); a simultaneous
@@ -266,7 +374,8 @@ The productions, and what the parser does with each:
 - `pattern → "<" patternLiteral ">"` (§5.1.9, `r[syntax.pattern]`): `_`, a
   number, symbol, string or tuple, or keywords each with an optional value
   -- `_`, a literal, `?name` or a nested pattern (`<x: <y: 1>>`, whose
-  closing `>>` the parser splits, `r[syntax.closing-angle]`). Parsed
+  closing `>>` the parser splits in Newspeak3, `r[syntax.closing-angle]`;
+  NewspeakNext writes `<x: <y: 1> >`). Parsed
   into its structure ("AST"); evaluating it signals the gap
   `r[semantics.gap.pattern]` ("What is kept but ignored, and what a reprint
   drops").
@@ -287,9 +396,11 @@ The productions, and what the parser does with each:
 
 The parser splits a token where the grammar reads it as several, at
 three places: a binary selector that begins with `>` where a `>`
-closes a type or a pattern (`Parser::take_closing_angle`,
-`r[syntax.closing-angle]`), a `||` where a `|` is expected
-(`Parser::take_bar`, `r[syntax.vertical-bar]`), and a negative number
+closes a type or a pattern, in Newspeak3 alone
+(`Parser::take_closing_angle`, `r[syntax.closing-angle]`,
+`r[syntax.next.closing-angle]`), a `||` where a `|` is expected, in
+Newspeak3 alone (`Parser::take_bar`, `r[syntax.vertical-bar]`,
+`r[syntax.next.vertical-bar]`), and a negative number
 where a binary message stands (`Parser::split_negative_number`,
 `r[lex.number.sign]`). Each goes through `Parser::split_current`: the
 token at the cursor becomes its first piece and the rest follow it as
@@ -330,8 +441,8 @@ Comment text is most of some sources' bytes, so the lexer crosses it eight
 bytes at a time to the next byte that can end it -- a line break, or a `(`
 or `*` in a block (`comment::first_of_either`) -- and a run of whitespace
 in one count. Measured 2026-10-17 under mimalloc (one build a side with
-the alignment pin, three runs each, the benchmark of "The corpus as a
-parser gate"), that took
+the alignment pin, three runs each, every corpus module timed on its
+own as `bench-parse --per-file` times one, "Benchmarks"), that took
 lexing `Kernel.ns` from 0.30 to 0.18 ms and the corpus from 8.2 to 7.9 ms.
 
 **A string literal is `'...'` or `"..."`** (§5.1.5,
@@ -469,10 +580,12 @@ line, at the end of a line, or inline). A printer writes it back from these
 alone ([formatting.md](formatting.md), rule 21). A comment above a member leads it
 (`Before`), one after code on its line trails that code's construct
 (`After`), and one after the last element before a closer dangles in the
-container (`Inner(n)`, after the container's `n`-th own token). The
-anchors count the parser's final tokens, `3 -4` as three, and leave out
-the tokens of an empty slot section, empty temporaries and an empty class
-side, which a reprint drops. The class comment
+container (`Inner(n)`, after the container's `n`-th own token). In a
+module `parse` accepts, the anchors count the parser's final tokens,
+`3 -4` as three, and leave out the tokens of an empty slot section,
+empty temporaries and an empty class side, which a reprint drops; in the
+editor's module of a source `parse` refuses, they count the lexer's
+tokens (`attach::attach_comments`; "Two entries", below). The class comment
 (`ClassDeclaration::class_comment`) is the first comment in a class header,
 before any slot or initializer expression, in either form; a `///` after the
 header's `(` on its line is a remark there, not the class comment.
@@ -603,15 +716,20 @@ source, 0.81-0.84 ms against 0.97-1.04 ms, 17 % less; on Windows' heap
 Open: [issue 322](../issues/0322-classdeclaration-class-comment-relies-on-spans.md),
 `ClassDeclaration::class_comment()` relies on spans;
 [issue 324](../issues/0324-runtime-pays-for-comment-attachment-and-discards-comments.md),
-the runtime pays for comment attachment and discards the comments.
+the runtime pays for comment attachment and discards the comments;
+[issue 440](../issues/0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md),
+the formatter moves a comment beside a selector with type arguments
+again on a second pass.
 
 ## AST
 
 `ast.rs`: `Module`, `ClassDeclaration`, `ClassBody`, `Member`,
-`SuperclassClause`, `SlotDeclaration`, `MethodDeclaration`,
-`MessagePattern` (with `Parameter` and `KeywordPart`), `CodeBody`,
-`Statement`, `Expression` and its `ExpressionKind` (`Identifier`,
-`Literal`, `Send`, `Cascade`, `Assign`, `Block`, `DynamicArray`),
+`SuperclassClause` (with its `SuperclassReceiver`), `SlotDeclaration`,
+`MethodDeclaration`, `MessagePattern` (with `Parameter` and
+`KeywordPart`), `CodeBody`, `Statement`, `Expression` and its
+`ExpressionKind` (`Identifier`, `Literal`, `Send`, `Cascade`, `Assign`,
+`Block`, `DynamicArray`, `Interpolation` with its `InterpolationPart`s,
+`ObjectLiteral`),
 `MessageSend`, `Selector`, `BlockExpression`, `Literal`, the types
 (`TypeAnnotation`, `TypeExpression` and its `TypeExpressionKind`,
 `TypePrimary`, `TypeArguments`, `TypeParameters`, `WhereClause` with its
@@ -676,8 +794,8 @@ What a reader of the source sees beyond the meaning is therefore kept:
   receiver's, and a `WhereClause` its entries, each a name, an optional
   bound, whether a setter keyword spelled the name before the `::`
   (`setter_keyword`) and an `InferenceExpression`. The parser of the
-  types is `parser/types.rs`; it splits a closing `>` touching what
-  follows (`Parser::take_closing_angle` in `parser/mod.rs`,
+  types is `parser/types.rs`; in Newspeak3 it splits a closing `>`
+  touching what follows (`Parser::take_closing_angle` in `parser/mod.rs`,
   `r[syntax.closing-angle]`), one of the three places a token is split
   ("Splitting a token"), and undoes a split when it backtracks past it.
   Nothing after the parser reads a type: the resolver and the compiler
@@ -690,9 +808,9 @@ What a reader of the source sees beyond the meaning is therefore kept:
   a number, a string or a symbol, its spelling kept, or a tuple, an
   ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its
   closing `>` is taken by `Parser::take_closing_angle`, so `<x: <y: 1>>`
-  closes both patterns with the one token `>>`. The runtime lowers a pattern
-  literal to the error naming the gap ("What is kept but ignored, and what a
-  reprint drops").
+  closes both patterns with the one token `>>` in Newspeak3. The runtime lowers
+  a pattern literal to the error naming the gap ("What is kept but ignored, and
+  what a reprint drops").
 - **Members in source order.** See below.
 - **A lazy slot's modifier order.** `lazy public x` and `public lazy x`
   are the same declaration; `SlotDeclaration::access_before_lazy` records
@@ -904,8 +1022,12 @@ class is the compile-time error §5.9 makes it ([dispatch.md](dispatch.md)).
 ## Possible future extensions
 
 Two constructs the specification describes and itself marks
-*Unimplemented* are not parsed, by decision (2026-09-27), and would each be
-a design of its own rather than a conformance fix:
+*Unimplemented* are not built, by decision (2026-09-27), and would each be
+a design of its own rather than a conformance fix: chains are not parsed,
+and an object literal is refused as a gap -- Newspeak3 has no form for
+one, and NewspeakNext reads one whole after its word `object`, for the
+editor, and refuses it where it begins (`r[syntax.next.object-literal]`;
+"The module header" above), so that nothing compiles one:
 
 - **Chains** (§5.4.4, `r[syntax.gap.chain]`), `e :| μ`, equivalent to
   `(e) μ`: `label: "foo" :| color: Color red` is
@@ -961,14 +1083,89 @@ specification's grammar, so a module that fails to parse is either a parser
 defect or a program the specification refuses, and either way a decision to
 take and record here, not a file to set aside.
 
-The corpus is also what the frontend is timed on:
-`cargo bench -p ns-syntax --bench corpus` lexes (`lex`), parses (`parse`)
-and parses for an editor (`parse_for_editor`) every module, one module
-after another in each of 20 rounds, and reports each module's median per
-phase and the minimum, median and maximum of the corpus's total
-(`crates/ns-syntax/benches/corpus.rs`, whose doc comment lists the options;
-`--csv` keeps the medians for a comparison). It is `std` alone, with no
-benchmark framework, and runs in the release profile.
+## Benchmarks
+
+`ns-next-analyzer bench-parse` times the front end over fixed sets
+(`crates/ns-analyzer/src/commands/bench_parse.rs`), a command of the
+analyzer's own with no benchmark framework and no dependency beyond the
+analyzer's (decided with the user 2026-12-19, over `criterion`, `divan`
+and a timed `parse-corpus`). Each set is one operation of `ns-syntax`'s
+over a list of files, every file read before anything is timed:
+
+- `lex`, the lexer alone (`ns_syntax::lex`);
+- `parse`, `parse` over the Newspeak3 files, and `parse-next` over the
+  NewspeakNext ones, counted apart;
+- `editor-clean`, `parse_for_editor`.
+
+Every set times correct files only, the checked-in `.ns` files below
+`corpus/`, `goldens/`, `crates/ns-runtime/core-library/` and
+`benchmarks/` that `parse` accepts -- the directories it reads from the
+current directory when it names none, so it runs from the repository's
+root -- a refused file left out and said on standard error. Nothing is
+generated: no long or damaged text is timed (decided with the user
+2026-12-20); the long inputs are the `lean` group's, which holds the
+parser to its time limit on them, and broken text is the recovery's
+measuring run's ("Recovery").
+
+The protocol is the `measuring-performance` skill's: a release build
+only, a build with debug assertions refused with exit status 2 (but
+under `NS_NEXT_BENCH_PARSE_DEBUG=1`, the command's own tests' switch,
+whose figures say they are a debug build's and whose runs last 50 ms
+rather than a second, so that the test takes about one); each set warmed up by
+one pass over its texts, then timed in runs of as many passes as make a run
+last at least a second, ten runs unless `--runs` says otherwise, a run's
+figure its time divided by its passes. A line a set gives its files, its
+bytes, the median, minimum and maximum of a pass and the bytes per
+second at the median; `--set <name>`, repeatable, times only the sets
+named, and `--json <path>` writes the figures as JSON, which the nightly
+run's summary reads and by which two trees are compared.
+
+Every night that `master` changed, `.github/workflows/benchmarks.yml`
+times it from the same release build as the Are We Fast Yet programs,
+writes its section of the run's summary
+(`.github/scripts/parse_benchmark_summary.py`) and keeps the JSON in the
+run's artifact; a shared runner's figures show a large regression,
+never a small change ([execution.md](execution.md), "Against Java and
+CPython").
+
+The last figures, on the development machine -- an Intel Core Ultra 9
+285K under Windows 11 Pro (10.0.22631) -- measured on the commit that
+added the command, whose parser is that of `caf1f463`, by one release
+build pinned as the skill pins one (`+crt-static`, `x86-64-v2`,
+functions aligned to 64 bytes), the process held to the eight
+performance cores (affinity `0xC03C03`), nothing else building or
+running, ten runs a set:
+
+| Set | Files | Bytes | Median | Min | Max | MiB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| `lex` | 996 | 8,395,659 | 14.784 ms | 14.724 ms | 14.865 ms | 541.6 |
+| `parse` | 976 | 8,346,086 | 75.073 ms | 73.635 ms | 80.094 ms | 106.0 |
+| `parse-next` | 20 | 49,573 | 0.377 ms | 0.370 ms | 0.406 ms | 125.3 |
+| `editor-clean` | 996 | 8,395,659 | 84.006 ms | 82.975 ms | 84.750 ms | 95.3 |
+
+Every file of the four directories is accepted, so that `lex` and
+`editor-clean` time the same 996 files.
+
+`bench-parse --per-file` times the same files one by one instead
+(`commands/bench_parse/per_file.rs`), by which a change's cost is found
+in the file it slowed: the lexer, `parse` and `parse_for_editor` each
+called once per file per round, a round going over every file for one
+operation before the next and taking the files in turn, so that a file
+is never timed with the caches its own previous run or another
+operation's run on it left warm; one uncounted round first, then 20
+unless `--rounds` says otherwise. It prints each file's median per
+operation, its bytes, its tokens, `parse`'s megabytes per second and
+nanoseconds per token, and the total's minimum, median and maximum over
+the rounds, each round's sum one sample; `--sort
+parse|lex|editor|per-token|size|name` orders the table (`parse`, the
+slowest first, by default), `--top <count>` cuts it, `--filter <text>`
+keeps the files whose name holds the text, and `--csv <path>` writes
+every file's medians in nanoseconds, by which two trees are compared. A
+directory named takes the place of the default ones, its files named
+below it. It took over from a `cargo bench` target of `ns-syntax`'s,
+removed (decided with the user 2026-12-20), which ran under the
+platform's allocator; `bench-parse` times the front end under
+mimalloc, the allocator of the analyzer, which runs it in the editor.
 
 ## Errors
 
@@ -991,20 +1188,165 @@ them.
 
 - `ns_syntax::parse` answers `Err` on any error-severity diagnostic; a lexer
   error stops it before the parser runs. Everything that compiles uses it,
-  so nothing compiled ever sees a recovered module.
+  so nothing compiled ever sees a recovered module. Its recovery is the
+  parser's own, the rules below, which decide its diagnostics after the
+  first.
 - `ns_syntax::parse_for_editor` always answers an `EditorParse`: `tokens`,
-  the lexer's, before the parser splits any; `module`, recovered where the
-  source has errors, its comments attached as `parse` attaches them;
-  `comments`, every comment in source order, consecutive `///` lines as
-  one ("Comments"), for the folds; and `diagnostics`, the lexer's, then
-  the parser's. A lexer error does not stop the parse: the lexer answers a
-  complete token stream beside its errors, an unterminated string or
-  comment running to the end of the file. A source longer than a span can
+  the lexer's, before the parser splits any; `module`; `comments`, every
+  comment in source order, consecutive `///` lines as one ("Comments"),
+  for the folds; and `diagnostics`. A source longer than a span can
   address answers a root class with an empty name and nothing in it, and
-  the one `source_too_long` diagnostic. On a source without errors both
-  entries answer the same module, which `ns-analyzer`'s
-  `the_editor_parse_agrees_with_parse` checks over every corpus module,
-  golden and the kernel.
+  the one `source_too_long` diagnostic. A source `parse` accepts answers
+  `parse`'s module and no error (`accepted_for_editor`), which
+  `ns-analyzer`'s `the_editor_parse_agrees_with_parse` checks over every
+  corpus module, golden and the kernel: its first read is the plain
+  parser's, without the statements' re-look and the member starts inside
+  a production that only an error makes it look for
+  (`Parser::without_relook`), over the lexer's own tokens, whose splits
+  it undoes after (`parser::unsplit`), and stopping at its first
+  derivation failure (`Parser::stopping_at_first_failure`): the cursor is
+  then held at the end of input, a speculation that undoes the failure
+  reads on from its checkpoint, and no failure inside a lookahead -- a
+  speculation always undone (`Parser::begin_lookahead`) -- stops it, so
+  that it refuses exactly what a read to the end refuses, which a debug
+  build checks at every call. Before it, one pass over the tokens checks
+  that they balance in each pair of brackets, parentheses, square
+  brackets and braces each counted on its own (`brackets_balance`): every
+  module the reference parser accepts lexes into such tokens, as the
+  formal model proves (`parseText_accepted_balanced`, an interpolation's
+  `\(` and `)` pieces of its string's tokens), so a source whose tokens do
+  not balance is refused without the first read, which a debug build
+  checks by reading it to the end. Any other source is read in two more
+  passes: the bracket-repair pass R over the lexer's tokens -- a lexer
+  error does not stop it, since the lexer answers a complete token stream
+  beside its errors, an unterminated string or comment running to the end
+  of the file -- then the parser in its editor mode over R's tokens and
+  placements (`Parser::reading_repaired_stream`), its comments attached by
+  the walk over the lexer's tokens (`attach::attach_comments`), never over
+  R's: a comment stands in the text, so it is placed beside the text's own
+  tokens, not beside a closer R wrote or a token R dropped, and the
+  language server's module built from a region (below) is attached the
+  same way. Its diagnostics
+  are the lexer's, then R's and the parser's merged by start offset, R's
+  first at one offset; a closer R wrote that the parser passed as one it
+  had closed already, or that a real closer of the group's kind ended,
+  or that lies in a run the parser skipped with one diagnostic,
+  takes its diagnostic with it, and where R and the parser report nothing
+  for a refused source the refusals of the parser's plain read, read to
+  the end this once, are added, so that the source still has an error
+  (decision 16).
+  `ns_syntax::editor_edits` answers the edits the editor made, by gap in
+  the lexer's tokens, which the measuring run compares; it and
+  `parse_but_for_object_literal_gaps`, which the exact reference reads
+  members through, exist only under the crate's feature `test-support`,
+  which its own tests turn on. Both entries also
+  take a text the caller lexed already: `ns_syntax::lexed_for_editor`
+  answers the lexer's tokens, comments and diagnostics in the dialect the
+  text decides, `None` for a source too long for a span, and
+  `accepted_for_editor_lexed` and `parse_for_editor_lexed` read them as
+  `accepted_for_editor` and `parse_for_editor` read a text, the former
+  giving them back where the text is refused, so that the language
+  server's incremental entry lexes each text once.
+
+Beside them, the language server's incremental path reads only the
+members an edit touched ([editor-support.md](editor-support.md)) with
+`ns_syntax::parse_members_for_editor`: the members a region of a source
+holds, read as members of an instance or a class side, given the
+lexer's tokens of the whole source, every span an offset into it, and
+answered as a `MembersParse`, the members and the diagnostics, no
+comment attached. Its tokens are those wholly inside the region and an
+end of input at its end, and it reads them as `parse_for_editor` reads a
+module, keeping decision 16 for the region: where the side's member loop
+accepts them -- the bracket scan, then a first read with the loop
+`parse` reads a side's members with (`Parser::parse_side_members`),
+stopping at its first failure, a closer of the side's bracket refused as
+one closing no group, since the region has no side around it -- the
+answer is that reading and no error; otherwise R, started in the side
+(`RepairStart::Side`), places the members, the parser reads each in its
+editor mode as it reads a side R placed
+(`Parser::parse_placed_side_members`, `Parser::reading_repaired_side`,
+which takes no placement for the module's class's), and where neither
+reports an error the loop's refusals, read to the end, are added. The
+scan holds for a region as for a module: members the loop accepts are
+those of a module `parse` accepts around them, its brackets balanced.
+The depth guard starts at the side's depth in the module, which the
+caller gives -- 0 for the module's class's sides, one more for each class
+a side's class is a member of (`Parser::at_depth`) -- so that a region
+nests no deeper than its module lets it
+(`a_region_nests_no_deeper_than_its_module_lets_it`). Its frames per nesting
+level are the editor's, so its stack per level is `parse_for_editor`'s, and its
+work is counted with the editor's: `editor_work_per_token_stays_below_the_bound`
+holds the region of each text's instance side to `REGION_STEPS_PER_TOKEN`
+(16): at most 7.50 steps per token on a shape and 8.22 over every
+deletion, the corpus's `CommitTest.ns` without the `.` ending its one
+lazy slot, whose first read meets the failure at the region's last token
+and so reads all of it before R and the parser read it again. Each pass
+is one the editor makes over a module as well; a region is all member
+tokens, the costliest a pass reads, where a module holds its head and
+header too, so its ratio is the higher, and since the measured maximum
+is itself a power of two the bound is the next one; and
+`every_depth_128_shape_recovers_on_a_one_mebibyte_stack` reads each
+shape's region on 1 MiB. `crates/ns-syntax/tests/regions.rs` holds it to
+`parse`'s members on every side of every well-formed module of the
+sources (3,870 regions), to an error inside the region on every single
+damage inside a member of the domain's construct modules that `parse`
+refuses and to none and `parse`'s members where it accepts the damaged
+text, and holds every
+condition on a tree (`Diagnostic::is_condition`) to lying inside one
+member, so that a region of whole members finds each its members break.
+Both entries take decision 16 from one implementation: `editor_read`,
+generic over the reading, makes the plain first read (`plain_read`: the
+bracket scan, the read stopping at its first failure, the debug checks
+that hold it to the read to the end and its splits to the lexer's
+tokens), then R and the parser (`repaired_read`), then the plain read to
+the end where neither refused, for a module and for a side's members
+alike. `Module::shift_offsets_from` moves every span's start at or after
+one offset and every end past it by a delta, a span of no width at the
+offset whole, so that a member or an opener that ends where an empty
+region starts -- an insertion between two touching members, or right
+after a side's opener -- does not take in the text inserted; and
+`Module::clear_comments` removes every attached comment, both by the one
+walk over a module's positions that `without_positions` takes
+(`positions.rs`), which destructures every node whole, so that a
+position a new field holds fails to compile until the walk visits it;
+`ns_syntax::attach_comments_for_editor` attaches a
+module's comments afresh over the lexer's tokens, as `parse_for_editor`
+attaches a refused source's, and
+`ns_syntax::attach_read_members_comments` only the comments in a side's
+regions, among the members read there, the members beside them and the
+side, the side's `Inner` comments after the first region counted
+afresh, every other member keeping its own: the incremental entry
+attaches what the whole module's walk would attach at a cost that grows
+with the regions, not with the module ([editor-support.md](editor-support.md),
+"Incremental recovery"). `Module::shift_offsets`
+makes several such shifts in one walk, each moving the positions from
+its offset up to the next one's, a start, an end and a span of no width
+each as the one shift moves them, and leaves out every member that ends
+before the first shift that moves anything: the incremental entry moves
+a module to every place where the newer text's tokens stand further or
+nearer, and a walk per place would grow with their number times the
+module, a walk of the whole with the members before the change
+(`several_shifts_in_one_walk_are_the_shifts_one_after_another`).
+
+**What the editor's parse costs.** Measured 2026-12-19 on the release
+builds of a timing harness over `ns-syntax` alone, at this section's
+commit against ecd532dc, before the parser's local repair: three
+builds a side, varying the layout (the `measuring-performance` skill's
+pinned function alignment, and its builds b and c), each run on the
+performance cores, the sides alternating, six rounds for a clean text
+and three for a damaged one; each figure the median over the runs, its
+spread the runs' range. `parse` over every module under `corpus/`,
+`goldens/`, the core library and `benchmarks/` (977 sources, 8.3 MB)
+takes 131.6 ms (130.9 to 132.4) against 131.1 (130.2 to 132.2), within
+the spread the layouts give one tree. `parse_for_editor` over the same
+sources, every one of which `parse` accepts, takes 128.5 ms (127.7 to
+129.9) against 130.5 (129.1 to 131.6), the bracket scan about 1 ms of
+it. Over a seeded sample of 500 of those modules each with one closer
+deleted (53 MB, a whole module each), it takes 1,065 ms (1,059 to 1,072)
+against 910 (907 to 924): the lexer takes 87 ms of it, and R and the
+parser over R's tokens the rest, where ecd532dc read the source once
+with the old recovery's speculation. Only a source with an error pays
+for R and the second read.
 
 Every diagnostic either entry answers names the rule of the book that
 refuses its text (`Diagnostic::rule`): the lexer's a rule of the lexical
@@ -1021,9 +1363,361 @@ its failures as the parser met them and no condition on a tree, since a
 condition is one of a derived module, so that the first names the label
 the grammar meets; where it derives, the conditions its tree breaks by
 position, the first the one whose token comes first. `parse_for_editor`
-answers every diagnostic the lexer and the parser met, in the order
-they met them, the conditions of a source that fails to derive among
-them, since an editor shows each where it stands.
+answers the lexer's diagnostics, then the repair pass's and the
+parser's merged by their start offsets -- the repair pass's first at
+one offset, and none for a closer of R's the parser passed by because
+it closed that group itself or skipped it in a run it reported once --
+the conditions of a source that fails to derive among them, since an
+editor shows each where it stands; where neither the repair pass nor the parser
+reports one on a refused text, `parse`'s plain refusals are added, so that a
+refused text never comes back without an error.
+
+**Contract A: what the editor promises.** The editor's parse is held to
+promises, each a test; only a breach of one is a defect. A disagreement
+with the minimal repair below is no defect as such.
+
+1. *Decision 16* ([formal-model.md](formal-model.md)): an accepted text
+   gets `parse`'s module and no error, a refused text at least one error.
+2. *No invented declarations*: every declaration of the editor's module
+   -- a class, a method and each selector part, a slot, a lazy slot, a
+   parameter, a temporary, a block parameter -- has a name whose span
+   spells it in the text.
+3. *A single damage keeps every member outside its reach in its place.*
+   Let `M` be a module `parse` accepts and `D` a text one edit from it: a
+   token deleted, or a token of Σ = `)` `]` `}` `(` `[` `{` `.` `|` `>`
+   `=` and an expression inserted. The damaged member is the innermost
+   member whose span holds the deleted token or both sides of the
+   insertion's gap; for a gap between members of a side, the class whose
+   side it is where that class is a member; otherwise none, and the
+   damage hits the top-level class's skeleton, or what stands before the
+   class -- its language id included, a damage to which reaches every
+   member -- or after it. The reach is the damaged member and every
+   member inside it, but for a damage to a nested class's skeleton past
+   its name that deletes or inserts no bracket, which reaches what it
+   reaches on the top-level class's, since the parser skips a stray
+   token before each class's groups (`Parser::class_side_ahead`) -- a
+   `.` inserted anywhere in the class outside its members, its head, its
+   header or between its members, reaches the whole class, though only
+   one in its head ends it, as a body-less declaration's; the header's
+   slots for a
+   damage to the top-level class's head, clause or header; a side's
+   members for a damage to its opener, or to the class side's `:`; and,
+   where `D` leaves a group open
+   that `M` closes, the members after the damage in its side up to the
+   first certain head where the innermost such group lies in a method or
+   a lazy slot, every member after the damage otherwise; where `D` closes
+   a group early that `M` keeps open -- a plain stack over its tokens pops
+   one of `M`'s openers earlier, at a closer inserted or at the closer of
+   an opener deleted -- every member after the damage, since the text
+   gives no sign where that group ends (a closer surplus at its level, one
+   finding no opener or one that would end a side of the module's class,
+   is not covered). A certain head is
+   every NewspeakNext member, every nested class, and a Newspeak3 method
+   whose body is empty, begins with temporaries, or holds a `.` or a
+   return at its top level. And an origin is a module `parse` accepts
+   that one edit turns into `D`: a member whose place differs between two
+   origins of the same `D` is in reach, since the editor cannot know
+   which the user had; the origins seen are the test domain's modules
+   and the texts one edit of Σ from `D` that `parse` accepts, no others.
+   For every `D` that `parse` refuses, every other member of `M` is a
+   member of the editor's module at its place below the root class --
+   class path, side or `header`, kind and name.
+4. *Linear time*, in counted steps: the first read's, R's, the
+   parser's over R's tokens and the fallback read's together, at most
+   `EDITOR_STEPS_PER_TOKEN` (8) per token of the lexer's.
+5. *The stack*: every depth-128 shape of both dialects fits a 1 MiB
+   thread in a debug build, and the editor's stack per level is at most
+   `parse`'s.
+6. *The fixed cases*: the shapes the reviews of 2026-12-17 found and the
+   user decided, and the readings the reference's tests pin, each with
+   its members written out.
+
+`recovery.rs`'s `every_single_damage_keeps_every_member_outside_its_reach`
+holds promises 1 to 3 over every single damage of every module of the
+default domain -- with `NS_NEXT_RECOVERY_EXHAUSTIVE=1` of every
+well-formed module the tests write as well -- grouping the damages by
+text, checking the domain's origins first and, where those break the
+promise, the neighbouring origins, every text one edit of Σ from `D`
+that `parse` accepts (`common/promises.rs`, `members_promised`,
+`neighbouring_origins`; `promises_helpers.rs` holds the helpers to
+hand-written cases). `the_fixed_cases_recover_as_pinned` holds promise 6.
+`multi_damage_fuzzing_keeps_decision_16_and_declares_nothing` holds
+promises 1 and 2 beyond a single damage: 2,000 texts a dialect from a
+seed fresh at every run, which the test prints and
+`NS_NEXT_RECOVERY_SEED` repeats, each the well-formed modules' with two
+to five damages -- tokens deleted, tokens of Σ inserted, and a quote, a
+comment's opener, an interpolation's or a character no token begins
+with, after which the lexer refuses the rest -- answered without a panic
+and without a diagnostic that describes a token as the start of a
+member; `degenerate_sources_answer_a_module_and_invent_nothing` holds
+them on sources with no module in them -- nothing, `class` alone, a lone
+closer, openers or closers alone, and 10,000 random tokens.
+`repair/tests.rs`'s
+`editor_work_per_token_stays_below_the_bound_on_every_damage` holds
+promise 4 -- the first read where the brackets balance, R, the parser
+over R's tokens and the read to the end where neither R nor the parser
+finds an error, counted by the entry's own `editor_read` -- over every
+single deletion of a closer or a `.` in every module of
+the goldens and the corpus and over the adversarial shapes on which
+`the_pass_is_linear` holds R's own steps, 130,160 texts: at most 7.50
+steps per token on a shape and 7.17 on a deletion, below
+`EDITOR_STEPS_PER_TOKEN`, the measured maximum rounded up to a power of
+two. It takes a minute without debug assertions, so it runs in the
+nextest profile `release-checks` (`.config/nextest.toml`), which
+`cargo xtask gates release-checks` runs in the CI on every pull request
+that changes the runtime and on every push to `master`; the default
+profile runs `editor_work_per_token_stays_below_the_bound`, the shapes
+and every sixteenth deletion. `recovery.rs`'s
+`the_editor_parse_is_linear_on_long_damaged_inputs` counts the work of
+`parse_for_editor` over runs of open methods, of groups and classes left
+open, of closers no group expects inside members, and of valid methods
+and classes with factories before one refused member, whose brackets
+balance, so that the first read and its speculations read the whole run,
+four times a run doing at most four times the work, which catches work
+the counted steps do not see. The work is every byte the lexer reads and
+every token R and the parser fetch or peek at, a re-read after a
+backtrack included, and R's and the parser's steps over their tables
+(`work.rs`), counted only in a build with the feature `test-support`,
+through the hidden `parse_for_editor_counting`, and compiled to nothing
+in every other build. Past the depth guard each shape's work is exactly
+linear in the run with a fixed part that is never negative, so the bound
+needs no slack, and a rescan of one token in thousands breaks it. It is
+counted, not timed: a clock measured the allocator as much as the parse,
+the buffers of the long run alone above glibc's mmap threshold and so
+faulted in afresh at every run.
+`every_depth_128_shape_recovers_on_a_one_mebibyte_stack` holds promise 5's 1
+MiB, and the figures of rule 7 its comparison;
+`more_than_128_consecutive_unclosed_methods_keep_every_method` and
+`a_keyword_message_of_eight_thousand_parts_keeps_the_members_after_it` hold that
+a run of a thousand open methods keeps every one, one diagnostic each, and that
+a message no budget limits leaves every member after it.
+
+**R, the bracket-repair pass** (`parser/repair.rs`). R reads the lexer's
+tokens once, left to right, with a stack of its own and no recursion,
+each token pushed and popped once, each pattern walked back once, each
+side-level head decided once. It answers the tokens to parse -- the
+lexer's, less the tokens it drops, plus zero-width synthetic tokens --
+one diagnostic for each token it dropped or wrote, and its placements. It
+decides the skeleton -- a class's header, instance side and class side
+and which closer may end each, where a class side begins, each method
+body's end, which bounds its member, and the end of input -- and, where
+a body's end depends on it, five families of repairs inside code:
+
+1. it drops an opener no group can be (a surplus opener, below);
+2. it closes a group open inside a type at the type's last `>`, where
+   the head's end follows;
+3. it writes a lost type `>`;
+4. it writes a lost body opener;
+5. it closes an interpolation the text never ends at a closer of a
+   group around it.
+
+These are evidence for where a body, a side or a group ends, and so
+part of the skeleton. R places a side's end from the bracket stack
+before the parser reads, so deciding which opener has no partner
+decides the skeleton, and the parser would decide it too late. Each is
+a local token test that fires only where the stack shows damage. It
+decides only a body's, a side's or a group's end, and it uses no follow
+condition of the grammar beyond the token pair it reads and no class
+head. The other repairs
+inside a member are the parser's.
+
+- *Groups* are `( )`, `[ ]`, `{ }` and an interpolation; a type's `< >`
+  is none, but a group open inside a type when its last `>` is followed
+  by a head's end -- Newspeak3's `=`, the body's opener -- lost its
+  closer and closes before the `>`, in a member's head and in a class's
+  head up to its factory's pattern's end alike; and NewspeakNext's body
+  opener after a whole type at a member level, `<{:A | B} {`, ends the
+  type with a synthetic `>`. A Newspeak3 head whose type lost its `>` is
+  not repaired: `class A < Integer = (` is a valid binary factory pattern
+  in its own right, so a synthetic `>` would guess between two readings.
+  A closer of a group around an interpolation the text never ends ends
+  the interpolation first. A backward scan before the pass counts, for
+  each position, the closers after it that close a group opened before
+  it (`free_closers.rs`): `missing` -- the groups open that the text never
+  closes -- decides every closing R does, so that a head inside a group
+  the text closes later stays a statement.
+- *Closers* (rule 1). A closer of no open group is dropped at a side's or
+  a header's level and left to the parser inside a member. A closer of a
+  header, a side or a body that the text after it can spare is dropped
+  where its group cannot end yet -- a side after an access modifier, with
+  a class's head unfinished or inside its last member's head, a header
+  with its slot section or a type open, a body after a `^`, an operator,
+  a keyword, a `:`, a `::=`, an `=` or a `<` -- or where what follows
+  cannot follow the group (rule 3); of two closers, the later. A group of
+  the body bracket that no expression and no body can be -- after the
+  `.` ending a return, beginning with a binary operator, at a member
+  level beginning no body, class or lazy slot, in Newspeak3's code a `(`
+  after an operand or holding statements not after a head's `=`, in
+  NewspeakNext's a `{` after an operand -- is a surplus opener: the
+  opener is dropped, and the closer closes the group below. A closer
+  after a member's access modifier or a lazy slot's `lazy` ends no side.
+- *Member evidence* (rule 2). A head no statement can hold is certain: in
+  NewspeakNext by its tokens, `[access] method pattern [-> type] [where]
+  {`, `class Name`, a lazy slot's `name =`; in Newspeak3 bottom up, a `(`
+  group after a pattern's `=` that is empty, begins with `|`, holds a
+  `.`, a return at a statement's start or a certain head, the pattern the
+  shortest suffix before the `=` that can follow what stands before it --
+  a joined `||=` or `||>` one selector, a `|` after a `||` and the
+  closers read past the operator's too. A NewspeakNext object literal's
+  own group holds its members as a side does, a literal nested in
+  another one's included: a head at its level is its member, and a
+  certain head in a group inside it lifts to the innermost literal. At a
+  certain head the groups above
+  the innermost entry that can hold a member close before it, where the
+  text never closes them. A method's head followed by what only a body
+  begins -- a literal, a setter keyword, a `^` but before a return type
+  and its `=`, NewspeakNext's `return` -- gets a synthetic body opener. A
+  lazy slot's prefix and `::=` end a lazy slot that lost its `.`.
+- *The skeleton* (rule 3, §6). The module's class and a class nested in
+  a side take one rule (`Skeleton::count`): where the text closes the
+  class's extent, its groups are counted from the extent's end. The
+  extent runs from the class's name over its level, each group jumped to
+  its partner, to the level's end -- the end of input, or the closer of
+  the side the class stands in -- or to where the next member begins: a
+  class's head, a member's head once a group of the skeleton was read, a
+  method's body past the instance side, a `.` in a named class's head
+  before the skeleton, as a body-less declaration's; tokens of no member
+  after the last candidate up to the level's end describe no skeleton.
+  It closes where the rest of the level reaches the level's end too,
+  every group in it has its partner, no closer of the level stands in
+  it, no group around a nested class is left open, and no bracket from
+  the name on shifts the pairs around it -- an opener the text never
+  closes, a closer no opener takes (`FreeClosers`), but for an opener
+  inside a head's type whose `>` ends the head, which the pass closes
+  there (`Heads::head_types`, read as the pass reads a type, a class
+  head's factory types included, and no type holding an
+  interpolation's piece; a type read as one that lost a bracket is a
+  head's only where no pair of the text's own crosses it, `Nesting`, or
+  where the text leaves an opener before it unpaired: on a text whose
+  every opener pairs, a stretch a pair crosses is no type, as an
+  expression's `( a < b ) + ( c > ( d ) )`, which the pass reads as no
+  type, while a bracket a type lost that pairs outside it, with the
+  closer of a group of its kind around the type, `( m ^<(Integer> = (
+  ^1 ) )`, leaves the outermost such group's opener unpaired). The
+  class's reader classifies the head's groups up to the first candidate
+  for the skeleton; from there every group of the body bracket is one, so that a
+  stray token in the head moves no group. The last candidate is the
+  instance side, or the class side where a `:` came before it; the one
+  before the instance side the header; three without a `:`, the first
+  holding no parenthesized expression, a header, an instance side and a
+  class side that lost its colon. A class side that lost its colon is
+  not recognised otherwise: its three groups are read as a group before
+  the header, the header and the instance side. Where
+  the extent does not close, the head is read token by token by its
+  reader, as below; where the pass closes a group otherwise than the
+  text pairs it -- a synthetic closer, a closer of another group, but
+  for a group a head's type closes at its `>` -- the skeletons of the
+  classes nested in a side still open are forgotten and read on by the
+  pending state, the module's class's kept, since its groups are the
+  module level's (`Pass::pop`). A name the module begins with before
+  its class, `class class A`, is its language id to the pass as to the
+  parser (`Heads::language_id_at`). `repair/tests.rs`'s
+  `a_nested_class_is_placed_as_the_modules_class` holds the rule: each
+  text `parse` accepts of the goldens, the corpus, their deletions
+  outside the instance side's members and the generated programs, read
+  as the module's class and wrapped as a class nested in another,
+  places the class's groups alike; it runs over every text in the
+  nextest profile `release-checks` (794,099 texts, 54,773 compared) and
+  over every 256th in the default profile. How many members the pass
+  keeps on a damaged text is best effort: such a text is held only to
+  decision 16, nothing invented, promise 3, linear time and the stack
+  bound.
+  A class's head has one reader, `ClassReader`, which a class's
+  skeleton, the pass at a member level and a code group's class take:
+  each hands it the head's tokens and groups as it passes them -- a
+  closer the pass drops none, a group the text never closes where rule 1
+  closes it -- and asks it at a body bracket's opener, so that it reads a
+  head as its consumer sees it; a head's parts are decided once
+  (`Heads::class_head`). A header's opener is the first
+  opener of the body bracket after the class head outside every group
+  opened since `class`, none inside its factory's pattern, where clause
+  included; in its superclass clause a `<` where an operand is expected
+  opens a pattern literal and a `>` closes one, and every other `<` and
+  `>` is an operator, as is a `|`, a `||` or an `=` after an operand or
+  after the `<-:` of an asynchronous message (`ClausePatterns`). A group
+  after an operator, a keyword, a `<-:` or a binary selector that closed
+  no pattern literal is the clause's argument, one after a `:` a class
+  side's or a block's, a NewspeakNext object
+  literal where an operand is expected holds its own groups, its clause
+  read as a class's, and every other group is the header: on refused
+  text a stray token before it leaves it the header. Newspeak3's group
+  right after the class's `=` is its header but where a binary factory's
+  `=` came first and a third group follows. After the header's
+  closer comes the instance side; after a side's, a class side's `:` and
+  opener, the end of input, or for a nested class the enclosing side's
+  closer or a member's head. A `:` and an
+  opener begin the class side of the innermost class whose instance side
+  is open; a class side holds methods only, so a class head or a lazy
+  slot there closes it. Where the module's level ends with a closer of no
+  group, a `:` and a group, the module's class's instance side lost its
+  opener, and a synthetic one begins it after the header -- unless two
+  groups follow, type parameters read past; and one group after the
+  class's clause that is empty or begins with `|` or `||` is the
+  header, as `parse` reads it.
+- *The end of input* (rule 4) closes every open group.
+
+R places every header, side and method body it opens, from its opener to
+its closer, and every member at a side's level, from its first token to
+the token that ends its reach -- the next member's first token or the
+side's closer. Its diagnostics name the group and what the closer stands
+before -- `expected `)` to close the method's body before the next
+member` -- or the closer it dropped, `unexpected `)`: the instance side
+cannot end here`, under the group's production rule.
+
+**The parser's local repair** (`Parser::reading_repaired_stream`), the
+editor's mode of the one parser; `parse` and `parse_code_body` never set
+it.
+
+- *Bounds.* A placed header's, side's or body's content is read with its
+  closer standing as the end of input, and a placed member with the
+  token ending its reach so standing (`push_bound`, the token's kind
+  replaced by `EndOfInput` for the one call); what a member's parse leaves
+  before its bound is skipped with one diagnostic, and a token at a
+  side's level that starts no placed member likewise, up to the next;
+  a zero-width closer R wrote in such a run is passed as a skipped one,
+  so that R's diagnostic for it goes with it and the run shows one
+  error, not one per group it left open
+  (`Parser::pass_skipped_token`).
+- *Closers.* The parser keeps the closers its open groups expect
+  (`open_closers`). A production expecting its closer that meets a bound,
+  the end of input or a closer an enclosing group expects inserts a
+  zero-width closer before it, with the production's own refusal
+  (`repair_closer`); one that meets a closer no group expects skips it,
+  `unexpected `]`: it closes no open group`. A zero-width closer R wrote
+  for a group the parser closed already is passed silently, and a real
+  closer of the group's kind ends a group R's zero-width closer bounds.
+- *A class's groups.* Each class declaration is read with the groups R
+  placed for it (`ClassGroups`, R's `PlacedClass`, looked up by the
+  index of its `class`; none for an object literal): what its head's
+  parse leaves before its header is skipped with one diagnostic, as is
+  what stands between the header and the instance side, and what stands
+  between the instance side and the class side but its `:`, which is
+  taken as written, with one refusal, where R placed a class side that
+  lost it (`Parser::class_body_ahead`, `class_side_ahead`,
+  `class_class_side_ahead`).
+- *Off in this mode*: rule 1's statement re-look below, its speculative
+  member parses, its memo and its budget, and a skip stopping at a member
+  start that is no placed member's first token.
+
+**The measuring instrument.** `tests/common/reference_repair.rs` computes
+a minimal repair: the edits of Σ -- an insertion costing 1, a deletion 2,
+the closers that close the groups open at the end of input nothing --
+after which `parse` accepts, of least cost and, among those, the latest;
+its members by place are the reading the measuring run
+(`recovery_measurement.rs`, `NS_NEXT_RECOVERY_MEASURE=1`) compares the
+editor's with. No test fails on a disagreement with it.
+Over every single damage of the default domain's 208 modules, 55,975
+damaged texts the reference repairs within its bound of two, the editor's
+members equal the reference's in 44,696 and its edits in 13,203, and of
+the members that differ, 1,125 texts differ only where the reference's
+lie outside the reach; over a sample of 2,000 generated programs (seed
+17, from the directory the `lean` group last wrote, which draws fresh
+programs at every run), 258,568 repaired texts, the members equal in
+251,915 and the edits in 59,734, 505 differing outside the reach.
+
+The rules below are the parser's own recovery, `parse`'s after its first
+diagnostic and, but for rule 1's re-look, the editor's within R's
+placements.
 
 **Resynchronisation.** Two means:
 
@@ -1036,18 +1730,22 @@ them, since an editor shows each where it stands.
 - *A member start* (`Parser::at_member_start`): what opens a member of a
   class side, an access modifier before it included -- a nested class,
   `class` and a name (`at_nested_class`); a lazy slot's modifiers and name
-  (`at_lazy_slot_prefix`); a method, a message pattern, `=` and `(`
-  (`looks_like_method`). A bare `= (` has no pattern and starts no method. A
-  category string starts no member: the grammar has a category only at a
-  module's head.
+  (`at_lazy_slot_prefix`); a method, a message pattern, `=` and `(`, in
+  NewspeakNext the word `method` after the access modifier, which commits
+  the member whatever follows it (`looks_like_method`, `method_head`;
+  `r[syntax.next.method]`). A bare `= (` has no pattern and starts no
+  method. A category string starts no
+  member: the grammar has a category only at a module's head.
 
 **The rules.**
 
-1. **Method body.** A body ends at its `)`, at a `]` or the end of input,
-   and at a member start after a statement. A missing `)` is reported once;
-   what is left is skipped, balanced, up to a member start or the method's
-   `)`, which the method then takes. So the method being typed, `foo = (`
-   with its body unfinished, keeps every member after it and the class side.
+1. **Method body.** A body ends at its `)`, at a `]` or the end of input --
+   in NewspeakNext at its `}`, a `)` or the end of input
+   (`Parser::at_body_close`) -- and at a member start after a statement. A
+   missing `)` is reported once; what is left is skipped, balanced, up to a
+   member start or the method's `)`, which the method then takes. So the method
+   being typed, `foo = (` with its body unfinished, keeps every member after it
+   and the class side.
 
    A half-typed body usually runs on into the next member as one
    expression: `^1` above `second = ( ^2 )` parses as `1 second = ( … )`,
@@ -1071,6 +1769,32 @@ them, since an editor shows each where it stands.
    the member starts at the statement's first token there is no statement,
    and the body ends there. A statement without an error is never looked at
    again, and the speculative parses run under the depth guard (rule 7).
+
+   In NewspeakNext a member's body is no part of an expression -- no
+   expression goes on at a `{` after a name or a selector -- so the
+   half-typed body's statement ends before the member's `{` without an
+   error of its own: `return 1` above `method second { return 2 }` reads
+   `return 1 method second`, and `{` is where the statement fails. A statement
+   that ends at a token that neither ends it, a `.` or the body's close, nor
+   starts a member takes that token as its first error
+   (`Parser::unended_statement`), and the member holding it is found and the
+   statement parsed again as at an error inside it, the refusal the body reports
+   there kept as the one the recovery drops. So a NewspeakNext method being
+   typed keeps every member after it and the class side too, whether it holds a
+   return, a statement or nothing yet. A Newspeak3 statement is never so looked
+   at: its member's `= (` continues the expression, which meets the error
+   inside the member. For the same reason a NewspeakNext member stands
+   inside no closure or tuple: none holds a member's head, so a member
+   found there is the class's, the group left unclosed above it, as the
+   recovery inside the group ends it there (`inside_block_or_tuple`), and
+   the one `}` that closes a closure and a class's group decides nothing.
+   And an object literal's gap is no error the member search starts from
+   (`Parser::first_broken_place_since`): the parser reads the literal on
+   whole after refusing it, so a complete one, whose `object {` reads as a
+   method's head, keeps the members after it, and `parse` names its gap
+   once. A literal without its class body, `object extends`, ends where
+   its clause does, so the `}`, `)` or `.` after it stays the enclosing
+   construct's.
 
    Whether the member stands inside a block or a tuple is answered without
    walking the tokens after it: the first closer after a token that closes
@@ -1113,10 +1837,12 @@ them, since an editor shows each where it stands.
    - a parenthesis holds one expression; what follows it is skipped to its
      `)` but stops at a `.`, which means the parenthesis was never closed;
    - a block's body ends at a `)` or `]`; without its `]` the block ends at
-     its last token and leaves the method's `)` to the method;
+     its last token and leaves the method's `)` to the method; a
+     NewspeakNext closure's ends at a `}` or `)`, without its `}` at its
+     last token;
    - a tuple skips junk after an element to the next `.`, keeping the
-     elements after it, and stops at its own `}` and at an enclosing body's
-     close;
+     elements after it, and stops at its own `}` -- a NewspeakNext
+     tuple's `]` -- and at an enclosing body's close;
    - a slot section ends at its bar or at a closing bracket, which no slot
      holds at its top level; a slot without its name is skipped to its `.`
      or the bar;
@@ -1155,6 +1881,37 @@ them, since an editor shows each where it stands.
    nested pattern literals, and the speculative member parses of rule 1.
    Past it the parser reports one diagnostic and skips to a structural
    token, so hostile input answers diagnostics, never a stack overflow.
+   On x86-64 Windows -- each figure the slope of the smallest thread
+   stack the text parses on, which Windows takes in 64 KiB steps, over
+   every depth from 2 to 128, good to about 0.05 KiB, where the smallest
+   stacks at 128 and 64 levels alone resolve one step between them -- a
+   nested class inside a method the text left open is `parse`'s
+   costliest level, each passing through the method's statement and its
+   speculative member parse as well: 7.7 KiB of the stack a level in a
+   debug build and 7.2 in a release build, in either dialect, so that 128
+   such levels take about 1 MiB of a debug build's stack, at the edge of
+   a 1 MiB thread, a margin no test holds `parse` to yet (issue 432,
+   below). The editor
+   reads that text as nested classes, R closing each method before the
+   class after it, at 3.8 KiB a level and 3.7. Every other shape --
+   nested classes, parentheses, blocks, closures, tuples, classes in
+   closed methods and class headers left open, closed or with every
+   closer of their levels removed -- takes from 2.8 to 4.7 KiB a level in
+   either build and either entry. The editor's level is never larger
+   than `parse`'s by more than the measurement resolves, and smaller
+   where R's reading nests less: blocks and closures at 3.5 KiB against
+   4.7 in a release build, and NewspeakNext's class headers left open,
+   which R closes, at none. The frames
+   the recursion passes through -- the class's head, its inheritance,
+   its body, its sides -- keep what they do before and after it in
+   frames of their own, marked `#[inline(never)]` so that the compiler
+   does not fold them back, the head, the inheritance and the header's
+   group are boxed, and a declaration is built boxed after its sides are
+   read. The editor's own work keeps to frames of its own too -- a side
+   or a class side R placed, a method body's opener and closer and a
+   class side's closer in its mode -- and a side R did not place is read
+   by `parse`'s own frame, so that neither entry's level grows for the
+   other's.
 
    A chain of messages, `a b c + d …`, is not guarded: it is built in a
    loop, but each send holds the one before it as its receiver, so the
@@ -1173,23 +1930,39 @@ them, since an editor shows each where it stands.
    The compiler still recurses along a chain
    ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
-**Left as it is.** An unfinished body whose next line is a valid expression
-is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by
-`baz = ( ^3 )`, `bar = ( 2 )` is a comparison, so `bar` is no method and
-the missing `)` is reported at `baz`. It is a valid parse; a heuristic over
-indentation or lines is rejected. (With `bar = ( ^2 )` the `^` is an error
-inside a member, and rule 1 keeps `bar`.) Half a keyword pattern, `foo:`
-above `bar = ( … )`, is the valid method `foo: bar`. A half-typed send whose
-selector reads, with the member after it, as a member is that member: `^1 +`
-or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
-`at: second` -- the source is ambiguous, and
-`a_half_typed_send_before_a_member_starts_the_member_with_its_selector`
-pins the reading. A nested class missing its `)` takes the members after it
-as its own, since nothing but indentation could say otherwise; they
-survive, with their spans. An editor folds such a file worse, never
-wrongly. The recovery's known limits are
-[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
-[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
+A half-written NewspeakNext module keeps decision 16's two properties
+([formal-model.md](formal-model.md)), and its class:
+`crates/ns-syntax/tests/recovery.rs` holds an unclosed `{` at the end of
+the file, a method's and a closure's, `class A extends` and nothing after
+it, and an interpolation the file ends in -- `'a \(b`, one nested in
+another and one in a multi-line string -- to an error under each rule
+the text breaks and the members typed so far. The lexer reads an
+interpolation the text ends in to the end of input and reports it
+(`r[lex.next.string.interpolation]`), and the parser reports the `)`
+missing at each level open (`r[syntax.next.interpolation]`), never more
+than one diagnostic a level.
+
+**Readings that follow from the rules.** Each is a consequence of R's
+rules and the parser's local repair, none a special case in code. An
+unfinished body whose next line is a valid expression is read as that
+expression: in `first = ( x foo. bar = ( 2 )` above `baz = ( ^3 )`,
+`bar = ( 2 )` is a comparison, no certain head, so the body ends before
+`baz`; with `bar = ( ^2 )` the return makes `bar` a certain head, and the
+body ends before it. A half-typed send whose selector reads, with the
+member after it, as a certain head is that head: `^1 +` or `^dict at:`
+above `second = ( ^2 )` makes the method `+ second` or `at: second`. A
+nested class missing its closer takes the members after it, since the
+closer may stand after any of them. Where the text has one closer too
+many and either of two closers may be the surplus one -- a side's own
+closer and a later one -- R takes the later; its reading of the class
+side after it may differ from the user's, as with the one surplus closer
+inside `class Deep = () ( ) dm = ( ^4 ) )`, which ends `Deep` early. No
+count over the text decides it: ending the group there leaves every end
+of the module's side possible that dropping the closer leaves, one
+deletion either way, and telling them apart asks whether dropping a
+later closer makes a module `parse` accepts. An editor folds such a file
+worse, never wrongly, and promise 3 puts every member after such a
+closer in reach.
 
 `crates/ns-syntax/tests/recovery.rs` holds one test per typical in-progress
 edit -- half a method, a statement after `^`, an unclosed block, a nested
@@ -1207,14 +1980,19 @@ token rather than timed; `ast.rs`'s
 drop, comparison and `Debug` output.
 
 Open: [issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
-editor recovery keeps only the first of more than 128 consecutive
-unclosed methods;
+`parse`'s diagnostics after the first stop at the 128th unclosed method;
 [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
-editor recovery's work budget is the whole parse's;
+`parse`'s recovery work budget is the whole parse's;
 [issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
 editor recovery gives two diagnostics for the one missing `=` of `class
 Module () (`;
 [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
-editor recovery can describe one token two ways at one span;
+`parse` can describe one token two ways at one span;
 [issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
-`parse_for_editor`'s answer to a source too long for a span has no test.
+`parse_for_editor`'s answer to a source too long for a span has no test;
+[issue 432](../issues/0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md),
+`parse` takes about a mebibyte of a debug build's stack for 128 nested
+classes in open methods;
+[issue 433](../issues/0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md),
+the editor's repair pass keeps fewer members than it could on some
+damaged texts, best effort.

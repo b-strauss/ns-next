@@ -5,6 +5,10 @@ use crate::token::TokenKind;
 /// The rule a pattern literal none of its forms is refused under.
 const PATTERN: &str = "syntax.pattern";
 
+/// The rule an interpolation's missing expression, middle or tail is
+/// refused under.
+const INTERPOLATION: &str = "syntax.next.interpolation";
+
 impl<'a> Parser<'a> {
     /// Recursion-depth-guarded entry to `primary`. Deeply nested input
     /// (`((((…`, `[[[[…`, …) would otherwise recurse until the
@@ -52,6 +56,31 @@ impl<'a> Parser<'a> {
 
     fn parse_primary_inner(&mut self) -> Expression {
         match self.peek() {
+            TokenKind::LeftParenthesis if self.in_editor_mode() => {
+                let open = self.bump().span;
+                let before = self.position;
+                self.opened(TokenKind::RightParenthesis);
+                let mut expression =
+                    self.with_expression_rule("syntax.primary", |parser| parser.parse_expression());
+                // A parenthesis holds one expression and no `.`: a `.`
+                // means it was never closed. An expression that consumed
+                // nothing has reported its token already.
+                let close = self
+                    .repair_closer(
+                        TokenKind::RightParenthesis,
+                        "syntax.primary",
+                        &|found| format!("expected `)` to close the parenthesis, found {found}"),
+                        &[TokenKind::Dot],
+                        self.position == before,
+                    )
+                    .map(|token| token.span);
+                self.closed();
+                expression.span = open.merge(close.unwrap_or(expression.span));
+                expression.parentheses.push(Parenthesis {
+                    delimiters: Delimiters { open, close },
+                });
+                expression
+            }
             TokenKind::LeftParenthesis => {
                 let open = self.bump().span;
                 let before = self.position;
@@ -85,11 +114,18 @@ impl<'a> Parser<'a> {
                 });
                 expression
             }
-            TokenKind::LeftBracket => self.parse_block(),
-            TokenKind::LeftBrace => self.parse_dynamic_array(),
+            // Newspeak3 writes a block in brackets and a tuple in braces,
+            // NewspeakNext the other way round (`r[syntax.next.block]`,
+            // `r[syntax.next.tuple]`).
+            kind if kind == self.dialect.brackets().block.open => self.parse_block(),
+            kind if kind == self.dialect.brackets().tuple.open => self.parse_dynamic_array(),
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
                 bare(ExpressionKind::Literal(self.parse_literal()))
             }
+            // Only NewspeakNext's lexer reads an interpolated string's head
+            // (`r[lex.next.string.interpolation]`).
+            TokenKind::StringHead => self.parse_interpolation(),
+            TokenKind::Identifier if self.at_object_literal() => self.parse_object_literal(),
             TokenKind::Identifier => {
                 let token = self.current();
                 // Type arguments follow every word the canonical grammar
@@ -97,6 +133,17 @@ impl<'a> Parser<'a> {
                 // (`r[syntax.primary]`): `self[T]`, `nil[T]`, `super[T] foo`,
                 // `outer[T] Bank`.
                 match self.text(token) {
+                    // NewspeakNext's `return` is reserved and no primary's
+                    // name (`r[lex.next.reserved-words]`, `r[syntax.primary]`):
+                    // `(return 1)` is refused where it stands.
+                    "return" if self.dialect == Dialect::NewspeakNext => {
+                        self.push_refusal(
+                            token.span,
+                            &format!("expected an expression, found {}", self.found(token)),
+                            self.expression_rule,
+                        );
+                        bare(ExpressionKind::Literal(Literal::Nil { span: token.span }))
+                    }
                     "nil" => {
                         self.bump();
                         self.with_type_arguments(bare(ExpressionKind::Literal(Literal::Nil {
@@ -172,6 +219,157 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `interpolation → stringHead expression (stringMiddle expression)*
+    /// stringTail`, a NewspeakNext literal (`r[syntax.next.interpolation]`):
+    /// each interpolated expression read as a parenthesized one is, and a
+    /// missing expression, middle or tail refused under the
+    /// interpolation's rule, as the reference parser labels them. An
+    /// interpolation inside one is a primary of its expression, so the
+    /// nesting count bounds it as it bounds every primary
+    /// (`r[syntax.nesting-limit]`).
+    fn parse_interpolation(&mut self) -> Expression {
+        let head = self.bump();
+        self.opened(TokenKind::StringTail);
+        let mut tokens = vec![head];
+        let mut expressions = Vec::new();
+        let mut tail = None;
+        loop {
+            let expression =
+                self.with_expression_rule(INTERPOLATION, |parser| parser.parse_expression());
+            expressions.push(expression);
+            match self.peek() {
+                TokenKind::StringMiddle => tokens.push(self.bump()),
+                TokenKind::StringTail => {
+                    let token = self.bump();
+                    tokens.push(token);
+                    tail = Some(token);
+                    break;
+                }
+                _ if self.in_editor_mode() => {
+                    let token = self.repair_closer(
+                        TokenKind::StringTail,
+                        INTERPOLATION,
+                        &|found| format!("expected `)` to close the interpolation, found {found}"),
+                        &[],
+                        false,
+                    );
+                    if let Some(token) = token {
+                        tokens.push(token);
+                        tail = Some(token);
+                    }
+                    break;
+                }
+                _ => {
+                    let token = self.current();
+                    self.push_refusal(
+                        token.span,
+                        &format!(
+                            "expected `)` to close the interpolation, found {}",
+                            self.found(token)
+                        ),
+                        INTERPOLATION,
+                    );
+                    break;
+                }
+            }
+        }
+        self.closed();
+        let spellings: Vec<&str> = tokens.iter().map(|token| self.text(*token)).collect();
+        let values = crate::literal_values::interpolation_values(&spellings, tail.is_some());
+        let mut parts = Vec::with_capacity(tokens.len() + expressions.len());
+        let mut expressions = expressions.into_iter();
+        for (token, value) in tokens.iter().zip(values) {
+            parts.push(InterpolationPart::Text {
+                value,
+                text: self.text(*token).to_string(),
+                span: token.span,
+            });
+            if let Some(expression) = expressions.next() {
+                parts.push(InterpolationPart::Expression(expression));
+            }
+        }
+        let end = match parts.last() {
+            Some(InterpolationPart::Text { span, .. }) => *span,
+            Some(InterpolationPart::Expression(expression)) => expression.span,
+            None => head.span,
+        };
+        bare(ExpressionKind::Interpolation(Box::new(Interpolation {
+            parts,
+            span: head.span.merge(end),
+        })))
+    }
+
+    /// `objectLiteral → "object" ["extends" inheritanceClause ("with"
+    /// inheritanceClause)*] classBody`, NewspeakNext's object literal
+    /// (`r[syntax.next.object-literal]`), refused where it begins, as the
+    /// reference parser refuses it before reading on
+    /// (`r[syntax.gap.object-literal]`), and read on for the editor's tree.
+    fn parse_object_literal(&mut self) -> Expression {
+        let word = self.bump();
+        self.push_refusal(
+            word.span,
+            "object literals are not supported (§5.1.10)",
+            super::OBJECT_LITERAL_GAP,
+        );
+        let mut superclass = None;
+        let mut mixin_applications = Vec::new();
+        if self.at_word("extends") {
+            self.bump();
+            superclass = self.parse_superclass_clause(
+                "syntax.next.inheritance-clause",
+                "syntax.next.inheritance-clause",
+            );
+            while superclass.is_some() && self.at_word("with") {
+                self.bump();
+                mixin_applications.extend(self.parse_superclass_clause(
+                    "syntax.next.mixin-application",
+                    "syntax.next.mixin-application",
+                ));
+            }
+        }
+        // A literal without its class body ends where it stops, so that the
+        // closer, the `.` or the member after it stays the enclosing
+        // construct's, which a class body's recovery would read past.
+        if !self.at_kind(TokenKind::LeftBrace) {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                &format!(
+                    "expected the object literal's class body `{{ ... }} {{ ... }}`, found {}",
+                    self.found(token)
+                ),
+                "syntax.next.class-body",
+            );
+            let end = self.previous_span();
+            return bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body: ClassBody {
+                    header_slots: Vec::new(),
+                    initializer_expressions: Vec::new(),
+                    members: Vec::new(),
+                    delimiters: None,
+                    members_delimiters: None,
+                    slot_delimiters: None,
+                    comments: Vec::new(),
+                    span: end,
+                },
+                class_side: None,
+                span: word.span.merge(end),
+            })));
+        }
+        let entered = self.enter_no_class_groups();
+        let (body, class_side, end) = self.parse_class_sides("syntax.next.class-body");
+        self.leave_class_groups(entered);
+        bare(ExpressionKind::ObjectLiteral(Box::new(ObjectLiteral {
+            superclass,
+            mixin_applications,
+            body,
+            class_side,
+            span: word.span.merge(end),
+        })))
+    }
+
     fn parse_literal(&mut self) -> Literal {
         let token = self.bump();
         let raw = self.text(token).to_string();
@@ -197,12 +395,12 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::String => Literal::String {
-                value: unescape_string(&raw),
+                value: crate::literal_values::string_value(&raw, self.dialect),
                 text: raw,
                 span: token.span,
             },
             TokenKind::Symbol => Literal::Symbol {
-                value: symbol_body(&raw),
+                value: crate::literal_values::symbol_value(&raw, self.dialect),
                 text: raw,
                 span: token.span,
             },
@@ -217,8 +415,15 @@ impl<'a> Parser<'a> {
     /// refuses the rest while it parses ("Malformed number: digit exceeds
     /// radix", `NewspeakParsing.ns`), and so does this one; a radix is
     /// between 2 and 36, the most that ten digits and 26 letters can spell.
+    /// NewspeakNext's separators and base prefixes are read out first
+    /// (`lexer::number_in_radix_form`): `1_6rF_F` is checked as `16rFF`
+    /// and `0x1F` as `16r1F`, and a negative one's sign, which only a
+    /// prefixed number has before its radix, is no digit of the radix:
+    /// `-0x1F` is checked as `16r1F`.
     pub(super) fn check_radix_number(&mut self, text: &str, span: crate::span::Span) {
-        let Some((radix_text, rest)) = text.split_once('r') else {
+        let spelled = crate::lexer::number_in_radix_form(text);
+        let unsigned = spelled.strip_prefix('-').unwrap_or(&spelled);
+        let Some((radix_text, rest)) = unsigned.split_once('r') else {
             return;
         };
         let radix = match radix_text.parse::<u32>() {
@@ -290,7 +495,10 @@ impl<'a> Parser<'a> {
             let mut keywords = Vec::new();
             while self.at_kind(TokenKind::Keyword) {
                 let keyword = self.identifier();
-                let value = if self.at_closing_angle() || self.at_kind(TokenKind::Keyword) {
+                let value = if self.at_closing_angle()
+                    || self.at_kind(TokenKind::Keyword)
+                    || !self.pattern_value_may_begin()
+                {
                     None
                 } else {
                     self.parse_pattern_value()
@@ -312,7 +520,19 @@ impl<'a> Parser<'a> {
         };
         let close = self.take_closing_angle();
         if close.is_none() {
-            self.expect(TokenKind::GreaterThan, PATTERN);
+            let token = self.current();
+            let message = self.unclosed_angle_message("pattern", || {
+                format!(
+                    "expected `>` to close the pattern, found {}",
+                    self.found(token)
+                )
+            });
+            self.push_refusal(
+                token.span,
+                &message,
+                self.dialect
+                    .rule_of(PATTERN, super::types::NEXT_CLOSING_ANGLE),
+            );
         }
         let span = open.merge(close.unwrap_or_else(|| self.previous_span()));
         Pattern {
@@ -323,6 +543,47 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether a keyword's value may begin at the cursor. In Newspeak3
+    /// whatever stands there is read as one and refused if it is none; in
+    /// NewspeakNext only `<`, `?` and a name, `_` and a literal's first
+    /// token begin one, since the reference parser's optional value
+    /// backtracks to the closing `>`, whose label is NewspeakNext's own
+    /// (`r[syntax.next.closing-angle]`).
+    fn pattern_value_may_begin(&self) -> bool {
+        match self.dialect {
+            crate::ast::Dialect::Newspeak3 => true,
+            crate::ast::Dialect::NewspeakNext => {
+                self.at_kind(TokenKind::LessThan)
+                    || self.at_binding()
+                    || self.at_wildcard()
+                    || self.at_pattern_literal()
+            }
+        }
+    }
+
+    /// Whether `"?" name` begins at the cursor, which whitespace may
+    /// separate and which may be any word that names (`docs/spec/`, the
+    /// rules `syntax.whitespace-free` and `syntax.unreserved-word`).
+    fn at_binding(&self) -> bool {
+        self.at_kind(TokenKind::BinarySelector)
+            && self.text(self.current()) == "?"
+            && super::is_name(self.peek2())
+    }
+
+    /// Whether `"_"` stands at the cursor.
+    fn at_wildcard(&self) -> bool {
+        self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_"
+    }
+
+    /// Whether a `patternLiteral` begins at the cursor: a number, a string,
+    /// a symbol or a tuple's opening bracket.
+    fn at_pattern_literal(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::Number | TokenKind::String | TokenKind::Symbol
+        ) || self.peek() == self.dialect.brackets().tuple.open
+    }
+
     /// `patternValue`, or `None` after refusing what stands there.
     fn parse_pattern_value(&mut self) -> Option<PatternValue> {
         if self.at_kind(TokenKind::LessThan) {
@@ -330,13 +591,7 @@ impl<'a> Parser<'a> {
                 .parse_guarded_pattern()
                 .map(|nested| PatternValue::Nested(Box::new(nested)));
         }
-        // `"?" name`, which whitespace may separate and which may be any
-        // word that names (`docs/spec/`, the rules
-        // `syntax.whitespace-free` and `syntax.unreserved-word`).
-        if self.at_kind(TokenKind::BinarySelector)
-            && self.text(self.current()) == "?"
-            && super::is_name(self.peek2())
-        {
+        if self.at_binding() {
             self.bump();
             return Some(PatternValue::Binding(self.identifier()));
         }
@@ -359,7 +614,7 @@ impl<'a> Parser<'a> {
 
     /// `"_"`, consumed, at its span.
     fn take_wildcard(&mut self) -> Option<crate::span::Span> {
-        if self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "_" {
+        if self.at_wildcard() {
             Some(self.bump().span)
         } else {
             None
@@ -368,6 +623,9 @@ impl<'a> Parser<'a> {
 
     /// `patternLiteral`, consumed, or `None` with nothing consumed.
     fn parse_pattern_literal_value(&mut self) -> Option<PatternLiteral> {
+        if !self.at_pattern_literal() {
+            return None;
+        }
         match self.peek() {
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
                 Some(match self.parse_literal() {
@@ -382,17 +640,18 @@ impl<'a> Parser<'a> {
                     other => unreachable!("a number, a string or a symbol reads as {other:?}"),
                 })
             }
-            TokenKind::LeftBrace => {
-                Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array())))
-            }
-            _ => None,
+            _ => Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array()))),
         }
     }
 
+    /// `block → "[" [blockParameters] codeBody "]"`, in braces in
+    /// NewspeakNext (`r[syntax.next.block]`).
     fn parse_block(&mut self) -> Expression {
+        let brackets = self.dialect.brackets().block;
         let left_bracket = self
-            .expect(TokenKind::LeftBracket, "syntax.block")
+            .expect(brackets.open, self.dialect.bracket_rule("syntax.block"))
             .unwrap_or(self.current());
+        self.opened(brackets.close);
         let mut parameters = Vec::new();
         // `blockParameters → blockParameter+ vbar`, `blockParameter → colon
         // slotDecl` (§5.1.8). A parameter without its name is left out, and
@@ -412,10 +671,23 @@ impl<'a> Parser<'a> {
             }));
         }
         if has_parameters {
-            self.expect_bar("syntax.block");
+            self.expect_bar(self.dialect.bracket_rule("syntax.block"));
         }
-        let body = self.with_closer_rule("syntax.block", |parser| parser.parse_code_body());
-        let right_bracket = self.expect(TokenKind::RightBracket, "syntax.block");
+        let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.block"), |parser| {
+            parser.parse_code_body()
+        });
+        let right_bracket = if self.in_editor_mode() {
+            self.repair_closer(
+                brackets.close,
+                self.dialect.bracket_rule("syntax.block"),
+                &|found| format!("expected {:?}, found {found}", brackets.close),
+                &[],
+                false,
+            )
+        } else {
+            self.expect(brackets.close, self.dialect.bracket_rule("syntax.block"))
+        };
+        self.closed();
         let end = right_bracket.map_or_else(|| self.previous_span(), |token| token.span);
         let span = left_bracket.span.merge(end);
         bare(ExpressionKind::Block(Box::new(BlockExpression {
@@ -430,15 +702,35 @@ impl<'a> Parser<'a> {
         })))
     }
 
+    /// `tuple → "{" [expression ("." expression)* ["."]] "}"`, in brackets
+    /// in NewspeakNext (`r[syntax.next.tuple]`). The elements end at any
+    /// closer or the end of input in either dialect.
     fn parse_dynamic_array(&mut self) -> Expression {
-        let left_brace = self.bump(); // {
+        let close = self.dialect.brackets().tuple.close;
+        let left_brace = self.bump(); // the opener
+        self.opened(close);
         let mut elements = Vec::new();
-        while !self.at_kind(TokenKind::RightBrace) && !self.at_body_close() {
+        loop {
+            if self.at_stray_closer() {
+                self.skip_stray_closer(self.dialect.bracket_rule("syntax.tuple"));
+                continue;
+            }
+            if matches!(
+                self.peek(),
+                TokenKind::RightBrace
+                    | TokenKind::RightBracket
+                    | TokenKind::RightParenthesis
+                    | TokenKind::EndOfInput
+            ) {
+                break;
+            }
             let before = self.position;
             elements.push(
-                self.with_expression_rule("syntax.tuple", |parser| parser.parse_expression()),
+                self.with_expression_rule(self.dialect.bracket_rule("syntax.tuple"), |parser| {
+                    parser.parse_expression()
+                }),
             );
-            if self.eat(TokenKind::Dot) || self.at_kind(TokenKind::RightBrace) {
+            if self.eat(TokenKind::Dot) || self.at_kind(close) {
                 continue;
             }
             // An element that consumed nothing has reported its token
@@ -451,17 +743,28 @@ impl<'a> Parser<'a> {
                         "expected `.` between a tuple's elements, found {}",
                         self.found(token)
                     ),
-                    "syntax.tuple",
+                    self.dialect.bracket_rule("syntax.tuple"),
                 );
             }
-            // The skip stops at the tuple's own `}`, which closes no group it
+            // The skip stops at the tuple's own closer, which closes no group it
             // skipped, and at an enclosing body's close: the tuple keeps the
             // elements after the junk and never takes its owner's bracket.
             if !self.skip_balanced(&[TokenKind::Dot]) || !self.eat(TokenKind::Dot) {
                 break;
             }
         }
-        let right_brace = self.expect(TokenKind::RightBrace, "syntax.tuple");
+        let right_brace = if self.in_editor_mode() {
+            self.repair_closer(
+                close,
+                self.dialect.bracket_rule("syntax.tuple"),
+                &|found| format!("expected {close:?}, found {found}"),
+                &[],
+                false,
+            )
+        } else {
+            self.expect(close, self.dialect.bracket_rule("syntax.tuple"))
+        };
+        self.closed();
         let end = right_brace.map_or_else(|| self.previous_span(), |token| token.span);
         bare(ExpressionKind::DynamicArray {
             elements,
@@ -522,7 +825,7 @@ impl<'a> Parser<'a> {
     /// follows a primary and at least one message sent to it, never an
     /// implicit-receiver keyword send and never a primary alone.
     fn parse_send_expression(&mut self) -> Expression {
-        if self.at_keyword_message() {
+        if self.at_implicit_keyword_message() {
             // `implicitKeywordSend`: a keyword message with no explicit
             // receiver (`foo: x bar: y`), asynchronous too (`<-: at: 1`, as
             // Bracha's `keywordHereSend = keywordMsg` derives it), is an
@@ -642,13 +945,33 @@ impl<'a> Parser<'a> {
         self.parse_unary_messages(primary)
     }
 
+    /// Whether the cursor is at a `with` a NewspeakNext superclass
+    /// clause's message reads as the start of the next mixin application,
+    /// never as a unary message (`Parser::mixin_word_depth`).
+    /// A `with` before a `{` is a unary message `with`, which the class
+    /// body follows (`r[syntax.next.unreserved-word]`): two tokens decide.
+    pub(super) fn at_mixin_word(&self) -> bool {
+        self.mixin_word_depth == Some(self.depth)
+            && self.at_word("with")
+            && self.kind_at(self.position + 1) != TokenKind::LeftBrace
+    }
+
+    /// Whether a NewspeakNext object literal begins at the cursor: `object`
+    /// before a `{` or `extends`, two tokens deciding
+    /// (`r[syntax.next.unreserved-word]`).
+    pub(super) fn at_object_literal(&self) -> bool {
+        self.dialect == Dialect::NewspeakNext
+            && self.at_word("object")
+            && (self.kind_at(self.position + 1) == TokenKind::LeftBrace
+                || self.word_at(self.position + 1, "extends"))
+    }
+
     fn parse_unary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let before = self.checkpoint();
-            let eventual = self.eat_eventual_send_operator(None, |parser| parser.at_name());
-            if !self.at_name() {
-                return receiver;
-            }
+            let eventual = self.eat_eventual_send_operator(None, |parser| {
+                parser.at_name() && !parser.at_mixin_word()
+            });
             // The name after `outer` is the enclosing class's
             // (`r[syntax.outer.send]`), though the tree sends it to
             // `outer` as a unary message: the refusal names that place.
@@ -656,6 +979,13 @@ impl<'a> Parser<'a> {
                 &receiver.kind,
                 ExpressionKind::Identifier(identifier) if identifier.name == "outer"
             );
+            // A `with` that would begin the next mixin application is the
+            // enclosing class's name after `outer`, which `outerSend →
+            // "outer" [typeArguments] name` requires
+            // (`r[syntax.next.mixin-application]`).
+            if !self.at_name() || (self.at_mixin_word() && !names_enclosing_class) {
+                return receiver;
+            }
             // `unaryMessage ← ["<-:"] name [typeArguments] !":"`: a
             // name, type arguments and `:` are a generic keyword, the
             // keyword message's (`r[syntax.generic-keyword]`) -- but for the
@@ -699,8 +1029,8 @@ impl<'a> Parser<'a> {
     fn parse_binary_messages(&mut self, mut receiver: Expression) -> Expression {
         loop {
             let eventual =
-                self.eat_eventual_send_operator(None, |parser| parser.at_binary_operator());
-            if !self.at_binary_operator() {
+                self.eat_eventual_send_operator(None, |parser| parser.at_binary_message());
+            if !self.at_binary_message() {
                 return receiver;
             }
             let (operator, operator_span, argument) = self.parse_binary_operator_and_argument();
@@ -824,11 +1154,12 @@ impl<'a> Parser<'a> {
     /// message the source does not have is left out.
     fn parse_cascade_message(&mut self) -> Option<MessageSend> {
         let start = self.current().span;
+        let refusals_before = self.diagnostics.len();
         // `cascade ← (";" (keywordMessage | binaryMessage |
         // unaryMessage)^syntax.cascade)+`: a `<-:` no message follows is
         // the cascade message's failure (`r[syntax.cascade]`).
         let eventual = self.eat_eventual_send_operator(Some("syntax.cascade"), |parser| {
-            parser.at_kind(TokenKind::Keyword) || parser.at_binary_operator() || parser.at_name()
+            parser.at_kind(TokenKind::Keyword) || parser.at_binary_message() || parser.at_name()
         });
         if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
             let (selector, selector_spans, arguments, type_arguments, end) =
@@ -843,7 +1174,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
-        if self.at_binary_operator() {
+        if self.at_binary_message() {
             let (operator, operator_span, argument) = self.parse_binary_operator_and_argument();
             return Some(MessageSend {
                 selector: Selector::Binary(operator),
@@ -870,9 +1201,20 @@ impl<'a> Parser<'a> {
                 type_arguments,
             });
         }
+        // A setter keyword right after the `;` begins none of the three
+        // messages, so the cascade's label refuses it before the
+        // expression's `!setterKeyword` is reached, as the reference
+        // parser does (`r[syntax.cascade]`). The editor's tree goes on
+        // past it -- the setter and its argument taken, refused once,
+        // even after a `<-:` already refused there -- so that a later
+        // `; baz` stays a cascade message.
         let token = self.current();
         if token.kind == TokenKind::SetterKeyword {
-            self.refuse_setter_after_receiver();
+            if self.diagnostics.len() == refusals_before {
+                self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
+            }
+            self.bump();
+            let _ = self.parse_binary_message();
         } else {
             self.push_refusal(token.span, "expected a message after `;`", "syntax.cascade");
         }
@@ -899,6 +1241,29 @@ impl<'a> Parser<'a> {
         self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword)
     }
 
+    /// Whether a keyword message sent to the implicit receiver starts
+    /// here: in NewspeakNext, `implicitKeywordMessage`, whose generic
+    /// keyword is `name but not "return"`, so that `return[T]: x` with
+    /// no receiver before it is no send but a `return` the primary
+    /// refuses (`r[syntax.next.return]`); the other reserved words name
+    /// such a send as in Newspeak3, `self[T]: x` sending `self:`, and
+    /// after a receiver `self return[T]: x` sends `return:`.
+    fn at_implicit_keyword_message(&mut self) -> bool {
+        if self.dialect == Dialect::NewspeakNext {
+            let offset = usize::from(self.at_kind(TokenKind::EventualSendOperator));
+            let names_return = self
+                .tokens
+                .get(self.position + offset)
+                .is_some_and(|token| {
+                    token.kind == TokenKind::Identifier && self.text(*token) == "return"
+                });
+            if names_return {
+                return false;
+            }
+        }
+        self.at_keyword_message()
+    }
+
     fn at_keyword_message(&mut self) -> bool {
         if self.at_kind(TokenKind::Keyword)
             || (self.at_kind(TokenKind::EventualSendOperator) && self.peek2() == TokenKind::Keyword)
@@ -911,10 +1276,10 @@ impl<'a> Parser<'a> {
             // type arguments that do not derive throw their label
             // (`r[syntax.type]`), so that `<-: a [` is refused there, as `a
             // [` is, rather than read as no message at all.
-            let checkpoint = self.checkpoint();
+            let checkpoint = self.begin_lookahead();
             self.bump();
             let generic = self.at_generic_keyword() || self.at_throwing_type_arguments();
-            self.restore(checkpoint);
+            self.end_lookahead(checkpoint);
             return generic;
         }
         self.at_generic_keyword()
@@ -940,6 +1305,24 @@ impl<'a> Parser<'a> {
             | TokenKind::DoubleBar => starts_primary(self.kind_at(self.binary_selector_end())),
             _ => false,
         }
+    }
+
+    /// Whether a binary message the PEG's `binaryMessage` reads begins
+    /// here: a binary operator whose operand begins, but in NewspeakNext
+    /// never one before `return`, which names nothing and so begins no
+    /// primary (`r[syntax.next.return]`), so that `a - return` ends its
+    /// messages before the `-` as `a - )` does. `&messageBegins`, which
+    /// the book writes over tokens alone, still counts such an operator
+    /// (`at_binary_operator`).
+    pub(super) fn at_binary_message(&self) -> bool {
+        if !self.at_binary_operator() {
+            return false;
+        }
+        let operand = self.binary_selector_end();
+        !(self.dialect == Dialect::NewspeakNext
+            && self.tokens.get(operand).is_some_and(|token| {
+                token.kind == TokenKind::Identifier && self.text(*token) == "return"
+            }))
     }
 
     /// Splits a negative number at the cursor into its `-` and the number
@@ -1029,6 +1412,7 @@ pub(super) fn starts_primary(kind: TokenKind) -> bool {
             kind,
             TokenKind::Number
                 | TokenKind::String
+                | TokenKind::StringHead
                 | TokenKind::Symbol
                 | TokenKind::LeftParenthesis
                 | TokenKind::LeftBracket
@@ -1053,23 +1437,4 @@ pub(super) fn through_arguments(
 pub(super) fn bare(kind: ExpressionKind) -> Expression {
     let span = kind.span();
     Expression::bare(kind, span)
-}
-
-/// A string literal's value: a single-quoted one un-doubles `''`, and a
-/// double-quoted one has no escape at all (`lexer::lex_double_quoted_string`).
-fn unescape_string(raw: &str) -> String {
-    if raw.starts_with('"') {
-        super::lexeme_body(raw).to_string()
-    } else {
-        super::lexeme_body(raw).replace("''", "'")
-    }
-}
-
-fn symbol_body(raw: &str) -> String {
-    let body = raw.trim_prefix('#');
-    if body.starts_with('\'') {
-        super::lexeme_body(body).replace("''", "'")
-    } else {
-        body.to_string()
-    }
 }

@@ -2,6 +2,7 @@
 
 use super::Parser;
 use crate::ast::*;
+use crate::diagnostic::Diagnostic;
 use crate::token::{Token, TokenKind};
 
 /// The annotations a message pattern carries after it, before its `=`: a
@@ -38,36 +39,61 @@ struct ClassHead {
     type_parameters: Option<TypeParameters>,
 }
 
+/// What a class header reads after its name and type parameters: the
+/// factory, the superclass clause and the mixin applications, and the
+/// label met where neither the body nor a mixin application's `.`
+/// follows them.
+struct ClassInheritance {
+    factory: Option<MessagePattern>,
+    factory_types: PatternTypes,
+    superclass: Option<SuperclassClause>,
+    mixin_applications: Vec<SuperclassClause>,
+    applies_mixin: bool,
+    body_rule: &'static str,
+}
+
 impl<'a> Parser<'a> {
     /// `codeBody → [temporaries] statements` (§5.1.8, and §7.2 for the return), where
     /// `statements → returnStatement | statementSequence | empty`,
     /// `statementSequence → expression [dot statements]` and
     /// `returnStatement → hat expression [dot]`: statements separated by
     /// single dots, a trailing one allowed, nothing after a return, and no
-    /// dot that ends no statement. Stops at `]`, `)` or the end of input.
+    /// dot that ends no statement. Stops where a body closes
+    /// (`Parser::at_body_close`): at `]`, `)` or the end of input in
+    /// Newspeak3, at `}` or the end of input in NewspeakNext.
     pub(crate) fn parse_code_body(&mut self) -> CodeBody {
         let start = self.current().span;
         let (temporaries, temporaries_delimiters) = self.parse_temporaries();
         let mut statements = Vec::new();
         loop {
+            // In the editor's mode a closer no open group expects is
+            // skipped by the statements' loop.
+            if self.at_stray_closer() {
+                self.skip_stray_closer(self.closer_rule);
+                continue;
+            }
+            if self.at_body_close() {
+                break;
+            }
             match self.peek() {
-                TokenKind::RightBracket | TokenKind::RightParenthesis | TokenKind::EndOfInput => {
-                    break;
-                }
-                TokenKind::Caret => {
+                _ if self.at_return() => {
                     let caret = self.bump();
                     // `statements ← "^" expression^syntax.statements ["."]`
-                    // (`r[syntax.statements]`).
+                    // (`r[syntax.statements]`), in NewspeakNext `statements
+                    // ← "return" expression^syntax.next.return ["."]`
+                    // (`r[syntax.next.return]`).
+                    let rule = match self.dialect {
+                        Dialect::Newspeak3 => "syntax.statements",
+                        Dialect::NewspeakNext => "syntax.next.return",
+                    };
                     let expression = self
-                        .with_expression_rule("syntax.statements", |parser| {
-                            parser.parse_statement()
-                        })
+                        .with_expression_rule(rule, |parser| parser.parse_statement())
                         .unwrap_or_else(|| {
                             let token = self.current();
                             self.push_refusal(
                                 token.span,
                                 &format!("expected an expression, found {}", self.found(token)),
-                                "syntax.statements",
+                                rule,
                             );
                             super::expression::bare(ExpressionKind::Literal(Literal::Nil {
                                 span: caret.span,
@@ -79,6 +105,9 @@ impl<'a> Parser<'a> {
                         comments: Vec::new(),
                     });
                     self.eat(TokenKind::Dot); // optional trailing dot
+                    while self.at_stray_closer() {
+                        self.skip_stray_closer(self.closer_rule);
+                    }
 
                     // Nothing follows a return (§7.2). What does is skipped to
                     // the body's end, unless a member starts there: then the
@@ -179,15 +208,28 @@ impl<'a> Parser<'a> {
     /// stays as it is. Answers `None` when the member starts at the
     /// statement's first token: there is no statement.
     fn parse_statement(&mut self) -> Option<Expression> {
+        // The editor's mode reads R's tokens within its placements and
+        // never looks at a statement again (`Parser::reading_repaired_stream`),
+        // nor does its first read (`Parser::without_relook`).
+        if self.reads_without_relook() {
+            return Some(self.parse_expression());
+        }
         let checkpoint = self.checkpoint();
         let expression = self.parse_expression();
-        let first_error = self.first_derivation_failure_since(checkpoint);
-        let Some(first_error) = first_error else {
-            return Some(expression);
+        let (first_error, dropped) = match self.first_broken_place_since(checkpoint) {
+            Some(first_error) => (first_error, self.first_derivation_failure(checkpoint)),
+            None => match self.unended_statement(checkpoint) {
+                // An object literal's gap before it is still the first
+                // failure `parse` names.
+                Some(unended) => (
+                    unended.span.start,
+                    self.first_derivation_failure(checkpoint).or(Some(unended)),
+                ),
+                None => return Some(expression),
+            },
         };
         let reached = self.position;
         let reached_offset = self.current().span.start;
-        let dropped = self.first_derivation_failure(checkpoint);
         let member_start = self.member_holding_error(checkpoint.position, first_error);
         // Found by its offset: a negative literal the speculative parses
         // split in two moves the index on.
@@ -206,10 +248,22 @@ impl<'a> Parser<'a> {
             .unwrap_or(member_start);
         // `parse` keeps the failure the recovery drops in front of what it
         // reports instead, so that its first diagnostic is the book's label
-        // (`Parser::keeps_dropped_failure`).
+        // (`Parser::keeps_dropped_failure`). In NewspeakNext the parse up to
+        // the member can meet that failure again -- an object literal's gap
+        // before the member -- and then it is not kept twice. A failure met
+        // at the same place with another message -- "the start of the next
+        // member" for the token the text has there -- is another.
         let keep_dropped = |parser: &mut Self| {
             if parser.keeps_dropped_failure
                 && let Some(dropped) = dropped.clone()
+                && !(parser.dialect == Dialect::NewspeakNext
+                    && parser.diagnostics[checkpoint.diagnostics..]
+                        .iter()
+                        .any(|met| {
+                            met.rule == dropped.rule
+                                && met.span == dropped.span
+                                && met.message == dropped.message
+                        }))
             {
                 parser.insert_diagnostic(checkpoint.diagnostics, dropped);
             }
@@ -240,6 +294,51 @@ impl<'a> Parser<'a> {
         }
         keep_dropped(self);
         Some(expression)
+    }
+
+    /// In NewspeakNext, the refusal a statement that parsed without an
+    /// error meets at the token after it, where that token neither ends
+    /// it -- a `.` or the body's close -- nor starts a member: the
+    /// statement's first error, at which `parse_statement` looks for a
+    /// member it swallowed, as at an error inside it. A NewspeakNext
+    /// member's body is no part of an expression -- no expression goes on
+    /// at a `{` after a name or a selector -- so a member below a
+    /// half-typed body ends the statement before its `{`, `return 1`
+    /// above `method second { return 2 }` reading
+    /// `return 1 method second`, where Newspeak3's `= (` takes
+    /// the member's body into the statement and meets the error inside it.
+    /// The refusal is the one the body reports where it finds no member
+    /// (`parse_code_body`), its message and the rule of the body's closer,
+    /// kept as the statement's dropped failure. Newspeak3's statements
+    /// answer `None`: their recovery is as it was.
+    fn unended_statement(&mut self, checkpoint: super::Checkpoint) -> Option<Diagnostic> {
+        if self.dialect != Dialect::NewspeakNext
+            || self.at_kind(TokenKind::Dot)
+            || self.at_body_close()
+            || self.at_member_start()
+        {
+            return None;
+        }
+        let token = self.current();
+        let after_return = checkpoint
+            .position
+            .checked_sub(1)
+            .and_then(|before| self.tokens.get(before))
+            .is_some_and(|before| {
+                before.kind == TokenKind::Identifier && self.text(*before) == "return"
+            });
+        let message = if after_return {
+            format!(
+                "expected the end of the body after a return (§7.2), found {}",
+                self.found(token)
+            )
+        } else {
+            format!(
+                "expected `.` between statements, found {}",
+                self.found(token)
+            )
+        };
+        Some(Diagnostic::refusal(token.span, message, self.closer_rule))
     }
 
     /// The first position, from `first` up to the statement's first error,
@@ -287,8 +386,17 @@ impl<'a> Parser<'a> {
     /// passed over in one step ([`FreeClosers`]): walked token by token, it
     /// is the rest of the class for every member found, and a run of
     /// members spent the recovery's budget on walking instead of on finding
-    /// them.
+    /// them. In NewspeakNext no member stands inside one: answers `false`.
     fn inside_block_or_tuple(&mut self, opened: &OpenGroups, end: u32) -> bool {
+        // No NewspeakNext member's head stands in an expression -- no
+        // expression goes on at a `{` after a name or a selector -- so a
+        // member found in a closure or a tuple the statement opened is the
+        // class's, that group left unclosed above it, as the recovery
+        // inside the group ends it there; and a closure's `}` is the
+        // class's too, which no closer could tell apart.
+        if self.dialect == Dialect::NewspeakNext {
+            return false;
+        }
         // The walk ends at an end of input: the real one, or the member a
         // recovering re-parse around this statement reads as one.
         let stop = self
@@ -302,7 +410,9 @@ impl<'a> Parser<'a> {
             FreeClosers::new(&self.tokens.iter().copied().collect::<Vec<_>>())
         });
         let from = free_closers.first_at(end);
-        let (inside, steps) = closes_an_opened_block_or_tuple(opened, free_closers, from, stop);
+        let owner_closer = self.dialect.brackets().body.close;
+        let (inside, steps) =
+            closes_an_opened_block_or_tuple(opened, free_closers, from, stop, owner_closer);
         // One step per parenthesis of the statement's that closes after the
         // member: few, but as many as the statement opened, so paid for.
         self.recovery_work_left = self.recovery_work_left.saturating_sub(steps);
@@ -372,14 +482,24 @@ impl<'a> Parser<'a> {
             return None;
         }
         let _ = self.parse_access_modifier();
+        let _ = self.eat_method_word();
         let _ = self.parse_message_pattern();
-        self.expect(TokenKind::Equals, "syntax.method");
-        self.expect(TokenKind::LeftParenthesis, "syntax.method");
+        let brackets = self.dialect.brackets();
+        if brackets.equals_before_body {
+            self.expect(
+                TokenKind::Equals,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+        }
+        self.expect(
+            brackets.body.open,
+            self.dialect.bracket_rule("syntax.method"),
+        );
         let _ = self.parse_code_body();
         if self.diagnostics.len() != diagnostics {
             return None;
         }
-        if self.at_kind(TokenKind::RightParenthesis) {
+        if self.at_kind(brackets.body.close) {
             return Some(self.bump().span.end);
         }
         (self.at_kind(TokenKind::EndOfInput) || self.at_member_start())
@@ -416,21 +536,23 @@ impl<'a> Parser<'a> {
     }
 
     /// After an error in a statement: skip to the `.` that ends it and past
-    /// it. A stray `}` that closes nothing is skipped as well, so the body
-    /// always moves on.
+    /// it. A stray closer that closes nothing and ends no body -- a tuple's
+    /// -- is skipped as well, so the body always moves on.
     fn skip_rest_of_statement(&mut self) {
-        if !self.skip_balanced(&[TokenKind::Dot]) && self.at_kind(TokenKind::RightBrace) {
+        let stray = self.dialect.brackets().tuple.close;
+        if !self.skip_balanced(&[TokenKind::Dot]) && self.at_kind(stray) {
             self.bump();
         }
         self.eat(TokenKind::Dot);
     }
 
     /// After a statement nothing may follow: skip to the body's close, or to
-    /// a member start, stray `}` included.
+    /// a member start, a stray tuple's closer included.
     fn skip_rest_of_body(&mut self) {
+        let stray = self.dialect.brackets().tuple.close;
         loop {
             self.skip_balanced(&[]);
-            if !self.at_kind(TokenKind::RightBrace) {
+            if !self.at_kind(stray) {
                 break;
             }
             self.bump();
@@ -571,10 +693,12 @@ impl<'a> Parser<'a> {
             // next alternative. The patterns are a labeled choice
             // (`r[syntax.message-pattern]`), the generic keyword pattern
             // tried first: where its type arguments threw the nesting limit,
+            // or NewspeakNext's closing bracket of a block or tuple type,
             // the refusal is that label unless the unary pattern
             // `name [selectorTypeParameters] !":" !"<"` derives, since a
-            // unary pattern's type parameters open no level.
-            let generic_refusal = self.generic_keyword_nesting_refusal();
+            // unary pattern's type parameters open no level and hold names
+            // only.
+            let generic_refusal = self.generic_keyword_labeled_refusal();
             let selector = self.declared_identifier_without_label(
                 "be a message selector",
                 "syntax.message-pattern",
@@ -592,20 +716,26 @@ impl<'a> Parser<'a> {
             if let Some(refusal) = generic_refusal.filter(|_| !unary_derives) {
                 self.restore(checkpoint);
                 type_parameters = None;
-                self.push_refusal(refusal.span, &refusal.message, super::types::NESTING_LIMIT);
+                self.push_refusal(refusal.span, &refusal.message, refusal.rule);
                 self.skip_to_structural();
             } else if self.at_kind(TokenKind::LessThan) {
                 // `!"<"^syntax.message-pattern` throws at the `<`, before
                 // anything after it is read: the refusal comes first, and
                 // the type, skipped, refuses nothing of its own.
                 let start = self.current().span;
-                let skipped = self.checkpoint();
+                let skipped = self.begin_lookahead();
                 let _ = self.take_type();
-                self.drop_diagnostics_since(skipped);
+                self.end_skipped(skipped);
+                let written = match self.dialect {
+                    Dialect::Newspeak3 => "`^<Type>`",
+                    Dialect::NewspeakNext => "`-> <Type>`",
+                };
                 self.push_refusal(
                     start.merge(self.previous_span()),
-                    "a unary pattern's selector takes no type: a return type is written \
-                     `^<Type>`",
+                    &format!(
+                        "a unary pattern's selector takes no type: a return type is written \
+                         {written}"
+                    ),
                     "syntax.message-pattern",
                 );
             }
@@ -628,8 +758,30 @@ impl<'a> Parser<'a> {
     /// `returnType → "^" type` (`r[syntax.type-annotation]`), kept without
     /// its caret: `storageKey ^<String> = (...)`. A bare `^` with no `<`
     /// after it is left in place (it is then a syntax error the caller
-    /// reports).
+    /// reports). NewspeakNext writes `-> <Type>`, the binary selector
+    /// `->` read as the arrow, which commits the return type
+    /// (`r[syntax.next.return-type]`): a type missing after it is refused
+    /// under that rule.
     fn take_return_type(&mut self) -> Option<TypeAnnotation> {
+        if self.dialect == Dialect::NewspeakNext {
+            if !(self.at_kind(TokenKind::BinarySelector) && self.text(self.current()) == "->") {
+                return None;
+            }
+            self.bump(); // `->`
+            if !self.at_kind(TokenKind::LessThan) {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected a return type `<Type>` after `->`, found {}",
+                        self.found(token)
+                    ),
+                    "syntax.next.return-type",
+                );
+                return None;
+            }
+            return self.take_type();
+        }
         if self.at_kind(TokenKind::Caret) && self.peek2() == TokenKind::LessThan {
             self.bump(); // `^`
             return self.take_type();
@@ -642,11 +794,70 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_method_declaration(&mut self) -> Option<MethodDeclaration> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
-        let (pattern, types) = self.parse_message_pattern();
-        self.expect(TokenKind::Equals, "syntax.method");
-        let open = self.expect(TokenKind::LeftParenthesis, "syntax.method");
-        let body = self.with_closer_rule("syntax.method", |parser| parser.parse_code_body());
-        let close = self.close_method_body();
+        let (pattern, types) = if self.dialect == Dialect::NewspeakNext {
+            // `method (NewspeakNext) ← [accessModifier] "method"
+            // messagePattern^syntax.next.method "{"^syntax.next.method
+            // codeBody "}"^syntax.next.method` (`r[syntax.next.method]`):
+            // the word commits the member, so a pattern that fails without
+            // a label of its own is refused under the method's rule.
+            if !self.eat_method_word() {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected the word `method` before a method's pattern, found {}",
+                        self.found(token)
+                    ),
+                    "syntax.next.method",
+                );
+            }
+            let checkpoint = self.checkpoint();
+            let (pattern, types) = self.parse_message_pattern();
+            if self.first_failure_throws(checkpoint) == Some(false)
+                && let Some(index) =
+                    (checkpoint.diagnostics..self.diagnostics.len()).find(|index| {
+                        let diagnostic = &self.diagnostics[*index];
+                        diagnostic.severity == crate::diagnostic::Severity::Error
+                            && !super::is_condition(diagnostic)
+                    })
+            {
+                self.plain_failures.retain(|plain| *plain != index);
+                self.diagnostics[index].rule = "syntax.next.method";
+            }
+            (pattern, types)
+        } else {
+            self.parse_message_pattern()
+        };
+        let brackets = self.dialect.brackets();
+        if brackets.equals_before_body {
+            self.expect(
+                TokenKind::Equals,
+                self.dialect.bracket_rule("syntax.method"),
+            );
+        }
+        let placed = if self.at_kind(brackets.body.open) {
+            self.placed_group_end()
+        } else {
+            None
+        };
+        let open = self.expect(
+            brackets.body.open,
+            self.dialect.bracket_rule("syntax.method"),
+        );
+        let editor_group = self.in_editor_mode() && open.is_some();
+        if editor_group {
+            self.open_editor_method_body(placed);
+        }
+        let body = self.with_closer_rule(self.dialect.bracket_rule("syntax.method"), |parser| {
+            parser.parse_code_body()
+        });
+        let close = if !self.in_editor_mode() {
+            self.close_method_body()
+        } else if editor_group {
+            self.close_editor_method_body(placed.is_some())
+        } else {
+            None
+        };
         let end = close.map_or_else(|| self.previous_span(), |token| token.span);
         pattern.map(|pattern| MethodDeclaration {
             access,
@@ -663,25 +874,66 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A method body's `)`. When it is missing and a member starts here, the
-    /// method ends where its body did, so the member after it is read as
-    /// one -- the method being typed keeps the class around it. Otherwise
-    /// what is left is skipped, balanced, up to the method's `)`.
+    /// In the editor's mode, a method body's opener taken: its closer
+    /// expected, and the group R placed ending at `placed` bounding the
+    /// body. A frame of its own, so that the method's frame, which every
+    /// level of nested members recurses through, does not grow for it.
+    #[inline(never)]
+    fn open_editor_method_body(&mut self, placed: Option<usize>) {
+        self.opened(self.dialect.brackets().body.close);
+        if let Some(end) = placed {
+            self.push_group_bound(end);
+        }
+    }
+
+    /// In the editor's mode, a method body's closer after its code body:
+    /// the bound of the group R placed popped where `placed` says there
+    /// was one, then the closer taken or repaired. A frame of its own, as
+    /// `open_editor_method_body` is.
+    #[inline(never)]
+    fn close_editor_method_body(&mut self, placed: bool) -> Option<Token> {
+        if placed {
+            self.pop_bound();
+        }
+        let body = self.dialect.brackets().body;
+        let close = self.repair_closer(
+            body.close,
+            self.dialect.bracket_rule("syntax.method"),
+            &|found| {
+                format!(
+                    "expected `{}` to end the method body, found {found}",
+                    body.close_text
+                )
+            },
+            &[],
+            false,
+        );
+        self.closed();
+        close
+    }
+
+    /// A method body's `)` (`}` in NewspeakNext). When it is missing and a
+    /// member starts here, the method ends where its body did, so the
+    /// member after it is read as one -- the method being typed keeps the
+    /// class around it. Otherwise what is left is skipped, balanced, up to
+    /// the method's closer.
     fn close_method_body(&mut self) -> Option<Token> {
-        if self.at_kind(TokenKind::RightParenthesis) {
+        let body = self.dialect.brackets().body;
+        if self.at_kind(body.close) {
             return Some(self.bump());
         }
         let token = self.current();
         self.push_refusal(
             token.span,
             &format!(
-                "expected `)` to end the method body, found {}",
+                "expected `{}` to end the method body, found {}",
+                body.close_text,
                 self.found(token)
             ),
-            "syntax.method",
+            self.dialect.bracket_rule("syntax.method"),
         );
         self.skip_rest_of_body();
-        self.eat_token(TokenKind::RightParenthesis)
+        self.eat_token(body.close)
     }
 
     /// `slotDecls → simSlotDecls | seqSlotDecls` (§6.3.2), `| slotDef* |`
@@ -695,19 +947,19 @@ impl<'a> Parser<'a> {
     /// the empty section and leave `simSlotDecls` unreachable.) The reading
     /// a section takes is kept (`Parser::slot_section_readings`), so that a
     /// nest of sections whose simultaneous reading fails is not read both
-    /// ways again at each level of it.
+    /// ways again at each level of it. NewspeakNext decides by the token
+    /// at the cursor: `||` opens a simultaneous section and `|` a
+    /// sequential one, neither ever read the other way
+    /// (`r[syntax.next.slot-section]`).
     pub(crate) fn parse_slot_declarations(&mut self) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
         if !self.at_two_bars() {
             return self.parse_slot_section(false);
         }
+        if !self.dialect.splits_double_bar() {
+            return self.parse_slot_section(true);
+        }
         let start = self.current().span.start;
-        let bound = self
-            .bounds
-            .iter()
-            .map(|bound| bound.start)
-            .filter(|bound| *bound > start)
-            .min()
-            .unwrap_or(u32::MAX);
+        let bound = self.innermost_bound_after(start);
         let key = (start, bound, self.depth);
         if let Some(simultaneous) = self.slot_section_readings.get(&key).copied() {
             return self.parse_slot_section(simultaneous);
@@ -739,16 +991,29 @@ impl<'a> Parser<'a> {
 
     /// One section, opened and closed by two bars when `simultaneous`, by
     /// one otherwise. A simultaneous section's delimiter spans both its
-    /// bars, and whatever stands between them.
+    /// bars, and whatever stands between them; NewspeakNext's is the
+    /// token `||` (`r[syntax.next.slot-section]`).
     fn parse_slot_section(
         &mut self,
         simultaneous: bool,
     ) -> (Vec<SlotDeclaration>, Option<Delimiters>) {
-        let Some(first) = self.take_bar() else {
+        let newspeak_next = !self.dialect.splits_double_bar();
+        let section_rule = self
+            .dialect
+            .rule_of("syntax.slot-section", super::NEXT_SLOT_SECTION);
+        let first = if simultaneous && newspeak_next {
+            self.eat_token(TokenKind::DoubleBar)
+        } else {
+            self.take_bar()
+        };
+        let Some(first) = first else {
             return (Vec::new(), None);
         };
         let mut open = first.span;
-        if simultaneous && let Some(second) = self.expect_bar("syntax.slot-section") {
+        if simultaneous
+            && !newspeak_next
+            && let Some(second) = self.expect_bar("syntax.slot-section")
+        {
             open = open.merge(second.span);
         }
         let mut slots = Vec::new();
@@ -766,12 +1031,21 @@ impl<'a> Parser<'a> {
                 // definition's label; with none, no slot definition
                 // begins and the section's closing bar is met
                 // (`r[syntax.slot-section]`).
-                let rule = if access.is_some() {
-                    "syntax.slot-definition"
-                } else {
-                    "syntax.slot-section"
+                // NewspeakNext names the delimiter it expects there.
+                let (rule, message) = match (access, newspeak_next) {
+                    (Some(_), _) => ("syntax.slot-definition", "expected a slot name".to_string()),
+                    (None, false) => (section_rule, "expected a slot name".to_string()),
+                    (None, true) => (
+                        section_rule,
+                        format!(
+                            "expected a slot name or `{}` to end the {}slot section, found {}",
+                            if simultaneous { "||" } else { "|" },
+                            if simultaneous { "simultaneous " } else { "" },
+                            self.found(token)
+                        ),
+                    ),
                 };
-                self.push_refusal(token.span, "expected a slot name", rule);
+                self.push_refusal(token.span, &message, rule);
                 // The section's close stays for `expect` below, and an
                 // owner's bracket for its owner; a token the skip refuses
                 // that is neither is taken, so the loop always moves on.
@@ -837,9 +1111,11 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
-        let mut close = self
-            .expect_bar("syntax.slot-section")
-            .map(|token| token.span);
+        if simultaneous && newspeak_next {
+            let close = self.expect_double_bar().map(|token| token.span);
+            return (slots, Some(Delimiters { open, close }));
+        }
+        let mut close = self.expect_bar(section_rule).map(|token| token.span);
         if simultaneous
             && let Some(first) = close
             && let Some(second) = self.expect_bar("syntax.slot-section")
@@ -884,6 +1160,28 @@ impl<'a> Parser<'a> {
         // only be the id, but `class` and the access modifiers are unreserved
         // words that also open a declaration: one of them is the id only when
         // a `toplevelClass` follows it.
+        // In the editor's mode, what stands before the module's class and
+        // cannot begin the module -- a language id, a category, an access
+        // modifier or `class` -- is skipped up to the class R read.
+        if let Some(body) = self.class_body_ahead()
+            && !matches!(
+                self.peek(),
+                TokenKind::Identifier
+                    | TokenKind::String
+                    | TokenKind::Public
+                    | TokenKind::Protected
+                    | TokenKind::Private
+                    | TokenKind::Class
+            )
+            && let Some(class) =
+                (self.position..body).find(|index| self.kind_at(*index) == TokenKind::Class)
+        {
+            self.skip_to_index(
+                class,
+                "unexpected tokens before the module's class",
+                "syntax.compilation-unit",
+            );
+        }
         let is_language_id = match self.peek() {
             TokenKind::Identifier => true,
             kind if super::is_name(kind) => self.toplevel_class_starts_at(self.position + 1),
@@ -901,17 +1199,21 @@ impl<'a> Parser<'a> {
         if let Some(identifier) = &language_id {
             // The id is read once the tree has it, a condition on the
             // derived tree: an unknown one is refused and the module read
-            // on, as Newspeak3, for an editor.
-            match Dialect::of_language_id(&identifier.name) {
-                Some(dialect) => self.dialect = dialect,
-                None => self.push_refusal(
+            // on, for an editor. The dialect is not decided here but by the
+            // lexer before the first token (`self.dialect`,
+            // `r[lex.next.dialect]`): on a text the lexer accepts, the id
+            // is that first token and the two agree; only on one it refused
+            // -- a refused character before the id, which leaves no token
+            // -- can the id name another, and the lexer's decision stands.
+            if Dialect::of_language_id(&identifier.name).is_none() {
+                self.push_refusal(
                     identifier.span,
                     &format!(
                         "unknown language id `{}`: a module is written in `Newspeak3` or `NewspeakNext`",
                         identifier.name
                     ),
                     "syntax.language-id.unknown",
-                ),
+                );
             }
         }
         // §8.1's `toplevelClass → classCategory classDeclaration`, with
@@ -921,7 +1223,7 @@ impl<'a> Parser<'a> {
         let category = if self.at_kind(TokenKind::String) {
             let token = self.bump();
             Some(Category {
-                value: string_lexeme_body(self.text(token)),
+                value: crate::literal_values::string_value(self.text(token), self.dialect),
                 text: self.text(token).to_string(),
                 span: token.span,
             })
@@ -941,7 +1243,7 @@ impl<'a> Parser<'a> {
                 "syntax.module-class-access",
             );
         }
-        let root_class = self.parse_class_declaration();
+        let root_class = *self.parse_class_declaration();
         let end = self.current().span;
         if !self.at_kind(TokenKind::EndOfInput) {
             self.push_refusal(
@@ -964,17 +1266,11 @@ impl<'a> Parser<'a> {
     /// category, or `class` and the class's name, an access modifier before
     /// it included (refused afterwards, but a declaration all the same).
     fn toplevel_class_starts_at(&self, position: usize) -> bool {
-        let kind_at = |offset: usize| {
+        super::toplevel_class_starts(|offset| {
             self.tokens
                 .get(position + offset)
                 .map_or(TokenKind::EndOfInput, |token| token.kind)
-        };
-        let class_offset = match kind_at(0) {
-            TokenKind::String => return true,
-            TokenKind::Public | TokenKind::Protected | TokenKind::Private => 1,
-            _ => 0,
-        };
-        kind_at(class_offset) == TokenKind::Class && super::is_name(kind_at(class_offset + 1))
+        })
     }
 
     /// The real Newspeak3 class grammar
@@ -1002,7 +1298,44 @@ impl<'a> Parser<'a> {
     /// `header_slots`, G1's initializer expressions in
     /// `initializer_expressions`, and G2's members, in source order, in
     /// `members`. `class_side` is G3.
-    pub(crate) fn parse_class_declaration(&mut self) -> ClassDeclaration {
+    pub(crate) fn parse_class_declaration(&mut self) -> Box<ClassDeclaration> {
+        let entered = self.enter_class_groups();
+        let declaration = self.parse_class_declaration_entered();
+        self.leave_class_groups(entered);
+        declaration
+    }
+
+    /// `parse_class_declaration` with the class's groups entered (`Parser::
+    /// enter_class_groups`), in a frame of its own, the depth guard's
+    /// stack paying for one of the two a level (`MAX_DEPTH`).
+    #[inline(never)]
+    fn parse_class_declaration_entered(&mut self) -> Box<ClassDeclaration> {
+        let head = self.parse_class_head();
+        if self.dialect == Dialect::NewspeakNext {
+            return self.parse_next_class_declaration_rest(head);
+        }
+        // §6's two alternatives, `messagePattern equalSign ...` before
+        // `empty equalSign ...`. Only an `=` and a name after the class's
+        // name begin both; any other token begins one of them at most.
+        if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
+            self.parse_class_read_both_ways(head)
+        } else if self.at_kind(TokenKind::Equals) {
+            // `class A = 3 ...`: the first alternative's binary pattern has
+            // no parameter, a failure without a label, so the second
+            // alternative decides.
+            self.parse_class_declaration_rest(head, false)
+        } else {
+            self.parse_class_with_written_factory(head)
+        }
+    }
+
+    /// A class declaration's access modifier, `class`, name and type
+    /// parameters. Read in a frame of its own, as every part of a
+    /// declaration but the recursion's path is: every level of nested
+    /// classes recurses through `parse_class_declaration`, whose frame the
+    /// depth guard's stack pays for once a level (`MAX_DEPTH`).
+    #[inline(never)]
+    fn parse_class_head(&mut self) -> Box<ClassHead> {
         let start = self.current().span;
         let access = self.parse_access_modifier();
         // A nested declaration is entered only at `class` and a name
@@ -1026,25 +1359,12 @@ impl<'a> Parser<'a> {
         // or the canonical grammar's `class List[E <: Object] ...`
         // (`r[syntax.type-parameters]`).
         let type_parameters = self.take_class_type_parameters();
-        let head = ClassHead {
+        Box::new(ClassHead {
             start,
             access,
             name,
             type_parameters,
-        };
-        // §6's two alternatives, `messagePattern equalSign ...` before
-        // `empty equalSign ...`. Only an `=` and a name after the class's
-        // name begin both; any other token begins one of them at most.
-        if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
-            self.parse_class_read_both_ways(head)
-        } else if self.at_kind(TokenKind::Equals) {
-            // `class A = 3 ...`: the first alternative's binary pattern has
-            // no parameter, a failure without a label, so the second
-            // alternative decides.
-            self.parse_class_declaration_rest(head, false)
-        } else {
-            self.parse_class_with_written_factory(head)
-        }
+        })
     }
 
     /// A class declaration whose name is not followed by `=`: only the
@@ -1055,14 +1375,14 @@ impl<'a> Parser<'a> {
     /// met at the token after the class's name (`r[syntax.class-declaration]`).
     /// Where the pattern throws a label -- a type's -- that label is the
     /// refusal, the labeled choice's p1 (`r[syntax.peg]`).
-    fn parse_class_with_written_factory(&mut self, head: ClassHead) -> ClassDeclaration {
+    fn parse_class_with_written_factory(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
         let first = self.current();
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let (pattern, _) = self.parse_message_pattern();
         let failure = self.first_failure_throws(checkpoint);
         let consumed = self.position != checkpoint.position;
         let equals_follows = self.at_kind(TokenKind::Equals);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         let throws = failure == Some(true);
         if throws || (pattern.is_some() && failure.is_none() && equals_follows) {
             return self.parse_class_declaration_rest(head, true);
@@ -1101,15 +1421,9 @@ impl<'a> Parser<'a> {
     /// included. The reading chosen is kept
     /// (`Parser::class_readings`), so that a nest of such declarations is
     /// not parsed again at each level of it.
-    fn parse_class_read_both_ways(&mut self, head: ClassHead) -> ClassDeclaration {
+    fn parse_class_read_both_ways(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
         let start = self.current().span.start;
-        let bound = self
-            .bounds
-            .iter()
-            .map(|bound| bound.start)
-            .filter(|bound| *bound > start)
-            .min()
-            .unwrap_or(u32::MAX);
+        let bound = self.innermost_bound_after(start);
         let key = (start, bound, self.depth);
         if let Some(with_factory) = self.class_readings.get(&key).copied() {
             return self.parse_class_declaration_rest(head, with_factory);
@@ -1144,7 +1458,7 @@ impl<'a> Parser<'a> {
     /// Object new ( ... ) ( ... )`, whose `= Object` could begin a factory,
     /// is read once, without one. Nothing is kept.
     fn factory_reading_head(&mut self) -> FactoryHead {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let _ = self.parse_message_pattern();
         let outcome = if let Some(throws) = self.first_failure_throws(checkpoint) {
             if throws {
@@ -1154,7 +1468,7 @@ impl<'a> Parser<'a> {
             }
         } else if !self.eat(TokenKind::Equals) {
             FactoryHead::FailsWithoutLabel
-        } else if self.at_kind(TokenKind::LeftParenthesis) {
+        } else if self.at_kind(self.dialect.brackets().body.open) {
             FactoryHead::Reaches
         } else if !self.at_superclass_clause_start() {
             FactoryHead::FailsWithoutLabel
@@ -1162,7 +1476,7 @@ impl<'a> Parser<'a> {
             let _ = self
                 .parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause");
             if self.first_derivation_failure_since(checkpoint).is_none()
-                && (self.at_kind(TokenKind::LeftParenthesis)
+                && (self.at_kind(self.dialect.brackets().body.open)
                     || self.at_kind(TokenKind::MixinOperator))
             {
                 FactoryHead::Reaches
@@ -1170,7 +1484,7 @@ impl<'a> Parser<'a> {
                 FactoryHead::Throws
             }
         };
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         outcome
     }
 
@@ -1185,22 +1499,59 @@ impl<'a> Parser<'a> {
     /// superclass clause, the mixin applications and the class body.
     fn parse_class_declaration_rest(
         &mut self,
-        head: ClassHead,
+        head: Box<ClassHead>,
         with_factory: bool,
-    ) -> ClassDeclaration {
-        let ClassHead {
-            start,
-            access,
-            name,
-            type_parameters,
-        } = head;
+    ) -> Box<ClassDeclaration> {
+        let inheritance = self.parse_class_inheritance(with_factory);
+        self.parse_class_declaration_body(head, inheritance)
+    }
+
+    /// `parse_class_declaration_rest`'s factory, `=`, superclass clause
+    /// and mixin applications, in a frame of its own
+    /// (`Parser::parse_class_head`).
+    #[inline(never)]
+    fn parse_class_inheritance(&mut self, with_factory: bool) -> Box<ClassInheritance> {
+        let body_ahead = self.class_body_ahead();
+        if let Some(body) = body_ahead {
+            self.push_bound(body);
+        }
+        let inheritance = self.parse_class_inheritance_inner(with_factory);
+        if body_ahead.is_some() {
+            self.leave_class_head();
+        }
+        inheritance
+    }
+
+    /// In the editor's mode, the end of a class's head, read with its
+    /// first group as the end of input: what the head's parse left before
+    /// the group is skipped, with one diagnostic, and the bound lifted. A
+    /// token there that cannot continue the head moves neither the header
+    /// nor the sides R placed.
+    fn leave_class_head(&mut self) {
+        if !self.at_kind(TokenKind::EndOfInput) {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                "unexpected tokens before the class's header",
+                "syntax.class-declaration",
+            );
+            while !self.at_kind(TokenKind::EndOfInput) {
+                self.bump();
+            }
+        }
+        self.pop_bound();
+    }
+
+    /// `parse_class_inheritance` inside its bound.
+    fn parse_class_inheritance_inner(&mut self, with_factory: bool) -> Box<ClassInheritance> {
         let (factory, factory_types) = if with_factory {
             self.parse_message_pattern()
         } else {
             (None, PatternTypes::default())
         };
         self.expect(TokenKind::Equals, "syntax.class-declaration");
-        let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
+        let body = self.dialect.brackets().body;
+        let superclass = if self.kind_beyond_bound(self.position) == body.open {
             None
         } else {
             self.parse_superclass_clause("syntax.class-declaration", "syntax.inheritance-clause")
@@ -1231,39 +1582,6 @@ impl<'a> Parser<'a> {
                 ),
             );
         }
-        // `(dot | classBody)`: a mixin application may end at a `.` instead of
-        // carrying a body. It then declares no slots, no methods, no nested
-        // classes, no class side and no class comment — the applied mixin
-        // supplies all of its behaviour.
-        if applies_mixin && self.at_kind(TokenKind::Dot) {
-            let dot = self.bump();
-            let span = start.merge(dot.span);
-            return ClassDeclaration {
-                access,
-                name,
-                type_parameters,
-                factory,
-                factory_return_type: factory_types.return_type,
-                factory_where_clause: factory_types.where_clause,
-                superclass,
-                mixin_applications,
-                instance_side: ClassBody {
-                    header_slots: Vec::new(),
-                    initializer_expressions: Vec::new(),
-                    members: Vec::new(),
-                    delimiters: None,
-                    members_delimiters: None,
-                    slot_delimiters: None,
-                    comments: Vec::new(),
-                    span,
-                },
-                class_side: None,
-                comments: Vec::new(),
-                span,
-            };
-        }
-
-        // --- G1: classHeader body `( classComment? slotDecls? initExprs )` ---
         // What follows a superclass clause is `(classBody |
         // mixinApplications)^syntax.inheritance-clause`, what follows a
         // mixin application `("." | classBody)^syntax.mixin-application`.
@@ -1274,68 +1592,160 @@ impl<'a> Parser<'a> {
         } else {
             "syntax.class-declaration"
         };
-        let instance_open = self.expect(TokenKind::LeftParenthesis, body_rule);
-        let (header_slots, slot_delimiters, initializer_expressions, g1_span) =
-            self.parse_header_body();
-        let g1_end = self.end_of_group();
-        self.expect(TokenKind::RightParenthesis, "syntax.class-header");
+        Box::new(ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            applies_mixin,
+            body_rule,
+        })
+    }
 
-        // --- G2: sideDecl body `( ( classDecl | lazySlotDecl | methodDecl )* )` ---
-        // §6.3's `classBody → classHeader sideDecl [classSideDecl]`: the
-        // instance side is not optional, however empty.
-        let (members, g2_end, members_delimiters, instance_close) =
-            if self.at_kind(TokenKind::LeftParenthesis) {
-                let open = self.bump();
-                let members = self.parse_side_body();
-                let end = self.end_of_group();
-                let close = self.expect(TokenKind::RightParenthesis, "syntax.instance-side");
-                let delimiters = Delimiters {
-                    open: open.span,
-                    close: close.map(|token| token.span),
-                };
-                (members, end, Some(delimiters), close)
+    /// A NewspeakNext class declaration after its name and type
+    /// parameters (`r[syntax.next.class-declaration]`): the factory's
+    /// message pattern unless `extends` stands first, then `extends` and
+    /// the superclass clause (`r[syntax.next.inheritance-clause]`), `with`
+    /// and a clause for each mixin application
+    /// (`r[syntax.next.mixin-application]`), and the class body, or a `.`
+    /// after a mixin application. No `=` stands in the header, and no
+    /// declaration is read two ways: the one pattern that begins with
+    /// `extends` is the unary `extends` before the body's `{`
+    /// (`r[syntax.next.unreserved-word]`), and nothing after the name but
+    /// a pattern, `extends` and the body's `{` begins the rest.
+    fn parse_next_class_declaration_rest(&mut self, head: Box<ClassHead>) -> Box<ClassDeclaration> {
+        let inheritance = self.parse_next_class_inheritance();
+        self.parse_class_declaration_body(head, inheritance)
+    }
+
+    /// `parse_next_class_declaration_rest`'s factory, superclass clause
+    /// and mixin applications, in a frame of its own
+    /// (`Parser::parse_class_head`).
+    #[inline(never)]
+    fn parse_next_class_inheritance(&mut self) -> Box<ClassInheritance> {
+        let body_ahead = self.class_body_ahead();
+        if let Some(body) = body_ahead {
+            self.push_bound(body);
+        }
+        let inheritance = self.parse_next_class_inheritance_inner();
+        if body_ahead.is_some() {
+            self.leave_class_head();
+        }
+        inheritance
+    }
+
+    /// `parse_next_class_inheritance` inside its bound.
+    fn parse_next_class_inheritance_inner(&mut self) -> Box<ClassInheritance> {
+        // `[classFactory]`: a pattern that fails without a label is no
+        // factory, and what follows the name decides; one that throws is
+        // the refusal. `extends` begins the superclass clause, but before a
+        // `{` it is the unary pattern `extends` (`r[syntax.next.unreserved-word]`).
+        let at_clause = self.at_word("extends")
+            && self.kind_beyond_bound(self.position + 1) != TokenKind::LeftBrace;
+        let (factory, factory_types) =
+            if at_clause || self.kind_beyond_bound(self.position) == TokenKind::LeftBrace {
+                (None, PatternTypes::default())
             } else {
-                self.push_refusal(
-                    self.current().span,
-                    "expected the instance side's `( ... )` after the class header (§6.3)",
-                    "syntax.class-body",
-                );
-                (Vec::new(), g1_end, None, None)
+                let checkpoint = self.checkpoint();
+                let (pattern, types) = self.parse_message_pattern();
+                if self.first_failure_throws(checkpoint) == Some(false) {
+                    self.restore(checkpoint);
+                    (None, PatternTypes::default())
+                } else {
+                    (pattern, types)
+                }
             };
-
-        let instance_side = ClassBody {
-            header_slots,
-            initializer_expressions,
-            members,
-            delimiters: instance_open.map(|open| Delimiters {
-                open: open.span,
-                close: instance_close.map(|token| token.span),
-            }),
-            members_delimiters,
-            slot_delimiters,
-            comments: Vec::new(),
-            span: g1_span.merge(g2_end),
-        };
-
-        // --- G3: classSideDecl body `: ( methodDecl* )` ---
-        let class_side = if self.eat(TokenKind::Colon) {
-            let open = self.expect(TokenKind::LeftParenthesis, "syntax.class-side");
-            let mut body = self.parse_class_side_body();
-            let close = self.expect(TokenKind::RightParenthesis, "syntax.class-side");
-            body.delimiters = open.map(|open| Delimiters {
-                open: open.span,
-                close: close.map(|token| token.span),
-            });
-            if let (true, Some(delimiters)) = (body.members.is_empty(), body.delimiters) {
-                self.record_exclusion(|exclusions| exclusions.empty_class_sides.push(delimiters));
-            }
-            Some(body)
+        let superclass = if self.at_word("extends") {
+            self.bump();
+            self.parse_superclass_clause(
+                "syntax.next.inheritance-clause",
+                "syntax.next.inheritance-clause",
+            )
         } else {
             None
         };
+        // `("with" inheritanceClause)+ ("." | classBody)`, after a
+        // superclass clause only: each mixin level carries a message of its
+        // own, so `with` is written before every one.
+        let mut mixin_applications = Vec::new();
+        let mut applies_mixin = false;
+        if superclass.is_some() {
+            while self.at_word("with") {
+                self.bump();
+                applies_mixin = true;
+                mixin_applications.extend(self.parse_superclass_clause(
+                    "syntax.next.mixin-application",
+                    "syntax.next.mixin-application",
+                ));
+            }
+        }
+        let body_rule = if applies_mixin {
+            "syntax.next.mixin-application"
+        } else if superclass.is_some() {
+            "syntax.next.inheritance-clause"
+        } else {
+            "syntax.next.class-declaration"
+        };
+        Box::new(ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            applies_mixin,
+            body_rule,
+        })
+    }
 
-        let end = class_side.as_ref().map(|body| body.span).unwrap_or(g2_end);
-        ClassDeclaration {
+    /// The `.` that ends a mixin application, or the class body, after the
+    /// header's inheritance: `inheritance.body_rule` is the label met where
+    /// neither stands.
+    fn parse_class_declaration_body(
+        &mut self,
+        head: Box<ClassHead>,
+        inheritance: Box<ClassInheritance>,
+    ) -> Box<ClassDeclaration> {
+        // `(dot | classBody)`: a mixin application may end at a `.` instead of
+        // carrying a body. It then declares no slots, no methods, no nested
+        // classes, no class side and no class comment — the applied mixin
+        // supplies all of its behaviour.
+        if inheritance.applies_mixin && self.at_kind(TokenKind::Dot) {
+            return self.mixin_application_without_body(head, inheritance);
+        }
+        let (instance_side, class_side, end) = self.parse_class_sides(inheritance.body_rule);
+        class_declaration(head, inheritance, instance_side, class_side, end)
+    }
+
+    /// A mixin application that ends at its `.`, the cursor there: it
+    /// declares no slots, no methods, no nested classes, no class side and
+    /// no class comment. Built apart from `parse_class_declaration_body`,
+    /// which every level of nested classes recurses through, so that its
+    /// declaration costs that frame nothing (`MAX_DEPTH`).
+    #[inline(never)]
+    #[allow(
+        clippy::boxed_local,
+        reason = "the box comes from the recursion's frame, which holds only its pointer"
+    )]
+    fn mixin_application_without_body(
+        &mut self,
+        head: Box<ClassHead>,
+        inheritance: Box<ClassInheritance>,
+    ) -> Box<ClassDeclaration> {
+        let ClassHead {
+            start,
+            access,
+            name,
+            type_parameters,
+        } = *head;
+        let ClassInheritance {
+            factory,
+            factory_types,
+            superclass,
+            mixin_applications,
+            ..
+        } = *inheritance;
+        let dot = self.bump();
+        let span = start.merge(dot.span);
+        Box::new(ClassDeclaration {
             access,
             name,
             type_parameters,
@@ -1344,10 +1754,286 @@ impl<'a> Parser<'a> {
             factory_where_clause: factory_types.where_clause,
             superclass,
             mixin_applications,
-            instance_side,
-            class_side,
+            instance_side: ClassBody {
+                header_slots: Vec::new(),
+                initializer_expressions: Vec::new(),
+                members: Vec::new(),
+                delimiters: None,
+                members_delimiters: None,
+                slot_delimiters: None,
+                comments: Vec::new(),
+                span,
+            },
+            class_side: None,
             comments: Vec::new(),
-            span: start.merge(end),
+            span,
+        })
+    }
+
+    /// `classBody`'s groups: the header's, the instance side's members' and
+    /// the optional class side, in the dialect's brackets, and where the
+    /// last of them ends. `body_rule` is the label met where the header's
+    /// opening bracket is missing.
+    pub(super) fn parse_class_sides(
+        &mut self,
+        body_rule: &'static str,
+    ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
+        let header = self.parse_class_header(body_rule);
+        if let Some(side) = self.class_side_ahead() {
+            self.skip_to_index(
+                side,
+                "unexpected tokens before the instance side",
+                self.dialect.bracket_rule("syntax.class-body"),
+            );
+        }
+        // --- G2: sideDecl body `( ( classDecl | lazySlotDecl | methodDecl )* )` ---
+        // §6.3's `classBody → classHeader sideDecl [classSideDecl]`: the
+        // instance side is not optional, however empty. Only the members'
+        // read is in this frame, which every level of nested classes
+        // recurses through (`MAX_DEPTH`); what comes before and after it
+        // is in frames of its own.
+        if !self.at_kind(self.dialect.brackets().body.open) {
+            return self.class_sides_without_instance_side(header);
+        }
+        let placed = self.placed_group_end();
+        let open = self.bump();
+        // The editor's mode expects the side's closer; a side R did not
+        // place -- an object literal's, or any in a source `parse`
+        // accepts -- is read as `parse` reads it, so that a level of nested
+        // classes takes no more stack in the editor than in `parse`.
+        self.opened(self.dialect.brackets().body.close);
+        let members = match placed {
+            Some(end) => self.parse_placed_side_body(end),
+            None => self.parse_side_body(),
+        };
+        self.finish_class_sides(header, open, members)
+    }
+
+    /// G1, the class header's group `( classComment? slotDecls? initExprs )`
+    /// -- in NewspeakNext in braces (`r[syntax.next.class-body]`) -- up to
+    /// the instance side. `body_rule` is the label met where its opening
+    /// bracket is missing.
+    #[inline(never)]
+    fn parse_class_header(&mut self, body_rule: &'static str) -> Box<ClassHeaderGroup> {
+        let body = self.dialect.brackets().body;
+        // A group R placed as the instance side where the header stands:
+        // the header lost its opener, and the group is the side.
+        if self.at_kind(body.open)
+            && self.placed_group_kind() == Some(super::repair::PlacedKind::InstanceSide)
+        {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                &format!(
+                    "expected the class header's `{} ... {}` before the instance side (§6.3)",
+                    body.open_text, body.close_text
+                ),
+                self.dialect.bracket_rule("syntax.class-header"),
+            );
+            let span = self.previous_span();
+            return Box::new(ClassHeaderGroup {
+                open: None,
+                slots: Vec::new(),
+                slot_delimiters: None,
+                initializer_expressions: Vec::new(),
+                span,
+                end: span,
+            });
+        }
+        let placed = if self.at_kind(body.open) {
+            self.placed_group_end()
+        } else {
+            None
+        };
+        let open = self.expect(body.open, body_rule);
+        let editor_group = self.in_editor_mode() && open.is_some();
+        if editor_group {
+            self.opened(body.close);
+            if let Some(end) = placed {
+                self.push_group_bound(end);
+            }
+        }
+        let (slots, slot_delimiters, initializer_expressions, span) = self.parse_header_body();
+        if editor_group && placed.is_some() {
+            self.pop_bound();
+        }
+        let end = self.end_of_group();
+        if editor_group {
+            self.repair_closer(
+                body.close,
+                self.dialect.bracket_rule("syntax.class-header"),
+                &|found| format!("expected {:?}, found {found}", body.close),
+                &[],
+                false,
+            );
+            self.closed();
+        } else {
+            self.expect(body.close, self.dialect.bracket_rule("syntax.class-header"));
+        }
+        Box::new(ClassHeaderGroup {
+            open,
+            slots,
+            slot_delimiters,
+            initializer_expressions,
+            span,
+            end,
+        })
+    }
+
+    /// `parse_class_sides` where the instance side's group is missing.
+    #[inline(never)]
+    fn class_sides_without_instance_side(
+        &mut self,
+        header: Box<ClassHeaderGroup>,
+    ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
+        let body = self.dialect.brackets().body;
+        self.push_refusal(
+            self.current().span,
+            &format!(
+                "expected the instance side's `{} ... {}` after the class header (§6.3)",
+                body.open_text, body.close_text
+            ),
+            self.dialect.bracket_rule("syntax.class-body"),
+        );
+        let end = header.end;
+        self.class_sides_after_members(header, Vec::new(), end, None, None)
+    }
+
+    /// `parse_class_sides` after the members of the instance side opened
+    /// at `open`: its close and the class side.
+    #[inline(never)]
+    fn finish_class_sides(
+        &mut self,
+        header: Box<ClassHeaderGroup>,
+        open: Token,
+        members: Vec<Member>,
+    ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
+        let end = self.end_of_group();
+        let close = if self.in_editor_mode() {
+            let closer = self.dialect.brackets().body.close;
+            let close = self.repair_closer(
+                closer,
+                self.dialect.bracket_rule("syntax.instance-side"),
+                &|found| format!("expected {closer:?}, found {found}"),
+                &[],
+                false,
+            );
+            self.closed();
+            close
+        } else {
+            self.expect(
+                self.dialect.brackets().body.close,
+                self.dialect.bracket_rule("syntax.instance-side"),
+            )
+        };
+        let delimiters = Delimiters {
+            open: open.span,
+            close: close.map(|token| token.span),
+        };
+        self.class_sides_after_members(header, members, end, Some(delimiters), close)
+    }
+
+    /// The instance side of `header` and `members`, the instance side's
+    /// group ending at `members_end`, then the class side.
+    #[allow(
+        clippy::boxed_local,
+        reason = "the box comes from the recursion's frame, which holds only its pointer"
+    )]
+    fn class_sides_after_members(
+        &mut self,
+        header: Box<ClassHeaderGroup>,
+        members: Vec<Member>,
+        members_end: crate::span::Span,
+        members_delimiters: Option<Delimiters>,
+        instance_close: Option<Token>,
+    ) -> (ClassBody, Option<ClassBody>, crate::span::Span) {
+        let instance_side = ClassBody {
+            header_slots: header.slots,
+            initializer_expressions: header.initializer_expressions,
+            members,
+            delimiters: header.open.map(|open| Delimiters {
+                open: open.span,
+                close: instance_close.map(|token| token.span),
+            }),
+            members_delimiters,
+            slot_delimiters: header.slot_delimiters,
+            comments: Vec::new(),
+            span: header.span.merge(members_end),
+        };
+        let class_side = self.parse_class_side();
+        let end = class_side
+            .as_ref()
+            .map(|body| body.span)
+            .unwrap_or(members_end);
+        (instance_side, class_side, end)
+    }
+
+    /// G3, `classSideDecl`'s `: ( methodDecl* )`, if a `:` begins it.
+    fn parse_class_side(&mut self) -> Option<ClassBody> {
+        let body = self.dialect.brackets().body;
+        // In the editor's mode, what stands between the instance side and
+        // the class side R placed, but for the class side's `:`, is
+        // skipped with one diagnostic.
+        let mut colon = false;
+        if let Some(class_side) = self.class_class_side_ahead() {
+            let mut reported = false;
+            while self.position < class_side && !self.at_kind(TokenKind::EndOfInput) {
+                if self.at_kind(TokenKind::Colon) {
+                    colon = true;
+                } else if !reported {
+                    reported = true;
+                    let token = self.current();
+                    self.push_refusal(
+                        token.span,
+                        "unexpected tokens before the class side",
+                        self.dialect.bracket_rule("syntax.class-side"),
+                    );
+                }
+                self.bump();
+            }
+        }
+        // R placed a class side whose `:` the text lost.
+        if !colon && self.at_class_class_side() {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                "expected `:` before the class side",
+                self.dialect.bracket_rule("syntax.class-side"),
+            );
+            colon = true;
+        }
+        if colon || self.eat(TokenKind::Colon) {
+            let placed = if self.at_kind(body.open) {
+                self.placed_group_end()
+            } else {
+                None
+            };
+            let open = self.expect(body.open, self.dialect.bracket_rule("syntax.class-side"));
+            let editor_group = self.in_editor_mode() && open.is_some();
+            if editor_group {
+                self.opened(body.close);
+            }
+            // A class side R did not place is read as `parse` reads it,
+            // as `parse_class_sides` reads an instance side.
+            let mut side = match placed {
+                Some(end) => self.parse_placed_class_side_body(end),
+                None => self.parse_class_side_body(),
+            };
+            let close = if editor_group {
+                self.close_editor_class_side()
+            } else {
+                self.expect(body.close, self.dialect.bracket_rule("syntax.class-side"))
+            };
+            side.delimiters = open.map(|open| Delimiters {
+                open: open.span,
+                close: close.map(|token| token.span),
+            });
+            if let (true, Some(delimiters)) = (side.members.is_empty(), side.delimiters) {
+                self.record_exclusion(|exclusions| exclusions.empty_class_sides.push(delimiters));
+            }
+            Some(side)
+        } else {
+            None
         }
     }
 
@@ -1368,7 +2054,17 @@ impl<'a> Parser<'a> {
         end_rule: &'static str,
     ) -> Option<SuperclassClause> {
         let start = self.current().span;
+        // NewspeakNext's `"(" expression ")" name`: the name sent to what
+        // the parenthesized expression evaluates to
+        // (`r[syntax.next.inheritance-clause.parenthesized]`).
+        let parenthesized =
+            if self.dialect == Dialect::NewspeakNext && self.at_kind(TokenKind::LeftParenthesis) {
+                Some(self.parse_parenthesized_receiver()?)
+            } else {
+                None
+            };
         let prefix = match self.peek() {
+            _ if parenthesized.is_some() => None,
             TokenKind::Identifier => match self.text(self.current()) {
                 "self" => {
                     self.bump();
@@ -1392,27 +2088,40 @@ impl<'a> Parser<'a> {
         // §6.1's `inheritanceClause → [inheritancePrefix] unarySelector
         // [message]`: the receiver is a unary selector, an identifier, never
         // a literal or a reserved word.
-        let receiver_rule = if prefix.is_some() {
+        let receiver_rule = if parenthesized.is_some() {
+            PARENTHESIZED_RECEIVER
+        } else if prefix.is_some() {
             "syntax.inheritance-clause"
         } else {
             receiver_rule
         };
-        let receiver = self.declared_identifier("name a superclass", receiver_rule)?;
+        let name = self.declared_identifier("name a superclass", receiver_rule)?;
+        let receiver = match parenthesized {
+            Some(expression) => SuperclassReceiver::Parenthesized {
+                expression: Box::new(expression),
+                name,
+            },
+            None => SuperclassReceiver::Name { prefix, name },
+        };
         // `Collection[E] new` — type arguments on the superclass receiver.
         let receiver_type_arguments = self.take_type_arguments();
         let mut messages = Vec::new();
+        let saved = self.mixin_word_depth;
+        if self.dialect == Dialect::NewspeakNext {
+            self.mixin_word_depth = Some(self.depth);
+        }
         self.parse_trailing_sends(&mut messages, end_rule);
+        self.mixin_word_depth = saved;
         let end = messages.last().map_or_else(
             || {
                 super::expression::through_arguments(
-                    receiver.span,
+                    receiver_name_span(&receiver),
                     receiver_type_arguments.as_ref(),
                 )
             },
             |message| message.span,
         );
         Some(SuperclassClause {
-            prefix,
             receiver,
             receiver_type_arguments,
             messages,
@@ -1421,12 +2130,56 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A NewspeakNext superclass clause's parenthesized receiver, `(platform
+    /// ui)`, the expression with its parentheses, or `None` after refusing
+    /// what stands where its expression or its `)` is expected
+    /// (`r[syntax.next.inheritance-clause.parenthesized]`). Its expression
+    /// is read as a parenthesized primary's, no level of its own: the
+    /// clause is no primary, and the expression's own primaries count
+    /// (`r[syntax.nesting-limit]`).
+    fn parse_parenthesized_receiver(&mut self) -> Option<Expression> {
+        let open = self.bump().span;
+        let before = self.position;
+        let mut expression =
+            self.with_expression_rule(PARENTHESIZED_RECEIVER, |parser| parser.parse_expression());
+        let Some(close) = self.eat_token(TokenKind::RightParenthesis) else {
+            // An expression that consumed nothing has reported its token
+            // already: one diagnostic for one fault.
+            if self.position != before {
+                let token = self.current();
+                self.push_refusal(
+                    token.span,
+                    &format!(
+                        "expected `)` to close the superclass clause's receiver, found {}",
+                        self.found(token)
+                    ),
+                    PARENTHESIZED_RECEIVER,
+                );
+            }
+            return None;
+        };
+        expression.span = open.merge(close.span);
+        expression.parentheses.push(Parenthesis {
+            delimiters: Delimiters {
+                open,
+                close: Some(close.span),
+            },
+        });
+        Some(expression)
+    }
+
     /// The clause's `[message]` (§6.1's `inheritanceClause → [inheritancePrefix]
     /// unarySelector [message]`, `message → keywordMsg | unarySelector |
     /// binaryMsg`): at most one message to the class the receiver names, whose
     /// arguments may be any binary or unary expressions.
     fn parse_trailing_sends(&mut self, out: &mut Vec<MessageSend>, end_rule: &'static str) {
-        if self.at_kind(TokenKind::Keyword) || self.at_generic_keyword() {
+        // A generic keyword commits at its `[`: type arguments that do not
+        // derive throw their label (`r[syntax.type]`), after a NewspeakNext
+        // `with` too, which no unary message takes.
+        if self.at_kind(TokenKind::Keyword)
+            || self.at_generic_keyword()
+            || self.at_throwing_type_arguments()
+        {
             let start = self.current().span;
             let (selector, selector_spans, arguments, type_arguments, end) =
                 self.parse_keyword_parts(start);
@@ -1439,7 +2192,7 @@ impl<'a> Parser<'a> {
                 selector_spans,
                 span: start.merge(end),
             });
-        } else if self.at_name() {
+        } else if self.at_name() && !self.at_mixin_word() {
             let selector_token = self.bump();
             // Any identifier derives the selector, as Bracha's `unaryMsg`
             // reads it; a reserved word is refused after (`r[syntax.reserved-word]`).
@@ -1459,7 +2212,7 @@ impl<'a> Parser<'a> {
                 ),
                 type_arguments,
             });
-        } else if self.at_binary_operator() {
+        } else if self.at_binary_message() {
             if self.at_kind(TokenKind::Number) {
                 self.split_negative_number();
             }
@@ -1475,7 +2228,16 @@ impl<'a> Parser<'a> {
                 arguments: vec![argument],
             });
         }
-        if self.at_name() || self.at_binary_operator() || self.at_kind(TokenKind::Keyword) {
+        // After the message a `with` begins the next mixin application
+        // even before a `{`, where the mixin application refuses it
+        // (`r[syntax.next.mixin-application]`): only a clause without a
+        // message sends it `with`.
+        let mixin_word_after_message =
+            self.mixin_word_depth == Some(self.depth) && self.at_word("with");
+        if (self.at_name() && !mixin_word_after_message)
+            || self.at_binary_operator()
+            || self.at_kind(TokenKind::Keyword)
+        {
             self.push_refusal(
                 self.current().span,
                 "a superclass clause sends at most one message to the class it names (§6.1)",
@@ -1509,33 +2271,40 @@ impl<'a> Parser<'a> {
             };
         self.record_if_empty(&slots, slot_delimiters);
         let mut initializer_expressions = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
+            if self.at_stray_closer() {
+                self.skip_stray_closer(self.dialect.bracket_rule("syntax.class-header"));
+                continue;
+            }
+            if self.in_editor_mode() && self.at_body_close() {
+                break;
+            }
             match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
+                kind if kind == close || kind == TokenKind::EndOfInput => break,
                 // `initExprs → [expression (dot expression)* [dot]]`.
                 TokenKind::Dot => {
                     let dot = self.bump();
                     self.push_refusal(
                         dot.span,
                         "a `.` ends an initializer expression, and none is here",
-                        "syntax.class-header",
+                        self.dialect.bracket_rule("syntax.class-header"),
                     );
                 }
                 _ => {
                     let before = self.position;
-                    let expression = self.with_expression_rule("syntax.class-header", |parser| {
-                        parser.parse_expression()
-                    });
+                    let expression = self.with_expression_rule(
+                        self.dialect.bracket_rule("syntax.class-header"),
+                        |parser| parser.parse_expression(),
+                    );
                     if !self.eat(TokenKind::Dot)
-                        && !matches!(
-                            self.peek(),
-                            TokenKind::RightParenthesis | TokenKind::EndOfInput
-                        )
+                        && !self.at_kind(close)
+                        && !self.at_kind(TokenKind::EndOfInput)
                     {
                         self.push_refusal(
                             self.current().span,
                             "expected `.` between initializer expressions (§6.3)",
-                            "syntax.class-header",
+                            self.dialect.bracket_rule("syntax.class-header"),
                         );
                     }
                     if self.position == before {
@@ -1545,8 +2314,11 @@ impl<'a> Parser<'a> {
                         let token = self.bump();
                         self.push_refusal(
                             token.span,
-                            "expected an init expression or `)`",
-                            "syntax.class-header",
+                            &format!(
+                                "expected an init expression or `{}`",
+                                self.dialect.brackets().body.close_text
+                            ),
+                            self.dialect.bracket_rule("syntax.class-header"),
                         );
                     } else {
                         initializer_expressions.push(Statement::of_expression(expression));
@@ -1567,12 +2339,13 @@ impl<'a> Parser<'a> {
     /// `( classDecl | lazySlotDecl | methodDecl )*`. Returns the members in
     /// source order. A `| .. |` slot section, a bare initializer expression or a
     /// class comment here is malformed (those belong to G1).
+    #[inline(never)]
     fn parse_side_body(&mut self) -> Vec<Member> {
         let mut members = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
-            match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
-                _ => {}
+            if self.at_kind(close) || self.at_kind(TokenKind::EndOfInput) {
+                break;
             }
             let before = self.position;
             match self.peek() {
@@ -1583,7 +2356,7 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         dot.span,
                         "no `.` stands between a class's members (§6.3)",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                 }
                 // A `| parameter ... = (...)` binary-operator method named `|`
@@ -1594,7 +2367,7 @@ impl<'a> Parser<'a> {
                         token.span,
                         "a `|...|` slot section is not allowed in the class body \
                          (grammar line 199); it belongs in the class header",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                 }
                 _ if self.at_nested_class() => {
@@ -1615,7 +2388,7 @@ impl<'a> Parser<'a> {
                         self.skip_to_structural();
                         break;
                     }
-                    members.push(Member::Class(Box::new(self.parse_class_declaration())));
+                    members.push(Member::Class(self.parse_class_declaration()));
                     self.leave();
                 }
                 // `sideDecl`'s alternatives in their PEG order: a nested class
@@ -1650,11 +2423,11 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         token.span,
                         "expected a method, nested class, or lazy slot declaration",
-                        "syntax.instance-side",
+                        self.dialect.bracket_rule("syntax.instance-side"),
                     );
                     // One error for the whole run, up to the next member.
-                    if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
-                        self.bump(); // a stray `]` or `}`
+                    if !self.skip_balanced(&[]) && !self.at_kind(close) {
+                        self.bump(); // a stray closer of another kind
                     }
                 }
             }
@@ -1664,23 +2437,189 @@ impl<'a> Parser<'a> {
                 self.push_refusal(
                     token.span,
                     "unexpected token in class body",
-                    "syntax.instance-side",
+                    self.dialect.bracket_rule("syntax.instance-side"),
                 );
             }
         }
         members
     }
 
+    /// The members of an instance side R placed, ending at `end`, in the
+    /// editor's mode, its opener consumed and its closer expected: its
+    /// content is read with its closer as the end of input and each placed
+    /// member with the end of its reach as the end of input. The side's
+    /// closer is left to `finish_class_sides`. A frame of its own, as
+    /// `parse_side_body`'s is.
+    #[inline(never)]
+    fn parse_placed_side_body(&mut self, end: usize) -> Vec<Member> {
+        self.push_bound(end);
+        let rule = self.dialect.bracket_rule("syntax.instance-side");
+        let mut members = Vec::new();
+        while !self.at_kind(TokenKind::EndOfInput) {
+            let Some(member_end) = self.placed_member_end() else {
+                self.skip_to_placed_member(rule, INSTANCE_SIDE_JUNK);
+                continue;
+            };
+            self.push_bound(member_end);
+            match self.peek() {
+                _ if self.at_nested_class() => {
+                    // The depth guard of `parse_side_body`.
+                    if self.enter() {
+                        members.push(Member::Class(self.parse_class_declaration()));
+                    } else {
+                        let token = self.current();
+                        self.push_refusal(
+                            token.span,
+                            "class nesting too deep",
+                            super::types::NESTING_LIMIT,
+                        );
+                        while !self.at_kind(TokenKind::EndOfInput) {
+                            self.bump();
+                        }
+                    }
+                    self.leave();
+                }
+                _ if self.at_lazy_slot() => {
+                    members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
+                }
+                // `lazySlot /{L} method`, as `parse_side_body` decides it.
+                _ if self.at_lazy_slot_prefix() => {
+                    let checkpoint = self.checkpoint();
+                    let method = self.parse_method_declaration();
+                    if self.first_derivation_failure_since(checkpoint).is_none() {
+                        members.extend(method.map(Member::Method));
+                    } else {
+                        self.restore(checkpoint);
+                        members.extend(self.parse_lazy_slot_declaration().map(Member::LazySlot));
+                    }
+                }
+                _ if self.looks_like_method() => {
+                    members.extend(self.parse_method_declaration().map(Member::Method));
+                }
+                _ => {}
+            }
+            self.skip_to_bound(rule, INSTANCE_SIDE_JUNK);
+            self.pop_bound();
+        }
+        self.pop_bound();
+        members
+    }
+
+    /// In the editor's mode, a class side's closer after its body, taken
+    /// or repaired. A frame of its own, so that `parse_class_side`'s does
+    /// not grow for it.
+    #[inline(never)]
+    fn close_editor_class_side(&mut self) -> Option<Token> {
+        let close = self.dialect.brackets().body.close;
+        let token = self.repair_closer(
+            close,
+            self.dialect.bracket_rule("syntax.class-side"),
+            &|found| format!("expected {close:?}, found {found}"),
+            &[],
+            false,
+        );
+        self.closed();
+        token
+    }
+
+    /// The body of a class side R placed, ending at `end`, in the editor's
+    /// mode, its opener consumed and its closer expected, as
+    /// `parse_placed_side_body` reads an instance side: a class side holds
+    /// methods only.
+    #[inline(never)]
+    fn parse_placed_class_side_body(&mut self, end: usize) -> ClassBody {
+        let start = self.current().span;
+        self.push_bound(end);
+        let rule = self.dialect.bracket_rule("syntax.class-side");
+        let mut members = Vec::new();
+        while !self.at_kind(TokenKind::EndOfInput) {
+            let Some(member_end) = self.placed_member_end() else {
+                self.skip_to_placed_member(rule, CLASS_SIDE_JUNK);
+                continue;
+            };
+            self.push_bound(member_end);
+            if self.looks_like_method() {
+                members.extend(self.parse_method_declaration().map(Member::Method));
+            }
+            self.skip_to_bound(rule, CLASS_SIDE_JUNK);
+            self.pop_bound();
+        }
+        self.pop_bound();
+        let end = self.end_of_group();
+        ClassBody {
+            header_slots: Vec::new(),
+            initializer_expressions: Vec::new(),
+            members,
+            delimiters: None,
+            members_delimiters: None,
+            slot_delimiters: None,
+            comments: Vec::new(),
+            span: start.merge(end),
+        }
+    }
+
+    /// In a placed side, the tokens at its level that begin no placed
+    /// member, skipped with one diagnostic up to the next placed member or
+    /// the side's end.
+    fn skip_to_placed_member(&mut self, rule: &'static str, message: &str) {
+        let token = self.current();
+        self.push_refusal(token.span, message, rule);
+        loop {
+            self.pass_skipped_token(rule);
+            if self.at_kind(TokenKind::EndOfInput) || self.placed_member_end().is_some() {
+                break;
+            }
+        }
+    }
+
+    /// Passes one token of a run skipped with one diagnostic. A zero-width
+    /// closer R wrote there closes a group the run opened, which the run's
+    /// diagnostic already reports: it is passed as a skipped closer, so
+    /// that R's diagnostic for it is dropped (`repaired_read`), and a run
+    /// whose groups R closed at the end of input -- a region's read, whose
+    /// end is no end of the text -- shows one error, not one per group.
+    fn pass_skipped_token(&mut self, rule: &'static str) {
+        let token = self.current();
+        if super::is_group_closer(token.kind) && token.span.start == token.span.end {
+            self.skip_stray_closer(rule);
+        } else {
+            self.bump();
+        }
+    }
+
+    /// What a placed member's parse left before the end of its reach,
+    /// skipped with one diagnostic.
+    ///
+    /// A zero-width closer R wrote for a group that ended before it -- a
+    /// body that its own closer ended early (`Parser::push_group_bound`)
+    /// -- is passed without a word first.
+    fn skip_to_bound(&mut self, rule: &'static str, message: &str) {
+        while super::is_group_closer(self.peek())
+            && self.current().span.start == self.current().span.end
+        {
+            self.skip_stray_closer(rule);
+        }
+        if self.at_kind(TokenKind::EndOfInput) {
+            return;
+        }
+        let token = self.current();
+        self.push_refusal(token.span, message, rule);
+        while !self.at_kind(TokenKind::EndOfInput) {
+            self.pass_skipped_token(rule);
+        }
+    }
+
     /// **G3** — `classSideDecl` body (`NewspeakGrammar.ns:200`):
     /// `methodDecl*`. Methods only; the header's slots and initializer
     /// expressions stay empty.
+    #[inline(never)]
     fn parse_class_side_body(&mut self) -> ClassBody {
         let start = self.current().span;
         let mut members = Vec::new();
+        let close = self.dialect.brackets().body.close;
         loop {
-            match self.peek() {
-                TokenKind::RightParenthesis | TokenKind::EndOfInput => break,
-                _ => {}
+            if self.at_kind(close) || self.at_kind(TokenKind::EndOfInput) {
+                break;
             }
             let before = self.position;
             match self.peek() {
@@ -1689,7 +2628,7 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         dot.span,
                         "no `.` stands between a class side's methods (§6.3)",
-                        "syntax.class-side",
+                        self.dialect.bracket_rule("syntax.class-side"),
                     );
                 }
                 _ if self.looks_like_method() => {
@@ -1700,11 +2639,11 @@ impl<'a> Parser<'a> {
                     self.push_refusal(
                         token.span,
                         "expected a method declaration",
-                        "syntax.class-side",
+                        self.dialect.bracket_rule("syntax.class-side"),
                     );
                     // One error for the whole run, up to the next method.
-                    if !self.skip_balanced(&[]) && !self.at_kind(TokenKind::RightParenthesis) {
-                        self.bump(); // a stray `]` or `}`
+                    if !self.skip_balanced(&[]) && !self.at_kind(close) {
+                        self.bump(); // a stray closer of another kind
                     }
                 }
             }
@@ -1713,7 +2652,7 @@ impl<'a> Parser<'a> {
                 self.push_refusal(
                     token.span,
                     "unexpected token on the class side",
-                    "syntax.class-side",
+                    self.dialect.bracket_rule("syntax.class-side"),
                 );
             }
         }
@@ -1730,10 +2669,49 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Where a class's `( … )` group ends: its `)`, or, when recovery found
-    /// none, the last token it consumed.
+    /// The members of a side of `place` that are the whole input, read by
+    /// the side's member loop as `parse` reads a side's members. The loop
+    /// ends at a closer of the side's bracket, which ends a side in a
+    /// module; standing alone, the members have no closer, so one is
+    /// refused as a closer of no open group, under the side's rule.
+    pub(crate) fn parse_side_members(&mut self, place: SidePlace) -> Vec<Member> {
+        let (members, rule) = match place {
+            SidePlace::Instance => (
+                self.parse_side_body(),
+                self.dialect.bracket_rule("syntax.instance-side"),
+            ),
+            SidePlace::Class => (
+                self.parse_class_side_body().members,
+                self.dialect.bracket_rule("syntax.class-side"),
+            ),
+        };
+        if !self.at_kind(TokenKind::EndOfInput) {
+            let token = self.current();
+            self.push_refusal(
+                token.span,
+                &format!("unexpected `{}`: it closes no open group", self.text(token)),
+                rule,
+            );
+        }
+        members
+    }
+
+    /// The members of a side of `place` that are the whole input, in the
+    /// editor's mode over R's tokens and placements, R started in the side
+    /// (`repair::RepairStart::Side`): read as the members of a side R
+    /// placed, up to the end of input.
+    pub(crate) fn parse_placed_side_members(&mut self, place: SidePlace) -> Vec<Member> {
+        let end = self.tokens.len() - 1;
+        match place {
+            SidePlace::Instance => self.parse_placed_side_body(end),
+            SidePlace::Class => self.parse_placed_class_side_body(end).members,
+        }
+    }
+
+    /// Where a class's `( … )` group ends: its `)` (`}` in NewspeakNext),
+    /// or, when recovery found none, the last token it consumed.
     fn end_of_group(&self) -> crate::span::Span {
-        if self.at_kind(TokenKind::RightParenthesis) {
+        if self.at_kind(self.dialect.brackets().body.close) {
             self.current().span
         } else {
             self.previous_span()
@@ -1759,6 +2737,32 @@ impl<'a> Parser<'a> {
         let kind_at = |position: usize| self.tokens.get(position).map(|token| token.kind);
         kind_at(class_position) == Some(TokenKind::Class)
             && kind_at(class_position + 1).is_some_and(super::is_name)
+    }
+
+    /// Whether a return statement begins here: Newspeak3's `^`,
+    /// NewspeakNext's word `return` (`r[syntax.next.return]`).
+    pub(super) fn at_return(&self) -> bool {
+        match self.dialect {
+            Dialect::Newspeak3 => self.at_kind(TokenKind::Caret),
+            Dialect::NewspeakNext => {
+                self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "return"
+            }
+        }
+    }
+
+    /// Consumes the word `method` that begins a NewspeakNext method after
+    /// its access modifier (`r[syntax.next.method]`), and answers whether
+    /// it stood there; in Newspeak3, which writes no such word, it
+    /// consumes nothing and answers `true`.
+    fn eat_method_word(&mut self) -> bool {
+        if self.dialect != Dialect::NewspeakNext {
+            return true;
+        }
+        let word = self.at_kind(TokenKind::Identifier) && self.text(self.current()) == "method";
+        if word {
+            self.bump();
+        }
+        word
     }
 
     fn at_lazy_word(&self, position: usize) -> bool {
@@ -1788,7 +2792,7 @@ impl<'a> Parser<'a> {
     /// slot's refusal stands, as the labeled choice `lazySlot /{L} method`
     /// decides.
     fn at_lazy_slot(&mut self) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let matched = self.lazy_slot_modifiers().is_some()
             && self.at_name()
             && {
@@ -1802,7 +2806,7 @@ impl<'a> Parser<'a> {
                 self.first_derivation_failure_since(before).is_none()
             }
             && self.at_kind(TokenKind::Dot);
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         matched
     }
 
@@ -1815,9 +2819,9 @@ impl<'a> Parser<'a> {
     /// recovery makes while its work budget lasts -- and one of the two
     /// recovery still finds once the budget is spent.
     fn at_lazy_slot_prefix(&mut self) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         let matched = self.lazy_slot_modifiers().is_some() && self.at_name();
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         matched
     }
 
@@ -1889,7 +2893,14 @@ impl<'a> Parser<'a> {
     /// class, a lazy slot or a method, an access modifier before it
     /// included. A recovery skip stops here, so the member after an error is
     /// read as one rather than swallowed.
+    ///
+    /// In the editor's mode no member starts inside what a production
+    /// reads: R placed every member, and the next one's first token reads
+    /// as the end of input.
     pub(super) fn at_member_start(&mut self) -> bool {
+        if self.reads_without_relook() {
+            return false;
+        }
         self.at_nested_class() || self.at_lazy_slot_prefix() || self.at_derived_method_head()
     }
 
@@ -1903,9 +2914,11 @@ impl<'a> Parser<'a> {
     pub(super) fn skip_balanced(&mut self, stops: &[TokenKind]) -> bool {
         let start = self.position;
         let mut expected_closers: Vec<TokenKind> = Vec::new();
+        let without_relook = self.reads_without_relook();
         loop {
             let kind = self.peek();
-            if kind == TokenKind::EndOfInput || self.recovery_at_member_start() {
+            if kind == TokenKind::EndOfInput || (!without_relook && self.recovery_at_member_start())
+            {
                 break;
             }
             match kind {
@@ -1930,12 +2943,30 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the cursor is at what ends a code body: its `)` or `]`, or
-    /// the end of input.
+    /// the end of input, in Newspeak3, where a method's body closes with
+    /// `)` and a block's with `]`; its `}`, a `)` or the end of input in
+    /// NewspeakNext, where both close with `}`. Every closer but the
+    /// tuple's ends a body, since no statement begins at it and the
+    /// statements' loop could not get past it; a stray tuple's closer is
+    /// skipped instead (`skip_rest_of_statement`).
+    ///
+    /// In the editor's mode, the end of input -- a bound among them -- or a
+    /// closer an open group inside the innermost bound expects.
     pub(super) fn at_body_close(&self) -> bool {
-        matches!(
-            self.peek(),
-            TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::EndOfInput
-        )
+        if self.in_editor_mode() {
+            return self.at_kind(TokenKind::EndOfInput)
+                || (super::is_group_closer(self.peek()) && self.closer_expected(self.peek()));
+        }
+        match self.dialect {
+            Dialect::Newspeak3 => matches!(
+                self.peek(),
+                TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::EndOfInput
+            ),
+            Dialect::NewspeakNext => matches!(
+                self.peek(),
+                TokenKind::RightBrace | TokenKind::RightParenthesis | TokenKind::EndOfInput
+            ),
+        }
     }
 
     /// Whether a member of a side is read as a method: `method ←
@@ -1958,21 +2989,37 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Parser::looks_like_method`] where `throwing_counts`, otherwise
-    /// [`Parser::at_derived_method_head`].
+    /// [`Parser::at_derived_method_head`]. In NewspeakNext the word
+    /// `method` after the optional access modifier commits the member
+    /// (`r[syntax.next.method]`): without it no method begins, and with
+    /// it a method does, whatever its pattern does, but for a recovery's
+    /// member start, which asks the pattern and the `{` to derive too.
     fn method_head(&mut self, throwing_counts: bool) -> bool {
-        let checkpoint = self.checkpoint();
+        let checkpoint = self.begin_lookahead();
         self.parse_access_modifier();
+        if self.dialect == Dialect::NewspeakNext {
+            let word = self.eat_method_word();
+            if !word || throwing_counts {
+                self.end_lookahead(checkpoint);
+                return word;
+            }
+        }
         let (pattern, _) = self.parse_message_pattern();
         let is_method = match self.first_failure_throws(checkpoint) {
             Some(throws) => throwing_counts && throws,
             None => {
+                let brackets = self.dialect.brackets();
                 pattern.is_some()
-                    && self.at_kind(TokenKind::Equals)
-                    && self.tokens.get(self.position + 1).map(|token| token.kind)
-                        == Some(TokenKind::LeftParenthesis)
+                    && if brackets.equals_before_body {
+                        self.at_kind(TokenKind::Equals)
+                            && self.tokens.get(self.position + 1).map(|token| token.kind)
+                                == Some(brackets.body.open)
+                    } else {
+                        self.at_kind(brackets.body.open)
+                    }
             }
         };
-        self.restore(checkpoint);
+        self.end_lookahead(checkpoint);
         is_method
     }
 }
@@ -2017,15 +3064,38 @@ impl OpenGroups {
     }
 }
 
+/// What a placed instance side says of a token that begins no member.
+const INSTANCE_SIDE_JUNK: &str = "expected a method, nested class, or lazy slot declaration";
+
+/// What a placed class side says of a token that begins no method.
+const CLASS_SIDE_JUNK: &str = "expected a method declaration";
+
+/// The rule a parenthesized superclass receiver's missing expression,
+/// `)` or name is refused under.
+const PARENTHESIZED_RECEIVER: &str = "syntax.next.inheritance-clause.parenthesized";
+
+/// The span of the name a superclass clause's receiver sends.
+fn receiver_name_span(receiver: &SuperclassReceiver) -> crate::span::Span {
+    match receiver {
+        SuperclassReceiver::Name { name, .. } | SuperclassReceiver::Parenthesized { name, .. } => {
+            name.span
+        }
+    }
+}
+
 /// `inside_block_or_tuple`'s question, from the token at `from` on, the
 /// tokens from `stop` on read as the end of input: whether a `]` or a `}`
 /// closes one of the groups `opened` before `from`, a `)` that closes one
-/// passed over. Answers how many free closers it looked at, too.
+/// passed over, since parentheses group an expression in either dialect.
+/// A free closer is the owner's -- a method body's or a class side's,
+/// `owner_closer`, `)` in Newspeak3 and `}` in NewspeakNext -- and leaves
+/// the member one. Answers how many free closers it looked at, too.
 fn closes_an_opened_block_or_tuple(
     opened: &OpenGroups,
     free_closers: &FreeClosers,
     mut from: usize,
     stop: u32,
+    owner_closer: TokenKind,
 ) -> (bool, usize) {
     let mut open_below = opened.depth;
     let mut steps = 0;
@@ -2038,7 +3108,7 @@ fn closes_an_opened_block_or_tuple(
             return (false, steps);
         }
         match opened.innermost_below(kind, open_below) {
-            None => return (kind != TokenKind::RightParenthesis, steps),
+            None => return (kind != owner_closer, steps),
             Some(_) if kind != TokenKind::RightParenthesis => return (true, steps),
             Some(group) => {
                 open_below = group;
@@ -2134,11 +3204,56 @@ fn closer_of(kind: TokenKind) -> Option<TokenKind> {
     }
 }
 
-/// Contents of a `'...'` string lexeme with `''` unescaped. Safe on a
-/// truncated lexeme (returns the input unchanged rather than panicking) via
-/// the shared [`super::lexeme_body`] helper.
-fn string_lexeme_body(raw: &str) -> String {
-    super::lexeme_body(raw).replace("''", "'")
+/// The class declaration of `head` and `inheritance` with its sides, up
+/// to `end`. Built in a frame of its own, after the sides are read: a
+/// declaration is large, and every level of nested classes recurses
+/// through `Parser::parse_class_declaration_body`, whose frame the depth
+/// guard's stack pays for once a level (`MAX_DEPTH`).
+#[inline(never)]
+#[allow(
+    clippy::boxed_local,
+    reason = "the box comes from the recursion's frame, which holds only its pointer"
+)]
+fn class_declaration(
+    head: Box<ClassHead>,
+    inheritance: Box<ClassInheritance>,
+    instance_side: ClassBody,
+    class_side: Option<ClassBody>,
+    end: crate::span::Span,
+) -> Box<ClassDeclaration> {
+    let ClassInheritance {
+        factory,
+        factory_types,
+        superclass,
+        mixin_applications,
+        ..
+    } = *inheritance;
+    Box::new(ClassDeclaration {
+        access: head.access,
+        name: head.name,
+        type_parameters: head.type_parameters,
+        factory,
+        factory_return_type: factory_types.return_type,
+        factory_where_clause: factory_types.where_clause,
+        superclass,
+        mixin_applications,
+        instance_side,
+        class_side,
+        comments: Vec::new(),
+        span: head.start.merge(end),
+    })
+}
+
+/// A class header's group as `Parser::parse_class_header` read it: its
+/// opening bracket, its slots, its initializer expressions, its span and
+/// where it ends.
+struct ClassHeaderGroup {
+    open: Option<Token>,
+    slots: Vec<SlotDeclaration>,
+    slot_delimiters: Option<Delimiters>,
+    initializer_expressions: Vec<Statement>,
+    span: crate::span::Span,
+    end: crate::span::Span,
 }
 
 #[cfg(test)]
@@ -2464,6 +3579,28 @@ mod class_tests {
         assert_eq!(argument.name, "b");
     }
 
+    // spec: lex.string.double-quoted
+    #[test]
+    fn a_double_quoted_category_keeps_its_doubled_quotes() {
+        let module = module(indoc! {"
+            \"a''b\"
+            class Empty usingPlatform: p = () ()
+        "});
+        let category = module.category.expect("a category");
+        assert_eq!(category.value, "a''b");
+        assert_eq!(category.text, "\"a''b\"");
+    }
+
+    // spec: lex.string.single-quoted
+    #[test]
+    fn a_single_quoted_category_undoubles_its_quotes() {
+        let module = module(indoc! {"
+            'a''b'
+            class Empty usingPlatform: p = () ()
+        "});
+        assert_eq!(module.category.expect("a category").value, "a'b");
+    }
+
     // spec: syntax.compilation-unit
     // spec: syntax.class-body
     #[test]
@@ -2493,7 +3630,7 @@ mod class_tests {
             class C = Object new () ()
         "});
         let superclass = module.root_class.superclass.as_ref().unwrap();
-        assert_eq!(superclass.receiver.name, "Object");
+        assert_eq!(superclass.name().name, "Object");
         assert_eq!(superclass.messages.len(), 1);
     }
 
@@ -2510,12 +3647,12 @@ mod class_tests {
             .superclass
             .as_ref()
             .expect("a superclass clause");
-        assert_eq!(superclass.receiver.name, "Object");
+        assert_eq!(superclass.name().name, "Object");
         let applications = &declaration.mixin_applications;
         assert_eq!(applications.len(), 2);
-        assert_eq!(applications[0].receiver.name, "Value");
+        assert_eq!(applications[0].name().name, "Value");
         assert!(applications[0].messages.is_empty());
-        assert_eq!(applications[1].receiver.name, "Other");
+        assert_eq!(applications[1].name().name, "Other");
         assert_eq!(applications[1].messages.len(), 1);
     }
 
@@ -2864,7 +4001,8 @@ mod class_tests {
                 /// b
             ) ()
         "};
-        let lexed = crate::lexer::Lexer::new(source).run_keeping_comments();
+        let lexed = crate::lexer::Lexer::new(source, crate::lexer::dialect_of(source))
+            .run_keeping_comments();
         let texts: Vec<String> = lexed
             .comments
             .iter()
@@ -3272,6 +4410,70 @@ mod reserved_word_tests {
             errors.iter().any(|message| message.contains(&expected)),
             "{member}: expected {expected:?}, got {errors:?}"
         );
+    }
+
+    /// The messages of the reserved-word refusals of the NewspeakNext
+    /// module whose root class's one member is `member`.
+    fn next_reserved_word_errors(member: &str) -> Result<(), Vec<String>> {
+        let source = formatdoc! {"
+            NewspeakNext
+            class Root {{}} {{
+              {member}
+            }}
+        "};
+        match crate::parse(&source) {
+            Ok(_) => Ok(()),
+            Err(diagnostics) => Err(diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.rule == "syntax.reserved-word")
+                .map(|diagnostic| diagnostic.message)
+                .collect()),
+        }
+    }
+
+    /// NewspeakNext reserves `return` where a name stands -- a temporary,
+    /// a closure's parameter, an assignment's target -- and not where a
+    /// selector does: a method `return` and the unary send `return`.
+    // spec: syntax.reserved-word
+    #[test]
+    fn return_is_reserved_as_a_name_in_newspeaknext() {
+        for (member, role) in [
+            (
+                "method m { | return | return 0 }",
+                "name a slot or a temporary",
+            ),
+            (
+                "method m { return {:return | 1} }",
+                "name a block parameter",
+            ),
+            ("method m { return:: 3 }", "be assigned"),
+        ] {
+            let errors = next_reserved_word_errors(member).expect_err("refused");
+            let expected = format!("`return` is a reserved word and cannot {role}");
+            assert!(
+                errors.iter().any(|error| error.starts_with(&expected)),
+                "{member}: {errors:?}"
+            );
+        }
+        for member in ["method return { return 1 }", "method m { return e return }"] {
+            assert_eq!(next_reserved_word_errors(member), Ok(()), "{member}");
+        }
+    }
+
+    /// Newspeak3 reserves no `return`: it names a temporary, a method and
+    /// a message.
+    // spec: syntax.reserved-word
+    #[test]
+    fn return_stays_a_name_in_newspeak3() {
+        for member in [
+            "m = ( | return | ^0 )",
+            "return = ( ^1 )",
+            "m = ( ^e return )",
+        ] {
+            assert!(reserved_word_errors(member).is_empty(), "{member}");
+            let source = format!("class Root = () (\n{member}\n)\n");
+            assert!(crate::parse(&source).is_ok(), "{member}");
+        }
     }
 
     // spec: syntax.reserved-word
@@ -4067,7 +5269,7 @@ mod specification_tests {
             class
                 .superclass
                 .as_ref()
-                .map(|clause| clause.receiver.name.as_str()),
+                .map(|clause| clause.name().name.as_str()),
             Some("Object")
         );
     }
@@ -4108,7 +5310,7 @@ mod specification_tests {
             let class = nested_class(member);
             assert!(class.factory.is_none(), "{member}: {:?}", class.factory);
             let clause = class.superclass.expect("a superclass clause");
-            assert_eq!(clause.receiver.name, "p", "{member}");
+            assert_eq!(clause.name().name, "p", "{member}");
             let [message] = clause.messages.as_slice() else {
                 panic!("{member}: {:?}", clause.messages);
             };
@@ -4143,7 +5345,7 @@ mod specification_tests {
         let class = nested_class("class Pair = other = Object new () ()");
         assert!(class.factory.is_some());
         assert_eq!(
-            class.superclass.map(|clause| clause.receiver.name),
+            class.superclass.map(|clause| clause.name().name.clone()),
             Some("Object".to_string())
         );
     }
@@ -4177,7 +5379,7 @@ mod specification_tests {
             class
                 .superclass
                 .as_ref()
-                .map(|clause| clause.receiver.name.as_str()),
+                .map(|clause| clause.name().name.as_str()),
             Some("nil")
         );
         let member = "class A = p = (S) (self = (1)) ()";
@@ -4625,6 +5827,7 @@ mod recovery_work_tests {
                                 &free_closers,
                                 after,
                                 bound as u32,
+                                TokenKind::RightParenthesis,
                             );
                             assert_eq!(
                                 answer,
@@ -5057,7 +6260,7 @@ mod type_annotation_tests {
             .superclass
             .as_ref()
             .expect("Collection[E] new");
-        assert_eq!(superclass.receiver.name, "Collection");
+        assert_eq!(superclass.name().name, "Collection");
         assert_eq!(
             type_text(superclass.receiver_type_arguments.as_ref().expect("[E]")),
             "[ E ]"

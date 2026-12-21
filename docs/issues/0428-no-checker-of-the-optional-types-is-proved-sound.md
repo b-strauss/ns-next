@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-14
 origin: "Issue 417's sixth layer, left open when the issue closed with its first layer, the grammar, on the branch feature/lean-grammar on 2026-12-14; filed at the user's word"
-related: [417, 426]
+related: [417, 426, 431]
 ---
 
 ### Motivation

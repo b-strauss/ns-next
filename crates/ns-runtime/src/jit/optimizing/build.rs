@@ -1377,6 +1377,21 @@ impl Laying<'_, '_> {
                     }
                     match lowered {
                         None => {
+                            // The plan's escape analysis counts a site with
+                            // an inlined scope as a use of a block that only
+                            // inlined code reads (`plan::Planner::escapes`):
+                            // sent, it would read a block eliminated on that
+                            // count.
+                            debug_assert!(
+                                !self.plan.sites.get(&(scope, program_counter)).is_some_and(
+                                    |site| site
+                                        .arms
+                                        .iter()
+                                        .any(|(_, _, arm)| matches!(arm, ArmPlan::Inline { .. }))
+                                ),
+                                "internal: the graph sends a site the plan inlines a scope at: {:?}",
+                                snapshot.instructions[index]
+                            );
                             let pending = self.instruction(scope, program_counter);
                             self.steps.push((scope, program_counter, pending));
                         }
@@ -1456,7 +1471,8 @@ impl Laying<'_, '_> {
     /// inlined the graph does not express (`expressed`) is not taken, so a
     /// site with one falls through to its send; a lexical send past depth
     /// 0, whose receiver the walk out to its enclosing object finds, a
-    /// frame node's, is sent.
+    /// frame node's, is sent, and the plan inlines nothing there
+    /// (`plan::Planner::gather`).
     fn lowered(&mut self, scope: ScopeId, program_counter: u32) -> Option<Lowered> {
         let site = self.plan.sites.get(&(scope, program_counter))?;
         let offset = self.graph_scopes[scope.0 as usize].offset;

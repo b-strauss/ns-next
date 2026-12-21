@@ -1,0 +1,7 @@
+rules = ["semantics.superclass.clause", "semantics.mixin.application"]
+stdout = '''
+cyclic class definition: evaluating the inheritance clauses of class Cyclic requires class Cyclic itself
+the mixin clause failed
+base trait
+[superclass mixin superclass mixin ]
+'''

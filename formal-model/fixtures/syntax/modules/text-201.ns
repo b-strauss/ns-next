@@ -1,0 +1,5 @@
+NewspeakNext class A {} { method m: x { return """
+    a \(x
+ foo: 1) b
+    c \(x)
+    """ } }

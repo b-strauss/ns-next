@@ -1,0 +1,1 @@
+NewspeakNext class A[K satisfies Comparable, V] {} { method m: p <[A. B]> -> <{:A :B | R}> where { E satisfies B:: arg 1 } { return p } }

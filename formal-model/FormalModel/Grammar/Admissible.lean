@@ -44,7 +44,9 @@ def allNonterminals : List Nonterminal :=
     .genericKeywordMessage, .genericKeywordPattern, .keywordArgument, .codeBody, .statements,
     .expression, .sendExpression, .messages, .unaryMessage, .binaryMessage, .keywordMessage,
     .binaryOperator, .doubleBarSelector, .specialToken, .cascade, .primary, .literal, .number,
-    .outerSend, .tuple, .block, .pattern, .patternLiteral, .patternValue, .objectLiteral]
+    .outerSend, .tuple, .block, .pattern, .patternLiteral, .patternValue, .objectLiteral,
+    .classFactory, .clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument,
+    .interpolation, .receiverClause, .implicitKeywordMessage, .implicitGenericKeyword]
 
 /-- The list holds every nonterminal at its constructor's index, so that
 a ranking stored as a list covers them all. -/
@@ -267,23 +269,9 @@ theorem grammarTable_admissible :
 /-- The token a node's broken condition points at, by which the
 conditions a tree breaks are ordered: the reserved word, the language
 id, the module class's access modifier, the number. -/
-def conditionToken (nonterminal : Nonterminal) (alternative : Nat)
+def conditionToken (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     (children : DerivationForest) : RefusalRule → Option GrammarToken
-  | .reservedWord =>
-    match nonterminal, alternative with
-    | .classDeclaration, _ => children.leafAfterClass
-    | .inheritancePrefix, _ => children.leaves[1]?
-    | .outerSend, _ => children.leaves[1]?
-    | .classTypeParameters, _ => children.leaves.find? TokenCondition.isReservedWord
-    | .selectorTypeParameters, _ => children.leaves.find? TokenCondition.isReservedWord
-    | .expression, _ =>
-      children.leaves.find? fun token =>
-        token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
-    | .unaryMessage, _ =>
-      children.leaves.find? fun token =>
-        token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
-    | .message, 0 => children.leaves.find? TokenCondition.isReservedWord
-    | _, _ => children.firstLeaf
+  | .reservedWord => reservedWordToken dialect nonterminal alternative children
   | .languageIdUnknown =>
     match children.childAt 0 with
     | some (.node _ _ idChildren) => idChildren.firstLeaf
@@ -300,9 +288,9 @@ def conditionToken (nonterminal : Nonterminal) (alternative : Nat)
   | _ => children.firstLeaf
 
 /-- The offset a broken condition points at. -/
-def conditionOffset (nonterminal : Nonterminal) (alternative : Nat)
+def conditionOffset (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     (children : DerivationForest) (rule : RefusalRule) : Nat :=
-  ((conditionToken nonterminal alternative children rule).map (·.start)).getD 0
+  ((conditionToken dialect nonterminal alternative children rule).map (·.start)).getD 0
 
 /-- The earlier of two broken conditions by offset, the first found
 where they point at one. -/
@@ -334,16 +322,17 @@ def pendingWeight : List DerivationForest → Nat
 /-- Walks forests still to visit, keeping the earliest condition broken
 so far: a loop over a list on the heap, so that a tree nested as deep as
 a long chain of statements walks without the native stack growing. -/
-def firstConditionWalk : List DerivationForest → Option (Nat × RefusalRule) →
-    Option (Nat × RefusalRule)
+def firstConditionWalk (dialect : Dialect) : List DerivationForest →
+    Option (Nat × RefusalRule) → Option (Nat × RefusalRule)
   | [], best => best
-  | .nil :: later, best => firstConditionWalk later best
-  | .cons (.leaf _) tail :: later, best => firstConditionWalk (tail :: later) best
+  | .nil :: later, best => firstConditionWalk dialect later best
+  | .cons (.leaf _) tail :: later, best => firstConditionWalk dialect (tail :: later) best
   | .cons (.node nonterminal alternative children) tail :: later, best =>
-    let found := (localRefusals nonterminal alternative children).foldl
-      (fun kept rule => earlierCondition kept (conditionOffset nonterminal alternative children rule, rule))
+    let found := (localRefusals dialect nonterminal alternative children).foldl
+      (fun kept rule =>
+        earlierCondition kept (conditionOffset dialect nonterminal alternative children rule, rule))
       best
-    firstConditionWalk (children :: tail :: later) found
+    firstConditionWalk dialect (children :: tail :: later) found
 termination_by pending => pendingWeight pending
 decreasing_by
   all_goals simp only [pendingWeight, DerivationTree.walkWeight,
@@ -359,8 +348,8 @@ derived tree: the parse throws it where it enters a level past the limit. -/
 -- spec: syntax.language-id.unknown
 -- spec: syntax.module-class-access
 -- spec: syntax.literal.number
-def firstCondition (tree : DerivationTree) : Option RefusalRule :=
-  (firstConditionWalk [.cons tree .nil] none).map (·.2)
+def firstCondition (dialect : Dialect) (tree : DerivationTree) : Option RefusalRule :=
+  (firstConditionWalk dialect [.cons tree .nil] none).map (·.2)
 
 /-! ## The reference parser -/
 
@@ -372,7 +361,7 @@ def parseNonterminal (dialect : Dialect) (nonterminal : Nonterminal)
   let table := grammarTable dialect
   let terminals := tokens.toArray
   let (alternatives, labeled) := (table nonterminal).alternativesOf
-  match step table grammarRank grammarTop terminals nonterminal alternatives labeled
+  match step table grammarRank grammarTop terminals dialect nonterminal alternatives labeled
       (inputWeight tokens) [] 0 none ⟨[], 0⟩ (inputWeight tokens) 0 with
   | .success tree rest _ => .success tree (rest.input terminals)
   | .failure => .failure
@@ -398,7 +387,7 @@ def parse (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken)
   match parseNonterminal dialect start tokens with
   | .success tree [last] =>
     if last.kind == .endOfInput then
-      match firstCondition tree with
+      match firstCondition dialect tree with
       | some rule => .thrown rule
       | none => .success tree [last]
     else .thrown (startRefusal start)

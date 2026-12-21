@@ -506,7 +506,7 @@ fn binding_in_superclass_position(inheritance_clause: &str) -> Option<Binding> {
         .superclass
         .as_ref()
         .expect("a superclass clause");
-    resolved.bindings.get(&clause.receiver.span).copied()
+    resolved.bindings.get(&clause.name().span).copied()
 }
 
 /// The binding recorded at the receiver of the one mixin `Applied` applies,
@@ -516,7 +516,7 @@ fn binding_in_mixin_position(inheritance_clause: &str) -> Option<Binding> {
     let module = ns_syntax::parse(&source).expect("parse");
     let resolved = resolve_source(&source);
     let clause = &applied_class(&module).mixin_applications[0];
-    resolved.bindings.get(&clause.receiver.span).copied()
+    resolved.bindings.get(&clause.name().span).copied()
 }
 
 /// §6.2's `mixinAppSuffix` is built from §6.1's very `inheritanceClause`
@@ -566,7 +566,7 @@ fn every_mixin_clause_of_an_application_is_resolved() {
     assert_eq!(clauses.len(), 3);
     let bindings: Vec<Option<Binding>> = clauses
         .iter()
-        .map(|clause| resolved.bindings.get(&clause.receiver.span).copied())
+        .map(|clause| resolved.bindings.get(&clause.name().span).copied())
         .collect();
     assert_eq!(
         bindings,
@@ -1012,3 +1012,67 @@ fn the_editor_keeps_a_local_write_a_send_and_binds_its_target() {
 }
 
 mod support;
+
+/// A NewspeakNext superclass clause's parenthesized receiver stands in an
+/// instance method of the enclosing class (§6.1), so `outer` names a class
+/// around the declaration: the enclosing class resolves, the class being
+/// declared does not, since its clause is not part of its own body.
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_parenthesized_receiver_resolves_in_the_enclosing_class() {
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Holder {} {
+              class Widget extends (outer Holder source) Base {} {}
+
+              public method source {
+                return self.
+              }
+
+              public class Base {} {}
+            }
+        "}),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Holder {} {
+              class Widget extends (outer Widget) Base {} {}
+            }
+        "}),
+        vec!["`outer Widget` does not name a lexically enclosing class".to_string()]
+    );
+}
+
+/// A module's root class has no enclosing object for an expression in
+/// parentheses to be evaluated in: the root rule refuses a parenthesized
+/// receiver in its superclass clause and in a mixin clause alike, and the
+/// error says why.
+// spec: semantics.module.root-rule
+// spec: semantics.superclass.parenthesized-receiver
+#[test]
+fn a_root_s_parenthesized_receiver_is_refused_saying_why() {
+    let why = "sent to an expression in parentheses, which a root class has no enclosing \
+               object to evaluate";
+    let rule = "a module's root class may inherit only Object or Value, or write Object <: Value";
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Root extends (self kind) Base {} {}
+        "}),
+        vec![format!(
+            "{rule}, and its superclass clause names Base {why}"
+        )]
+    );
+    assert_eq!(
+        resolve_errors(indoc! {"
+            NewspeakNext
+            class Root extends Object with (self kind) Value {} {}
+        "}),
+        vec![format!(
+            "{rule}, and its mixin application clause 1 names Value {why}"
+        )]
+    );
+}

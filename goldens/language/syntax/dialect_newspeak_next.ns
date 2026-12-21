@@ -1,37 +1,127 @@
 NewspeakNext
 'Dialects'
-/// A module headed NewspeakNext is written in the dialect NewspeakNext,
-/// which derives what Newspeak3 derives until a production says otherwise
-/// (the book's syntax.dialect): its slots, nested classes, blocks,
-/// cascades and typed declarations read and run as Newspeak3's do.
-class DialectNewspeakNext = Object new () (
-  class Counter = Object new (
+/// A module headed NewspeakNext is written in the dialect NewspeakNext
+/// (the book's syntax.dialect): a class's three groups, a method's body
+/// and a closure stand in braces, a tuple in brackets, no `=` stands in a
+/// class header or before a method's body, `extends` introduces a
+/// superclass clause and a class without one inherits from `Object`, and
+/// `with` introduces each mixin application, with a body or ended by `.`;
+/// its slots, nested classes, mixin applications, cascades and typed
+/// declarations read and run as Newspeak3's do. Greeter's factory argument
+/// reaches its superclass clause's message, Greeting is applied to Named
+/// in Greeter and in Plain, and Greeting's `greet` reads Named's `name`.
+/// `extends`, `with` and `object` are names where the token after them
+/// says so: Box's factory is `extends`, its slot `object` and its method
+/// `with`, and adding what `with` answers leaves the total as it is. A
+/// block type stands in braces and a tuple type in brackets, a bound
+/// after `satisfies`, and every closing `>` apart from what follows it:
+/// Tally's type parameter, its slot's tuple type, the block type of its
+/// method's parameter and that method's where clause read as Newspeak3's
+/// types do and change nothing that runs. A delimiter `|` is the token `|`
+/// alone and a simultaneous section's the token `||`: `main:` declares
+/// its temporaries simultaneously, the closure's parameter ends apart from
+/// its temporaries, and Box's binary method `|||` adds what `with` answers
+/// to its argument, which is zero. Counter's `describe` answers an
+/// interpolated string and Framed's superclass clause has a parenthesized
+/// receiver: both compile with the module, and neither runs.
+class DialectNewspeakNext extends Object new {} {
+  class Counter {
     |
       tally <Integer> ::= 0.
     |
-  ) (
-    public increment = (
+  } {
+    public method increment {
       tally:: tally + 1.
-    )
+    }
 
-    public count ^<Integer> = (
-      ^tally.
-    )
-  )
+    public method count -> <Integer> {
+      return tally.
+    }
 
-  public main: platform args: arguments = (
+    public method describe {
+      return 'counted \(tally) times'.
+    }
+  }
+
+  class Framed extends (Counter new) Named {} {}
+
+  class Named prefix: text {
     |
+      prefix = text.
+    |
+  } {
+    public method name {
+      return prefix.
+    }
+  }
+
+  class Greeting label: text {
+    |
+      label = text.
+    |
+  } {
+    public method greet {
+      return label , ' ' , name.
+    }
+  }
+
+  class Greeter prefix: text extends Named prefix: text with Greeting label: 'hello' {} {
+    public method loud {
+      return greet , '!'.
+    }
+  }
+
+  class Plain extends Named prefix: 'plain' with Greeting label: 'hi'.
+
+  class Tally[E satisfies Object] {
+    |
+      last <[Integer. Integer]> ::= [0. 0].
+    |
+  } {
+    public method add: item <E>
+        using: action <{:E | Integer}> -> <Integer> where { E satisfies Object :: arg 1 } {
+      last:: [item. action value: item].
+      return last at: 2.
+    }
+  }
+
+  class Box extends {
+    |
+      object ::= 0.
+    |
+  } {
+    public method with {
+      return object.
+    }
+
+    public method ||| other {
+      return object + other.
+    }
+  }
+
+  public method main: platform args: arguments {
+    ||
       counter = Counter new.
       total ::= 0.
-    |
-    1 to: 3 do: [:index |
-      total:: total + index.
+    ||
+    [1. 2. 3] do: {:index <Integer> |
+      |
+        step
+      |
+      step:: index.
+      total:: total + step.
       counter increment.
-    ].
+    }.
+    total:: total + (Tally new add: 0 using: {:item <Integer> | item * 2}).
+    total:: total + (Box extends ||| Box extends with).
     platform transcript
         show: total printString;
         newLine;
         show: counter count printString;
+        newLine;
+        show: (Greeter prefix: 'world') loud;
+        newLine;
+        show: Plain new greet;
         newLine.
-  )
-)
+  }
+}

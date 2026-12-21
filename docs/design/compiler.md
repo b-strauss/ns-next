@@ -279,13 +279,15 @@ starts with.
 
 A compiled body lives on the declaration it belongs to. A method's is on its
 `MixinMethod` (`code`); a mixin's three initializer bodies ("The three
-initializer bodies" below) and its superclass clause's body are on the
+initializer bodies" below) and its clauses' bodies are on the
 `Mixin` (`initializer_code`, `own_initializer_code`,
-`standalone_initializer_code`, `superclass_clause_code`) — the clause's
-because a nested class's superclass clause is code too, evaluated by the
-accessor once per enclosing instance, and it answers the superclass and
-every `<:` receiver as one array ([object-model.md](object-model.md),
-"Mixin application"); and a factory's is on its factory entry, synthesized
+`standalone_initializer_code`, `clause_codes`) — the clauses' because a
+nested class's inheritance clauses are code too, one body per clause,
+the superclass clause's first, each compiled as if it were a
+parameterless instance method of the enclosing class and evaluated by
+the accessor once per enclosing instance in an activation of its own
+([object-model.md](object-model.md), "Mixin application"); and a
+factory's is on its factory entry, synthesized
 ("The three initializer bodies" below). A clause's message has no body of
 its own: §6.2 and §6.3 evaluate its arguments on every instantiation, in
 the initializer of the declaration whose clause it is, so they are lowered
@@ -955,6 +957,59 @@ just as well; so `Kernel.ns` passes a literal block only as the final
 bootstrap enforces
 (`interpreter::kernel`'s `check_mirror_send_arguments`).
 
+## Interpolation
+
+A NewspeakNext interpolated string, `"h\(e)t"`, is the value of `'h' , e
+asString , 't'` (`r[semantics.interpolation]`), and both lowerings emit
+exactly those sends: no instruction of its own, no leaf, nothing machine
+code has to learn, and every `,` and `asString` an ordinary send with a
+call site of its own, so a program's `printString` or `asString` runs, is
+cached and is inlined as anywhere else. Every `,` is a `SendPublic`, and
+each `asString` the send `e asString` is written out (`AsStringSend`):
+for an explicit `self` a `SendLexical` at depth 0, a self send, and for a
+bare `outer N`, which the resolver binds `EnclosingObject`, a
+`SendLexical` at its depth, an outer send -- either reaches a private
+`asString`, as the written-out sends do and as the converter's
+Newspeak3 text, `self asString`, does -- and for every other expression a
+`SendPublic` to its value. `plan_interpolation`
+(`compiler/lower.rs`) plans the chain once for both: the head's String,
+then for each part a `,` sent to the String so far, its argument slot
+holding the part -- a text's String literal, or the expression's value
+sent `asString` with its value produced in the slot. The optimized
+lowering's `lower_interpolation` and the reference lowering's
+`interpolation` lower it as each lowers `'h' , e asString , 't'` written
+out, register for register; the String so far is a scratch register
+below the next argument slot, which no send writes, so it needs no copy,
+and `writes_register` answers for an interpolation what it answers for a
+send, since its sends run user code.
+
+**An empty middle or tail text is dropped; the head is kept even when it
+is empty.** The receiver of a middle's or tail's `,` is the String a
+String's `,` answered, and that String concatenated with the empty String
+is a String of the same code points -- equal, and so identical, since a
+String is a value (`Value>>==`) -- so dropping it changes nothing a
+program can see and saves a send per adjacent pair of interpolations and
+per interpolation that ends the string. The head's `,` is different: its
+receiver is the head's String and its argument whatever the first
+expression's `asString` answered, and that `,` is what refuses an
+`asString` answering no String, as `'' , 42` signals; dropping it would
+answer the object itself, or send the next `,` to it.
+
+Nothing in the source spells the sends, so the debugger's metadata names
+them by what does: an `asString` by its interpolation's `\( … )`, from
+the `\(` through the `)`, its receiver the expression; a `,` by the part
+it adds, its receiver the string from its start up to that part. Every
+expression inside `\( … )` is a statement's like any other, so its sends
+are breakable, steppable and hovered (`newspeak/expressionAt` walks the
+interpolation's expressions). An interpolation nested in another's
+expression is lowered by the recursion that lowers that expression, one
+level per nesting, which the parser bounds: an interpolation's head and
+middle open a primary's level (`r[syntax.nesting-limit]`).
+
+Open: [issue 434](../issues/0434-an-interpolated-string-makes-one-intermediate-string-per-part.md),
+an interpolated string makes one intermediate `String` per part, where one
+join could make none.
+
 ## Safepoints and call-site identity
 
 `statement_program_counter` maps each statement index to its instruction range. This is the
@@ -1324,7 +1379,7 @@ message: both lowerings evaluate its receiver and its arguments as an
 ordinary send's -- the recognizers never inline one -- and then load it into
 the send's destination, where it raises ``asynchronous send of
 `<selector>` needs actors, which ns-next does not build yet (§5.6)``;
-`Unbuilt::PatternLiteral` stands for a pattern literal and raises `a
+and `Unbuilt::PatternLiteral` stands for a pattern literal and raises `a
 pattern literal needs pattern matching, which ns-next does not build yet
 (§5.1.9)` (`interpreter/literals.rs`, `unbuilt_error`). The image and the
 shipped code carry each with a literal tag of its own
@@ -1512,7 +1567,7 @@ that kind, identically wrong under both engines.
 `compiler/reference.rs`, written from the AST and the resolver's bindings. It
 shares with `lower.rs` only what must have one definition or is purely
 mechanical: the bytecode types, `lower_literal`, `selector_of`, the parameter
-counting, the span helpers, and `nested::superclass_clause_expression` and
+counting, the span helpers, and `nested::clause_receiver` and
 `superclass_clause_message_arguments_expression` — the one definition of what
 a superclass clause evaluates.
 

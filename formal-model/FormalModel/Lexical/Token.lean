@@ -31,6 +31,7 @@ identifiers; the four words with tokens of their own are not. -/
 -- spec: lex.string.single-quoted
 -- spec: lex.string.double-quoted
 -- spec: lex.symbol
+-- spec: lex.next.string.interpolation
 -- spec: lex.longest-token
 inductive TokenKind where
   | identifier
@@ -97,6 +98,15 @@ inductive TokenKind where
   | symbol
   /-- The token that ends every sequence, empty, at the text's end. -/
   | endOfInput
+  /-- In NewspeakNext, a string from its opening quote through the `\(`
+  of its first interpolation (`lex.next.string.interpolation`). -/
+  | stringHead
+  /-- In NewspeakNext, a string's text from the `)` that closes an
+  interpolation through the `\(` of the next one. -/
+  | stringMiddle
+  /-- In NewspeakNext, a string's text from the `)` that closes its last
+  interpolation through its closing quote. -/
+  | stringTail
   deriving DecidableEq, Repr
 
 /-- The name of a token kind: its constructor's, spelled as written
@@ -136,6 +146,9 @@ def TokenKind.name : TokenKind → String
   | .doubleQuotedString => "doubleQuotedString"
   | .symbol => "symbol"
   | .endOfInput => "endOfInput"
+  | .stringHead => "stringHead"
+  | .stringMiddle => "stringMiddle"
+  | .stringTail => "stringTail"
 
 /-- No two kinds share a name, so a name read back names its kind. -/
 theorem TokenKind.name_injective {kind other : TokenKind} (same : kind.name = other.name) :
@@ -177,6 +190,7 @@ and every case analysis over the rules is exhaustive. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
+-- spec: lex.next.number.separator
 inductive RefusalRule where
   /-- `lex.source`: a character outside a comment and a string literal
   that begins no token, no whitespace and no comment; and a text past
@@ -196,6 +210,42 @@ inductive RefusalRule where
   | literalArray
   /-- `lex.symbol`: a `#` that no symbol's form follows. -/
   | symbol
+  /-- `lex.next.number.separator`: in NewspeakNext, a number a `_` no
+  digit takes follows. -/
+  | numberSeparator
+  /-- `lex.next.string`: in NewspeakNext, a string that reaches the end
+  of the text before its closing quote. -/
+  | nextString
+  /-- `lex.next.string.escape.invalid`: in NewspeakNext, a `\` in a
+  string that begins none of its escapes. -/
+  | nextStringEscapeInvalid
+  /-- `lex.next.string.one-line`: in NewspeakNext, a line break in a
+  string before its closing quote. -/
+  | nextStringOneLine
+  /-- `lex.next.string.multi-line`: in NewspeakNext, a `"""` no line
+  break follows, a multi-line string that reaches the end of the text,
+  and a `"""` after other text on its line. -/
+  | nextStringMultiLine
+  /-- `lex.next.string.indentation`: in NewspeakNext, a line of a
+  multi-line string that its closing line's indentation does not
+  begin. -/
+  | nextStringIndentation
+  /-- `lex.next.string.continuation`: in NewspeakNext, a continuation
+  that ends a multi-line string's last line, before its closing line. -/
+  | nextStringContinuation
+  /-- `lex.next.string.raw`: in NewspeakNext, a raw string that reaches
+  the end of the text before its closing delimiter. -/
+  | nextStringRaw
+  /-- `lex.next.string.raw.multi-line`: in NewspeakNext, a raw `"""` no
+  line break follows, a multi-line raw string that reaches the end of
+  the text, and its closing delimiter after other text on its line. -/
+  | nextStringRawMultiLine
+  /-- `lex.next.string.interpolation`: in NewspeakNext, an interpolation
+  that the end of the text reaches before its closing `)`. -/
+  | nextStringInterpolation
+  /-- `lex.next.caret-refused`: in NewspeakNext, a `^`, which begins no
+  token there. -/
+  | nextCaretRefused
   deriving DecidableEq, Repr
 
 /-- The book's identifier of a refusal's rule, the name `ns-syntax`
@@ -207,6 +257,17 @@ reports a lexer diagnostic under. -/
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
+-- spec: lex.next.number.separator
+-- spec: lex.next.string
+-- spec: lex.next.string.escape.invalid
+-- spec: lex.next.string.one-line
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.continuation
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.interpolation
+-- spec: lex.next.caret-refused
 def RefusalRule.identifier : RefusalRule → String
   | .source => "lex.source"
   | .blockComment => "lex.comment.block"
@@ -215,6 +276,17 @@ def RefusalRule.identifier : RefusalRule → String
   | .assignment => "lex.assignment-refused"
   | .literalArray => "lex.literal-array-refused"
   | .symbol => "lex.symbol"
+  | .numberSeparator => "lex.next.number.separator"
+  | .nextString => "lex.next.string"
+  | .nextStringEscapeInvalid => "lex.next.string.escape.invalid"
+  | .nextStringOneLine => "lex.next.string.one-line"
+  | .nextStringMultiLine => "lex.next.string.multi-line"
+  | .nextStringIndentation => "lex.next.string.indentation"
+  | .nextStringContinuation => "lex.next.string.continuation"
+  | .nextStringRaw => "lex.next.string.raw"
+  | .nextStringRawMultiLine => "lex.next.string.raw.multi-line"
+  | .nextStringInterpolation => "lex.next.string.interpolation"
+  | .nextCaretRefused => "lex.next.caret-refused"
 
 /-- No two rules share an identifier, so a refusal's identifier names
 its rule. -/
@@ -256,6 +328,17 @@ when it is lexed as an identifier. -/
 -- spec: lex.unreserved-words
 def wordToken (word : String) : Option TokenKind :=
   (wordsWithTokens.find? (fun entry => entry.fst == word)).map Prod.snd
+
+/-- The words NewspeakNext reserves beside the six, its table
+`next-reserved-words`: `return`, lexed as an identifier as they are. -/
+-- spec: lex.next.reserved-words
+def nextReservedWords : List String := ["return"]
+
+/-- `return` has no token of its own and is none of the six. -/
+-- spec: lex.next.reserved-words
+theorem next_reserved_words_have_no_token :
+    nextReservedWords.all (fun word => wordToken word == none && !isReservedWord word) = true := by
+  decide
 
 -- spec: lex.reserved-words
 theorem self_is_reserved : isReservedWord "self" = true := by decide

@@ -99,9 +99,9 @@ pub(crate) fn unresolved_identifier_error<'gc>(name: &str, receiver: Value<'gc>)
 
 /// The program-level error a construct ns-next does not build yet raises
 /// when it runs: an asynchronous send, after its receiver and arguments
-/// were evaluated, named after its message's selector, and a pattern
-/// literal, named `pattern`. Each text names the gap and Bracha's section
-/// (`docs/spec/language/semantics.md`, `semantics.gap.actors` and
+/// were evaluated, named after its message's selector; a pattern
+/// literal, named `pattern`. Each text names the gap and Bracha's
+/// section (`docs/spec/language/semantics.md`, `semantics.gap.actors` and
 /// `semantics.gap.pattern`).
 ///
 /// Raised by `vm::make_value` for `bytecode::Literal::Unbuilt`.

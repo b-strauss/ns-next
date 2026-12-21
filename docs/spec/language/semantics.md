@@ -25,6 +25,11 @@ class, which determines its slots, its methods and its nested classes
 object; every object but a value object has an identity of its own,
 distinct from every other object's.
 
+r[semantics.object.as-string]
+Every object answers `asString`, which answers what its `printString` answers
+unless its class declares `asString` itself. A class that declares
+`printString` thereby changes what `asString` answers for its instances.
+
 r[semantics.value]
 A *value object* is deeply immutable: nothing reachable from it can
 change. An object is a value object when it is a number, a boolean,
@@ -151,14 +156,51 @@ r[semantics.superclass.clause]
 A class's superclass is computed, not fixed: its superclass clause is an
 expression evaluated when the class object is made, with the enclosing
 object as `self`, as if it stood in an instance method of the enclosing
-class (Bracha §6.1). A class written without a clause has `Object` as
-its superclass. The clause's receiver -- implicit, `self`, `super` or
+class (Bracha §6.1). Each inheritance clause -- the superclass clause
+and each mixin application clause (Bracha §6.2) -- is evaluated so, on
+its own, as if each were such a method, from left to right. A class
+written without a clause has `Object` as its superclass. The clause's
+receiver -- implicit, `self`, `super` or
 `outer N` with a unary message -- must answer a class object, or the
 class's creation signals `the superclass clause of class Derived did
 not evaluate to a class object`; its message is sent only when the class is
 instantiated, and must be the superclass's primary factory's selector,
 or the instantiation signals `the superclass clause of class Derived
 sends #new, but the primary factory of class Base is #withBase:`.
+
+r[semantics.superclass.parenthesized-receiver]
+A NewspeakNext superclass clause or mixin application clause may name
+its class by a unary message sent to an expression in parentheses,
+`extends (platform ui) Panel`
+([`syntax.next.inheritance-clause.parenthesized`](grammar.md#r-syntax.next.inheritance-clause.parenthesized)),
+the receiver Bracha §6.1 announces. The expression is part of the
+clause's evaluation
+([`semantics.superclass.clause`](#r-semantics.superclass.clause)):
+evaluated once per class object, when the class is made for its
+enclosing object, never again for a later send of the class's name to
+that object nor at an instantiation, as if it stood in an instance
+method without parameters of the enclosing class whose receiver is the
+enclosing object. So `self` is the enclosing object, `super` looks up
+above the class that declares the nested class, `outer N` names a class
+around the declaration -- the class being declared is none of them, and
+`outer` naming it is the resolve error
+[`semantics.outer.lexical`](#r-semantics.outer.lexical) names -- and a
+name sent to the implicit receiver is found as in that method (Bracha
+§5.7). The declaration's factory parameters are not visible in it: a
+name there that is also a parameter is the enclosing class's (Bracha
+§6.3). A declaration's clauses are evaluated from left to right, each
+receiver before the name sent to its value: the superclass clause's,
+then each mixin application clause's in turn. A `return` in a block of
+the expression ends the evaluation of its own clause, the block's home,
+as a `return` ends its method: the value it returns is that clause's
+class -- the superclass, or the class whose mixin the clause applies --
+which must be a class object as any clause's answer must, the name
+after the parentheses is not sent, and the clauses after it are
+evaluated as usual; a block that escapes the expression and returns
+once its clause has ended signals `cannotReturn`
+([`semantics.block.cannot-return`](#r-semantics.block.cannot-return)).
+A module's root class with such a clause is refused by the root rule
+([`semantics.module.root-rule`](#r-semantics.module.root-rule)).
 
 r[semantics.mixin.application]
 Every class is the application of its mixin -- what its declaration's
@@ -451,6 +493,26 @@ send. ns-next builds no pattern matching: a pattern literal that is
 evaluated signals an error, `a pattern literal needs pattern matching,
 which ns-next does not build yet (§5.1.9)`. It fails when it is
 evaluated, never when its module is compiled; the grammar is unchanged.
+
+r[semantics.interpolation]
+A NewspeakNext interpolated string
+([`syntax.next.interpolation`](grammar.md#r-syntax.next.interpolation))
+denotes the concatenation of its texts and of its expressions' strings:
+the value of `"h\(e)t"` is that of `'h' , e asString , 't'`, and with
+several interpolations, `"a\(x)b\(y)c"`, that of `'a' , x asString , 'b'
+, y asString , 'c'`. Each text is a `String` of the text's value
+([`lex.next.string.interpolation`](lexical-structure.md#r-lex.next.string.interpolation)),
+each expression's string what it answers to `asString`
+([`semantics.object.as-string`](#r-semantics.object.as-string)), sent as
+`e asString` written out sends it: `"\(self)"`'s `asString` is a self
+send and `"\(outer N)"`'s an outer send, which reach a private
+`asString`, and every other expression's a public send to its value.
+Evaluation runs from left to right: each expression is evaluated once,
+after everything to its left, and sent `asString` before anything to its
+right is evaluated. An expression whose `asString` answers no string is
+refused by the concatenation that adds it, which signals its error as
+`'' , 42` does. An interpolated string nested in another's expression is
+evaluated where that expression stands.
 
 ## Actors and asynchronous sends
 

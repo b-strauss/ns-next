@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
 use ns_runtime::Binding;
-use ns_syntax::ast::{self, Expression, ExpressionKind, Statement, StatementKind};
+use ns_syntax::ast::{self, Dialect, Expression, ExpressionKind, Statement, StatementKind};
 use ns_syntax::{Span, Token, TokenKind};
 
 use crate::documents::{LineIndex, utf16_length};
@@ -270,6 +270,9 @@ struct Classifier<'a> {
     /// below it reads (`hover::doc_comment_above`).
     text: &'a str,
     tokens: &'a [Token],
+    /// The module's dialect: NewspeakNext's contextual words are keywords
+    /// only where its tree reads them so.
+    dialect: Dialect,
     /// The local scopes entered, innermost last, each a list of names in
     /// declaration order with the node that declares each.
     scopes: Vec<Vec<(String, LocalKind, Span)>>,
@@ -298,6 +301,7 @@ pub fn classify(
         bindings,
         text,
         tokens,
+        dialect: module.dialect,
         scopes: Vec::new(),
         output: Vec::new(),
         references: Vec::new(),
@@ -382,6 +386,7 @@ impl Classifier<'_> {
             false,
             Some(declaration.span),
         );
+        self.header_words(declaration);
         let instance_member = Some(Container {
             name: declaration.name.span,
             class_side: false,
@@ -445,12 +450,18 @@ impl Classifier<'_> {
                 .iter()
                 .chain(&declaration.mixin_applications)
             {
-                match &clause.prefix {
-                    Some(ast::SuperclassPrefix::SuperPrefix) => {
-                        self.emit(clause.receiver.span, TokenCategory::Method, false, false);
+                match (&clause.receiver, clause.prefix()) {
+                    // The name is a message to what the parentheses
+                    // answer, as a `super` clause's is to `super`.
+                    (ast::SuperclassReceiver::Parenthesized { expression, name }, _) => {
+                        self.expression(expression, enclosing);
+                        self.emit(name.span, TokenCategory::Method, false, false);
+                    }
+                    (_, Some(ast::SuperclassPrefix::SuperPrefix)) => {
+                        self.emit(clause.name().span, TokenCategory::Method, false, false);
                     }
                     _ => {
-                        self.member_use(clause.receiver.span, &clause.receiver.name, enclosing);
+                        self.member_use(clause.name().span, &clause.name().name, enclosing);
                     }
                 }
             }
@@ -484,7 +495,7 @@ impl Classifier<'_> {
             // message to an object like any other.
             for message in &clause.messages {
                 self.selector(
-                    clause.receiver.span,
+                    clause.name().span,
                     message,
                     TokenCategory::Method,
                     false,
@@ -591,6 +602,7 @@ impl Classifier<'_> {
                 module_metadata: None,
             },
         );
+        self.method_words(method);
         let target = Some(method.span);
         match &method.pattern {
             ast::MessagePattern::Unary { selector, .. }
@@ -699,6 +711,14 @@ impl Classifier<'_> {
     }
 
     fn statement(&mut self, statement: &Statement, chain: &[&SideMembers]) {
+        // NewspeakNext's `return` is a name to the lexer, which the parser
+        // reserves where a return statement begins (`r[syntax.next.return]`);
+        // a return the compiler built spans its expression and has none.
+        if self.dialect == Dialect::NewspeakNext
+            && matches!(statement.kind, StatementKind::Return(_))
+        {
+            self.word_at(statement.span.start, "return");
+        }
         match &statement.kind {
             StatementKind::Expression(expression) | StatementKind::Return(expression) => {
                 self.expression(expression, chain)
@@ -710,6 +730,18 @@ impl Classifier<'_> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.identifier(identifier, chain),
             ExpressionKind::Literal(_) => {}
+            // The resolver leaves an object literal unresolved, a gap
+            // (`r[syntax.gap.object-literal]`), so its names have no
+            // binding to colour by; its words are the tree's all the same.
+            ExpressionKind::ObjectLiteral(literal) => {
+                self.word_at(expression.kind.span().start, "object");
+                self.clause_words(literal.superclass.as_ref(), &literal.mixin_applications);
+            }
+            ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.expression(inner, chain);
+                }
+            }
             ExpressionKind::Send(send) => self.send(send, chain),
             ExpressionKind::Cascade(cascade) => {
                 let receiver = cascade.receiver.span;
@@ -779,6 +811,166 @@ impl Classifier<'_> {
                 self.emit_to(span, category, false, readonly, declaration);
             }
             _ => {}
+        }
+    }
+
+    /// NewspeakNext's words of a class declaration's header, keywords
+    /// where the parser read them so: the `class` that begins it, the
+    /// `extends` and each `with` before its clauses
+    /// (`r[syntax.next.inheritance-clause]`, `r[syntax.next.mixin-application]`),
+    /// a type parameter's `satisfies` (`r[syntax.next.type-parameters]`),
+    /// the factory's `->` and its where clause's `satisfies`. The same word
+    /// as a name -- a factory `extends` before a `{`, a method named
+    /// `class` -- stands at none of those places and keeps its colour.
+    fn header_words(&mut self, declaration: &ast::ClassDeclaration) {
+        if self.dialect != Dialect::NewspeakNext {
+            return;
+        }
+        let first = self
+            .tokens
+            .partition_point(|token| token.span.start < declaration.span.start);
+        let class_word = self.tokens[first..]
+            .iter()
+            .take_while(|token| token.span.start < declaration.name.span.start)
+            .find(|token| token.kind == TokenKind::Class)
+            .map(|token| token.span);
+        if let Some(span) = class_word {
+            self.emit(span, TokenCategory::Keyword, false, false);
+        }
+        if let Some(parameters) = &declaration.type_parameters {
+            for parameter in &parameters.parameters {
+                if parameter.bound.is_some() {
+                    self.word_after(parameter.name.span.end, "satisfies");
+                }
+            }
+        }
+        if let Some(return_type) = &declaration.factory_return_type {
+            self.arrow_before(return_type.span.start);
+        }
+        if let Some(where_clause) = &declaration.factory_where_clause {
+            self.where_words(where_clause);
+        }
+        self.clause_words(
+            declaration.superclass.as_ref(),
+            &declaration.mixin_applications,
+        );
+    }
+
+    /// The `extends` before a superclass clause and the `with` before each
+    /// mixin application, of a class declaration or an object literal.
+    fn clause_words(
+        &mut self,
+        superclass: Option<&ast::SuperclassClause>,
+        mixin_applications: &[ast::SuperclassClause],
+    ) {
+        if self.dialect != Dialect::NewspeakNext {
+            return;
+        }
+        if let Some(clause) = superclass {
+            self.word_before(clause.span.start, "extends");
+        }
+        for clause in mixin_applications {
+            self.word_before(clause.span.start, "with");
+        }
+    }
+
+    /// NewspeakNext's words of a method: the `method` before its pattern
+    /// (`r[syntax.next.method]`), the `->` before its return type
+    /// (`r[syntax.next.return-type]`) and its where clause's `satisfies`.
+    fn method_words(&mut self, method: &ast::MethodDeclaration) {
+        if self.dialect != Dialect::NewspeakNext {
+            return;
+        }
+        let pattern = crate::document_symbols::pattern_span(&method.pattern);
+        if method.span.start < pattern.start {
+            self.word_before(pattern.start, "method");
+        }
+        if let Some(return_type) = &method.return_type {
+            self.arrow_before(return_type.span.start);
+        }
+        if let Some(where_clause) = &method.where_clause {
+            self.where_words(where_clause);
+        }
+    }
+
+    /// The `satisfies` after the name of each where clause entry that has
+    /// a bound (`r[syntax.next.where-clause]`).
+    fn where_words(&mut self, where_clause: &ast::WhereClause) {
+        for entry in &where_clause.entries {
+            if entry.bound.is_some() {
+                self.word_after(entry.name.span.end, "satisfies");
+            }
+        }
+    }
+
+    /// Colours the identifier `word` that starts at `offset` as a keyword.
+    fn word_at(&mut self, offset: u32, word: &str) {
+        let index = self
+            .tokens
+            .partition_point(|token| token.span.start < offset);
+        self.keyword_if(index, offset, word);
+    }
+
+    /// Colours the identifier `word` that is the first token at or after
+    /// `offset` as a keyword.
+    fn word_after(&mut self, offset: u32, word: &str) {
+        let index = self
+            .tokens
+            .partition_point(|token| token.span.start < offset);
+        if let Some(token) = self.tokens.get(index) {
+            self.keyword_if(index, token.span.start, word);
+        }
+    }
+
+    /// Colours the identifier `word` that is the last token before
+    /// `offset` as a keyword.
+    fn word_before(&mut self, offset: u32, word: &str) {
+        let index = self
+            .tokens
+            .partition_point(|token| token.span.end <= offset);
+        if let Some(previous) = index.checked_sub(1) {
+            let start = self.tokens[previous].span.start;
+            self.keyword_if(previous, start, word);
+        }
+    }
+
+    /// Colours the token at `index` as a keyword when it starts at `start`
+    /// and is the identifier `word`.
+    fn keyword_if(&mut self, index: usize, start: u32, word: &str) {
+        let Some(token) = self.tokens.get(index).copied() else {
+            return;
+        };
+        if token.kind == TokenKind::Identifier
+            && token.span.start == start
+            && self
+                .text
+                .get(token.span.start as usize..token.span.end as usize)
+                == Some(word)
+        {
+            self.emit(token.span, TokenCategory::Keyword, false, false);
+        }
+    }
+
+    /// Colours the `->` that is the last token before a return type's
+    /// `<`, written as a binary selector, as a keyword.
+    fn arrow_before(&mut self, offset: u32) {
+        let index = self
+            .tokens
+            .partition_point(|token| token.span.end <= offset);
+        let Some(token) = index
+            .checked_sub(1)
+            .and_then(|previous| self.tokens.get(previous))
+            .copied()
+        else {
+            return;
+        };
+        if token.kind == TokenKind::BinarySelector
+            && self
+                .text
+                .get(token.span.start as usize..token.span.end as usize)
+                == Some("->")
+        {
+            self.emit(token.span, TokenCategory::Keyword, false, false);
         }
     }
 
@@ -1470,6 +1662,145 @@ mod tests {
                 Some((Method, false)),
                 "`{word}` sent to `other`"
             );
+        }
+    }
+
+    /// NewspeakNext's words are keywords where its tree reads them so --
+    /// the `class` that begins a declaration, the `extends` and `with`
+    /// before its clauses, a bound's `satisfies`, the `method` before a
+    /// pattern, a return type's `->` and the `return` that begins a
+    /// statement -- and the same words as names keep the names' colours.
+    /// An interpolation's expression is coloured as code.
+    // spec: syntax.next.unreserved-word
+    // spec: syntax.next.inheritance-clause
+    // spec: syntax.next.mixin-application
+    // spec: syntax.next.type-parameters
+    // spec: syntax.next.where-clause
+    // spec: syntax.next.method
+    // spec: syntax.next.return
+    // spec: syntax.next.return-type
+    // spec: lex.next.string.interpolation
+    #[test]
+    fn semantic_tokens_mark_contextual_words_in_newspeaknext() {
+        let text = indoc::indoc! {"
+            NewspeakNext
+            class Module {} {
+              class Base {} {}
+              class Mixin {} {}
+              class Derived extends Base with Mixin {} {
+                public method class -> <Object> {
+                  return self.
+                }
+              }
+              class Pair[A satisfies Object] {} {
+                public method echo: item <E> -> <E> where { E satisfies Object :: arg 1 } {
+                  return item.
+                }
+              }
+              public method method {
+                return Derived new class.
+              }
+              public method greet: person {
+                return 'hello \\(person)!'.
+              }
+            }
+        "};
+        let keyword = Some((TokenCategory::Keyword, false));
+        assert_eq!(
+            classified_occurrences(text, "class"),
+            [
+                keyword,
+                keyword,
+                keyword,
+                keyword,
+                Some((Method, true)),
+                keyword,
+                Some((Method, false)),
+            ]
+        );
+        assert_eq!(classified_occurrences(text, "extends"), [keyword]);
+        assert_eq!(classified_occurrences(text, "with"), [keyword]);
+        assert_eq!(
+            classified_occurrences(text, "satisfies"),
+            [keyword, keyword]
+        );
+        assert_eq!(
+            classified_occurrences(text, "method"),
+            [keyword, keyword, keyword, Some((Method, true)), keyword]
+        );
+        assert_eq!(
+            classified_occurrences(text, "return"),
+            [keyword, keyword, keyword, keyword]
+        );
+        assert_eq!(classified_occurrences(text, "->"), [keyword, keyword]);
+        assert_eq!(
+            classified_occurrences(text, "person"),
+            [Some((Parameter, true)), Some((Parameter, false))]
+        );
+    }
+
+    /// The contextual words as names keep a name's colour: a slot `with`,
+    /// a unary send `extends`, a clause's unary message `with` before a
+    /// `{` and a factory `with` before a `{`.
+    // spec: syntax.next.unreserved-word
+    #[test]
+    fn newspeaknext_contextual_words_as_names_are_names() {
+        let text = indoc::indoc! {"
+            NewspeakNext
+            class Module {} {
+              class Source with {} {}
+              class Chosen extends Source with {} {}
+              class Holder {
+                |
+                  with = 1.
+                |
+              } {
+                public method read: other {
+                  return with + other extends
+                }
+              }
+            }
+        "};
+        let keyword = Some((TokenCategory::Keyword, false));
+        assert_eq!(
+            classified_occurrences(text, "with"),
+            [
+                Some((Method, true)),
+                Some((Method, false)),
+                Some((Property, true)),
+                Some((Property, false)),
+            ]
+        );
+        assert_eq!(
+            classified_occurrences(text, "extends"),
+            [keyword, Some((Method, false))]
+        );
+    }
+
+    /// An object literal is refused, a gap, but read on for the editor's
+    /// tree, whose `object`, `extends` and `with` are keywords.
+    // spec: syntax.next.object-literal
+    // spec: syntax.gap.object-literal
+    #[test]
+    fn an_object_literals_words_are_keywords_in_newspeaknext() {
+        let text = indoc::indoc! {"
+            NewspeakNext
+            class Module {} {
+              public method make {
+                return object extends Base with Mixin {} {}.
+              }
+            }
+        "};
+        let analysis = crate::analysis::analyze(text);
+        let keyword_at = |needle: &str| {
+            let start = text.find(needle).expect("the word") as u32;
+            analysis.classified.iter().any(|classified| {
+                classified.span == Span::new(start, start + needle.len() as u32)
+                    && classified.category == TokenCategory::Keyword
+            })
+        };
+        for word in ["object", "extends", "with"] {
+            assert!(keyword_at(word), "`{word}` is a keyword");
         }
     }
 

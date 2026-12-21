@@ -106,8 +106,9 @@ asks for nothing to be decided (a long line left long).
 5. **Slots.** The opening and the closing bar each on their own line at +2,
    one slot per line at +4, each with its period; the access modifiers
    as written, and a simultaneous section's two bars `||` however
-   written, `| |` too -- a comment between them on a line of its own
-   between them (`r[syntax.vertical-bar]`); an initializer breaks by the
+   written, `| |` too in Newspeak3 -- a comment between them on a line
+   of its own between them (`r[syntax.vertical-bar]`); an initializer
+   breaks by the
    expression rules relative to its slot. An empty slot list (`| |`,
    `|| ||`) is dropped, unless a comment stands between its bars, and
    one kept so keeps its kind, a simultaneous one its `||` on each side.
@@ -267,7 +268,9 @@ asks for nothing to be decided (a long line left long).
     between the pairs, `?` touching its name -- `<_>`, `<x:>`,
     `<x: ?y z: <w: 1>>`, `<{1. 2}>` -- its literals as written; a `>` is
     kept apart from a token it would join, `<#+ >`, but for a nested
-    pattern's, so `>>` closes two (`r[syntax.closing-angle]`). A comment
+    pattern's in Newspeak3, so `>>` closes two (`r[syntax.closing-angle]`),
+    and `> >` in NewspeakNext, which splits no `>`
+    (`r[syntax.next.closing-angle]`). A comment
     among a pattern's tokens stays where it stood, one between `?` and its
     name between them, `? (* c *)y`; one that ends its line keeps ending
     it, and the pattern goes on at the start of the next line, at the
@@ -280,18 +283,22 @@ asks for nothing to be decided (a long line left long).
 20. **Type annotations.** One space before `<`, none inside: `name <String>`,
     `at: index <Integer>`, `size ^<Integer> = (`. Inside a type: `List[String]`,
     `Map[K, V]` (a space after the comma, none before), `String | Nil`
-    (spaces around `|`), `[:Integer | Boolean]`. Beyond these, the tokens of
-    a type are spaced as an expression's are -- a space after a keyword and
-    around a binary operator or the bound operator `<:` -- a `where` clause
-    has a space inside its braces and around its `::`
-    (`where { E <: Number }`), and two tokens that written together would lex
-    as something else are always separated, so a reprinted type reads back
-    as the same tokens. A type is never broken and stays with its name; its
-    spelling is kept and only these spaces are decided. A comment inside a
-    type stays where it stood among its tokens. *Why:* the type is printed
-    from its structure ([frontend.md](frontend.md), "AST"), which decides
-    the tokens; their spacing is decided from the tokens alone, as it was
-    when types were kept as tokens, so that no formatted source changes.
+    (spaces around `|`), `[:Integer | Boolean]`, a tuple type as a tuple
+    is (rule 17), `{A. B}`, `{}`. Beyond these, the tokens of
+    a type are spaced as an expression's are -- a space after a keyword,
+    around a binary operator or the bound operator `<:`, after a `;` and
+    none before it (rule 25), and between an operand and the word or
+    number after it: two types one after the other, `(A; B) JS Array[T]`,
+    and an inference's numbers, `arg 1 of (arg 2)`, `arg -3` -- a
+    `where` clause has a space inside its braces and around its `::`
+    (`where { E <: Number }`), and two tokens that written together would
+    lex as something else are always separated, so a reprinted type
+    reads back as the same tokens. A type is never broken and stays with
+    its name; its spelling is kept and only these spaces are decided. A
+    comment inside a type stays where it stood among its tokens. *Why:*
+    the type is printed from its structure ([frontend.md](frontend.md),
+    "AST"), which decides the tokens; their spacing is decided from the
+    tokens alone, as it was when types were kept as tokens.
 21. **Comments** stay with the node they are attached to
     ([frontend.md](frontend.md), "Comments"): a *leading* comment on its own
     lines belongs to the node after it and moves with it; a *trailing* one,
@@ -360,10 +367,70 @@ asks for nothing to be decided (a long line left long).
     `<:` at +4 when too long (rule 3). Nested classes follow the same rules,
     indented.
 25. **Spacing between tokens.** One space around a binary operator, one
-    after a keyword, none before `.` or `;`, `receiver <-: message`.
-
-Open: [issue 422](../issues/0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md),
-some tokens of a type or a `where` clause are spaced against rule 20.
+    after a keyword, none before `.` or `;` and one after
+    them, `receiver <-: message`.
+26. **A NewspeakNext module in its own brackets.** Every rule above lays
+    out a NewspeakNext module as it lays out Newspeak3's, each bracket
+    written as the module's dialect writes it: a class body's three
+    groups and a method's body in braces, no `=` between a method's
+    pattern and its body, a closure in braces and a tuple in brackets
+    (`r[syntax.next.class-body]`, `r[syntax.next.method]`,
+    `r[syntax.next.block]`, `r[syntax.next.tuple]`); a method's header
+    `[access] method pattern [-> <Type>] {`, the word `method` after the
+    access modifier and a space after it, and a return type after one
+    space, ` -> `, where rule 9 writes `^<Type>`
+    (`r[syntax.next.return-type]`); a return written `return ` and its
+    expression where Newspeak3 writes `^` (`r[syntax.next.return]`); a class
+    header without `=`, `extends` where Newspeak3 writes `=` before the
+    superclass clause and `with` where it writes `<:`, a class with no
+    superclass clause written without either, and a header broken as
+    rule 3 breaks Newspeak3's, and a body-less application as rule 24
+    does, `extends` where they break before `=` and `with` where they
+    break before `<:`: on one line while it fits, else outside in --
+    first before `extends`, the `with` chain kept on the `extends` line
+    while it fits there, else before each `with` -- each such word
+    starting its line at +4, as a broken keyword message's further
+    keywords do (rule 13), and a broken header that fits again joined
+    onto one line (`r[syntax.next.class-declaration]`,
+    `r[syntax.next.mixin-application]`); a block type in braces and a
+    tuple type in brackets, laid out as Newspeak3's tuple and block types
+    are, and `satisfies` where Newspeak3 writes `<:` before a bound
+    (`r[syntax.next.type]`, `r[syntax.next.type-parameters]`,
+    `r[syntax.next.where-clause]`); a simultaneous section's delimiter
+    the one token `||`, which holds no comment, and a closure's
+    parameters' `|` apart from its temporaries' bar, which rule 5 puts
+    on a line of its own (`r[syntax.next.slot-section]`,
+    `r[syntax.next.vertical-bar]`); an interpolated string's texts as
+    their tokens spell them, a multi-line one's lines and indentation
+    among them; a one-line string's expressions laid out flat, whatever
+    the width -- a closure's statements, a cascade's messages and the
+    comments between them on the string's line -- since the lexer reads
+    no line break inside one (`Document::Flat`,
+    `r[lex.next.string.interpolation]`), and a multi-line string's laid
+    out as any expression is (`r[syntax.next.interpolation]`); a parenthesized
+    receiver's expression in its parentheses, one space before the
+    class's name (`r[syntax.next.inheritance-clause.parenthesized]`);
+    an object literal, which `parse` refuses but the editor's tree
+    holds, as `object`, its clauses as a class header's and its class
+    body (`r[syntax.next.object-literal]`); and every literal as rule 18
+    writes it -- an escape an escape, a raw string with its `r` and its
+    `#`s, a quoted symbol in its quotes, a number with its `_` and its
+    base prefix -- a multi-line string, raw or not, keeping each of its
+    lines where it stood, so that the indentation its closing line takes
+    from every line gives the value it gave wherever the statement
+    moves (`r[lex.next.string.escape]`, `r[lex.next.string.raw]`,
+    `r[lex.next.string.indentation]`, `r[lex.next.number.prefix]`). An
+    empty slot section, `| |` or `|| ||`, and a tuple's last `.` are left
+    out, as rule 5 and rule 17 leave them out of Newspeak3's. A rule that names
+    `(`, `[` or `{` names the bracket in that role, and a method's
+    opened-up body opens at the end of its header's line,
+    `method foo {`.
+    Whether two tokens touching would lex as one is asked in the
+    module's dialect (`joins_cleanly`, `swallows`), and a closing `>`
+    is never written against a `>` or anything else it would join, since
+    NewspeakNext splits none. *Why:* the dialect
+    changes the brackets and nothing the layout decides; one layout for
+    both keeps a module's shape when it moves to NewspeakNext.
 
 ## How the printer works
 
@@ -541,6 +608,58 @@ linear in the output.
   syntax error is left alone, its diagnostics printed, the exit status 1,
   and the other files are still formatted. A UTF-8 byte-order mark is
   kept: the text after it is formatted and the mark written back in front.
+- `ns_syntax::convert(&Module, Dialect) -> Result<Module, Vec<Diagnostic>>`
+  and `ns_syntax::convert_source(&str, Dialect) -> Result<String,
+  Vec<Diagnostic>>` -- the converter between the dialects
+  (`crates/ns-syntax/src/convert.rs`; `r[syntax.next.conversion]`): a
+  module written as the module of the other dialect that means the same,
+  or every refusal, in source order, of what has no form there, each
+  naming its rule and its place. The printer writes each dialect's own
+  brackets, words and bars from the module's dialect, so the converter
+  changes only what the tree keeps as written -- the language id and the
+  spellings of strings, symbols and numbers --, an interpolation, which
+  Newspeak3 gets as the concatenation it means, a name `object` that
+  NewspeakNext would read as an object literal's word, put in
+  parentheses, and the comments' anchors between the own tokens one
+  dialect counts and the other does not (`attach.rs`): the language id a
+  Newspeak3 module may leave out, a method's word `method` and the `=`
+  before its body, a class header's `=` without a superclass clause and
+  a simultaneous section's bars, counted by the printer's own counters
+  (`printer::method_tokens_before_body`,
+  `printer::class_tokens_before_inheritance`). A comment between two
+  tokens of which the other dialect writes only one lands where that
+  dialect's attachment puts it, so a round trip may move it across the
+  `=`. A string goes to NewspeakNext readably: as written where
+  NewspeakNext reads it alike, in the quote it does not hold or with
+  `\'`, raw where it holds a `\`, and multi-line where it holds a line
+  break, its closing `"""` at the start of its line so that no line of
+  the value is read as indentation. `convert_source` parses, converts and
+  prints with the source's line ending, then parses its own text again
+  and refuses, under `r[syntax.next.conversion]` and at the first slot,
+  method or class header that differs, a text that does not parse or
+  says otherwise than the converted module (`reads_back`), so that a
+  form the converter misses is refused rather than written; converting
+  into the module's own dialect answers it as it is. Two properties hold it
+  (`crates/ns-syntax/tests/convert.rs`): every Newspeak3 module of the
+  repository converted to NewspeakNext and back says what it said, but
+  for its strings' spellings and the language id, and every NewspeakNext
+  module converted to Newspeak3 parses as the tree the converter made;
+  and every golden converted into the other dialect, Newspeak3 to
+  NewspeakNext and NewspeakNext to Newspeak3, runs to its recorded
+  outcome under both lowerings
+  (`crates/ns-cli/tests/converted_goldens.rs`), but for the goldens the
+  converter refuses for a decided reason and those whose program holds
+  Newspeak source as its data, which that test lists per direction and
+  holds to being refused and to converting and running otherwise than
+  recorded.
+- `ns-next-analyzer fmt --to <Newspeak3|NewspeakNext> [--check]
+  [paths…]` -- as `fmt`, each module converted into the dialect first; a
+  module with something that has no form there is left as it is, its
+  refusals printed with their places and rules, `file:line:column:
+  error: message [rule]`, and the exit status is 1.
+- `workspace/executeCommand` `newspeak.convertDialect` -- the server's
+  conversion of an open document ([editor-support.md](editor-support.md),
+  "Converting between the dialects").
 - `textDocument/formatting` -- the server announces
   `documentFormattingProvider` and answers one `TextEdit` replacing the open
   document's whole text, or none when it is formatted already or does not
@@ -558,12 +677,20 @@ permissions and replaces a symlink with a file.
   `a_deeply_nested_document_lays_out_and_drops_on_a_small_stack`.
 - **Idempotent.** Formatting a formatted source changes nothing:
   `formatting_is_idempotent`, over every source in `corpus/modules`,
-  `goldens`, `benchmarks` and the core library (more than 590).
+  `goldens`, `benchmarks` and the core library (more than 590), and
+  `formatting_a_newspeak_next_module_is_idempotent`, over every
+  NewspeakNext golden, each of which `parse` must accept, and every
+  NewspeakNext module `parse` accepts among the formal model's and the
+  analyzer's syntax fixtures, the fixtures accepted and refused pinned
+  by count, so that a fixture turning refused fails rather than drops
+  out.
 - **Preserving.** The formatted source parses to the same tree as the
   original, compared by `Module::without_positions` (spans, a block
   comment's column and each comment's `Placement` erased, since they are
   layout; anchors compared; an empty part read as absent):
-  `formatting_preserves_the_module` over the same sources, and
+  `formatting_preserves_the_module` over the same sources,
+  `formatting_preserves_a_newspeak_next_module` over the NewspeakNext
+  ones -- a string's spelling, `text`, among what is compared -- and
   `comments_everywhere_keep_their_owners` over sources with comments
   around and inside every kind of node, in every placement.
 - **Deterministic.** The output depends on the tree and the line ending

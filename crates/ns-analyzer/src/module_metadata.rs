@@ -294,6 +294,52 @@ mod tests {
         assert!(messages(declared).is_empty(), "{:?}", messages(declared));
     }
 
+    /// A NewspeakNext module's metadata is a Newspeak3 module's: the
+    /// `:module:` after the language id declares the module, the one
+    /// before a factory parameter documents an expectation, and each is
+    /// checked alike, a malformed id refused and a malformed expectation
+    /// warned of.
+    // spec: syntax.next.class-declaration
+    #[test]
+    fn a_newspeaknext_modules_metadata_is_checked_alike() {
+        let declared = indoc! {"
+            NewspeakNext
+            (* :module: com.acme.Json@1.0.0 *)
+            class Json usingPlatform: (* :module: a.B@1.2 *) platform {} {}
+        "};
+        let module = ns_syntax::parse(declared).expect("the module parses");
+        let checked = check(&module, declared, None);
+        assert!(checked.findings.is_empty());
+        let shown: Vec<Span> = checked
+            .shown
+            .iter()
+            .map(|(_, metadata)| *metadata)
+            .collect();
+        let offset_of = |needle: &str| declared.find(needle).expect("the metadata");
+        assert_eq!(
+            shown
+                .iter()
+                .map(|span| span.start as usize)
+                .collect::<Vec<_>>(),
+            [
+                offset_of("(* :module: a.B"),
+                offset_of("(* :module: com.acme")
+            ]
+        );
+        let malformed = indoc! {"
+            NewspeakNext
+            (* :module: com.acme.Other *)
+            class Json usingPlatform: (* :module: a..B *) platform {} {}
+        "};
+        let module = ns_syntax::parse(malformed).expect("the module parses");
+        let severities: Vec<Severity> = check(&module, malformed, None)
+            .findings
+            .iter()
+            .map(|finding| finding.severity)
+            .collect();
+        assert_eq!(severities, [Severity::Warning, Severity::Error]);
+    }
+
     #[test]
     fn another_tag_is_not_checked() {
         let text = indoc! {"

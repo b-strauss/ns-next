@@ -215,17 +215,20 @@ theorem inputWeight_eq_loop : @inputWeight = @inputWeightLoop := by
   rw [inputWeightLoop, inputWeightOnto_eq, Nat.zero_add]
 
 /-- The split a terminal class reads a token as, where it reads one:
-the closing `>` and the `|` expected (decision 28). -/
-def Terminal.split : Terminal → GrammarToken → Option (GrammarToken × List GrammarToken)
-  | .closingAngle, token => splitClosingAngle token
-  | .expectedBar, token => splitDoubleBar token
+the closing `>` and the `|` expected (decision 28), the rest read in
+`dialect`. -/
+def Terminal.split (dialect : Dialect) :
+    Terminal → GrammarToken → Option (GrammarToken × List GrammarToken)
+  | .closingAngle, token => splitClosingAngle dialect token
+  | .expectedBar, token => splitDoubleBar dialect token
   | _, _ => none
 
 /-- A terminal read at `position`, whole or split (`Matches`): the
 terminal as read, the position after it and the weight of the input
-left, below `remaining`. -/
-def readTerminal (tokens : Array GrammarToken) (terminal : Terminal) (position : Position)
-    (remaining : Nat) : Option (GrammarToken × Position × { left : Nat // left < remaining }) :=
+left, below `remaining`, a split token's rest read in `dialect`. -/
+def readTerminal (dialect : Dialect) (tokens : Array GrammarToken) (terminal : Terminal)
+    (position : Position) (remaining : Nat) :
+    Option (GrammarToken × Position × { left : Nat // left < remaining }) :=
   match position.next tokens with
   | none => none
   | some (token, after) =>
@@ -234,7 +237,7 @@ def readTerminal (tokens : Array GrammarToken) (terminal : Terminal) (position :
         some (token, after, ⟨remaining - tokenWeight token, by unfold tokenWeight at *; omega⟩)
       else none
     else
-      match terminal.split token with
+      match terminal.split dialect token with
       | some (first, more) =>
         if bounded : inputWeight more < tokenWeight token ∧ tokenWeight token ≤ remaining then
           some (first, ⟨more ++ after.pieces, after.index⟩,
@@ -509,7 +512,7 @@ inductive Descent where
 section Interpreter
 
 variable (table : Nonterminal → PegExpression) (rank : Nonterminal → Nat) (top : Nat)
-  (tokens : Array GrammarToken)
+  (tokens : Array GrammarToken) (dialect : Dialect)
 
 /-- Proves a measure of the interpreter lower, lexicographically. -/
 scoped macro "lexicographic" : tactic =>
@@ -536,7 +539,7 @@ def evaluate (expression : PegExpression) (input : Position)
     (remaining bound depth : Nat) : Outcome :=
   match expression with
   | .terminal terminal =>
-    match readTerminal tokens terminal input remaining with
+    match readTerminal dialect tokens terminal input remaining with
     | some (token, rest, left) => .success [.leaf token] rest left.1 depth
     | none => .failure
   | .nonterminal nonterminal =>

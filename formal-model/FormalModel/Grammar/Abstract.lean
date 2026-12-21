@@ -362,12 +362,17 @@ def signed (negative : Bool) (magnitude : Nat) : Int :=
 digits, a radix number's after its `r`, a `-` in both places negating
 twice, though the lexer writes no such number, and a radix is read in
 base 10 (Bracha §5.1.1). Only an uppercase letter is an extended digit, so the
-first `r` ends the radix and the first `e` begins the exponent. -/
+first `r` ends the radix and the first `e` begins the exponent. A
+NewspeakNext number is read as Newspeak3 writes its value, without its
+separators and with its base prefix as its radix
+(`TokenCondition.numberInRadixForm`). -/
 -- spec: lex.number
 -- spec: lex.number.radix
+-- spec: lex.next.number.separator
+-- spec: lex.next.number.prefix
 def numberParts (text : String) : NumberParts :=
   let (leadingMinus, unsigned) : Bool × List Char :=
-    match text.toList with
+    match (TokenCondition.numberInRadixForm text).toList with
     | '-' :: rest => (true, rest)
     | characters => (false, characters)
   let (radix, afterRadix) : Nat × List Char :=
@@ -544,26 +549,365 @@ def undoubled : List Char → List Char
   | character :: rest => character :: undoubled rest
   | [] => []
 
-/-- The text a string literal holds: what stands between its quotes, a
-single-quoted one's doubled quote standing for one, a double-quoted one
-without any escape (`r[semantics.literal.string]`). -/
+/-- Where a NewspeakNext string's characters are read: in plain text,
+after a `\`, after `\u`, or among a `\u{…}` escape's digits, the
+value they make so far. -/
+inductive EscapeState where
+  | plain
+  | escaping
+  | opening
+  | scalar (value : Nat)
+
+/-- The value of a hexadecimal digit, either case. -/
+def hexadecimalValue? (character : Char) : Option Nat :=
+  if '0' ≤ character && character ≤ '9' then some (character.toNat - '0'.toNat)
+  else if 'a' ≤ character && character ≤ 'f' then some (character.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ character && character ≤ 'F' then some (character.toNat - 'A'.toNat + 10)
+  else none
+
+/-- One character of a NewspeakNext string read, the characters read so
+far kept in reverse. It reads the strings the lexer accepted, which
+hold only the escapes the escape's production takes, and no other; on
+another spelling it drops an unknown escape's `\` where `ns-syntax`
+keeps it, which nothing observes, since both read accepted strings
+only. -/
+def unescapeStep : EscapeState × List Char → Char → EscapeState × List Char
+  | (.plain, read), '\\' => (.escaping, read)
+  | (.plain, read), character => (.plain, character :: read)
+  | (.escaping, read), 'n' => (.plain, '\n' :: read)
+  | (.escaping, read), 't' => (.plain, '\t' :: read)
+  | (.escaping, read), 'r' => (.plain, '\r' :: read)
+  | (.escaping, read), '0' => (.plain, Char.ofNat 0 :: read)
+  | (.escaping, read), 'u' => (.opening, read)
+  | (.escaping, read), character => (.plain, character :: read)
+  | (.opening, read), '{' => (.scalar 0, read)
+  | (.opening, read), character => (.plain, character :: read)
+  | (.scalar value, read), '}' => (.plain, Char.ofNat value :: read)
+  | (.scalar value, read), character =>
+    match hexadecimalValue? character with
+    | some digit => (.scalar (value * 16 + digit), read)
+    | none => (.plain, character :: read)
+
+/-- A NewspeakNext string's characters between its quotes with each
+escape read as the character it names (`r[lex.next.string.escape]`):
+`\n`, `\t`, `\r`, `\0`, `\\`, `\'`, `\"` and `\u{…}`. -/
+-- spec: lex.next.string.escape
+def unescaped (characters : List Char) : List Char :=
+  (characters.foldl unescapeStep (.plain, [])).2.reverse
+
+/-- A text's lines, split at each line break -- a carriage return and a
+line feed together one -- with `current` the characters of the line
+being read, in reverse. -/
+def splitLines (current : List Char) : List Char → List (List Char)
+  | [] => [current.reverse]
+  | '\r' :: '\n' :: rest => current.reverse :: splitLines [] rest
+  | character :: rest =>
+    if isLineBreak character then current.reverse :: splitLines [] rest
+    else splitLines (character :: current) rest
+
+/-- A multi-line string's line without the closing line's `indentation`,
+a blank line the indentation does not begin read as empty
+(`r[lex.next.string.indentation]`). -/
+def unindented (indentation line : List Char) : List Char :=
+  if indentation.isPrefixOf line then line.drop indentation.length
+  else if line.all isIndentation then []
+  else line
+
+/-- A multi-line string's line read, its escapes taken: escaping at its
+end where a `\` that begins no escape ends it but for spaces and tabs,
+the continuation that joins it to the next line
+(`r[lex.next.string.continuation]`), which `unescapeStep` leaves
+escaping, its spaces and tabs not the string's. -/
+def lineRead (line : List Char) : EscapeState × List Char :=
+  match ((line.reverse.dropWhile isIndentation).reverse).foldl unescapeStep (.plain, []) with
+  | (.escaping, read) => (.escaping, read)
+  | _ => line.foldl unescapeStep (.plain, [])
+
+/-- A multi-line string's line read, a raw one's, `raw`, as it stands,
+with no escape and no continuation (`r[lex.next.string.raw.multi-line]`). -/
+def lineReadIn (raw : Bool) (line : List Char) : EscapeState × List Char :=
+  if raw then (.plain, line.reverse) else lineRead line
+
+/-- A multi-line string's lines read: each line's escapes, but in a raw
+one, `raw`, and a line feed between two lines but after a line a
+continuation joins to the next (`r[lex.next.string.line-ending]`,
+`r[lex.next.string.continuation]`). -/
+def linesValue (raw : Bool) (indentation : List Char) : List (List Char) → List Char
+  | [] => []
+  | [line] => (lineReadIn raw (unindented indentation line)).2.reverse
+  | line :: next :: others =>
+    match lineReadIn raw (unindented indentation line) with
+    | (.escaping, read) => read.reverse ++ linesValue raw indentation (next :: others)
+    | (_, read) => read.reverse ++ '\n' :: linesValue raw indentation (next :: others)
+
+/-- A NewspeakNext multi-line string's value, over its characters after
+its opening `"""` (`r[lex.next.string.multi-line]`): past its line
+break, the lines before its closing line -- the line `closing`, its
+closing delimiter, ends --, each without the closing line's indentation
+and its escapes read, but in a raw one, `raw`, joined by a line feed. On
+a spelling the lexer refused it reads as far as it goes, as `ns-syntax`
+does for the editor's recovered module. -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+-- spec: lex.next.string.continuation
+-- spec: lex.next.string.raw.multi-line
+def multiLineValue (closing : List Char) (raw : Bool) (afterOpening : List Char) :
+    List Char :=
+  let content := match afterOpening with
+    | '\r' :: '\n' :: rest => rest
+    | character :: rest => if isLineBreak character then rest else afterOpening
+    | [] => []
+  let (lines, indentation) :=
+    if closing.reverse.isPrefixOf content.reverse then
+      let beforeClosing := (content.reverse.drop closing.length)
+      let closingLine := beforeClosing.takeWhile (fun character => !isLineBreak character)
+      if closingLine.all isIndentation then
+        match beforeClosing.dropWhile (fun character => !isLineBreak character) with
+        | '\n' :: '\r' :: earlier => (earlier.reverse, closingLine.reverse)
+        | _ :: earlier => (earlier.reverse, closingLine.reverse)
+        | [] => ([], closingLine.reverse)
+      else (content, [])
+    else (content, [])
+  linesValue raw indentation (splitLines [] lines)
+
+/-- A NewspeakNext raw string's value, over its characters past its `r`
+(`r[lex.next.string.raw]`): what stands between its opening quote and
+its closing one that as many `#` follow as its opening has, every `\`
+its own; a multi-line raw string's lines read as an ordinary multi-line
+string's are, without escapes (`r[lex.next.string.raw.multi-line]`). On
+a spelling the lexer refused it reads as far as it goes, as `ns-syntax`
+does for the editor's recovered module. -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+def rawValue (afterPrefix : List Char) : List Char :=
+  let hashes := afterPrefix.takeWhile (· == '#')
+  let afterHashes := afterPrefix.dropWhile (· == '#')
+  if tripleQuote.isPrefixOf afterHashes then
+    multiLineValue (tripleQuote ++ hashes) true (afterHashes.drop 3)
+  else
+    match afterHashes with
+    | [] => []
+    | quote :: body =>
+      if (quote :: hashes).reverse.isPrefixOf body.reverse then
+        (body.reverse.drop (hashes.length + 1)).reverse
+      else body
+
+/-- The text a string literal holds in `dialect`: what stands between
+its quotes -- in Newspeak3 a single-quoted one's doubled quote standing
+for one and a double-quoted one without any escape, in NewspeakNext
+each escape read as the character it names
+(`r[semantics.literal.string]`). -/
 -- spec: semantics.literal.string
 -- spec: lex.string.double-quoted
-def stringValue (text : String) : String :=
-  match text.toList with
-  | '"' :: rest => String.ofList rest.dropLast
-  | _ :: rest => String.ofList (undoubled rest.dropLast)
-  | [] => ""
+-- spec: lex.next.string
+def stringValue (dialect : Dialect) (text : String) : String :=
+  match dialect, text.toList with
+  | .newspeak3, '"' :: rest => String.ofList rest.dropLast
+  | .newspeak3, _ :: rest => String.ofList (undoubled rest.dropLast)
+  | .newspeakNext, '"' :: '"' :: '"' :: rest =>
+    String.ofList (multiLineValue tripleQuote false rest)
+  | .newspeakNext, 'r' :: rest => String.ofList (rawValue rest)
+  | .newspeakNext, _ :: rest => String.ofList (unescaped rest.dropLast)
+  | _, [] => ""
 
-/-- The text of the symbol a symbol literal denotes: what follows its
-`#`, a quoted one's text read as a string literal's
-(`r[semantics.literal.symbol]`). -/
+/-- `text` without `affix` at its start, where it begins it. -/
+def withoutPrefix (affix text : List Char) : List Char :=
+  if affix.isPrefixOf text then text.drop affix.length else text
+
+/-- `text` without `affix` at its end, where it ends it. -/
+def withoutSuffix (affix text : List Char) : List Char :=
+  (withoutPrefix affix.reverse text.reverse).reverse
+
+/-- What opens an interpolation inside a string's text, `\(`. -/
+def interpolationOpening : List Char := ['\\', '(']
+
+/-- A multi-line interpolated string's text's lines read
+(`interpolationValues`): each line without `indentation` but a first
+line that continues the one an interpolation ended, `unindentFirst`
+false, its escapes read, joined by a line feed or, after a continuation,
+by nothing. -/
+def interpolationLinesValue (indentation : List Char) :
+    Bool → List (List Char) → List Char
+  | _, [] => []
+  | unindentFirst, [line] =>
+    (lineRead (if unindentFirst then unindented indentation line else line)).2.reverse
+  | unindentFirst, line :: next :: others =>
+    match lineRead (if unindentFirst then unindented indentation line else line) with
+    | (.escaping, read) => read.reverse ++ interpolationLinesValue indentation true (next :: others)
+    | (_, read) => read.reverse ++ '\n' :: interpolationLinesValue indentation true (next :: others)
+
+/-- The texts an interpolated string holds, over the spellings of its
+head, its middles and its tail (`r[syntax.next.interpolation]`): each
+without its delimiters -- the opening quote or the `)` that ends an
+interpolation, and the `\(` that opens one or the closing quote -- and
+read as a string's text is: a one-line string's with its escapes read,
+a multi-line one's as `multiLineValue` reads its lines -- the line
+break after its opening `"""` not its own, the closing line's
+indentation taken from each line but the ones an interpolation's `)`
+begins, each line's escapes read and the lines joined by a line feed or,
+after a continuation, by nothing (`r[lex.next.string.multi-line]`,
+`r[lex.next.string.indentation]`). -/
+-- spec: syntax.next.interpolation
+def interpolationValues (pieces : List String) : List String :=
+  match pieces.map String.toList with
+  | [] => []
+  | head :: later =>
+    let multiLine := tripleQuote.isPrefixOf head
+    let quote := if multiLine then tripleQuote else head.take 1
+    let count := later.length
+    let segments := (head :: later).zipIdx.map fun (piece, index) =>
+      let afterOpening := if index == 0 then withoutPrefix quote piece else withoutPrefix [')'] piece
+      if index == count then withoutSuffix quote afterOpening
+      else withoutSuffix interpolationOpening afterOpening
+    if !multiLine then segments.map fun segment => String.ofList (unescaped segment)
+    else
+      let segments := match segments with
+        | first :: others =>
+          (match first with
+            | '\r' :: '\n' :: rest => rest
+            | character :: rest => if isLineBreak character then rest else first
+            | [] => []) :: others
+        | [] => []
+      let closing := segments.getLastD []
+      let closingLine := (closing.reverse.takeWhile fun character => !isLineBreak character).reverse
+      let (indentation, segments) :=
+        if closingLine.all isIndentation then
+          let beforeClosingLine := (closing.reverse.drop closingLine.length)
+          let lastSegment := match beforeClosingLine with
+            | '\n' :: '\r' :: earlier => earlier.reverse
+            | '\n' :: earlier => earlier.reverse
+            | '\r' :: earlier => earlier.reverse
+            | earlier => earlier.reverse
+          (closingLine, segments.dropLast ++ [lastSegment])
+        else ([], segments)
+      segments.zipIdx.map fun (segment, index) =>
+        String.ofList (interpolationLinesValue indentation (index == 0) (splitLines [] segment))
+
+/-- An interpolated string's parts over its node's children: each text's
+token its spelling and the value `values` holds for it in order, each
+expression itself. -/
+def interpolationParts : List String → List Fragment → List InterpolationPart
+  | values, .token _ text :: rest =>
+    .text text (values.headD "") :: interpolationParts values.tail rest
+  | values, .expression expression :: rest =>
+    .expression expression :: interpolationParts values rest
+  | values, _ :: rest => interpolationParts values rest
+  | _, [] => []
+
+/-- The text of the symbol a symbol literal denotes in `dialect`: what
+follows its `#`, a quoted one's text read as a string literal's
+(`r[semantics.literal.symbol]`) -- in NewspeakNext of either quote
+(`r[lex.next.symbol.quoted]`). -/
 -- spec: semantics.literal.symbol
-def symbolValue (text : String) : String :=
-  match text.toList with
-  | '#' :: '\'' :: rest => String.ofList (undoubled rest.dropLast)
-  | '#' :: rest => String.ofList rest
-  | other => String.ofList other
+-- spec: lex.next.symbol.quoted
+def symbolValue (dialect : Dialect) (text : String) : String :=
+  match dialect, text.toList with
+  | .newspeak3, '#' :: '\'' :: rest => String.ofList (undoubled rest.dropLast)
+  | .newspeakNext, '#' :: '\'' :: rest => String.ofList (unescaped rest.dropLast)
+  | .newspeakNext, '#' :: '"' :: rest => String.ofList (unescaped rest.dropLast)
+  | _, '#' :: rest => String.ofList rest
+  | _, other => String.ofList other
+
+/-- Each escape has the value it names, either quote alike, and a
+scalar value's escape its character in either case
+(`crates/ns-syntax/src/literal_values.rs`'s `escapes_have_their_values`). -/
+-- spec: lex.next.string.escape
+theorem escapes_have_their_values :
+    stringValue .newspeakNext "'\\n\\t\\r\\0\\\\\\'\\\"'" = "\n\t\r\x00\\'\"" ∧
+      stringValue .newspeakNext "\"\\u{41}\\u{1f600}\\u{1F600}\"" = "A😀😀" ∧
+      stringValue .newspeakNext "'it\\'s'" = "it's" := by
+  decide +kernel
+
+/-- A multi-line string's lines lose the closing line's indentation, a
+blank line reads empty where the indentation does not begin it, every
+line break reads as a line feed, a `\` before a line break joins two
+lines, and quotes stand freely (`literal_values.rs`'s tests of the same
+names). -/
+-- spec: lex.next.string.multi-line
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+-- spec: lex.next.string.continuation
+theorem multi_line_strings_have_their_values :
+    stringValue .newspeakNext "\"\"\"\n    a\n      b\n    \"\"\"" = "a\n  b" ∧
+      stringValue .newspeakNext "\"\"\"\n\t\ta\n\t\t\tb\n\t\t\"\"\"" = "a\n\tb" ∧
+      stringValue .newspeakNext "\"\"\"\na\n\"\"\"" = "a" ∧
+      stringValue .newspeakNext "\"\"\"\n  \"\"\"" = "" ∧
+      stringValue .newspeakNext "\"\"\"\n  a  \n  \"\"\"" = "a  " ∧
+      stringValue .newspeakNext "\"\"\"\n    a\n\n  \n      \n    b\n    \"\"\"" =
+        "a\n\n\n  \nb" ∧
+      stringValue .newspeakNext "\"\"\"\n\n  \"\"\"" = "" ∧
+      stringValue .newspeakNext "\"\"\"\n  a\n    b\n\n  c\n  \"\"\"" = "a\n  b\n\nc" ∧
+      stringValue .newspeakNext "\"\"\"\r\n  a\r\n    b\r\n\r\n  c\r\n  \"\"\"" = "a\n  b\n\nc" ∧
+      stringValue .newspeakNext "\"\"\"\r  a\r    b\r\r  c\r  \"\"\"" = "a\n  b\n\nc" ∧
+      stringValue .newspeakNext "\"\"\"\r\na\\rb\r\n\"\"\"" = "a\rb" ∧
+      stringValue .newspeakNext "\"\"\"\n  a \\\n    b\\\n  c\n  \"\"\"" = "a   bc" ∧
+      stringValue .newspeakNext "\"\"\"\r\n  a \\\r\n    b\\\r\n  c\r\n  \"\"\"" = "a   bc" ∧
+      stringValue .newspeakNext "\"\"\"\r  a \\\r    b\\\r  c\r  \"\"\"" = "a   bc" ∧
+      stringValue .newspeakNext "\"\"\"\n  a\\ \n  b\n  \"\"\"" = "ab" ∧
+      stringValue .newspeakNext "\"\"\"\r\n  a \\ \t\r\n    b\\\r\n  c\r\n  \"\"\"" = "a   bc" ∧
+      stringValue .newspeakNext "\"\"\"\n  a\\\\ \n  \"\"\"" = "a\\ " ∧
+      stringValue .newspeakNext "\"\"\"\n  \" \"\" \\\"\"\" \\u{41}\n  \"\"\"" = "\" \"\" \"\"\" A" := by
+  decide +kernel
+
+/-- A raw string's value is what stands between its delimiters, every
+`\` its own; a multi-line raw string's lines lose the closing line's
+indentation and keep everything else; a spelling the lexer refused, which
+the editor's recovered module holds, is read as far as it goes
+(`literal_values.rs`'s tests of the same names). -/
+-- spec: lex.next.string.raw
+-- spec: lex.next.string.raw.multi-line
+-- spec: lex.next.string.indentation
+theorem a_raw_string_is_what_stands_between_its_delimiters :
+    stringValue .newspeakNext "r'C:\\temp'" = "C:\\temp" ∧
+      stringValue .newspeakNext "r\"\\(x)\\n\"" = "\\(x)\\n" ∧
+      stringValue .newspeakNext "r#\"say \"hi\"\"#" = "say \"hi\"" ∧
+      stringValue .newspeakNext "r##\"a\"#b\"##" = "a\"#b" ∧
+      stringValue .newspeakNext "r''" = "" ∧
+      stringValue .newspeakNext "r\"\"\"\r\n  a\\\r\n    \\n\r\n\r\n  b\r\n  \"\"\"" =
+        "a\\\n  \\n\n\nb" ∧
+      stringValue .newspeakNext "r#\"\"\"\n  a \"\"\" b\n  \"\"\"#" = "a \"\"\" b" ∧
+      stringValue .newspeakNext "r'" = "" ∧
+      stringValue .newspeakNext "r'ab" = "ab" ∧
+      stringValue .newspeakNext "r#\"a\n" = "a\n" ∧
+      stringValue .newspeakNext "r#\"\"\"" = "" ∧
+      stringValue .newspeakNext "r\"\"\"\n  a" = "  a" := by
+  decide +kernel
+
+/-- An interpolated string's texts are its pieces without their
+delimiters, escapes read; a multi-line one's lines that begin in a text
+lose the closing line's indentation, the text after an interpolation on
+its line kept as written, and every line break reads as a line feed
+(`crates/ns-syntax/tests/dialects.rs`'s
+`an_interpolation_is_its_texts_and_its_expressions` and
+`a_multi_line_interpolation_strips_the_indentation_of_its_lines`). -/
+-- spec: syntax.next.interpolation
+-- spec: lex.next.string.indentation
+-- spec: lex.next.string.line-ending
+theorem interpolations_have_their_values :
+    interpolationValues ["\"x = \\(", ")!\""] = ["x = ", "!"] ∧
+      interpolationValues ["\"\\(", ")\\(", ")\""] = ["", "", ""] ∧
+      interpolationValues ["'a\\t\\(", ")\\n'"] = ["a\t", "\n"] ∧
+      interpolationValues ["\"\"\"\n    a \\(", ") b\n    c \\(", ")\n    \"\"\""] =
+        ["a ", " b\nc ", ""] ∧
+      interpolationValues ["\"\"\"\r\n  \\(", ")\r\n    d\r\n  \"\"\""] = ["", "\n  d"] ∧
+      interpolationValues ["\"\"\"\n  a \\(", ") b\n  c\n  \"\"\""] = ["a ", " b\nc"] := by
+  decide +kernel
+
+/-- A quoted symbol's value is its string's, escapes read
+(`a_quoted_symbol_takes_the_escapes`), and Newspeak3's values are
+unchanged (`newspeak3_values_are_unchanged`). -/
+-- spec: lex.next.symbol.quoted
+-- spec: semantics.literal.symbol
+-- spec: semantics.literal.string
+theorem a_quoted_symbol_takes_the_escapes :
+    symbolValue .newspeakNext "#\"a b\"" = "a b" ∧
+      symbolValue .newspeakNext "#'it\\'s\\n'" = "it's\n" ∧
+      symbolValue .newspeakNext "#at:put:" = "at:put:" ∧
+      symbolValue .newspeak3 "#'it''s'" = "it's" ∧
+      stringValue .newspeak3 "'a\\n'" = "a\\n" ∧
+      stringValue .newspeak3 "\"a\\n\"" = "a\\n" := by
+  decide +kernel
 
 /-- A number literal by its spelling: a float where it holds a fraction
 or an exponent, as `ns-syntax` tells them apart (`r[syntax.literal]`),
@@ -658,10 +1002,7 @@ it. -/
 def readModule (children : List Fragment) : Option Fragment := do
   let declaration ← children.findSome? Fragment.classDeclaration?
   let languageId := children.findSome? Fragment.text?
-  let dialect :=
-    match dialectOfLanguageId languageId with
-    | .ok dialect => dialect
-    | .error _ => .newspeak3
+  let dialect := (dialectOfLanguageId languageId).getD .newspeak3
   return .module ⟨languageId, dialect, children.findSome? Fragment.category?, declaration⟩
 
 /-- A class declaration, with a message pattern or, in the reading
@@ -793,9 +1134,10 @@ def readKeywordMessage (children : List Fragment) : Option Fragment := do
     beginsEventual children, none⟩
 
 /-- What a node of `nonterminal`'s alternative `alternative` means,
-from what its children mean: none where no derivation of the alternative
-has such children. -/
-def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fragment) :
+from what its children mean, its strings and symbols read in `dialect`:
+none where no derivation of the alternative has such children. -/
+def readNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
+    (children : List Fragment) :
     Option Fragment :=
   match nonterminal, alternative with
   | .compilationUnit, _ => readModule children
@@ -813,6 +1155,10 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
       | .classParts none mixins instanceSide classSide =>
         return .classParts (some superclass) mixins instanceSide classSide
       | _ => none
+    | _extends :: clause :: rest => do
+      let (instanceSide, classSide) ← (← rest.getLast?).sides?
+      return .classParts (some (← clause.inheritanceClause?))
+        (rest.filterMap Fragment.inheritanceClause?) instanceSide classSide
     | _ => none
   | .inheritanceClause, _ => do
     let inheritancePrefix := children.findSome? Fragment.inheritancePrefix?
@@ -828,7 +1174,8 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
   | .message, 0 => readUnaryMessage children
   | .message, 1 => readBinaryMessage children
   | .message, 2 => readGenericKeywordMessage children
-  | .message, _ => readKeywordMessage children
+  | .message, 3 => readKeywordMessage children
+  | .message, _ => readUnaryMessage children
   | .mixinApplications, _ => do
     let (instanceSide, classSide) ← (← children.getLast?).sides?
     return .classParts none (children.filterMap Fragment.inheritanceClause?) instanceSide
@@ -1013,8 +1360,19 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     some (.messages (children.filterMap Fragment.message?) (children.findSome? Fragment.cascade?))
   | .unaryMessage, _ => readUnaryMessage children
   | .binaryMessage, _ => readBinaryMessage children
+  | .classFactory, 0 => children.head?
+  | .classFactory, _ => some (.patternWithTypes (.unary "extends" none) none none)
+  | .clauseUnaryMessage, _ => readUnaryMessage children
+  | .clauseBinaryMessage, _ => readBinaryMessage children
+  | .clauseKeywordArgument, _ => do return .expression (← keywordArgument children)
   | .keywordMessage, 0 => do return .message (← (← children.head?).message?)
   | .keywordMessage, _ => readKeywordMessage children
+  | .implicitKeywordMessage, 0 => readGenericKeywordMessage children
+  | .implicitKeywordMessage, _ => readKeywordMessage children
+  | .implicitGenericKeyword, _ =>
+    match children with
+    | name :: arguments :: _ => do return .genericKeyword (← name.name?) (← arguments.types?)
+    | _ => none
   | .binaryOperator, 5 => do return .text (← (← children.head?).text?)
   | .binaryOperator, _ => do return .text (← (← children.head?).anyText?)
   | .doubleBarSelector, _ =>
@@ -1033,10 +1391,10 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
   | .literal, 0 => do return .expression (.literal (numberLiteral (← (← children.head?).text?)))
   | .literal, 1 => do
     let text ← (← children.head?).anyText?
-    return .expression (.literal (.string text (stringValue text)))
+    return .expression (.literal (.string text (stringValue dialect text)))
   | .literal, 2 => do
     let text ← (← children.head?).anyText?
-    return .expression (.literal (.symbol text (symbolValue text)))
+    return .expression (.literal (.symbol text (symbolValue dialect text)))
   | .literal, 3 => do return .expression (← (← children.head?).expression?)
   | .literal, 4 =>
     match children with
@@ -1076,10 +1434,10 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     return .patternLiteral (numberPatternLiteral (← (← children.head?).text?))
   | .patternLiteral, 1 => do
     let text ← (← children.head?).anyText?
-    return .patternLiteral (.symbol text (symbolValue text))
+    return .patternLiteral (.symbol text (symbolValue dialect text))
   | .patternLiteral, 2 => do
     let text ← (← children.head?).anyText?
-    return .patternLiteral (.string text (stringValue text))
+    return .patternLiteral (.string text (stringValue dialect text))
   | .patternLiteral, _ => do
     match ← (← children.head?).expression? with
     | .tuple elements => return .patternLiteral (.tuple elements)
@@ -1095,71 +1453,96 @@ def readNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fr
     | [.literalPattern pattern] => some (.patternValue (.nested pattern))
     | _ => none
   | .objectLiteral, _ => none
+  | .receiverClause, 0 => children.head?
+  | .receiverClause, _ => do
+    let receiver ← children.findSome? Fragment.name?
+    let expression ← children.findSome? Fragment.expression?
+    return .inheritanceClause ⟨some (.parenthesized expression), receiver,
+      children.findSome? Fragment.types?, (children.findSome? Fragment.message?).toList⟩
+  | .interpolation, _ =>
+    some (.expression (.interpolation (interpolationParts
+      (interpolationValues (children.filterMap Fragment.anyText?)) children)))
 
 /-- What a node means, `malformed` where its children are no derivation's. -/
-def buildNode (nonterminal : Nonterminal) (alternative : Nat) (children : List Fragment) :
-    Fragment :=
-  (readNode nonterminal alternative children).getD .malformed
+def buildNode (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
+    (children : List Fragment) : Fragment :=
+  (readNode dialect nonterminal alternative children).getD .malformed
 
 mutual
 
-/-- What a tree means: a leaf its token's kind and spelling, a node what
-its alternative makes of its children's meanings. -/
-def DerivationTree.fragment : DerivationTree → Fragment
+/-- What a tree means, its strings and symbols read in `dialect`: a
+leaf its token's kind and spelling, a node what its alternative makes of
+its children's meanings. -/
+def DerivationTree.fragment (dialect : Dialect) : DerivationTree → Fragment
   | .leaf token => .token token.kind token.text
   | .node nonterminal alternative children =>
-    buildNode nonterminal alternative (children.fragmentsOnto [])
+    buildNode dialect nonterminal alternative (children.fragmentsOnto dialect [])
 
 /-- What the trees of a forest mean, in order, after the meanings
 `read` holds in reverse: one tail call a sibling, so that the compiled
 code is as deep as the tree's nesting and never as deep as a chain is
 long, whose messages are one node's siblings. -/
-def DerivationForest.fragmentsOnto : DerivationForest → List Fragment → List Fragment
+def DerivationForest.fragmentsOnto (dialect : Dialect) :
+    DerivationForest → List Fragment → List Fragment
   | .nil, read => read.reverse
-  | .cons head tail, read => tail.fragmentsOnto (head.fragment :: read)
+  | .cons head tail, read => tail.fragmentsOnto dialect (head.fragment dialect :: read)
 
 end
 
 /-- What the trees of a forest mean, in order. -/
-def DerivationForest.fragments (forest : DerivationForest) : List Fragment :=
-  forest.fragmentsOnto []
+def DerivationForest.fragments (dialect : Dialect) (forest : DerivationForest) : List Fragment :=
+  forest.fragmentsOnto dialect []
 
-theorem DerivationForest.fragmentsOnto_eq :
+theorem DerivationForest.fragmentsOnto_eq (dialect : Dialect) :
     (forest : DerivationForest) → (read : List Fragment) →
-      forest.fragmentsOnto read = read.reverse ++ forest.fragmentsOnto []
+      forest.fragmentsOnto dialect read = read.reverse ++ forest.fragmentsOnto dialect []
   | .nil, read => by simp [fragmentsOnto]
   | .cons head tail, read => by
-    simp only [fragmentsOnto, fragmentsOnto_eq tail (head.fragment :: read),
-      fragmentsOnto_eq tail [head.fragment]]
+    simp only [fragmentsOnto, fragmentsOnto_eq dialect tail (head.fragment dialect :: read),
+      fragmentsOnto_eq dialect tail [head.fragment dialect]]
     simp
 
-@[simp] theorem DerivationForest.fragments_nil : DerivationForest.nil.fragments = [] := rfl
+@[simp] theorem DerivationForest.fragments_nil (dialect : Dialect) :
+    DerivationForest.nil.fragments dialect = [] := rfl
 
-@[simp] theorem DerivationForest.fragments_cons (head : DerivationTree) (tail : DerivationForest) :
-    (DerivationForest.cons head tail).fragments = head.fragment :: tail.fragments := by
-  simp [fragments, fragmentsOnto, fragmentsOnto_eq tail [head.fragment]]
+@[simp] theorem DerivationForest.fragments_cons (dialect : Dialect) (head : DerivationTree)
+    (tail : DerivationForest) :
+    (DerivationForest.cons head tail).fragments dialect =
+      head.fragment dialect :: tail.fragments dialect := by
+  simp [fragments, fragmentsOnto, fragmentsOnto_eq dialect tail [head.fragment dialect]]
 
-@[simp] theorem DerivationTree.fragment_leaf (token : GrammarToken) :
-    (DerivationTree.leaf token).fragment = .token token.kind token.text := rfl
+@[simp] theorem DerivationTree.fragment_leaf (dialect : Dialect) (token : GrammarToken) :
+    (DerivationTree.leaf token).fragment dialect = .token token.kind token.text := rfl
 
-@[simp] theorem DerivationTree.fragment_node (nonterminal : Nonterminal) (alternative : Nat)
-    (children : DerivationForest) :
-    (DerivationTree.node nonterminal alternative children).fragment =
-      buildNode nonterminal alternative children.fragments := rfl
+@[simp] theorem DerivationTree.fragment_node (dialect : Dialect) (nonterminal : Nonterminal)
+    (alternative : Nat) (children : DerivationForest) :
+    (DerivationTree.node nonterminal alternative children).fragment dialect =
+      buildNode dialect nonterminal alternative (children.fragments dialect) := rfl
 
 /-- The abstract syntax of a module's derivation tree, none for a tree
-no derivation of a module has (`r[syntax.compilation-unit]`). -/
+no derivation of a module has (`r[syntax.compilation-unit]`), its
+strings and symbols read in the dialect its language id selects: the
+id means the same read in either dialect, so the tree is read once in
+Newspeak3 to learn the dialect and, where that is NewspeakNext, again in
+it. -/
 -- spec: syntax.compilation-unit
+-- spec: syntax.language-id
 def abstractOf (tree : DerivationTree) : Option Module :=
-  match tree.fragment with
-  | .module module => some module
+  match tree.fragment .newspeak3 with
+  | .module module =>
+    match module.dialect with
+    | .newspeak3 => some module
+    | .newspeakNext =>
+      match tree.fragment .newspeakNext with
+      | .module module => some module
+      | _ => none
   | _ => none
 
-/-- The abstract syntax of a code body's derivation tree, none for a
-tree no derivation of a code body has (`r[syntax.code-body]`). -/
+/-- The abstract syntax of a code body's derivation tree in `dialect`,
+none for a tree no derivation of a code body has (`r[syntax.code-body]`). -/
 -- spec: syntax.code-body
-def abstractCodeBodyOf (tree : DerivationTree) : Option CodeBody :=
-  match tree.fragment with
+def abstractCodeBodyOf (dialect : Dialect) (tree : DerivationTree) : Option CodeBody :=
+  match tree.fragment dialect with
   | .codeBody body => some body
   | _ => none
 
@@ -1247,11 +1630,11 @@ inductive ForestLayoutVariant : DerivationForest → DerivationForest → Prop w
 end
 
 /-- An expression node means an expression or nothing. -/
-theorem expression_fragment (children : List Fragment) :
-    (∃ expression, buildNode .expression 0 children = .expression expression) ∨
-      buildNode .expression 0 children = .malformed := by
+theorem expression_fragment (dialect : Dialect) (children : List Fragment) :
+    (∃ expression, buildNode dialect .expression 0 children = .expression expression) ∨
+      buildNode dialect .expression 0 children = .malformed := by
   unfold buildNode
-  cases reading : readNode .expression 0 children with
+  cases reading : readNode dialect .expression 0 children with
   | none => exact .inr rfl
   | some fragment =>
     left
@@ -1263,12 +1646,13 @@ theorem expression_fragment (children : List Fragment) :
 /-- Parentheses around an expression standing where an expression
 stands change nothing it means (`r[syntax.primary]`). -/
 -- spec: syntax.primary
-theorem parenthesized_fragment (opening closing : GrammarToken) (children : DerivationForest) :
-    (parenthesized opening closing (.node .expression 0 children)).fragment =
-      (DerivationTree.node .expression 0 children).fragment := by
+theorem parenthesized_fragment (dialect : Dialect) (opening closing : GrammarToken)
+    (children : DerivationForest) :
+    (parenthesized opening closing (.node .expression 0 children)).fragment dialect =
+      (DerivationTree.node .expression 0 children).fragment dialect := by
   simp only [parenthesized, DerivationTree.fragment_leaf, DerivationTree.fragment_node,
     DerivationForest.fragments_nil, DerivationForest.fragments_cons]
-  rcases expression_fragment children.fragments with ⟨expression, inner⟩ | inner <;>
+  rcases expression_fragment dialect (children.fragments dialect) with ⟨expression, inner⟩ | inner <;>
     rw [inner] <;> rfl
 
 @[simp] theorem Fragment.expression?_token (kind : TokenKind) (spelling : String) :
@@ -1280,24 +1664,24 @@ theorem parenthesized_fragment (opening closing : GrammarToken) (children : Deri
 @[simp] theorem Fragment.statements?_token (kind : TokenKind) (spelling : String) :
     (Fragment.token kind spelling).statements? = none := rfl
 
-theorem fragments_append :
+theorem fragments_append (dialect : Dialect) :
     (first second : DerivationForest) →
-      (first.append second).fragments = first.fragments ++ second.fragments
+      (first.append second).fragments dialect = first.fragments dialect ++ second.fragments dialect
   | .nil, _ => rfl
   | .cons _ tail, second => by
-    simp only [DerivationForest.append, DerivationForest.fragments_cons, fragments_append tail second,
+    simp only [DerivationForest.append, DerivationForest.fragments_cons, fragments_append dialect tail second,
       List.cons_append]
 
 mutual
 
 /-- Variants mean the same. -/
-theorem LayoutVariant.fragment_eq {first second : DerivationTree} :
-    LayoutVariant first second → first.fragment = second.fragment
+theorem LayoutVariant.fragment_eq {dialect : Dialect} {first second : DerivationTree} :
+    LayoutVariant first second → first.fragment dialect = second.fragment dialect
   | .leaf sameKind sameText => by simp [sameKind, sameText]
   | .node children => by
     simp only [DerivationTree.fragment_node]
     rw [ForestLayoutVariant.fragments_eq children]
-  | .parenthesized _ _ => parenthesized_fragment _ _ _
+  | .parenthesized _ _ => parenthesized_fragment _ _ _ _
   | .returnDot _ => by
     simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node,
       DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode,
@@ -1305,7 +1689,7 @@ theorem LayoutVariant.fragment_eq {first second : DerivationTree} :
   | .statementDot _ => by
     simp only [DerivationTree.fragment_leaf, DerivationTree.fragment_node,
       DerivationForest.fragments_nil, DerivationForest.fragments_cons, buildNode, readNode]
-    cases DerivationTree.fragment _ <;> rfl
+    cases DerivationTree.fragment _ _ <;> rfl
   | .tupleDot _ | .headerDot _ => by
     simp [fragments_append, buildNode,
       readNode, List.filterMap_append, List.findSome?_append, List.filterMap_cons]
@@ -1313,8 +1697,8 @@ theorem LayoutVariant.fragment_eq {first second : DerivationTree} :
   | .trans left right => (LayoutVariant.fragment_eq left).trans (LayoutVariant.fragment_eq right)
 
 /-- Variant forests mean the same. -/
-theorem ForestLayoutVariant.fragments_eq {first second : DerivationForest} :
-    ForestLayoutVariant first second → first.fragments = second.fragments
+theorem ForestLayoutVariant.fragments_eq {dialect : Dialect} {first second : DerivationForest} :
+    ForestLayoutVariant first second → first.fragments dialect = second.fragments dialect
   | .nil => rfl
   | .cons head tail => by
     simp only [DerivationForest.fragments_cons]
@@ -1333,16 +1717,17 @@ it changes nothing, have one abstract syntax
 -- spec: syntax.class-header
 theorem abstractOf_layout_free {first second : DerivationTree}
     (variant : LayoutVariant first second) : abstractOf first = abstractOf second := by
-  simp only [abstractOf, LayoutVariant.fragment_eq variant]
+  simp only [abstractOf, LayoutVariant.fragment_eq (dialect := .newspeak3) variant,
+    LayoutVariant.fragment_eq (dialect := .newspeakNext) variant]
 
 /-- The same of a code body's trees. -/
 -- spec: syntax.whitespace-free
 -- spec: syntax.primary
 -- spec: syntax.statements
 -- spec: syntax.tuple
-theorem abstractCodeBodyOf_layout_free {first second : DerivationTree}
+theorem abstractCodeBodyOf_layout_free {dialect : Dialect} {first second : DerivationTree}
     (variant : LayoutVariant first second) :
-    abstractCodeBodyOf first = abstractCodeBodyOf second := by
+    abstractCodeBodyOf dialect first = abstractCodeBodyOf dialect second := by
   simp only [abstractCodeBodyOf, LayoutVariant.fragment_eq variant]
 
 end FormalModel.Grammar

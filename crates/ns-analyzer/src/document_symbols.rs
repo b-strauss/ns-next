@@ -162,7 +162,7 @@ fn collect_clauses<'a>(
                     .entry(target.name.span)
                     .or_default()
                     .push(nested.name.span),
-                None if clause.receiver.name == "Value" => {
+                None if clause.is_bare() && clause.name().name == "Value" => {
                     value.insert(nested.name.span);
                 }
                 None => {}
@@ -183,7 +183,7 @@ fn clause_target<'a>(
     bindings: &HashMap<Span, Binding>,
     chain: &[&'a ast::ClassDeclaration],
 ) -> Option<&'a ast::ClassDeclaration> {
-    let Some(Binding::LexicalSend { depth }) = bindings.get(&clause.receiver.span) else {
+    let Some(Binding::LexicalSend { depth }) = bindings.get(&clause.name().span) else {
         return None;
     };
     let depth = usize::from(*depth);
@@ -191,7 +191,7 @@ fn clause_target<'a>(
         .get(depth)?
         .instance_side
         .nested_classes()
-        .find(|nested| nested.name.name == clause.receiver.name)
+        .find(|nested| nested.name.name == clause.name().name)
 }
 
 /// The primary factory: the pattern as written, or `new`, which a class
@@ -456,6 +456,80 @@ mod tests {
                   Method make (class)
                   Method default (class)
                     MutableTemporary made"}
+        );
+    }
+
+    /// A NewspeakNext module's symbols are a Newspeak3 module's: its
+    /// class side after `:`, a nested class with its clauses, a value
+    /// class by its `extends Value`, and each method's range from its
+    /// access modifier or its `method`, the selection its pattern.
+    // spec: syntax.next.class-declaration
+    // spec: syntax.next.class-body
+    // spec: syntax.next.method
+    #[test]
+    fn document_symbols_of_a_newspeaknext_module() {
+        let text = indoc! {"
+            NewspeakNext
+            class Module usingPlatform: platform {
+              |
+                first.
+              |
+            } {
+              class Inner extends Value {} {
+                method run {
+                  return 1
+                }
+              }
+              public method at: index -> <Object> {
+                |
+                  old = index.
+                |
+                return old
+              }
+              public lazy cache = 3.
+            } : {
+              method make {
+                return self usingPlatform: nil
+              }
+            }
+        "};
+        assert_eq!(
+            outline(text),
+            indoc! {"
+                Class Module
+                  Factory usingPlatform: platform
+                  ReadWriteSlot first
+                  Class Inner
+                    Factory new
+                    Method run
+                  Method at: index
+                    ImmutableTemporary old
+                  ReadOnlySlot cache (lazy)
+                  Method make (class)"}
+        );
+        let parsed = ns_syntax::parse_for_editor(text);
+        let symbols = symbols_of(&parsed.module);
+        assert_selections_inside(&symbols);
+        let root = &symbols[0];
+        let method_at = |name: &str| {
+            root.children
+                .iter()
+                .find(|symbol| symbol.name == name)
+                .unwrap_or_else(|| panic!("no symbol `{name}`"))
+        };
+        let at_index = method_at("at: index");
+        let at_start = text.find("public method at:").expect("the method") as u32;
+        assert_eq!(at_index.span.start, at_start, "from the access modifier");
+        assert_eq!(
+            &text[at_index.selection.start as usize..at_index.selection.end as usize],
+            "at: index"
+        );
+        let make = method_at("make");
+        let make_start = text.find("method make").expect("the method") as u32;
+        assert_eq!(make.span.start, make_start, "from `method`");
+        assert_eq!(
+            class_details(text),
+            named(&[("Module", "public"), ("Inner", "protected value")])
         );
     }
 

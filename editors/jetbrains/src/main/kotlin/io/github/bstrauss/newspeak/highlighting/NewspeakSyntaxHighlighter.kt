@@ -26,6 +26,8 @@ class NewspeakSyntaxHighlighter : SyntaxHighlighterBase() {
             Types.PROTECTED to NewspeakColors.KEYWORD,
             Types.RESERVED_WORD to NewspeakColors.RESERVED_WORD,
             Types.CARET to NewspeakColors.RETURN,
+            // NewspeakNext's `return` begins the statement Newspeak3's `^` does.
+            Types.RETURN to NewspeakColors.RETURN,
             Types.IDENTIFIER to NewspeakColors.IDENTIFIER,
             Types.KEYWORD to NewspeakColors.KEYWORD_SELECTOR,
             Types.SETTER_KEYWORD to NewspeakColors.SETTER_KEYWORD,
@@ -38,6 +40,13 @@ class NewspeakSyntaxHighlighter : SyntaxHighlighterBase() {
             Types.EVENTUAL_SEND_OPERATOR to NewspeakColors.ASSIGNMENT,
             Types.NUMBER to NewspeakColors.NUMBER,
             Types.STRING to NewspeakColors.STRING,
+            // An interpolated string's pieces are coloured as the string they
+            // are parts of; the expressions between them as what they are.
+            Types.STRING_HEAD to NewspeakColors.STRING,
+            Types.STRING_MIDDLE to NewspeakColors.STRING,
+            Types.STRING_TAIL to NewspeakColors.STRING,
+            Types.INTERPOLATION_OPENING to NewspeakColors.STRING_INTERPOLATION,
+            Types.INTERPOLATION_CLOSING to NewspeakColors.STRING_INTERPOLATION,
             Types.SYMBOL to NewspeakColors.SYMBOL,
             Types.COMMENT to NewspeakColors.COMMENT,
             Types.LINE_COMMENT to NewspeakColors.COMMENT,

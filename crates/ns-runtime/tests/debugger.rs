@@ -1689,6 +1689,97 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A block of a NewspeakNext superclass clause's parenthesized receiver,
+/// stopped in a loop inside it while the clause runs.
+const RECEIVER_BLOCK: &str = indoc! {"
+    NewspeakNext
+    class Looping {} {
+      public class Base {} {}
+
+      public class Inner extends (evaluate: { {true} whileTrue: {}. self }) Base {} {}
+
+      public method evaluate: closure {
+        return closure value.
+      }
+
+      public method run {
+        return Inner.
+      }
+    }
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A block a superclass clause creates, and a block it creates in
+    /// turn, is named for the clause, as the clause's own frame is: its
+    /// frame's current class is the level that declares the nested class,
+    /// whose nested declaration holds the clause.
+    // spec: semantics.superclass.parenthesized-receiver
+    fn a_clause_block_is_named_for_its_clause(lowering) {
+        let frames = while_stopped_under(lowering, RECEIVER_BLOCK, stack_trace);
+        let names = frame_names(&frames);
+        let evaluating = frame_named(&frames, "Looping>>evaluate:");
+        assert_eq!(
+            names[evaluating..],
+            [
+                "Looping>>evaluate:",
+                "Looping/Inner superclass clause",
+                "Looping>>run",
+            ]
+        );
+        // The reference lowering sends `value` to the loop's blocks, which
+        // the clause's block creates in turn.
+        assert!(evaluating > 0, "the clause's block runs above `evaluate:`");
+        for name in &names[..evaluating] {
+            assert_eq!(*name, "[] in Looping/Inner superclass clause");
+        }
+    }
+}
+
+/// A block of a mixin clause's parenthesized receiver, stopped in a loop
+/// inside it while the clause runs, the superclass clause already
+/// returned.
+const MIXIN_CLAUSE_BLOCK: &str = indoc! {"
+    NewspeakNext
+    class Looping {} {
+      public class Base {} {}
+
+      public class Trait {} {}
+
+      public class Inner extends Base with (evaluate: { {true} whileTrue: {}. self }) Trait {} {}
+
+      public method evaluate: closure {
+        return closure value.
+      }
+
+      public method run {
+        return Inner.
+      }
+    }
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A mixin clause's frame and the blocks it creates are named for the
+    /// clause by its position, the clause's body saying which it is.
+    // spec: semantics.superclass.parenthesized-receiver
+    fn a_mixin_clause_and_its_block_are_named_for_the_clause(lowering) {
+        let frames = while_stopped_under(lowering, MIXIN_CLAUSE_BLOCK, stack_trace);
+        let names = frame_names(&frames);
+        let evaluating = frame_named(&frames, "Looping>>evaluate:");
+        assert_eq!(
+            names[evaluating..],
+            [
+                "Looping>>evaluate:",
+                "Looping/Inner mixin clause 1",
+                "Looping>>run",
+            ]
+        );
+        assert!(evaluating > 0, "the clause's block runs above `evaluate:`");
+        for name in &names[..evaluating] {
+            assert_eq!(*name, "[] in Looping/Inner mixin clause 1");
+        }
+    }
+}
+
 /// A block evaluated while its method runs, stopped in a loop inside it.
 const BLOCKED: &str = indoc! {"
     class Blocked = Object new () (
@@ -12988,6 +13079,32 @@ mod evaluation {
         ) : ()
     "};
 
+    /// `EVALUATING` as NewspeakNext writes it, its groups, bodies and
+    /// closures in braces.
+    const EVALUATING_NEXT: &str = indoc! {"
+        NewspeakNext
+        class Evaluating extends Object new {
+          | other = Other new. |
+        } {
+          class Other extends Object new {} {
+            private method secret {
+              return 7
+            }
+          }
+          public method run {
+            | count ::= 41. |
+            self sink: count.
+            return count
+          }
+          method sink: value {
+            return value
+          }
+          private method secret {
+            return 5
+          }
+        } : {}
+    "};
+
     ns_runtime::for_each_lowering! {
         /// An expression reads a local of the stopped frame.
         fn an_evaluation_reads_a_local(lowering) {
@@ -13005,19 +13122,16 @@ mod evaluation {
 
     ns_runtime::for_each_lowering! {
         /// An expression in a frame of a module headed `NewspeakNext` is
-        /// read in that module's dialect, which reads it as Newspeak3 does.
+        /// read in that module's dialect: its closure in braces.
         // spec: syntax.dialect
+        // spec: syntax.next.block
         fn an_evaluation_in_a_newspeak_next_module_reads_a_local(lowering) {
-            let source = indoc::formatdoc! {"
-                NewspeakNext
-                {EVALUATING}
-            "};
             let (label, answer) = stopped_at(
-                &source,
+                EVALUATING_NEXT,
                 lowering,
                 "Evaluating",
                 "self sink: count.",
-                |remote| value_label(remote, 0, "| more ::= 1. | count + more"),
+                |remote| value_label(remote, 0, "| more ::= 1. | {count + more} value"),
             );
             assert_eq!(label, "42");
             assert_eq!(answer, 41);

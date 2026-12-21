@@ -1,0 +1,9 @@
+rules = ["semantics.superclass.parenthesized-receiver", "semantics.block.cannot-return", "runtime.unwind"]
+stdout = '''
+chosen
+chosen
+[]
+chosen chosen chosen chosen chosen []
+other
+cannotReturn: the enclosing method activation has already returned
+'''

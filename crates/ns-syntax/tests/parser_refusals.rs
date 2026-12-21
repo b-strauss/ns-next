@@ -892,7 +892,7 @@ fn a_primary_is_refused_under_the_rule_of_its_form() {
     );
     assert_refused(
         &in_method("<x: 1"),
-        "expected GreaterThan, found RightParenthesis",
+        "expected `>` to close the pattern, found RightParenthesis",
         "syntax.pattern",
     );
     assert_refused(
@@ -979,6 +979,7 @@ fn a_message_is_refused_under_the_rule_of_its_kind() {
 // spec: syntax.eventual-send
 // spec: syntax.where-clause
 // spec: syntax.lazy-slot
+// spec: syntax.cascade
 #[test]
 fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
     // `lazySlot /{L} method`: past `lazy` and a name the lazy slot throws,
@@ -1001,6 +1002,14 @@ fn a_generated_program_is_refused_where_the_book_s_grammar_refuses_it() {
         &in_method("(at: 1 <-: put:)"),
         "expected a message after `<-:` (§5.6)",
         "syntax.eventual-send",
+    );
+    // A setter keyword right after a cascade's `;` begins no cascade
+    // message: the cascade's label refuses it before the expression's
+    // `!setterKeyword` is reached.
+    assert_refused(
+        &in_method("x foo; bar:: 1"),
+        "expected a message after `;`",
+        "syntax.cascade",
     );
     // `!setterKeyword^syntax.expression` ends a cascade too.
     assert_refused(
@@ -1184,10 +1193,23 @@ fn every_diagnostic_of_a_broken_code_body_names_a_rule_of_the_book() {
 #[test]
 fn every_rule_the_parser_names_is_a_rule_of_the_book() {
     let rules = book_rules();
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/parser");
+    let mut directories = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/parser"
+    ))];
+    let mut sources = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).expect("the parser's sources") {
+            let path = entry.expect("a parser source").path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                sources.push(path);
+            }
+        }
+    }
     let mut named = 0;
-    for entry in std::fs::read_dir(directory).expect("the parser's sources") {
-        let path = entry.expect("a parser source").path();
+    for path in sources {
         let text = std::fs::read_to_string(&path).expect("a parser source");
         for prefix in ["\"syntax.", "\"lex."] {
             for (start, _) in text.match_indices(prefix) {
@@ -1261,5 +1283,787 @@ fn a_language_id_is_read_as_its_production_says() {
         "public class A = () ()",
         "unknown language id `public`",
         "syntax.language-id.unknown",
+    );
+}
+
+/// An interpolation takes an expression between its head and its middle
+/// or tail: one missing, or anything but `)` after it, is refused under
+/// the interpolation's rule.
+// spec: syntax.next.interpolation
+#[test]
+fn an_interpolation_is_refused_without_its_expression_or_its_close() {
+    assert_refused(
+        &in_next_class(r"method m { return 'a\()b' }"),
+        "expected an expression, found StringTail",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"method m { return 'a\(x)\()b' }"),
+        "expected an expression, found StringTail",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"method m { return 'a\(x 3)b' }"),
+        "expected `)` to close the interpolation, found",
+        "syntax.next.interpolation",
+    );
+    assert_refused(
+        &in_next_class(r"method m { return 'a\(x. y)b' }"),
+        "expected `)` to close the interpolation, found",
+        "syntax.next.interpolation",
+    );
+}
+
+/// A superclass clause's parenthesized receiver takes an expression, its
+/// `)` and the class's name after it: each missing is refused under the
+/// parenthesized receiver's rule.
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_parenthesized_receiver_is_refused_without_its_parts() {
+    assert_refused(
+        &in_next_class("class W extends () Panel { } { }"),
+        "expected an expression",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends (a b { } { }"),
+        "expected `)` to close the superclass clause's receiver",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends (a b) { } { }"),
+        "",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    assert_refused(
+        &in_next_class("class W extends S with (a) { } { }"),
+        "",
+        "syntax.next.inheritance-clause.parenthesized",
+    );
+    // Newspeak3 has no parenthesized receiver: the parentheses are the
+    // class header, and the name stands where the instance side begins.
+    assert_refused(
+        "Newspeak3\nclass A = () ( class W = (a b) Panel () () )",
+        "expected the instance side's `( ... )` after the class header",
+        "syntax.class-body",
+    );
+}
+
+/// `members` as the instance side of a NewspeakNext class `A`.
+fn in_next_class(members: &str) -> String {
+    format!("NewspeakNext\nclass A {{}} {{ {members} }}")
+}
+
+/// NewspeakNext's class body is three groups in braces: a class written
+/// in Newspeak3's parentheses is refused where the braces are expected,
+/// every group's refusal under the class body's rule.
+// spec: syntax.next.class-body
+#[test]
+fn a_newspeaknext_class_body_is_refused_in_parentheses() {
+    assert_refused(
+        "NewspeakNext\nclass A () ()",
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.class-declaration",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A {}",
+        "expected the instance side's `{ ... }` after the class header (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A {} {} : ()",
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.class-body",
+    );
+}
+
+/// No `=` stands before a NewspeakNext method's body, and a body in
+/// parentheses is none: `method foo = { }` and `method foo ( | t | )`
+/// are refused where the method's `{` is expected.
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_method_is_refused_with_an_equals_or_parentheses() {
+    assert_refused(
+        &in_next_class("method foo = { }"),
+        "expected LeftBrace, found Equals",
+        "syntax.next.method",
+    );
+    assert_refused(
+        &in_next_class("method foo ( | t | )"),
+        "expected LeftBrace, found LeftParenthesis",
+        "syntax.next.method",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A {} { method foo { return 1 ",
+        "expected `}` to end the method body, found EndOfInput",
+        "syntax.next.method",
+    );
+}
+
+/// A NewspeakNext closure closes with its `}`, and a `]` in its body
+/// closes nothing.
+// spec: syntax.next.block
+#[test]
+fn a_newspeaknext_closure_is_refused_unclosed() {
+    assert_refused(
+        &in_next_class("method foo { return {:x | x ] }"),
+        "expected `.` between statements, found RightBracket",
+        "syntax.next.block",
+    );
+    assert_refused(
+        &in_next_class("method foo { return {:x x} }"),
+        "expected Bar, found Identifier",
+        "syntax.next.block",
+    );
+}
+
+/// A `)` ends a NewspeakNext closure's or method's body, as a `]` ends
+/// a Newspeak3 method's: no statement begins at it, and the body's `}`
+/// is refused there, the parse going on past it.
+// spec: syntax.next.block
+// spec: syntax.next.method
+#[test]
+fn a_newspeaknext_body_ends_at_a_parenthesis() {
+    assert_refused(
+        &in_next_class("method foo { return (x: {) }"),
+        "expected RightBrace, found RightParenthesis",
+        "syntax.next.block",
+    );
+    assert_refused(
+        &in_next_class("method foo { x ) }"),
+        "expected `}` to end the method body, found RightParenthesis",
+        "syntax.next.method",
+    );
+    for text in [
+        "NewspeakNext class a=(lazy a:{)()",
+        "NewspeakNext class a=(a:{)()",
+    ] {
+        assert!(ns_syntax::parse(text).is_err(), "{text}");
+        let _ = ns_syntax::parse_for_editor(text);
+    }
+}
+
+/// `{1. 2}` is a closure in NewspeakNext, never a tuple, and a tuple's
+/// brackets that do not close, or elements without a dot between them,
+/// are refused under the tuple's rule.
+// spec: syntax.next.tuple
+#[test]
+fn a_newspeaknext_tuple_is_refused_unclosed() {
+    let Ok(body) =
+        ns_syntax::parse_code_body("return {1. 2}", ns_syntax::ast::Dialect::NewspeakNext)
+    else {
+        panic!("`{{1. 2}}` is read");
+    };
+    let [statement] = &body.statements[..] else {
+        panic!("one statement");
+    };
+    let ns_syntax::ast::StatementKind::Return(answered) = &statement.kind else {
+        panic!("a return");
+    };
+    assert!(
+        matches!(answered.kind, ns_syntax::ast::ExpressionKind::Block(_)),
+        "`{{1. 2}}` is a closure"
+    );
+    assert_refused(
+        &in_next_class("method foo { return [1. 2 }"),
+        "expected `.` between a tuple's elements, found RightBrace",
+        "syntax.next.tuple",
+    );
+    assert_refused(
+        &in_next_class("method foo { return [1 2] }"),
+        "expected `.` between a tuple's elements, found Number",
+        "syntax.next.tuple",
+    );
+}
+
+/// `[` after a name opens type arguments in NewspeakNext too, so a tuple
+/// there is refused as type arguments are: `1` stands where a type
+/// must.
+// spec: syntax.next.type-arguments
+#[test]
+fn a_newspeaknext_bracket_after_a_name_is_read_as_type_arguments() {
+    assert_refused(
+        &in_next_class("method foo { return x [1. 2] }"),
+        "expected a type -- a name, a block type, a tuple type or a type in parentheses -- found Number",
+        "syntax.type",
+    );
+}
+
+/// A NewspeakNext class header writes no `=`: an `=` after the name
+/// begins the binary factory pattern `= S`, after which a message to `S`
+/// stands where the class body's `{` is expected, and without its
+/// instance side the class body is refused where that side's braces are
+/// expected.
+// spec: syntax.next.class-declaration
+#[test]
+fn a_newspeaknext_class_header_is_refused_with_an_equals() {
+    assert_refused(
+        "NewspeakNext\nclass A = S new { } { }",
+        "expected LeftBrace, found Identifier",
+        "syntax.next.class-declaration",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A = S { }",
+        "expected the instance side's `{ ... }` after the class header (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A foo bar { } { }",
+        "expected LeftBrace, found Identifier",
+        "syntax.next.class-declaration",
+    );
+}
+
+/// `extends` takes a superclass clause, after which the class body or a
+/// mixin application's `with` follows; NewspeakNext has no `<:`, so `<`
+/// and `:` stand where they are expected.
+// spec: syntax.next.inheritance-clause
+#[test]
+fn a_newspeaknext_superclass_clause_is_refused_without_its_body() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S <: M { }",
+        "expected LeftBrace, found LessThan",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends 3 { } { }",
+        "expected a name to name a superclass, found Number",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass B extends S.",
+        "expected LeftBrace, found Dot",
+        "syntax.next.inheritance-clause",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S foo bar { } { }",
+        "a superclass clause sends at most one message to the class it names (§6.1)",
+        "syntax.next.inheritance-clause",
+    );
+}
+
+/// `with` takes a mixin's clause, after which a `.`, the class body or
+/// another `with` follows; a `<-:` before `with` begins no message.
+// spec: syntax.next.mixin-application
+// spec: syntax.next.inheritance-clause
+#[test]
+fn a_newspeaknext_mixin_application_is_refused_without_its_clause_or_end() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S with 3 { }",
+        "expected a name to name a superclass, found Number",
+        "syntax.next.mixin-application",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S with M",
+        "expected LeftBrace, found EndOfInput",
+        "syntax.next.mixin-application",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S new: a <-: with M { } { }",
+        "expected LeftBrace, found EventualSendOperator",
+        "syntax.next.inheritance-clause",
+    );
+}
+
+/// `object` before a `{` or `extends` begins a NewspeakNext object literal,
+/// which ns-next does not parse: it is refused where it stands, wherever
+/// an operand begins. Before anything else `object` is a name, refused
+/// only where a name is.
+// spec: syntax.next.unreserved-word
+// spec: syntax.gap.object-literal
+#[test]
+fn a_newspeaknext_object_literal_is_refused_as_a_gap() {
+    assert_refused(
+        &in_next_class("method m { return object { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        &in_next_class("method m { return object extends P with M { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        &in_next_class("method m { return 3 + object { } { } }"),
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A extends S new: object { } { }",
+        "object literals are not supported (§5.1.10)",
+        "syntax.gap.object-literal",
+    );
+}
+
+/// After a superclass clause's one message a `with` begins a mixin
+/// application even before a `{`, refused there as a `with` followed by no
+/// clause; only a clause without a message sends it `with`.
+// spec: syntax.next.unreserved-word
+// spec: syntax.next.mixin-application
+// spec: syntax.type
+#[test]
+fn a_with_after_a_clauses_message_begins_a_mixin_application() {
+    assert_refused(
+        "NewspeakNext\nclass A extends S new with { } { }",
+        "expected a name to name a superclass, found LeftBrace",
+        "syntax.next.mixin-application",
+    );
+    // A generic keyword commits at its `[`, a `with`'s too.
+    let Err(diagnostics) = ns_syntax::parse("NewspeakNext\nclass A extends S with [ (x ] { } { }")
+    else {
+        panic!("type arguments that do not derive are refused");
+    };
+    assert_eq!(diagnostics[0].rule, "syntax.type");
+}
+
+/// A reserved word is refused as a superclass's name after the
+/// parenthesized receiver and as a unary message in a mixin application's
+/// message, as it is anywhere a name or a selector stands.
+// spec: syntax.reserved-word
+// spec: syntax.next.inheritance-clause.parenthesized
+#[test]
+fn a_reserved_word_is_refused_in_a_newspeaknext_clause() {
+    assert_refused(
+        "NewspeakNext\nclass A extends (a) true { } { }",
+        "`true` is a reserved word",
+        "syntax.reserved-word",
+    );
+    assert_refused(
+        &in_next_class("class B extends S with M at: super outer."),
+        "`outer` is a reserved word",
+        "syntax.reserved-word",
+    );
+}
+
+/// `object` before anything but a `{` or `extends` is a name, refused only
+/// where any name is: `object := 1` as `x := 1`.
+// spec: syntax.next.unreserved-word
+#[test]
+fn a_newspeaknext_object_is_refused_only_where_a_name_is() {
+    let refusals = |name: &str| {
+        let Err(diagnostics) =
+            ns_syntax::parse(&in_next_class(&format!("method m {{ {name} := 1 }}")))
+        else {
+            panic!("{name} := 1 is refused");
+        };
+        (diagnostics[0].rule, diagnostics[0].message.clone())
+    };
+    assert_eq!(refusals("object"), refusals("x"));
+    assert_ne!(refusals("object").0, "syntax.gap.object-literal");
+}
+
+/// A NewspeakNext type, a class's §6 type parameters and a pattern literal
+/// close at the token `>` alone: a `>` touching the special characters
+/// after it is a binary selector, refused where the `>` is expected and
+/// named as written, the `>` to be written apart.
+// spec: syntax.next.closing-angle
+#[test]
+fn a_newspeaknext_closing_angle_is_never_split() {
+    assert_refused_exactly(
+        "NewspeakNext\nclass A { | count <Integer>= 1. | } { }",
+        "`>=` closes no type in NewspeakNext, whose closing `>` stands apart: write `> =`",
+        "syntax.next.closing-angle",
+    );
+    assert_refused_exactly(
+        &in_next_class("method m { | t <T>| return t }"),
+        "`>|` closes no type in NewspeakNext, whose closing `>` stands apart: write `> |`",
+        "syntax.next.closing-angle",
+    );
+    assert_refused_exactly(
+        &in_next_class("method m { return <x: <y: 1>> }"),
+        "`>>` closes no pattern in NewspeakNext, whose closing `>` stands apart: write `> >`",
+        "syntax.next.closing-angle",
+    );
+    assert_refused_exactly(
+        "NewspeakNext\nclass M <[K]>= { } { }",
+        "`>=` closes no type parameters in NewspeakNext, whose closing `>` stands apart: \
+         write `> =`",
+        "syntax.next.closing-angle",
+    );
+}
+
+/// A NewspeakNext closing `>` missing before anything but a binary
+/// selector that begins with `>` is refused as Newspeak3's is.
+// spec: syntax.next.closing-angle
+#[test]
+fn a_newspeaknext_closing_angle_missing_otherwise_names_what_stands_there() {
+    assert_refused(
+        &in_next_class("method m { return <x: 1 }"),
+        "expected `>` to close the pattern, found RightBrace",
+        "syntax.next.closing-angle",
+    );
+    assert_refused(
+        &in_next_class("method m -> <Integer = { return 1 }"),
+        "expected `>` to close the type, found Equals",
+        "syntax.next.closing-angle",
+    );
+}
+
+/// NewspeakNext has no `<:`: a type parameter's bound follows `satisfies`,
+/// and `<` and `:` after a parameter's name are refused where its list's
+/// `,` or `]` is expected.
+// spec: syntax.next.type-parameters
+#[test]
+fn a_newspeaknext_type_parameter_takes_no_mixin_operator() {
+    assert_refused(
+        "NewspeakNext\nclass A[K <: C] { } { }",
+        "expected `]` to close the type parameters, found LessThan",
+        "syntax.next.type-parameters",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A[K satisfies] { } { }",
+        "expected a type",
+        "syntax.type",
+    );
+    assert_refused(
+        "NewspeakNext\nclass M <[K]>[E] { } { }",
+        "a class takes its type parameters in one form",
+        "syntax.next.class-declaration",
+    );
+}
+
+/// A NewspeakNext where clause's bound follows `satisfies`, never `<:`.
+// spec: syntax.next.where-clause
+#[test]
+fn a_newspeaknext_where_clause_takes_no_mixin_operator() {
+    assert_refused(
+        &in_next_class("method m -> <E> where { E <: B:: arg 1 } { return nil }"),
+        "expected `::` before a where clause's inference expression",
+        "syntax.next.where-clause",
+    );
+    assert_refused(
+        &in_next_class("method m -> <E> where { E satisfies B:: nil } { return nil }"),
+        "expected an inference expression",
+        "syntax.next.where-clause",
+    );
+}
+
+/// A NewspeakNext tuple type closes with its `]` and a block type with its
+/// `}`; Newspeak3's brackets for them are refused there.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_tuple_or_block_type_is_refused_unclosed() {
+    assert_refused(
+        &in_next_class("method m -> <[A. B}> { return nil }"),
+        "expected `]` to close the tuple type, found RightBrace",
+        "syntax.next.type",
+    );
+    assert_refused(
+        &in_next_class("method m -> <{:A | R]> { return nil }"),
+        "expected `}` to close the block type, found RightBracket",
+        "syntax.next.type",
+    );
+    assert_refused(
+        &in_next_class("method m -> <[:A | R]> { return nil }"),
+        "expected `]` to close the tuple type, found Colon",
+        "syntax.next.type",
+    );
+}
+
+/// A block type's parameter list whose last type ends in a keyword no type
+/// follows derives nothing and gives way to the closing brace, expected at
+/// the list's first `:`, as the reference parser's optional part does.
+// spec: syntax.next.type
+#[test]
+fn a_newspeaknext_block_type_refuses_a_keyword_without_its_next_type() {
+    assert_refused(
+        &in_next_class("method m: p <{:at:}> { return p }"),
+        "expected `}` to close the block type, found Colon",
+        "syntax.next.type",
+    );
+}
+
+/// A selector's type parameters that are no names are refused under the
+/// label the generic keyword's type arguments, tried first, throw: in
+/// NewspeakNext a block type's closing brace.
+// spec: syntax.next.type
+// spec: syntax.message-pattern
+#[test]
+fn a_newspeaknext_selectors_type_parameters_refuse_as_type_arguments_do() {
+    assert_refused(
+        &in_next_class("method of[{:A] { }"),
+        "expected `}` to close the block type, found RightBracket",
+        "syntax.next.type",
+    );
+}
+
+/// A NewspeakNext `||` is one token, never two `|`: where one `|` is
+/// expected it is refused, named as written, and two `|` apart never
+/// delimit a simultaneous section.
+// spec: syntax.next.vertical-bar
+// spec: syntax.next.block
+// spec: syntax.next.slot-section
+#[test]
+fn a_newspeaknext_double_bar_is_never_two_bars() {
+    let one_bar = "`||` stands where one `|` is expected: NewspeakNext reads `||` as one \
+                   token, never as two `|`";
+    assert_refused_exactly(
+        &in_next_class("method m { return {:x || t | t} }"),
+        one_bar,
+        "syntax.next.block",
+    );
+    assert_refused_exactly(
+        &in_next_class("method m { | t || return t }"),
+        one_bar,
+        "syntax.next.slot-section",
+    );
+    assert_refused_exactly(
+        "NewspeakNext\nclass A { || a = 1. | } { }",
+        "`|` stands where `||` ends a simultaneous slot section: NewspeakNext writes \
+         it as the one token `||`, never as two `|`",
+        "syntax.next.slot-section",
+    );
+    assert_refused_exactly(
+        &in_next_class("method m { || a = 1. 3 }"),
+        "expected a slot name or `||` to end the simultaneous slot section, found Number",
+        "syntax.next.slot-section",
+    );
+    assert_refused(
+        "NewspeakNext\nclass A { | | a | | } { }",
+        "expected `.` between initializer expressions (§6.3)",
+        "syntax.next.class-body",
+    );
+    assert_refused(
+        &in_next_class("method m { | | a | | return a }"),
+        "expected `.` between statements, found Bar",
+        "syntax.next.method",
+    );
+}
+
+/// Newspeak3 still reads a `||` where a `|` is expected as two bars.
+// spec: syntax.vertical-bar
+#[test]
+fn a_newspeak3_double_bar_is_still_two_bars_where_a_bar_is_expected() {
+    assert_accepted("class A = () ( m = ( ^[:x || t | t] ) )");
+    assert_accepted("class A = ( | | a = 1. | | ) ( )");
+}
+
+/// `source` is refused, its first diagnostic under `rule` and starting
+/// where `place` -- its first occurrence after `after` -- starts.
+fn assert_refused_at(source: &str, after: &str, place: &str, rule: &str) {
+    let Err(diagnostics) = ns_syntax::parse(source) else {
+        panic!("{source:?} is refused");
+    };
+    let from = source.find(after).expect("the text holds the anchor") + after.len();
+    let start = from
+        + source[from..]
+            .find(place)
+            .expect("the text holds the place");
+    let first = &diagnostics[0];
+    assert_eq!(first.rule, rule, "{source:?}: {:?}", first.message);
+    assert_eq!(
+        first.span.start as usize, start,
+        "{source:?}: {:?}",
+        first.message
+    );
+    assert_every_rule_in_the_book(source, &diagnostics, book_rules());
+}
+
+/// Without its word no NewspeakNext method begins: a pattern and a body,
+/// with or without an access modifier, named `class` or `lazy`, on either
+/// side, is no member, refused where the side's `}` is expected.
+// spec: syntax.next.method
+// spec: syntax.next.class-body
+#[test]
+fn a_member_without_its_word_is_no_member() {
+    for (members, place) in [
+        ("foo { }", "foo"),
+        ("private foo { }", "private"),
+        ("class { return 1 }", "class"),
+        ("lazy { return 1 }", "lazy"),
+    ] {
+        assert_refused_at(
+            &in_next_class(members),
+            "class A {} {",
+            place,
+            "syntax.next.class-body",
+        );
+    }
+    assert_refused_at(
+        "NewspeakNext\nclass A {} {} : { new { } }",
+        ": {",
+        "new",
+        "syntax.next.class-body",
+    );
+}
+
+/// The word `method` commits the member: a pattern missing after it, a
+/// modifier after it rather than before, and anything but the body's `{`
+/// after the pattern are refused under the method's rule.
+// spec: syntax.next.method
+#[test]
+fn the_word_method_commits_the_member() {
+    for (members, place) in [
+        ("method { }", "{"),
+        ("method private foo { }", "foo"),
+        ("method foo bar { }", "bar"),
+    ] {
+        assert_refused_at(
+            &in_next_class(members),
+            "class A {} {",
+            place,
+            "syntax.next.method",
+        );
+    }
+}
+
+/// An object literal's methods take the word as a class's do: a literal
+/// written so is refused under its gap alone.
+// spec: syntax.next.method
+// spec: syntax.gap.object-literal
+#[test]
+fn an_object_literals_methods_take_the_word() {
+    let Err(diagnostics) = ns_syntax::parse(&in_next_class(
+        "method m { return object {} { method a { return 1 } } }",
+    )) else {
+        panic!("an object literal is refused");
+    };
+    let rules: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.rule)
+        .collect();
+    assert_eq!(rules, ["syntax.gap.object-literal"]);
+}
+
+/// The word `return` commits the statement: an expression missing after
+/// it -- the body's end, a `.`, a closure's end or another `return` -- is
+/// refused under the return's rule where it is expected.
+// spec: syntax.next.return
+#[test]
+fn a_return_needs_its_expression() {
+    for (members, place) in [
+        ("method m { return }", "}"),
+        ("method m { return. }", "."),
+        ("method m { {return} }", "} }"),
+        ("method m { return return 1 }", "return 1"),
+    ] {
+        assert_refused_at(
+            &in_next_class(members),
+            "method m { ",
+            place,
+            "syntax.next.return",
+        );
+    }
+}
+
+/// `return` is no primary's name in NewspeakNext: inside parentheses and
+/// as a keyword's argument it is refused under the primary's rule.
+// spec: syntax.primary
+// spec: syntax.next.return
+#[test]
+fn return_is_no_primary() {
+    assert_refused_at(
+        &in_next_class("method m { return (return 1) }"),
+        "(",
+        "return",
+        "syntax.primary",
+    );
+    assert_refused_at(
+        &in_next_class("method m { x foo: return }"),
+        "foo: ",
+        "return",
+        "syntax.primary",
+    );
+}
+
+/// A generic keyword sent with no receiver before it never names
+/// `return` in NewspeakNext: at a statement's start the word begins a
+/// return, which takes the tuple `[Integer]` and leaves the `:` where
+/// the method's `}` is expected; elsewhere `return` is a primary's name,
+/// refused where the expression is expected, after `<-:` too.
+// spec: syntax.next.return
+// spec: syntax.reserved-word
+#[test]
+fn return_names_no_generic_keyword_without_a_receiver() {
+    assert_refused_at(
+        &in_next_class("method m { return[Integer]: 3 }"),
+        "[Integer]",
+        ":",
+        "syntax.next.method",
+    );
+    assert_refused_at(
+        &in_next_class("method m { (return[Integer]: 3) }"),
+        "(",
+        "return",
+        "syntax.primary",
+    );
+    assert_refused_at(
+        &in_next_class("method m { x:: return[Integer]: 3 }"),
+        "x:: ",
+        "return",
+        "syntax.next.method",
+    );
+    assert_refused_at(
+        &in_next_class("method m { <-: return[Integer]: 3 }"),
+        "method m { ",
+        "<-:",
+        "syntax.next.method",
+    );
+}
+
+/// No binary operator takes `return` as its operand in NewspeakNext: the
+/// messages end before the operator, which is refused where the
+/// statement's end is expected, as before a `)`; a cascade's binary
+/// message so ended leaves the cascade without its message.
+// spec: syntax.next.return
+// spec: syntax.cascade
+#[test]
+fn return_begins_no_operand() {
+    assert_refused_at(
+        &in_next_class("method m { a - return }"),
+        "method m { a ",
+        "-",
+        "syntax.next.method",
+    );
+    assert_refused_at(
+        &in_next_class("method m { x foo; - return }"),
+        "foo; ",
+        "-",
+        "syntax.cascade",
+    );
+}
+
+/// Of NewspeakNext's reserved words only `return` names no generic
+/// keyword sent with no receiver: `self[T]: x`, `nil[T]: x` and the
+/// others are sends to the implicit receiver as in Newspeak3, while
+/// `return[T]: x` begins a return.
+// spec: syntax.next.return
+// spec: syntax.reserved-word
+// spec: syntax.implicit-keyword-send
+#[test]
+fn only_return_names_no_generic_keyword_without_a_receiver() {
+    for word in ["self", "super", "outer", "true", "false", "nil"] {
+        let source = in_next_class(&format!("method m {{ {word}[Integer]: 3 }}"));
+        assert!(
+            ns_syntax::parse(&source).is_ok(),
+            "{source:?} is a generic keyword send"
+        );
+    }
+    assert_refused_at(
+        &in_next_class("method m { return[Integer]: 3 }"),
+        "[Integer]",
+        ":",
+        "syntax.next.method",
+    );
+}
+
+/// The arrow commits the return type: a type missing after it is refused
+/// under the return type's rule, and `-><`, one binary selector, is no
+/// arrow, refused where the body's `{` is expected.
+// spec: syntax.next.return-type
+// spec: syntax.next.method
+#[test]
+fn an_arrow_needs_its_type() {
+    assert_refused_at(
+        &in_next_class("method foo -> { }"),
+        "-> ",
+        "{",
+        "syntax.next.return-type",
+    );
+    assert_refused_at(
+        &in_next_class("method foo -><Integer> { }"),
+        "foo ",
+        "-><",
+        "syntax.next.method",
     );
 }

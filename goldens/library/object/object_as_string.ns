@@ -1,0 +1,35 @@
+/// `Object>>asString` answers the receiver's `printString`, through the
+/// receiver's own `printString` when its class declares one, and a class
+/// that declares `asString` itself keeps its answer: a String, a Symbol,
+/// an Integer and a Boolean.
+class ObjectAsString = Object new () (
+  class Named = Object () (
+    public printString = (
+      ^'named'.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: (Object new asString = Object new printString) printString;
+        newLine.
+    transcript
+        show: Named new asString;
+        newLine.
+    transcript
+        show: 'abc' asString;
+        newLine.
+    transcript
+        show: #abc asString;
+        newLine.
+    transcript
+        show: 42 asString;
+        newLine.
+    transcript
+        show: true asString;
+        newLine.
+  )
+)

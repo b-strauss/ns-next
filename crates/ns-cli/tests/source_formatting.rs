@@ -48,7 +48,7 @@ fn newspeak_sources_outside_the_corpus_comment_with_line_comments() {
             continue;
         }
         let text = std::fs::read_to_string(root.join(&name)).expect("a tracked file reads");
-        for comment in ns_syntax::lexer::Lexer::new(&text)
+        for comment in ns_syntax::lexer::Lexer::new(&text, ns_syntax::lexer::dialect_of(&text))
             .run_keeping_comments()
             .comments
         {

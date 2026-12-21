@@ -5,6 +5,7 @@
 
 use ns_syntax::Span;
 use ns_syntax::ast::{Expression, SlotDeclaration, Statement};
+use ns_syntax::lexer::dialect_of;
 use ns_syntax::token::TokenKind;
 
 /// The text of `span` replaced by `text`; an empty span inserts.
@@ -81,7 +82,8 @@ pub(super) fn bare_period(text: &str, slot: &SlotDeclaration) -> Option<Span> {
         return None;
     }
     let from = declaration_end(slot) as usize;
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(&text[from..slot.span.end as usize]).run();
+    let (tokens, _) =
+        ns_syntax::lexer::Lexer::new(&text[from..slot.span.end as usize], dialect_of(text)).run();
     let period = tokens.iter().find(|token| token.kind == TokenKind::Dot)?;
     let start = from + period.span.start as usize;
     Some(Span::from_offsets(start, start + 1))
@@ -111,14 +113,8 @@ pub(super) fn initializer(
 ) -> String {
     let written = &text[value.span.start as usize..value.span.end as usize];
     // Lexed, not searched: a quote in a comment opens no literal.
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(written).run();
-    let in_a_literal = |offset: usize| {
-        tokens.iter().any(|token| {
-            matches!(token.kind, TokenKind::String | TokenKind::Symbol)
-                && (token.span.start as usize) < offset
-                && offset < token.span.end as usize
-        })
-    };
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(written, dialect_of(text)).run();
+    let in_a_literal = |offset: usize| starts_in_a_literal(&tokens, offset);
     let mut moved = String::with_capacity(written.len());
     let mut line_start = 0;
     for (index, line) in written.split('\n').enumerate() {
@@ -138,6 +134,23 @@ pub(super) fn initializer(
         line_start += line.len() + 1;
     }
     format!(" ::= {moved}.")
+}
+
+/// Whether `offset` stands inside a literal's text: a string, a symbol,
+/// or an interpolated string's head, middle or tail -- not inside an
+/// interpolation's expression, whose lines are code.
+fn starts_in_a_literal(tokens: &[ns_syntax::token::Token], offset: usize) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            token.kind,
+            TokenKind::String
+                | TokenKind::Symbol
+                | TokenKind::StringHead
+                | TokenKind::StringMiddle
+                | TokenKind::StringTail
+        ) && (token.span.start as usize) < offset
+            && offset < token.span.end as usize
+    })
 }
 
 /// The edit that deletes `statement` with its `.`: its whole line, line
@@ -179,11 +192,40 @@ pub(super) fn assignment_operator(text: &str, slot: &SlotDeclaration) -> Option<
         .map_or(slot.name.span.end, |annotation| annotation.span.end) as usize;
     // Lexed, not searched: a comment between the name and the initializer
     // may spell `::=` itself.
-    let (tokens, _) =
-        ns_syntax::lexer::Lexer::new(&text[from..initializer.span.start as usize]).run();
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(
+        &text[from..initializer.span.start as usize],
+        dialect_of(text),
+    )
+    .run();
     let operator = tokens
         .iter()
         .find(|token| token.kind == TokenKind::ColonColonEquals)?;
     let start = from + operator.span.start as usize;
     Some(Span::from_offsets(start, start + 3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line that starts inside a multi-line string's head or tail is the
+    /// literal's text, one that starts inside its interpolation is code.
+    // spec: lex.next.string.interpolation
+    #[test]
+    fn a_line_inside_an_interpolated_strings_text_is_in_a_literal() {
+        let text = "\"\"\"\n  a \\(x\ny) b\n  c\n  \"\"\"";
+        let (tokens, diagnostics) =
+            ns_syntax::lexer::Lexer::new(text, ns_syntax::ast::Dialect::NewspeakNext).run();
+        assert!(diagnostics.is_empty());
+        let line_starts: Vec<usize> = text
+            .match_indices('\n')
+            .map(|(index, _)| index + 1)
+            .collect();
+        let in_literal: Vec<bool> = line_starts
+            .iter()
+            .map(|&offset| starts_in_a_literal(&tokens, offset))
+            .collect();
+        assert_eq!(line_starts, [4, 12, 17, 21]);
+        assert_eq!(in_literal, [true, false, true, true]);
+    }
 }

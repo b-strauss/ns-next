@@ -26,6 +26,9 @@ import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RESERVED_WORD
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.RIGHT_PARENTHESIS
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.SETTER_KEYWORD
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_HEAD
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_MIDDLE
+import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.STRING_TAIL
 import io.github.bstrauss.newspeak.lexer.NewspeakTokenTypes.SYMBOL
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -62,6 +65,21 @@ class NewspeakLexerTest {
 
     @Test fun reservedWordsOfTheSpecification() =
         assertEquals(List(6) { RESERVED_WORD }, kinds("self super outer true false nil"))
+
+    /** `lex.next.caret-refused`: NewspeakNext returns with `return`, so its `^` is a bad character, Newspeak3's the caret. */
+    @Test fun `a caret is a bad character in NewspeakNext`() {
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", IDENTIFIER to "x", TokenType.BAD_CHARACTER to "^", IDENTIFIER to "y"),
+            significant("NewspeakNext\nx ^y"),
+        )
+        assertEquals(listOf(CARET, IDENTIFIER), kinds("^y"))
+    }
+
+    /** `lex.next.reserved-words`: `return` is reserved in NewspeakNext alone. */
+    @Test fun `return is a reserved word in NewspeakNext only`() {
+        assertEquals(listOf(IDENTIFIER, RESERVED_WORD), kinds("NewspeakNext\nreturn"))
+        assertEquals(listOf(IDENTIFIER), kinds("return"))
+    }
 
     @Test fun punctuationVersusBinarySelector() =
         assertEquals(listOf(BAR, DOUBLE_BAR, EQUALS, COLON_COLON_EQUALS, CARET, DOT), kinds("| || = ::= ^ ."))
@@ -191,5 +209,59 @@ class NewspeakLexerTest {
     @Test fun everyCharacterBelongsToAToken() {
         val text = "class M = Object new ( | x ::= 'é'. | ) ( public f = ( ^x := 😀 (* open"
         assertEquals(text, lexAll(text).joinToString("") { (_, tokenText) -> tokenText })
+    }
+
+    /**
+     * A NewspeakNext string's interpolation is the head, the expression's
+     * own tokens and the tail, a middle between two; a `(` inside it is
+     * counted, a string inside it interpolates in its turn, and a raw
+     * string and a quoted symbol do not interpolate
+     * (`lex.next.string.interpolation`).
+     */
+    @Test fun anInterpolationIsAHeadItsTokensAndATail() {
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING_HEAD to "'a\\(", LEFT_PARENTHESIS to "(", IDENTIFIER to "b",
+                RIGHT_PARENTHESIS to ")", STRING_MIDDLE to ") c \\(", IDENTIFIER to "d", STRING_TAIL to ")e'"),
+            significant("NewspeakNext\n'a\\((b)) c \\(d)e'"),
+        )
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING_HEAD to "\"a\\(", STRING_HEAD to "\"\"\"\n  b\\(",
+                IDENTIFIER to "c", STRING_TAIL to ")\n  \"\"\"", STRING_TAIL to ")\""),
+            significant("NewspeakNext\n\"a\\(\"\"\"\n  b\\(c)\n  \"\"\")\""),
+        )
+        assertEquals(
+            listOf(IDENTIFIER to "NewspeakNext", STRING to "r'\\(x)'", SYMBOL to "#'\\(x)'"),
+            significant("NewspeakNext\nr'\\(x)' #'\\(x)'"),
+        )
+        assertEquals(listOf(STRING to "'\\(x)'"), significant("'\\(x)'"))
+    }
+
+    /**
+     * Interpolations nested 100,000 deep are read without recursing: the
+     * open ones are a stack of the lexer's own, as the Rust lexer's.
+     */
+    @Test(timeout = 10_000) fun interpolationsNestedDeepAreReadWithoutRecursing() {
+        val count = 100_000
+        val text = "NewspeakNext\n" + "'\\(".repeat(count) + "x" + ")'".repeat(count)
+        val tokens = significant(text)
+        assertEquals(2 * count + 2, tokens.size)
+        assertEquals(STRING_TAIL to ")'", tokens.last())
+    }
+
+    /**
+     * Raw strings of 400,000 `#`s and 400,000 quotes or closing `\"\"\"`s that
+     * no `#` follows are read in linear time: each quote looks at the chars
+     * after it until the first that is no `#`. Read so, they take a few
+     * hundredths of a second; a check that built the closing `#`s at every
+     * quote took time quadratic in the text, over a minute, which the
+     * timeout refuses.
+     */
+    @Test(timeout = 10_000) fun aRawStringOfManyHashesAndQuotesIsReadInLinearTime() {
+        val count = 400_000
+        val hashes = "#".repeat(count)
+        val oneLine = "NewspeakNext\nr" + hashes + "\"a" + "\"".repeat(count)
+        assertEquals(oneLine, lexAll(oneLine).joinToString("") { (_, tokenText) -> tokenText })
+        val multiLine = "NewspeakNext\nr" + hashes + "\"\"\"\n" + "\"\"\"\n".repeat(count)
+        assertEquals(multiLine, lexAll(multiLine).joinToString("") { (_, tokenText) -> tokenText })
     }
 }

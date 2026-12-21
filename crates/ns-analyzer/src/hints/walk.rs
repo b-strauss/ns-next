@@ -6,7 +6,7 @@
 use ns_syntax::Span;
 use ns_syntax::ast::{
     ClassDeclaration, CodeBody, Expression, ExpressionKind, Member, MessagePattern, Module,
-    SlotDeclaration, SlotMutability, Statement, StatementKind,
+    SlotDeclaration, SlotMutability, Statement, StatementKind, SuperclassReceiver,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +116,17 @@ fn class<'tree>(declaration: &'tree ClassDeclaration, visitor: &mut impl Visitor
         .iter()
         .chain(&declaration.mixin_applications)
     {
+        // NewspeakNext's parenthesized receiver is an expression of an
+        // instance method of the enclosing class without parameters, which
+        // sees none of the factory's (§6.3): its closures are walked in a
+        // scope of their own.
+        if let SuperclassReceiver::Parenthesized {
+            expression: receiver,
+            ..
+        } = &clause.receiver
+        {
+            expression(receiver, &mut Scope::default(), visitor);
+        }
         for message in &clause.messages {
             for argument in &message.arguments {
                 expression(argument, &mut scope, visitor);
@@ -197,7 +208,14 @@ fn expression<'tree>(
     visitor: &mut impl Visitor<'tree>,
 ) {
     match &expression.kind {
-        ExpressionKind::Identifier(_) | ExpressionKind::Literal(_) => {}
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::Literal(_)
+        | ExpressionKind::ObjectLiteral(_) => {}
+        ExpressionKind::Interpolation(interpolation) => {
+            for inner in interpolation.expressions() {
+                self::expression(inner, scope, visitor);
+            }
+        }
         // A chain of messages is walked link by link: it nests as deep as
         // the source is long.
         ExpressionKind::Send(send) => {

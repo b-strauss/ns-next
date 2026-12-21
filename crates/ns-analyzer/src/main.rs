@@ -11,7 +11,8 @@ mod commands;
 /// Looks at Newspeak without running it: the language server (`lsp`), the
 /// token dump (`dump-tokens`), the abstract syntax dump (`dump-syntax`),
 /// parsing (`parse`, `parse-corpus`), a compiled body's bytecode
-/// (`disasm`) and an image's structure (`inspect`). Its one
+/// (`disasm`), an image's structure (`inspect`) and the front end's
+/// benchmarks (`bench-parse`). Its one
 /// command that writes is `fmt`, which rewrites sources in the formatter's
 /// layout. Running a program is `ns-next`'s.
 #[derive(Parser)]
@@ -37,6 +38,24 @@ impl From<LoweringArgument> for ns_runtime::Lowering {
         match argument {
             LoweringArgument::Optimized => ns_runtime::Lowering::Optimized,
             LoweringArgument::Reference => ns_runtime::Lowering::Reference,
+        }
+    }
+}
+
+/// The dialect `fmt --to` converts a module into (`r[syntax.next.conversion]`).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum DialectArgument {
+    #[value(name = "Newspeak3")]
+    Newspeak3,
+    #[value(name = "NewspeakNext")]
+    NewspeakNext,
+}
+
+impl From<DialectArgument> for ns_syntax::ast::Dialect {
+    fn from(argument: DialectArgument) -> Self {
+        match argument {
+            DialectArgument::Newspeak3 => ns_syntax::ast::Dialect::Newspeak3,
+            DialectArgument::NewspeakNext => ns_syntax::ast::Dialect::NewspeakNext,
         }
     }
 }
@@ -103,7 +122,68 @@ enum Command {
         /// does.
         #[arg(long)]
         check: bool,
+        /// Convert each module into this dialect, `Newspeak3` or
+        /// `NewspeakNext`, and write it in the layout; a module with
+        /// something that has no form there is reported and left as it is.
+        /// Newspeak source the program holds in strings -- text for a
+        /// MirrorBuilder -- stays in its old dialect.
+        #[arg(long = "to", value_enum)]
+        target: Option<DialectArgument>,
         paths: Vec<PathBuf>,
+    },
+    /// Time the lexer, `parse` and the editor's parse over the `.ns`
+    /// files `parse` accepts below the directories, in a release build
+    /// only, and print a line a set: the median pass, the minimum and
+    /// maximum and the bytes per second; with --per-file, each file's
+    /// median per operation instead.
+    BenchParse {
+        /// Time only this set; repeatable. Every set when absent.
+        #[arg(
+            long = "set",
+            value_enum,
+            value_name = "SET",
+            conflicts_with = "per_file"
+        )]
+        sets: Vec<commands::bench_parse::Set>,
+        /// How many timed runs each set takes, after its warm-up.
+        #[arg(
+            long,
+            default_value_t = 10,
+            conflicts_with = "per_file",
+            value_parser = clap::value_parser!(u16).range(1..)
+        )]
+        runs: u16,
+        /// Also write the figures as JSON into this file.
+        #[arg(long, value_name = "PATH", conflicts_with = "per_file")]
+        json: Option<PathBuf>,
+        /// Time each file on its own: the lexer, `parse` and the editor's
+        /// parse once per file per round, the files taken in turn.
+        #[arg(long)]
+        per_file: bool,
+        /// With --per-file, the rounds timed after a warm-up round.
+        #[arg(long, default_value_t = 20, requires = "per_file",
+              value_parser = clap::value_parser!(u16).range(1..))]
+        rounds: u16,
+        /// With --per-file, the order of the table: the slowest first by
+        /// an operation, the highest parse time per token, the largest
+        /// file, or by name.
+        #[arg(long, value_enum, default_value = "parse", requires = "per_file")]
+        sort: commands::bench_parse::SortKey,
+        /// With --per-file, only the first this many files of the table.
+        #[arg(long, value_name = "COUNT", requires = "per_file",
+              value_parser = clap::value_parser!(u32).range(1..))]
+        top: Option<u32>,
+        /// With --per-file, only the files whose path contains this text.
+        #[arg(long, value_name = "TEXT", requires = "per_file")]
+        filter: Option<String>,
+        /// With --per-file, also write every file's medians in nanoseconds
+        /// as CSV into this file, for comparing two trees.
+        #[arg(long, value_name = "PATH", requires = "per_file")]
+        csv: Option<PathBuf>,
+        /// The directories whose `.ns` files the sets take; the
+        /// repository's `corpus`, `goldens`, `crates/ns-runtime/core-library`
+        /// and `benchmarks` when absent.
+        directories: Vec<PathBuf>,
     },
     /// Print an artifact's structure: header flags, section offsets, the
     /// symbol table, the code table with every body named, the mixin table,
@@ -173,7 +253,38 @@ fn execute(command: Command) -> ExitCode {
             class.as_deref(),
             lowering.map(Into::into),
         ),
-        Command::Fmt { check, paths } => commands::fmt::execute(&paths, check),
+        Command::Fmt {
+            check,
+            target,
+            paths,
+        } => commands::fmt::execute(&paths, check, target.map(Into::into)),
         Command::Inspect { artifact, full } => commands::inspect::execute(&artifact, full),
+        Command::BenchParse {
+            sets,
+            runs,
+            json,
+            per_file,
+            rounds,
+            sort,
+            top,
+            filter,
+            csv,
+            directories,
+        } => {
+            let per_file = per_file.then(|| commands::bench_parse::PerFileOptions {
+                rounds: usize::from(rounds),
+                sort,
+                top: top.and_then(|count| usize::try_from(count).ok()),
+                filter,
+                csv,
+            });
+            commands::bench_parse::execute(
+                &sets,
+                usize::from(runs),
+                json.as_deref(),
+                &directories,
+                per_file.as_ref(),
+            )
+        }
     }
 }

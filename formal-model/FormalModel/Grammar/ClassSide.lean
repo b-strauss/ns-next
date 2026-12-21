@@ -80,13 +80,38 @@ theorem DerivesItems.clash {firstItems secondItems : List Item}
       (itemsLookahead relationLookahead secondItems).first = 0) : False :=
   heads_disjoint (first.head_has firstSolid) (second.head_has secondSolid) apart
 
+/-- `DerivesItems.clash` over a dialect's own first shapes, where a
+shape of the other dialect's would meet the first's: a Newspeak3 class
+header's factory tail, which NewspeakNext's `->` cannot begin. -/
+theorem DerivesItems.clashIn {firstItems secondItems : List Item}
+    {input firstRest secondRest : List GrammarToken} {firstChildren secondChildren : DerivationForest}
+    (first : DerivesItems dialect firstItems input firstRest firstChildren)
+    (second : DerivesItems dialect secondItems input secondRest secondChildren)
+    (firstSolid : (itemsLookahead (dialectLookahead dialect) firstItems).nullable = false)
+    (secondSolid : (itemsLookahead (dialectLookahead dialect) secondItems).nullable = false)
+    (apart : (itemsLookahead (dialectLookahead dialect) firstItems).first &&&
+      (itemsLookahead (dialectLookahead dialect) secondItems).first = 0) : False := by
+  have firstHas : (itemsLookahead (dialectLookahead dialect) firstItems).first.has
+      (headShape input) = true := by
+    rcases first.dialectAccounted with member | ⟨nullable, -⟩
+    · exact member
+    · rw [firstSolid] at nullable
+      cases nullable
+  have secondHas : (itemsLookahead (dialectLookahead dialect) secondItems).first.has
+      (headShape input) = true := by
+    rcases second.dialectAccounted with member | ⟨nullable, -⟩
+    · exact member
+    · rw [secondSolid] at nullable
+      cases nullable
+  exact heads_disjoint firstHas secondHas apart
+
 variable {tokens : Array GrammarToken}
 
 /-- A success of the PEG begins with a shape its analysis lets it not
 fail at. -/
 theorem Evaluates.success_has {expression : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
       (.success children rest newDepth)) :
     (startsOf grammarStarts (nullableNonterminals (grammarTable dialect)) expression).mayNotFail.has
       (headShape (input.input tokens)) = true := by
@@ -101,7 +126,7 @@ theorem Evaluates.success_has {expression : PegExpression} {input rest : Positio
 fails. -/
 theorem Evaluates.failure_of_head {expression : PegExpression} {input : Position}
     {depth : Nat} {result : Result}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth result)
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth result)
     (outside : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayNotFail.has (headShape (input.input tokens)) = false) :
     result = .failure :=
@@ -113,7 +138,7 @@ theorem Evaluates.fails_at_head (dialect : Dialect) (expression : PegExpression)
     (input : Position) (depth : Nat)
     (outside : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       expression).mayNotFail.has (headShape (input.input tokens)) = false) :
-    Evaluates (grammarTable dialect) tokens expression input depth .failure := by
+    Evaluates (grammarTable dialect) tokens dialect expression input depth .failure := by
   obtain ⟨result, evaluated⟩ := Evaluates.total (tokens := tokens) (grammarTable_admits dialect)
     expression input depth
   rw [← evaluated.failure_of_head outside]
@@ -431,6 +456,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
     have secondWhole := secondTail.append secondLater
     cases primary with
     | primaryName items
+    | primaryNameNext items _
     | primarySelf items
     | primarySuper items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
@@ -476,7 +502,7 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         obtain ⟨_, _, _, _, firstAfter, secondAfter⟩ := optionalTypeArguments_agree outerTail
           (nextTail.append nextLater) (by decide) (by decide) (by decide) (by decide)
         exact walk firstAfter secondAfter
-    | primaryBlock items | primaryParenthesized items =>
+    | primaryBlock items | primaryParenthesized items | primaryInterpolationNext items =>
       exact (items.clash primaryItems (by decide) (by decide) (by decide)).elim
   | typeFactorBlock factorItems =>
     cases factorItems with
@@ -484,61 +510,150 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
     cases factorDone
     cases blockType with
     | blockType blockTypeItems =>
-    cases primary with
-    | primaryBlock items =>
-      cases items with
-      | symbol block blockDone =>
-      cases blockDone
-      cases block with
-      | block blockItems =>
-      obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
-      obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
-      cases same
-      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .squareBrackets)
-        (firstInside := blockInside) (secondInside := blockTypeInside)
-        (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-      exact walk firstAfter secondAfter
-    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
-    | primaryOuter items =>
-      exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryLiteral items =>
-      cases items with
-      | symbol literal _ =>
-      cases literal with
-      | literalNumber items | literalString items | literalSymbol items | literalTuple items
-      | literalPattern items | literalWord items =>
+      cases primary with
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | block blockItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .squareBrackets) (firstInside := blockInside)
+            (secondInside := blockTypeInside) (firstTail.append firstLater)
+            (secondTail.append secondLater) (by decide) (by decide)
+          exact walk firstAfter secondAfter
+      | primaryName items | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
         exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases literalDone
+          cases tupleDone
+          cases tuple with
+          | tuple tupleItems =>
+            exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+        | literalNumber items | literalString items | literalSymbol items
+        | literalPattern items | literalWord items =>
+          exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+    | blockTypeNext blockTypeItems =>
+      cases primary with
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | blockNext blockItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := blockTypeItems.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .braces) (firstInside := blockInside)
+            (secondInside := blockTypeInside) (firstTail.append firstLater)
+            (secondTail.append secondLater) (by decide) (by decide)
+          exact walk firstAfter secondAfter
+      | primaryNameNext items _ | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items | primaryInterpolationNext items =>
+        exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases literalDone
+          cases tupleDone
+          cases tuple with
+          | tupleNext tupleItems =>
+            exact (tupleItems.clash blockTypeItems (by decide) (by decide) (by decide)).elim
+        | literalNumber items | literalString items | literalSymbol items
+        | literalPattern items | literalWord items =>
+          exact (items.clash blockTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorTuple factorItems =>
     cases factorItems with
     | symbol tupleType factorDone =>
     cases factorDone
     cases tupleType with
     | tupleType tupleTypeItems =>
-    cases primary with
-    | primaryLiteral items =>
-      cases items with
-      | symbol literal literalDone =>
-      cases literalDone
-      cases literal with
-      | literalTuple items =>
+      cases primary with
+      | primaryLiteral items =>
         cases items with
-        | symbol tuple tupleDone =>
-        cases tupleDone
-        cases tuple with
-        | tuple tupleItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
-          (firstInside := tupleInside) (secondInside := tupleTypeInside)
-          (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
-        exact walk firstAfter secondAfter
-      | literalNumber items | literalString items | literalSymbol items | literalPattern items
-      | literalWord items =>
+        | symbol literal literalDone =>
+        cases literalDone
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases tupleDone
+          cases tuple with
+          | tuple tupleItems =>
+            obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+            obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+            cases same
+            obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+              (pair := .braces) (firstInside := tupleInside) (secondInside := tupleTypeInside)
+              (firstTail.append firstLater) (secondTail.append secondLater) (by decide)
+              (by decide)
+            exact walk firstAfter secondAfter
+        | literalNumber items | literalString items | literalSymbol items | literalPattern items
+        | literalWord items =>
+          exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | block blockItems =>
+          exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryName items | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items =>
         exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
-    | primaryName items | primarySelf items | primarySuper items _ | primaryParenthesized items
-    | primaryOuter items | primaryBlock items =>
-      exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+    | tupleTypeNext tupleTypeItems =>
+      cases primary with
+      | primaryLiteral items =>
+        cases items with
+        | symbol literal literalDone =>
+        cases literalDone
+        cases literal with
+        | literalTuple items =>
+          cases items with
+          | symbol tuple tupleDone =>
+          cases tupleDone
+          cases tuple with
+          | tupleNext tupleItems =>
+            obtain ⟨_, _, _, rfl, _, secondTail⟩ := tupleTypeItems.after_whole rfl
+            obtain ⟨_, _, _, same, _, firstTail⟩ := tupleItems.after_whole rfl
+            cases same
+            obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+              (pair := .squareBrackets) (firstInside := tupleInside)
+              (secondInside := tupleTypeInside) (firstTail.append firstLater)
+              (secondTail.append secondLater) (by decide) (by decide)
+            exact walk firstAfter secondAfter
+        | literalNumber items | literalString items | literalSymbol items | literalPattern items
+        | literalWord items =>
+          exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryBlock items =>
+        cases items with
+        | symbol block blockDone =>
+        cases blockDone
+        cases block with
+        | blockNext blockItems =>
+          exact (blockItems.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
+      | primaryNameNext items _ | primarySelf items | primarySuper items _
+      | primaryParenthesized items
+      | primaryOuter items | primaryInterpolationNext items =>
+        exact (items.clash tupleTypeItems (by decide) (by decide) (by decide)).elim
   | typeFactorParenthesized factorItems =>
     cases primary with
     | primaryParenthesized items =>
@@ -549,8 +664,9 @@ theorem primary_against_typeExpr {input firstRest secondRest : List GrammarToken
         (firstInside := [.rule .expression]) (secondInside := [.rule .typeExpr])
         (firstTail.append firstLater) (secondTail.append secondLater) (by decide) (by decide)
       exact walk firstAfter secondAfter
-    | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
-    | primaryOuter items =>
+    | primaryName items | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryBlock items
+    | primaryOuter items | primaryInterpolationNext items =>
       exact (items.clash factorItems (by decide) (by decide) (by decide)).elim
     | primaryLiteral items =>
       cases items with
@@ -573,54 +689,116 @@ theorem primary_against_classBody {input firstRest after : List GrammarToken}
     False := by
   cases second with
   | classBody bodyItems =>
-  cases first with
-  | symbol primary firstLater =>
-  cases primary with
-  | primaryParenthesized items =>
-    obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
-    obtain ⟨_, _, _, same, _, firstTail⟩ := items.after_whole rfl
-    cases same
-    obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .parentheses)
-      (firstInside := [.rule .expression]) (secondInside := [.rule .classHeader])
-      (firstTail.append firstLater) secondTail (by decide) (by decide)
-    cases firstAfter with
-    | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
-    | manyDone bodyOrMixins =>
-      cases bodyOrMixins with
-      | choiceFirst chosen =>
-        cases chosen with
-        | symbol body bodyDone =>
-        cases body with
-        | classBody innerItems =>
-        obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
-        obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
-        cases same
-        obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
-          (pair := .parentheses) (firstInside := [.rule .classHeader])
-          (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
-        cases secondAfter with
-        | optionalPresent classSide _ =>
-          exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
-        | optionalAbsent done =>
-          cases done
-          have opens := firstAfter.head_has (by decide)
-          rw [colon] at opens
-          exact absurd opens (by decide)
-      | choiceLater others =>
-        cases others with
+    cases first with
+    | symbol primary firstLater =>
+    cases primary with
+    | primaryParenthesized items =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := items.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .parentheses)
+        (firstInside := [.rule .expression]) (secondInside := [.rule .classHeader])
+        (firstTail.append firstLater) secondTail (by decide) (by decide)
+      cases firstAfter with
+      | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
+      | manyDone bodyOrMixins =>
+        cases bodyOrMixins with
         | choiceFirst chosen =>
-          exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
-        | choiceLater none => cases none
-  | primaryName items | primarySelf items | primarySuper items _ | primaryBlock items
-  | primaryOuter items =>
-    exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
-  | primaryLiteral items =>
-    cases items with
-    | symbol literal _ =>
-    cases literal with
-    | literalNumber items | literalString items | literalSymbol items | literalTuple items
-    | literalPattern items | literalWord items =>
+          cases chosen with
+          | symbol body bodyDone =>
+          cases body with
+          | classBody innerItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .parentheses) (firstInside := [.rule .classHeader])
+            (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
+          cases secondAfter with
+          | optionalPresent classSide _ =>
+            exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
+          | optionalAbsent done =>
+            cases done
+            have opens := firstAfter.head_has (by decide)
+            rw [colon] at opens
+            exact absurd opens (by decide)
+        | choiceLater others =>
+          cases others with
+          | choiceFirst chosen =>
+            exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
+          | choiceLater none => cases none
+    | primaryName items | primarySelf items | primarySuper items _
+    | primaryBlock items
+    | primaryOuter items =>
       exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | primaryLiteral items =>
+      cases items with
+      | symbol literal _ =>
+      cases literal with
+      | literalNumber items | literalString items | literalSymbol items | literalTuple items
+      | literalPattern items | literalWord items =>
+        exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+  | classBodyNext bodyItems =>
+    cases first with
+    | symbol primary firstLater =>
+    cases primary with
+    | primaryBlock items =>
+      cases items with
+      | symbol block blockDone =>
+      cases blockDone
+      cases block with
+      | blockNext blockItems =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := blockItems.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+        (firstInside := blockInside) (secondInside := [.rule .classHeader])
+        (firstTail.append firstLater) secondTail (by decide) (by decide)
+      cases firstAfter with
+      | manyMore again => exact (again.clash secondAfter (by decide) (by decide) (by decide)).elim
+      | manyDone bodyOrMixins =>
+        cases bodyOrMixins with
+        | choiceFirst chosen =>
+          cases chosen with
+          | symbol body bodyDone =>
+          cases body with
+          | classBodyNext innerItems =>
+          obtain ⟨_, _, _, rfl, _, secondTail⟩ := secondAfter.after_whole rfl
+          obtain ⟨_, _, _, same, _, firstTail⟩ := innerItems.after_whole rfl
+          cases same
+          obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree
+            (pair := .braces) (firstInside := [.rule .classHeader])
+            (secondInside := [.rule .instanceSide]) firstTail secondTail (by decide) (by decide)
+          cases secondAfter with
+          | optionalPresent classSide _ =>
+            exact (firstAfter.clash classSide (by decide) (by decide) (by decide)).elim
+          | optionalAbsent done =>
+            cases done
+            have opens := firstAfter.head_has (by decide)
+            rw [colon] at opens
+            exact absurd opens (by decide)
+        | choiceLater others =>
+          cases others with
+          | choiceFirst chosen =>
+            exact (chosen.clash secondAfter (by decide) (by decide) (by decide)).elim
+          | choiceLater none => cases none
+    | primaryNameNext items _ | primarySelf items | primarySuper items _
+    | primaryParenthesized items
+    | primaryOuter items | primaryInterpolationNext items =>
+      exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | primaryLiteral items =>
+      cases items with
+      | symbol literal _ =>
+      cases literal with
+      | literalTuple items =>
+        cases items with
+        | symbol tuple _ =>
+        cases tuple with
+        | tupleNext tupleItems =>
+          exact (tupleItems.clash bodyItems (by decide) (by decide) (by decide)).elim
+      | literalNumber items | literalString items | literalSymbol items
+      | literalPattern items | literalWord items =>
+        exact (items.clash bodyItems (by decide) (by decide) (by decide)).elim
 
 end TypeTerm
 
@@ -703,6 +881,77 @@ theorem factoryTail_at_lessThan {lessThanToken : GrammarToken} {input after : Li
     exact ⟨_, _, tail⟩
   · exact (heads_disjoint (rest.head_has (by decide)) head (by decide)).elim
 
+/-- An optional part whose items cannot derive nothing and never begin
+with the input's head shape is absent. -/
+theorem DerivesItems.optional_absent {inner later : List Item} {input rest : List GrammarToken}
+    {children : DerivationForest} {shape : Nat}
+    (derived : DerivesItems dialect (.optional inner :: later) input rest children)
+    (headIs : headShape input = shape)
+    (solid : (itemsLookahead relationLookahead inner).nullable = false)
+    (apart : (itemsLookahead relationLookahead inner).first.has shape = false) :
+    ∃ tail, DerivesItems dialect later input rest tail := by
+  cases derived with
+  | optionalPresent present _ =>
+    have opens := present.head_has solid
+    rw [headIs, apart] at opens
+    cases opens
+  | optionalAbsent tail => exact ⟨_, tail⟩
+
+/-- Where the factory tail reads a where clause after its parameter's
+name, no class body is read where the where clause's `{` stands: in
+Newspeak3 a class body begins with `(`; in NewspeakNext its header's
+braces close where the where clause's do, and its instance side's `{`
+would stand where the factory tail's `=` does. -/
+theorem factoryTail_against_classBody {name : GrammarToken}
+    {input after bodyRest : List GrammarToken} {children : DerivationForest}
+    {bodyTree : DerivationTree} (named : Terminal.name.accepts name = true)
+    (first : DerivesItems dialect factoryTail (name :: input) after children)
+    (body : Derives dialect .classBody input bodyRest bodyTree) : False := by
+  have nameHas := terminalStarts_of_accepts named
+  rcases first with _ | _ | _ | ⟨typeItems, _⟩ | ⟨rest⟩
+  · exact (heads_disjoint (typeItems.head_has (by decide)) nameHas (by decide)).elim
+  rcases rest with _ | _ | _ | ⟨returnItems, _⟩ | ⟨rest⟩
+  · exact (heads_disjoint (returnItems.head_has (by decide)) nameHas (by decide)).elim
+  rcases rest with _ | _ | _ | ⟨whereItems, whereLater⟩ | ⟨rest⟩
+  · cases whereItems with
+    | symbol whereClause whereDone =>
+    cases whereDone
+    cases whereClause with
+    | whereClause items =>
+    obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
+    cases same
+    cases body with
+    | classBody bodyItems =>
+      exact (tail.clash bodyItems (by decide) (by decide) (by decide)).elim
+    | classBodyNext bodyItems =>
+      obtain ⟨_, _, _, rfl, _, secondTail⟩ := bodyItems.after_whole rfl
+      obtain ⟨_, _, _, same, _, firstTail⟩ := tail.after_whole rfl
+      cases same
+      obtain ⟨_, _, _, firstAfter, secondAfter⟩ := DerivesItems.groups_agree (pair := .braces)
+        (firstInside := [.rule .whereClauseEntry, .many [.comma, .rule .whereClauseEntry]])
+        (secondInside := [.rule .classHeader]) (firstTail.append whereLater) secondTail
+        (by decide) (by decide)
+      exact (firstAfter.clash secondAfter (by decide) (by decide) (by decide)).elim
+  · exact (heads_disjoint (rest.head_has (by decide)) nameHas (by decide)).elim
+
+/-- A class body or mixin applications read where a `{` stands are a
+class body. -/
+theorem bodyOrMixins_at_brace {input rest : List GrammarToken} {children : DerivationForest}
+    (derived : DerivesItems dialect [.bodyOrMixins] input rest children)
+    (brace : headShape input = 34) :
+    ∃ bodyRest bodyTree, Derives dialect .classBody input bodyRest bodyTree := by
+  cases derived with
+  | choiceFirst chosen =>
+    cases chosen with
+    | symbol body _ => exact ⟨_, _, body⟩
+  | choiceLater others =>
+    cases others with
+    | choiceFirst chosen =>
+      have opens := chosen.head_has (by decide)
+      rw [brace] at opens
+      exact absurd opens (by decide)
+    | choiceLater none => cases none
+
 /-- Where the second alternative's body and the first alternative's
 factory tail read one input after the parameter's name, followed by
 `:`, the tail is `=` and an inheritance clause with a class body or
@@ -711,7 +960,8 @@ meets is refused by the first shapes and the brackets
 (`primary_against_typeExpr`, `primary_against_classBody`). -/
 theorem secondBody_against_factoryTail {name : GrammarToken}
     {input secondRest after : List GrammarToken} {secondTree : DerivationTree}
-    {firstChildren : DerivationForest} (named : Terminal.name.accepts name = true)
+    {firstChildren : DerivationForest} (three : dialect = .newspeak3)
+    (named : Terminal.name.accepts name = true)
     (second : Derives dialect .inheritanceListAndOrBody (name :: input) secondRest secondTree)
     (first : DerivesItems dialect factoryTail input after firstChildren)
     (colon : headShape after = 39) :
@@ -719,6 +969,7 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
       equalsToken.kind = .equals ∧ Derives dialect .inheritanceClause clause middle clauseTree ∧
       DerivesItems dialect [.bodyOrMixins] middle after tail := by
   have nameHas := terminalStarts_of_accepts named
+  subst three
   cases second with
   | inheritanceListAndOrBodyBody items =>
     exact (heads_disjoint (items.head_has (by decide)) nameHas (by decide)).elim
@@ -747,8 +998,11 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
       cases prefixDone
       obtain ⟨_, _, _, rfl, secondNamed, restItems⟩ := prefixLater.after_whole rfl
       obtain ⟨-, brace⟩ := factoryTail_after_name secondNamed first
-      exact (heads_disjoint ((restItems.append later).head_has (by decide))
-        (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
+      obtain ⟨_, noArguments⟩ := (restItems.append later).optional_absent brace (by decide)
+        (by decide)
+      obtain ⟨_, noMessage⟩ := noArguments.optional_absent brace (by decide) (by decide)
+      obtain ⟨_, _, body⟩ := bodyOrMixins_at_brace noMessage brace
+      exact (factoryTail_against_classBody secondNamed first body).elim
   | inheritanceClausePlain clauseItems _ =>
     obtain ⟨_, _, _, same, _, clauseTail⟩ := clauseItems.after_whole rfl
     cases same
@@ -769,8 +1023,10 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
     | messageUnary nameItems =>
         obtain ⟨_, _, _, rfl, wordNamed, tail⟩ := nameItems.after_whole rfl
         obtain ⟨-, brace⟩ := factoryTail_after_name wordNamed first
-        exact (heads_disjoint ((tail.append later).head_has (by decide))
-          (show (2 ^ 34 : ShapeSet).has _ = true by rw [brace]; decide) (by decide)).elim
+        obtain ⟨_, noArguments⟩ := (tail.append later).optional_absent brace (by decide)
+          (by decide)
+        obtain ⟨_, _, body⟩ := bodyOrMixins_at_brace noArguments brace
+        exact (factoryTail_against_classBody wordNamed first body).elim
     | messageBinary operatorItems =>
       cases operatorItems with
       | symbol operator operatorLater =>
@@ -798,7 +1054,7 @@ theorem secondBody_against_factoryTail {name : GrammarToken}
         exact (primary_against_typeExpr afterOperator typeExpr).elim
       | binaryOperatorSelector items | binaryOperatorGreaterThan items | binaryOperatorBar items
       | binaryOperatorDoubleBar items =>
-        exact (items.clash first (by decide) (by decide) (by decide)).elim
+        exact (items.clashIn first (by decide) (by decide) (by decide)).elim
     | messageGeneric keywordRest =>
         cases keywordRest with
         | symbol genericKeyword _ =>
@@ -819,8 +1075,8 @@ section FirstAlternative
 /-- A terminal matches one input in one way. -/
 theorem Matches.deterministic {terminal : Terminal} {input firstAfter secondAfter : List GrammarToken}
     {firstToken secondToken : GrammarToken}
-    (first : Matches terminal input firstAfter firstToken)
-    (second : Matches terminal input secondAfter secondToken) :
+    (first : Matches dialect terminal input firstAfter firstToken)
+    (second : Matches dialect terminal input secondAfter secondToken) :
     firstAfter = secondAfter ∧ firstToken = secondToken := by
   cases first with
   | whole accepted =>
@@ -1038,7 +1294,7 @@ derives from where it ends. -/
 theorem Evaluates.derives {expression : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree} {later : List Item}
     {final : List GrammarToken} {tail : DerivationForest}
-    (evaluated : Evaluates (grammarTable dialect) tokens expression input depth
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect expression input depth
       (.success children rest newDepth))
     (after : DerivesItems dialect later (rest.input tokens) final tail) :
     DerivesItems dialect (expression.items ++ later) (input.input tokens) final
@@ -1108,9 +1364,10 @@ deeper reading is the shallower one or the nesting limit's throw
 (`Evaluates.deeper`). -/
 theorem optionalTypeArguments_shallower {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
-    (deep : Evaluates (grammarTable dialect) tokens (.optional (.nonterminal .typeArguments)) input
-      (depth + 1) (.success children rest newDepth)) :
-    ∃ shallowDepth, Evaluates (grammarTable dialect) tokens
+    (deep : Evaluates (grammarTable dialect) tokens dialect
+      (.optional (.nonterminal .typeArguments)) input (depth + 1)
+      (.success children rest newDepth)) :
+    ∃ shallowDepth, Evaluates (grammarTable dialect) tokens dialect
       (.optional (.nonterminal .typeArguments)) input depth (.success children rest shallowDepth) := by
   obtain ⟨result, shallow⟩ := Evaluates.total (grammarTable_admits dialect)
     (.optional (.nonterminal .typeArguments)) input depth
@@ -1208,11 +1465,12 @@ message followed by a class body or mixin applications: the clause's
 message is one unary message at most, and what follows it begins with
 `(` or `<:`. -/
 theorem unaries_against_message {input firstRest secondRest : List GrammarToken}
-    {firstChildren secondChildren : DerivationForest}
+    {firstChildren secondChildren : DerivationForest} (three : dialect = .newspeak3)
     (first : DerivesItems dialect [.rule .unaryMessage, .rule .unaryMessage] input firstRest
       firstChildren)
     (second : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins] input secondRest
       secondChildren) : False := by
+  subst three
   cases second with
   | optionalAbsent body => exact first.clash body (by decide) (by decide) (by decide)
   | optionalPresent messageItems body =>
@@ -1278,9 +1536,9 @@ variable {table : Nonterminal → PegExpression}
 at. -/
 theorem Evaluates.node_success {nonterminal : Nonterminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.nonterminal nonterminal) input depth
+    (evaluated : Evaluates table tokens dialect (.nonterminal nonterminal) input depth
       (.success children rest newDepth)) :
-    ∃ tree, EvaluatesNode table tokens nonterminal input depth (.success tree rest) ∧
+    ∃ tree, EvaluatesNode table tokens dialect nonterminal input depth (.success tree rest) ∧
       children = [tree] ∧ newDepth = depth := by
   obtain ⟨node, evaluatedNode, lifted⟩ := evaluated.nonterminal_inverse
   cases node with
@@ -1294,7 +1552,7 @@ theorem Evaluates.node_success {nonterminal : Nonterminal} {input rest : Positio
 /-- An optional nonterminal's success leaves the depth it was asked at. -/
 theorem Evaluates.optional_nonterminal_depth {nonterminal : Nonterminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.optional (.nonterminal nonterminal)) input depth
+    (evaluated : Evaluates table tokens dialect (.optional (.nonterminal nonterminal)) input depth
       (.success children rest newDepth)) : newDepth = depth := by
   rcases evaluated.optional_success rfl with inner | ⟨_, _, _, same⟩
   · obtain ⟨_, _, _, same⟩ := inner.node_success
@@ -1304,9 +1562,9 @@ theorem Evaluates.optional_nonterminal_depth {nonterminal : Nonterminal} {input 
 /-- A terminal's success is its read. -/
 theorem Evaluates.terminal_read {terminal : Terminal} {input rest : Position}
     {depth newDepth : Nat} {children : List DerivationTree}
-    (evaluated : Evaluates table tokens (.terminal terminal) input depth
+    (evaluated : Evaluates table tokens dialect (.terminal terminal) input depth
       (.success children rest newDepth)) :
-    ∃ token, readAt tokens terminal input = some (token, rest) ∧ children = [.leaf token] ∧
+    ∃ token, readAt dialect tokens terminal input = some (token, rest) ∧ children = [.leaf token] ∧
       newDepth = depth := by
   cases evaluated with
   | terminal read => exact ⟨_, read, rfl, rfl⟩
@@ -1323,21 +1581,22 @@ body or mixin applications, an inheritance clause's optional message
 ends: none of them, or exactly one (`unaries_against_message`). -/
 theorem message_tail {start final : Position} {depth finalDepth : Nat}
     {accumulated starChildren : List DerivationTree} {after : List GrammarToken}
-    {readingChildren : DerivationForest}
-    (star : EvaluatesStar (grammarTable dialect) tokens (.nonterminal .unaryMessage) start depth
-      accumulated (.success starChildren final finalDepth))
+    {readingChildren : DerivationForest} (three : dialect = .newspeak3)
+    (star : EvaluatesStar (grammarTable dialect) tokens dialect (.nonterminal .unaryMessage) start
+      depth accumulated (.success starChildren final finalDepth))
     (bodyHas : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       bodyOrMixinsExpression).mayNotFail.has (headShape (final.input tokens)) = true)
     (reading : DerivesItems dialect [.optional [.rule .message], .bodyOrMixins]
       (start.input tokens) after readingChildren) :
-    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens
+    ∃ children messageDepth, Evaluates (grammarTable dialect) tokens dialect
       (.optional (.nonterminal .message)) start depth (.success children final messageDepth) := by
+  subst three
   cases star with
   | fails _ =>
-    exact ⟨_, _, .optional (Evaluates.fails_at_head dialect _ _ _
-      (has_false_of_apart bodyHas (by cases dialect <;> decide)))⟩
+    exact ⟨_, _, .optional (Evaluates.fails_at_head .newspeak3 _ _ _
+      (has_false_of_apart bodyHas (by decide)))⟩
   | unconsumed first _ =>
-    exact (heads_disjoint first.success_has bodyHas (by cases dialect <;> decide)).elim
+    exact (heads_disjoint first.success_has bodyHas (by decide)).elim
   | more first _ again =>
     cases again with
     | fails _ =>
@@ -1355,20 +1614,20 @@ theorem message_tail {start final : Position} {depth finalDepth : Nat}
         EvaluatesSequence.cons_success (Evaluates.sequence_success unaryEvaluated) rfl
       rcases eventualEvaluated.optional_success rfl with present | ⟨_, rfl, rfl, rfl⟩
       · exact (heads_disjoint present.success_has (reading.head_has (by decide))
-          (by cases dialect <;> decide)).elim
+          (by decide)).elim
       exact ⟨_, _, .optional (.nonterminal (.succeeded (alternative := 0)
-        (by cases dialect <;> rfl) (Evaluates.sequence afterEventual)))⟩
+        rfl (Evaluates.sequence afterEventual)))⟩
     | unconsumed second _ =>
-      exact (heads_disjoint second.success_has bodyHas (by cases dialect <;> decide)).elim
+      exact (heads_disjoint second.success_has bodyHas (by decide)).elim
     | more second _ _ =>
-      exact (unaries_against_message (first.derives (second.derives .done)) reading).elim
+      exact (unaries_against_message rfl (first.derives (second.derives .done)) reading).elim
 
 
 /-- A terminal that never splits reads the first token and leaves the
 input after it. -/
 theorem readAt_input {terminal : Terminal} {position rest : Position} {token : GrammarToken}
-    (whole : ∀ token, terminal.split token = none)
-    (read : readAt tokens terminal position = some (token, rest)) :
+    (whole : ∀ token, terminal.split dialect token = none)
+    (read : readAt dialect tokens terminal position = some (token, rest)) :
     position.input tokens = token :: rest.input tokens ∧ terminal.accepts token = true := by
   unfold readAt at read
   cases found : position.next tokens with
@@ -1388,11 +1647,11 @@ theorem readAt_input {terminal : Terminal} {position rest : Position} {token : G
 /-- Two terminals that never split read a token the second accepts
 alike. -/
 theorem readAt_other {firstTerminal secondTerminal : Terminal} {position rest : Position}
-    {token : GrammarToken} (firstWhole : ∀ token, firstTerminal.split token = none)
-    (secondWhole : ∀ token, secondTerminal.split token = none)
-    (read : readAt tokens firstTerminal position = some (token, rest))
+    {token : GrammarToken} (firstWhole : ∀ token, firstTerminal.split dialect token = none)
+    (secondWhole : ∀ token, secondTerminal.split dialect token = none)
+    (read : readAt dialect tokens firstTerminal position = some (token, rest))
     (accepted : secondTerminal.accepts token = true) :
-    readAt tokens secondTerminal position = some (token, rest) := by
+    readAt dialect tokens secondTerminal position = some (token, rest) := by
   unfold readAt at read ⊢
   cases found : position.next tokens with
   | none =>
@@ -1413,7 +1672,7 @@ whatever derives from where it ends. -/
 theorem EvaluatesStar.derives {inner : PegExpression} {input rest : Position}
     {depth newDepth : Nat} {accumulated children : List DerivationTree} {later : List Item}
     {final : List GrammarToken} {tail : DerivationForest}
-    (evaluated : EvaluatesStar (grammarTable dialect) tokens inner input depth accumulated
+    (evaluated : EvaluatesStar (grammarTable dialect) tokens dialect inner input depth accumulated
       (.success children rest newDepth))
     (after : DerivesItems dialect later (rest.input tokens) final tail) :
     ∃ forest, DerivesItems dialect (.many inner.items :: later) (input.input tokens) final
@@ -1439,21 +1698,21 @@ followed by unary messages before a class body or mixin applications. -/
 theorem plain_built {clauseStart afterName afterArguments final bodyRest : Position}
     {depth argumentsDepth finalDepth bodyDepth bodyNewDepth : Nat} {name : GrammarToken}
     {argumentsChildren starChildren bodyChildren : List DerivationTree}
-    {after : List GrammarToken} {readingChildren : DerivationForest}
+    {after : List GrammarToken} {readingChildren : DerivationForest} (three : dialect = .newspeak3)
     (prefixedFails : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       prefixedClause).mayNotFail.has (headShape (clauseStart.input tokens)) = false)
     (wordsFail : (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
       prefixWords).mayNotFail.has (headShape (clauseStart.input tokens)) = false)
-    (nameRead : readAt tokens .name clauseStart = some (name, afterName))
-    (arguments : Evaluates (grammarTable dialect) tokens (.optional (.rule .typeArguments))
+    (nameRead : readAt dialect tokens .name clauseStart = some (name, afterName))
+    (arguments : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
       afterName depth (.success argumentsChildren afterArguments argumentsDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) afterArguments
-      depth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+      afterArguments depth (.success starChildren final finalDepth))
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.optional [.rule .typeArguments], .optional [.rule .message],
       .bodyOrMixins] (afterName.input tokens) after readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
   have sameDepth := arguments.optional_nonterminal_depth
   subst sameDepth
@@ -1462,7 +1721,7 @@ theorem plain_built {clauseStart afterName afterArguments final bodyRest : Posit
   obtain ⟨_, follows⟩ := repeated.derives (body.derives .done)
   obtain ⟨_, tail⟩ := optionalTypeArguments_rest reading (arguments.derives .done) follows
     (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, message⟩ := message_tail repeated body.success_has tail
+  obtain ⟨_, _, message⟩ := message_tail three repeated body.success_has tail
   exact ⟨_, .nonterminal (.next (alternative := 0) rfl
     (Evaluates.fails_at_head dialect _ _ _ prefixedFails) rfl rfl
     (.succeeded (alternative := 1) rfl (.sequence (.cons
@@ -1476,17 +1735,17 @@ mixin applications. -/
 theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
     {depth prefixDepth finalDepth bodyDepth bodyNewDepth : Nat}
     {prefixChildren starChildren bodyChildren : List DerivationTree}
-    {after : List GrammarToken} {readingChildren : DerivationForest}
-    (prefixEvaluated : Evaluates (grammarTable dialect) tokens (.rule .inheritancePrefix)
+    {after : List GrammarToken} {readingChildren : DerivationForest} (three : dialect = .newspeak3)
+    (prefixEvaluated : Evaluates (grammarTable dialect) tokens dialect (.rule .inheritancePrefix)
       clauseStart depth (.success prefixChildren afterPrefix prefixDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) afterPrefix
-      depth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+      afterPrefix depth (.success starChildren final finalDepth))
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.terminal .name, .optional [.rule .typeArguments],
       .optional [.rule .message], .bodyOrMixins] (afterPrefix.input tokens) after
       readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
   obtain ⟨_, _, _, sameDepth⟩ := prefixEvaluated.node_success
   subst sameDepth
@@ -1529,15 +1788,15 @@ theorem prefixed_built {clauseStart afterPrefix final bodyRest : Position}
   obtain ⟨_, follows⟩ := again.derives (body.derives .done)
   obtain ⟨_, tail⟩ := optionalTypeArguments_rest readingTail (arguments.derives .done) follows
     (by decide) (by decide) (by decide) (by decide)
-  obtain ⟨_, _, message⟩ := message_tail again body.success_has tail
+  obtain ⟨_, _, message⟩ := message_tail three again body.success_has tail
   exact ⟨_, .nonterminal (.succeeded (alternative := 0) rfl (.sequence (.cons prefixEvaluated
     (.cons (.throwing (.terminal nameRead)) (.cons arguments (.cons message .nil))))))⟩
 
 /-- Optional type arguments before a name read nothing. -/
 theorem optionalTypeArguments_absent {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree} {name : GrammarToken} {later : List GrammarToken}
-    (evaluated : Evaluates (grammarTable dialect) tokens (.optional (.rule .typeArguments)) input
-      depth (.success children rest newDepth))
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect (.optional (.rule .typeArguments))
+      input depth (.success children rest newDepth))
     (placed : input.input tokens = name :: later) (named : Terminal.name.accepts name = true) :
     rest = input := by
   rcases evaluated.optional_success rfl with present | ⟨_, _, same, _⟩
@@ -1550,12 +1809,12 @@ theorem optionalTypeArguments_absent {input rest : Position} {depth newDepth : N
 /-- `true`, `false` or `nil` read as a literal is a name read. -/
 theorem literalWord_read {input rest : Position} {depth newDepth : Nat}
     {children : List DerivationTree}
-    (evaluated : Evaluates (grammarTable dialect) tokens
+    (evaluated : Evaluates (grammarTable dialect) tokens dialect
       (.choice [.word "true", .word "false", .word "nil"]) input depth
       (.success children rest newDepth)) :
-    (∃ token, readAt tokens .name input = some (token, rest)) ∧ newDepth = depth := by
+    (∃ token, readAt dialect tokens .name input = some (token, rest)) ∧ newDepth = depth := by
   have toName := fun {text : String} {token : GrammarToken}
-      (read : readAt tokens (.word text) input = some (token, rest)) =>
+      (read : readAt dialect tokens (.word text) input = some (token, rest)) =>
     readAt_other (secondTerminal := .name) (fun _ => rfl) (fun _ => rfl) read (by
       have accepted := (readAt_input (fun _ => rfl) read).2
       simp only [Terminal.accepts, TokenCondition.isWord, Bool.and_eq_true, beq_iff_eq]
@@ -1590,17 +1849,18 @@ cannot begin an inheritance clause. -/
 theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Position}
     {depth primaryDepth finalDepth bodyDepth bodyNewDepth : Nat}
     {primaryChildren starChildren bodyChildren : List DerivationTree}
-    {after : List GrammarToken} {readingChildren : DerivationForest}
-    (primary : Evaluates (grammarTable dialect) tokens (.rule .primary) clauseStart depth
+    {after : List GrammarToken} {readingChildren : DerivationForest} (three : dialect = .newspeak3)
+    (primary : Evaluates (grammarTable dialect) tokens dialect (.rule .primary) clauseStart depth
       (.success primaryChildren primaryRest primaryDepth))
-    (star : Evaluates (grammarTable dialect) tokens (.star (.rule .unaryMessage)) primaryRest
-      primaryDepth (.success starChildren final finalDepth))
-    (body : Evaluates (grammarTable dialect) tokens bodyOrMixinsExpression final bodyDepth
+    (star : Evaluates (grammarTable dialect) tokens dialect (.star (.rule .unaryMessage))
+      primaryRest primaryDepth (.success starChildren final finalDepth))
+    (body : Evaluates (grammarTable dialect) tokens dialect bodyOrMixinsExpression final bodyDepth
       (.success bodyChildren bodyRest bodyNewDepth))
     (reading : DerivesItems dialect [.rule .inheritanceClause, .bodyOrMixins]
       (clauseStart.input tokens) after readingChildren) :
-    ∃ children, Evaluates (grammarTable dialect) tokens (.nonterminal .inheritanceClause)
+    ∃ children, Evaluates (grammarTable dialect) tokens dialect (.nonterminal .inheritanceClause)
       clauseStart depth (.success children final depth) := by
+  subst three
   obtain ⟨_, node, _, rfl⟩ := primary.node_success
   obtain ⟨alternative, _, _, _, _, found, evaluated, _, _⟩ :=
     EvaluatesAlternatives.success_alternative node rfl
@@ -1624,13 +1884,13 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases clause with
     | inheritanceClausePrefixed items =>
       exact (heads_disjoint (items.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritanceClausePlain items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       rw [placedName] at same
       cases same
-      exact plain_built (has_false_of_apart primaryHas (by cases dialect <;> decide))
-        (has_false_of_apart primaryHas (by cases dialect <;> decide))
+      exact plain_built rfl (has_false_of_apart primaryHas (by decide))
+        (has_false_of_apart primaryHas (by decide))
         (readAt_other (fun _ => rfl) (fun _ => rfl) nameRead (by
           simp only [Terminal.accepts, TokenCondition.isNameButNotReserved, Bool.and_eq_true]
             at accepted
@@ -1655,7 +1915,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixOuter prefixItems | inheritancePrefixSuper prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixSelf prefixItems =>
     obtain ⟨_, _, _, same, _, prefixDone⟩ := prefixItems.after_whole rfl
     rw [placedSelf] at same
@@ -1663,9 +1923,9 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDone
     obtain ⟨_, _, _, placedName, named, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedName named
-    exact prefixed_built (.nonterminal (.next (alternative := 0) rfl
-        (Evaluates.fails_at_head dialect outerPrefix _ _
-          (has_false_of_apart primaryHas (by cases dialect <;> decide))) rfl rfl
+    exact prefixed_built rfl (.nonterminal (.next (alternative := 0) rfl
+        (Evaluates.fails_at_head .newspeak3 outerPrefix _ _
+          (has_false_of_apart primaryHas (by decide))) rfl rfl
         (.succeeded (alternative := 1) rfl (.terminal selfRead))))
       star body (prefixLater.append bodyAfter)
   · -- a literal
@@ -1680,7 +1940,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
         at literalFound <;>
       subst literalFound
     iterate 5
-      · exact (heads_disjoint clauseHas literalHas (by cases dialect <;> decide)).elim
+      · exact (heads_disjoint clauseHas literalHas (by decide)).elim
     obtain ⟨_, _, _, wordEvaluated, afterWord⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success literalEvaluated) rfl
     obtain ⟨⟨_, nameRead⟩, rfl⟩ := literalWord_read wordEvaluated
@@ -1691,18 +1951,18 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases clause with
     | inheritanceClausePrefixed items =>
       exact (heads_disjoint (items.head_has (by decide)) literalHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritanceClausePlain items _ =>
       obtain ⟨_, _, _, same, _, tail⟩ := items.after_whole rfl
       rw [placedName] at same
       cases same
-      exact plain_built (has_false_of_apart literalHas (by cases dialect <;> decide))
-        (has_false_of_apart literalHas (by cases dialect <;> decide)) nameRead shallowArguments
+      exact plain_built rfl (has_false_of_apart literalHas (by decide))
+        (has_false_of_apart literalHas (by decide)) nameRead shallowArguments
         star body (tail.append bodyAfter)
   · obtain ⟨_, inner⟩ := evaluated.level_success rfl
-    exact (heads_disjoint clauseHas inner.success_has (by cases dialect <;> decide)).elim
+    exact (heads_disjoint clauseHas inner.success_has (by decide)).elim
   · obtain ⟨_, inner⟩ := evaluated.level_success rfl
-    exact (heads_disjoint clauseHas inner.success_has (by cases dialect <;> decide)).elim
+    exact (heads_disjoint clauseHas inner.success_has (by decide)).elim
   · -- `super` and its type arguments, followed by a message
     obtain ⟨_, _, _, level, afterLevel⟩ :=
       EvaluatesSequence.cons_success (Evaluates.sequence_success evaluated) rfl
@@ -1728,7 +1988,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixOuter prefixItems | inheritancePrefixSelf prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) levelHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixSuper prefixItems =>
     obtain ⟨_, _, _, same, _, prefixDone⟩ := prefixItems.after_whole rfl
     rw [placedSuper] at same
@@ -1736,12 +1996,12 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDone
     obtain ⟨_, _, _, placedName, named, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedName named
-    exact prefixed_built (.nonterminal (.next (alternative := 0) rfl
-        (Evaluates.fails_at_head dialect outerPrefix _ _
-          (has_false_of_apart levelHas (by cases dialect <;> decide))) rfl rfl
+    exact prefixed_built rfl (.nonterminal (.next (alternative := 0) rfl
+        (Evaluates.fails_at_head .newspeak3 outerPrefix _ _
+          (has_false_of_apart levelHas (by decide))) rfl rfl
         (.next (alternative := 1) rfl
-          (Evaluates.fails_at_head dialect (.word "self") _ _
-            (has_false_of_apart levelHas (by cases dialect <;> decide))) rfl rfl
+          (Evaluates.fails_at_head .newspeak3 (.word "self") _ _
+            (has_false_of_apart levelHas (by decide))) rfl rfl
           (.succeeded (alternative := 2) rfl (.terminal superRead)))))
       star body (prefixLater.append bodyAfter)
   · -- an `outer` send
@@ -1779,7 +2039,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases prefixDerivation with
     | inheritancePrefixSelf prefixItems | inheritancePrefixSuper prefixItems =>
       exact (heads_disjoint (prefixItems.head_has (by decide)) primaryHas
-        (by cases dialect <;> decide)).elim
+        (by decide)).elim
     | inheritancePrefixOuter prefixItems =>
     obtain ⟨_, _, _, same, _, prefixTail⟩ := prefixItems.after_whole rfl
     rw [placedOuter] at same
@@ -1792,7 +2052,7 @@ theorem inheritanceClause_built {clauseStart primaryRest final bodyRest : Positi
     cases placedName
     obtain ⟨_, _, _, placedSecondName, secondNamed, _⟩ := prefixLater.after_whole rfl
     cases optionalTypeArguments_absent arguments placedSecondName secondNamed
-    exact prefixed_built (.nonterminal (.succeeded (alternative := 0) rfl
+    exact prefixed_built rfl (.nonterminal (.succeeded (alternative := 0) rfl
         (.sequence (.cons (.terminal outerRead) (.cons (.throwing (.terminal nameRead)) .nil)))))
       star body (prefixLater.append bodyAfter)
 
@@ -1823,6 +2083,14 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
     (colon : headShape after = 39) : False := by
   obtain ⟨first, second, result, _, _, _, firstFound, firstEvaluated, failed, secondFound,
     secondEvaluated⟩ := taken
+  -- Only Newspeak3's class declaration has a second alternative.
+  have three : dialect = .newspeak3 := by
+    cases dialect
+    · rfl
+    · simp [grammarTable, PegExpression.alternativesOf] at secondFound
+  have table : grammarTable dialect .classDeclaration = grammarTable .newspeak3 .classDeclaration :=
+    by rw [three]
+  rw [table] at firstFound secondFound
   simp only [grammarTable, PegExpression.alternativesOf, List.getElem?_cons_succ,
     List.getElem?_cons_zero, Option.some.injEq] at firstFound secondFound
   subst firstFound secondFound
@@ -1840,6 +2108,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
   obtain ⟨equalsToken, equalsRead, rfl, rfl⟩ := (equalsEvaluated.throwing_success rfl).terminal_read
   obtain ⟨placedEquals, equalsAccepted⟩ := readAt_input (fun _ => rfl) equalsRead
   -- the reading's prefix ends where the second alternative's `=` stands
+  subst three
   cases reading with
   | classDeclarationWithFactory items =>
   have prefixDerived := modifierEvaluated.derives (classEvaluated.derives
@@ -1856,7 +2125,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
   have bodyDerived := evaluatesNode_derives bodyNode
   rw [placedParameter] at bodyDerived
   obtain ⟨secondEquals, clause, _, _, _, placedClause, secondEqualsKind, clauseDerived,
-    clauseBody⟩ := secondBody_against_factoryTail named bodyDerived tail colon
+    clauseBody⟩ := secondBody_against_factoryTail rfl named bodyDerived tail colon
   have secondEqualsHas : (2 ^ 42 : ShapeSet).has (headShape (secondEquals :: clause)) = true :=
     equals_has (by simp [Terminal.accepts, secondEqualsKind])
   obtain ⟨bodyAlternative, _, _, _, _, bodyFound, bodyAlternativeEvaluated, _, _⟩ :=
@@ -1867,7 +2136,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
     subst bodyFound
   · have bodyHas := bodyAlternativeEvaluated.success_has
     rw [placedParameter] at bodyHas
-    exact heads_disjoint (terminalStarts_of_accepts named) bodyHas (by cases dialect <;> decide)
+    exact heads_disjoint (terminalStarts_of_accepts named) bodyHas (by decide)
   obtain ⟨_, clauseEnd, _, clauseEvaluated, afterClause⟩ :=
     EvaluatesSequence.cons_success (Evaluates.sequence_success bodyAlternativeEvaluated) rfl
   obtain ⟨_, _, _, mixinsEvaluated, afterMixins⟩ := EvaluatesSequence.cons_success afterClause rfl
@@ -1881,7 +2150,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
       at clauseFound <;>
     subst clauseFound
   · -- a prefix would need a name where the second `=` stands
-    obtain ⟨_, prefixed⟩ : ∃ forest, DerivesItems dialect [.rule .inheritancePrefix,
+    obtain ⟨_, prefixed⟩ : ∃ forest, DerivesItems .newspeak3 [.rule .inheritancePrefix,
         .terminal .name, .optional [.rule .typeArguments], .optional [.rule .message]] _ _ forest :=
       ⟨_, clauseAlternativeEvaluated.derives .done⟩
     rw [placedParameter, placedClause] at prefixed
@@ -1921,7 +2190,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
   rcases argumentsEvaluated.optional_success rfl with present | ⟨_, rfl, rfl, rfl⟩
   · have presentHas := present.success_has
     rw [placedMessage] at presentHas
-    exact heads_disjoint secondEqualsHas presentHas (by cases dialect <;> decide)
+    exact heads_disjoint secondEqualsHas presentHas (by decide)
   obtain ⟨_, _, _, messageEvaluated, afterMessage⟩ :=
     EvaluatesSequence.cons_success afterArguments rfl
   cases afterMessage
@@ -1930,7 +2199,7 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
   rotate_left
   · have mixinsHas := mixins.success_has
     rw [placedMessage] at mixinsHas
-    exact heads_disjoint secondEqualsHas mixinsHas (by cases dialect <;> decide)
+    exact heads_disjoint secondEqualsHas mixinsHas (by decide)
   obtain ⟨_, messageNode, _, rfl⟩ := present.node_success
   obtain ⟨messageAlternative, _, _, _, _, messageFound, messageAlternativeEvaluated, _, _⟩ :=
     EvaluatesAlternatives.success_alternative messageNode rfl
@@ -1941,10 +2210,10 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
       List.getElem?_cons_zero, Option.some.injEq, List.getElem?_nil, reduceCtorEq]
       at messageFound <;>
     subst messageFound
-  · exact heads_disjoint secondEqualsHas messageHas (by cases dialect <;> decide)
+  · exact heads_disjoint secondEqualsHas messageHas (by decide)
   rotate_left
   iterate 2
-    · exact heads_disjoint secondEqualsHas messageHas (by cases dialect <;> decide)
+    · exact heads_disjoint secondEqualsHas messageHas (by decide)
   obtain ⟨_, primaryStart, _, operatorEvaluated, afterOperator⟩ :=
     EvaluatesSequence.cons_success (Evaluates.sequence_success messageAlternativeEvaluated) rfl
   obtain ⟨_, _, _, primaryEvaluated, afterPrimary⟩ :=
@@ -1962,10 +2231,10 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
       List.getElem?_cons_zero, Option.some.injEq, List.getElem?_nil, reduceCtorEq]
       at operatorFound <;>
     subst operatorFound
-  · exact heads_disjoint secondEqualsHas operatorHas (by cases dialect <;> decide)
+  · exact heads_disjoint secondEqualsHas operatorHas (by decide)
   rotate_left
   iterate 4
-    · exact heads_disjoint secondEqualsHas operatorHas (by cases dialect <;> decide)
+    · exact heads_disjoint secondEqualsHas operatorHas (by decide)
   obtain ⟨_, secondEqualsRead, rfl, rfl⟩ := operatorAlternativeEvaluated.terminal_read
   obtain ⟨placedPrimary, _⟩ := readAt_input (fun _ => rfl) secondEqualsRead
   rw [placedMessage] at placedPrimary
@@ -1975,51 +2244,51 @@ theorem classSide_excluded {position : Position} {depth : Nat} {after : List Gra
     rw [placedEquals]
     exact equals_has equalsAccepted
   have clauseHas := clauseDerived.head_has (by decide)
-  obtain ⟨_, clauseBuilt⟩ := inheritanceClause_built primaryEvaluated starEvaluated mixins
+  obtain ⟨_, clauseBuilt⟩ := inheritanceClause_built rfl primaryEvaluated starEvaluated mixins
     (.symbol clauseDerived clauseBody)
   have atFactory : ∀ {expression : PegExpression} {anyDepth : Nat},
-      (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+      (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable .newspeak3))
         expression).mayNotFail = 0 →
-      Evaluates (grammarTable dialect) tokens expression factoryStart anyDepth .failure :=
-    fun apart => Evaluates.fails_at_head dialect _ _ _ (has_false_of_apart equalsAt apart)
+      Evaluates (grammarTable .newspeak3) tokens .newspeak3 expression factoryStart anyDepth .failure :=
+    fun apart => Evaluates.fails_at_head .newspeak3 _ _ _ (has_false_of_apart equalsAt apart)
   have atMessage : ∀ {expression : PegExpression} {anyPosition : Position} {anyDepth : Nat},
       (2 ^ 42 : ShapeSet).has (headShape (anyPosition.input tokens)) = true →
-      (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable dialect))
+      (2 ^ 42 : ShapeSet) &&& (startsOf grammarStarts (nullableNonterminals (grammarTable .newspeak3))
         expression).mayNotFail = 0 →
-      Evaluates (grammarTable dialect) tokens expression anyPosition anyDepth .failure :=
-    fun placed apart => Evaluates.fails_at_head dialect _ _ _ (has_false_of_apart placed apart)
+      Evaluates (grammarTable .newspeak3) tokens .newspeak3 expression anyPosition anyDepth .failure :=
+    fun placed apart => Evaluates.fails_at_head .newspeak3 _ _ _ (has_false_of_apart placed apart)
   have operatorBuilt := fun (anyDepth : Nat) =>
-    Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)
+    Evaluates.nonterminal (table := grammarTable .newspeak3) (tokens := tokens)
       (nonterminal := .binaryOperator) (depth := anyDepth)
       (.next (alternative := 0) rfl (atFactory (expression := .token .binarySelector)
-        (by cases dialect <;> decide)) rfl rfl
+        (by decide)) rfl rfl
         (.succeeded (alternative := 1) rfl (.terminal equalsRead)))
   have parameterBuilt := fun (anyDepth : Nat) =>
-    Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)
+    Evaluates.nonterminal (table := grammarTable .newspeak3) (tokens := tokens)
       (nonterminal := .parameter) (depth := anyDepth)
       (.succeeded (alternative := 0) rfl (.sequence (.cons (.terminal clauseNameRead)
         (.cons (.optional (atMessage messageEqualsHas (expression := .rule .type)
-          (by cases dialect <;> decide))) .nil))))
+          (by decide))) .nil))))
   have binaryPatternBuilt := fun (anyDepth : Nat) =>
-    Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)
+    Evaluates.nonterminal (table := grammarTable .newspeak3) (tokens := tokens)
       (nonterminal := .binaryPattern) (depth := anyDepth)
       (.succeeded (alternative := 0) rfl (.sequence (.cons (operatorBuilt anyDepth)
         (.cons (parameterBuilt anyDepth) .nil))))
   have patternBuilt := fun (anyDepth : Nat) =>
-    Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)
+    Evaluates.nonterminal (table := grammarTable .newspeak3) (tokens := tokens)
       (nonterminal := .messagePattern) (depth := anyDepth)
       (.succeeded (alternative := 0) rfl (.sequence (.cons
         (.labeledChoice (.failed (atFactory (expression := .rule .keywordPattern)
-          (by cases dialect <;> decide)) (.succeeded (binaryPatternBuilt anyDepth))))
+          (by decide)) (.succeeded (binaryPatternBuilt anyDepth))))
         (.cons (.optional (atMessage messageEqualsHas (expression := .rule .returnType)
-          (by cases dialect <;> decide)))
+          (by decide)))
           (.cons (.optional (atMessage messageEqualsHas (expression := .rule .whereClause)
-            (by cases dialect <;> decide))) .nil)))))
-  have bodyBuilt := Evaluates.nonterminal (table := grammarTable dialect) (tokens := tokens)
+            (by decide))) .nil)))))
+  have bodyBuilt := Evaluates.nonterminal (table := grammarTable .newspeak3) (tokens := tokens)
     (nonterminal := .inheritanceListAndOrBody)
     (.next (alternative := 0) rfl
-      (Evaluates.fails_at_head dialect (.rule .classBody) _ _
-        (has_false_of_apart clauseHas (by cases dialect <;> decide))) rfl rfl
+      (Evaluates.fails_at_head .newspeak3 (.rule .classBody) _ _
+        (has_false_of_apart clauseHas (by decide))) rfl rfl
       (.succeeded (alternative := 1) rfl
         (.sequence (.cons clauseBuilt (.cons mixinsEvaluated .nil)))))
   have firstSucceeds := Evaluates.sequence (EvaluatesSequence.cons modifierEvaluated

@@ -14,7 +14,10 @@ use ns_syntax::Span;
 use ns_syntax::ast::{self, Expression, ExpressionKind, Statement, StatementKind};
 
 use super::control_flow;
-use super::lower::{Collecting, SendSpans, lower_literal, selector_of, taken_block_spans};
+use super::lower::{
+    AsStringSend, Collecting, InterpolationArgument, SendSpans, as_string_selector,
+    concatenation_selector, lower_literal, plan_interpolation, selector_of, taken_block_spans,
+};
 use super::simultaneous;
 use crate::Symbol;
 use crate::bytecode::leftovers::{self, LeftoverRefusal};
@@ -67,7 +70,15 @@ pub(crate) fn compile_mixin_bodies(
             .map(|prologue| Rc::new(initializer(mixin, bindings, Some(prologue), collector)))
     };
     mixin.own_initializer_code = Some(own);
-    mixin.superclass_clause_code = superclass_clause(mixin, bindings, collector).map(Rc::new);
+    mixin.clause_codes = match mixin.declaration.as_ref() {
+        Some(declaration) => crate::interpreter::nested::inheritance_clauses(
+            declaration.superclass.as_ref(),
+            &declaration.mixin_applications,
+        )
+        .map(|clause| Rc::new(inheritance_clause(clause, bindings, collector)))
+        .collect(),
+        None => Vec::new(),
+    };
 }
 
 /// `prologue`'s clauses when there is one -- the full or the standalone
@@ -230,21 +241,15 @@ pub(crate) fn compile_evaluation(
     body.finish(expression.span)
 }
 
-/// The superclass clause as a single `^ec`. The expression is
-/// `interpreter::nested`'s, the one definition of what a clause evaluates.
-fn superclass_clause(
-    mixin: &Mixin,
+/// One inheritance clause as a single `^ec`, as the body of a
+/// parameterless instance method of the enclosing class. The expression
+/// is `interpreter::nested`'s, the one definition of what a clause
+/// evaluates.
+fn inheritance_clause(
+    clause: &ast::SuperclassClause,
     bindings: &Bindings,
     collector: Option<&MetadataCollector>,
-) -> Option<CompiledCode> {
-    let declaration = mixin.declaration.as_ref()?;
-    let clause = declaration.superclass.as_ref()?;
-    let statements = [Statement::of_return(
-        crate::interpreter::nested::superclass_clause_expression(
-            clause,
-            &declaration.mixin_applications,
-        ),
-    )];
+) -> CompiledCode {
     let mut body = Body::new(
         CodeKind::SuperclassClause,
         0,
@@ -252,8 +257,11 @@ fn superclass_clause(
         bindings,
         super::collecting(collector, Vec::new),
     );
+    let statements = [Statement::of_return(
+        crate::interpreter::nested::clause_receiver(clause),
+    )];
     body.statements_and_end(&statements);
-    Some(body.finish(clause.span))
+    body.finish(clause.span)
 }
 
 /// Where an evaluated expression reaches a stopped frame's variable: a
@@ -728,6 +736,12 @@ impl<'a> Body<'a> {
     fn value_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
         match &expression.kind {
             ExpressionKind::Literal(literal) => self.literal(lower_literal(literal), into),
+            ExpressionKind::Interpolation(interpolation) => self.interpolation(interpolation, into),
+            ExpressionKind::ObjectLiteral(_) => {
+                panic!(
+                    "internal: `parse` refuses an object literal (`r[syntax.gap.object-literal]`)"
+                )
+            }
             ExpressionKind::Identifier(id) => self.read(id, into),
             ExpressionKind::Assign { target, value, .. } => self.assign(target, value, into),
             ExpressionKind::Send(send) => self.send(send, into),
@@ -1213,6 +1227,83 @@ impl<'a> Body<'a> {
             self.code
                 .patch_target(instruction_index, Self::target(target));
         }
+    }
+
+    /// An interpolated string as the sends `r[semantics.interpolation]`
+    /// makes it (`plan_interpolation`), as `send` lowers `'h' , e asString
+    /// , 't'` written out: the head's String, then for each part a `,` sent
+    /// to the String so far with the part produced in its argument slot --
+    /// a text's String, or the expression's value sent `asString`.
+    fn interpolation(&mut self, interpolation: &ast::Interpolation, into: Option<u16>) -> u16 {
+        let plan = plan_interpolation(interpolation, self.bindings);
+        let mut accumulated = self.literal(BytecodeLiteral::String(plan.head.to_string()), None);
+        let last = plan.parts.len().saturating_sub(1);
+        for (index, step) in plan.parts.iter().enumerate() {
+            let argument_base = self.next_register;
+            let slot = self.fresh();
+            match step.argument {
+                InterpolationArgument::Text(text) => {
+                    self.literal(BytecodeLiteral::String(text.to_string()), Some(slot));
+                }
+                // `self asString` and `outer N asString` written out: a
+                // lexical send, its receiver the binding's.
+                InterpolationArgument::Expression {
+                    expression,
+                    as_string: AsStringSend::Lexical { depth },
+                } => {
+                    let (as_string_base, as_string_sources) = self.arguments(&[]);
+                    self.emit_send(
+                        Some(slot),
+                        step.as_string_spans(expression),
+                        |destination, call_site| Instruction::SendLexical {
+                            depth,
+                            selector: as_string_selector(),
+                            argument_base: as_string_base,
+                            argument_sources: as_string_sources,
+                            destination,
+                            call_site,
+                        },
+                    );
+                }
+                InterpolationArgument::Expression {
+                    expression,
+                    as_string: AsStringSend::Public,
+                } => {
+                    let receiver_register = self.value(expression);
+                    let (as_string_base, as_string_sources) = self.arguments(&[]);
+                    self.emit_send(
+                        Some(slot),
+                        step.as_string_spans(expression),
+                        |destination, call_site| Instruction::SendPublic {
+                            selector: as_string_selector(),
+                            receiver_register,
+                            argument_base: as_string_base,
+                            argument_sources: as_string_sources,
+                            destination,
+                            call_site,
+                        },
+                    );
+                    // A block literal sent `asString` is taken by the send,
+                    // as `[…] asString` written out would be.
+                    self.record_taken_blocks(Some(expression), &[], false);
+                }
+            }
+            let destination = if index == last { into } else { None };
+            let receiver_register = accumulated;
+            accumulated = self.emit_send(
+                destination,
+                step.concatenation_spans(),
+                |destination, call_site| Instruction::SendPublic {
+                    selector: concatenation_selector(),
+                    receiver_register,
+                    argument_base,
+                    argument_sources: vec![slot],
+                    destination,
+                    call_site,
+                },
+            );
+        }
+        accumulated
     }
 
     /// The cascade's value is its last send's, produced in `into`.

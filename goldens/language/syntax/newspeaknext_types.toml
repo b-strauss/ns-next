@@ -1,0 +1,20 @@
+stdout = '''
+tuple 1 'one'
+tuple 'one' 1
+tuple 1 'one'
+2
+0
+tuple 1 'one' 3
+42
+11
+7
+nil
+36
+tuple
+'echoed'
+4
+tuple 8 9
+1
+'done'
+'''
+rules = ["syntax.next.type", "syntax.next.type-parameters", "syntax.next.where-clause", "syntax.next.type-arguments", "syntax.next.closing-angle"]

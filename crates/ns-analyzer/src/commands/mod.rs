@@ -1,3 +1,4 @@
+pub(crate) mod bench_parse;
 pub(crate) mod disasm;
 pub(crate) mod dump_syntax;
 pub(crate) mod dump_tokens;

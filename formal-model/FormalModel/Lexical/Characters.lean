@@ -81,6 +81,50 @@ refuses rather than `16` followed by an identifier. -/
 def isExtendedDigit (character : Char) : Bool :=
   isDigit character || ('A' ≤ character && character ≤ 'Z')
 
+/-- A digit of a NewspeakNext number after `0x`: a decimal digit or an
+uppercase letter from `A` to `F`, uppercase as a radix number's
+extended digits are. -/
+-- spec: lex.next.number.prefix
+def isHexadecimalDigit (character : Char) : Bool :=
+  isDigit character || ('A' ≤ character && character ≤ 'F')
+
+/-- A digit of a NewspeakNext number after `0o`: `0` to `7`. -/
+-- spec: lex.next.number.prefix
+def isOctalDigit (character : Char) : Bool :=
+  '0' ≤ character && character ≤ '7'
+
+/-- A digit of a NewspeakNext number after `0b`: `0` or `1`. -/
+-- spec: lex.next.number.prefix
+def isBinaryDigit (character : Char) : Bool :=
+  character == '0' || character == '1'
+
+/-- The digits a NewspeakNext base prefix's letter after its `0` takes:
+hexadecimal after `x`, octal after `o`, binary after `b`, and none after
+any other character. -/
+-- spec: lex.next.number.prefix
+def baseDigits : Char → Option (Char → Bool)
+  | 'x' => some isHexadecimalDigit
+  | 'o' => some isOctalDigit
+  | 'b' => some isBinaryDigit
+  | _ => none
+
+/-- A base prefix's letter is one byte and neither a digit, nor `_`, nor
+`r`, so that no run of digits and no radix number goes on past it. -/
+theorem baseDigits_letter {letter : Char} {isBaseDigit : Char → Bool}
+    (prefixes : baseDigits letter = some isBaseDigit) :
+    isDigit letter = false ∧ letter ≠ '_' ∧ letter ≠ 'r' ∧ letter.utf8Size = 1 := by
+  unfold baseDigits at prefixes
+  split at prefixes <;> first | (cases prefixes; done) | (refine ⟨rfl, ?_, ?_, rfl⟩ <;> decide)
+
+/-- The radix a base prefix's letter spells: 16 after `x`, 8 after `o`,
+2 after `b`. -/
+-- spec: lex.next.number.prefix
+def baseRadix : Char → Option Nat
+  | 'x' => some 16
+  | 'o' => some 8
+  | 'b' => some 2
+  | _ => none
+
 /-- The value of an extended digit: `0` to `9` for the digits, `10` to
 `35` for `A` to `Z`, and none for any other character. -/
 -- spec: syntax.literal.number

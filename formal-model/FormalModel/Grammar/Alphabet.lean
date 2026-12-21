@@ -1,4 +1,4 @@
-import FormalModel.Lexical.Projection
+import FormalModel.Lexical.TextDialect
 
 /-!
 # The grammar's alphabet
@@ -15,7 +15,8 @@ literal closes, a binary selector that begins with `>` is the closing
 `>` and the tokens the lexical rules read from the rest of its
 characters (`splitClosingAngle`, `r[syntax.closing-angle]`); and where
 a `|` is expected, a `||` is two `|` (`splitDoubleBar`,
-`r[syntax.vertical-bar]`). Each split is proved to cover exactly the
+`r[syntax.vertical-bar]`), the rest read by the lexical rules of the
+module's dialect. Each split is proved to cover exactly the
 bytes and the characters of the token it splits, so that no character
 is lost or read twice. The joins -- a `-` with the number it touches
 and a binary selector that begins with `||` and goes on -- are the
@@ -85,17 +86,24 @@ theorem tokensOf_covers (text : String) (pieces : List Piece) :
     rfl
 
 /-- A reading the lexer accepts ends with the end-of-input token. -/
-theorem lexFrom_ends {previous : Option Piece} {previousFirst : Option Char}
+theorem lexFrom_ends {dialect : Dialect} {stack : List OpenInterpolation}
+    {previous : Option Piece} {previousFirst : Option Char}
     {rest : List Char} {position : Nat} {read pieces : List Piece}
-    (lexed : lexFrom previous previousFirst rest position read = .ok pieces) :
+    (lexed : lexFrom dialect stack previous previousFirst rest position read = .ok pieces) :
     ∃ stop joined, pieces.getLast? = some (.token ⟨.endOfInput, stop, stop, joined⟩) := by
-  fun_induction lexFrom previous previousFirst rest position read with
+  fun_induction lexFrom dialect stack previous previousFirst rest position read with
   | case1 previous _ position read =>
     simp only [Except.ok.injEq] at lexed
     subst lexed
     exact ⟨position, joins previous, by simp⟩
-  | case2 _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
-  | case3 => cases lexed
+  | case2 => cases lexed
+  | case3 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case4 => cases lexed
+  | case5 => cases lexed
+  | case6 _ _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case7 => cases lexed
+  | case8 _ _ _ _ _ _ _ _ _ _ _ _ inductionHypothesis => exact inductionHypothesis lexed
+  | case9 => cases lexed
 
 /-- The last piece of a list, when it is a token, is the last of its
 tokens. -/
@@ -109,7 +117,8 @@ theorem tokensOf_getLast {pieces : List Piece} {last : Token}
 /-- The terminals of an accepted text end with the end-of-input token,
 empty and spelled by no character. -/
 -- spec: syntax.compilation-unit
-theorem tokensOf_ends {text : String} {pieces : List Piece} (lexed : lex text = .ok pieces) :
+theorem tokensOf_ends {dialect : Dialect} {text : String} {pieces : List Piece}
+    (lexed : lex dialect text = .ok pieces) :
     ∃ stop joined,
       (tokensOf text pieces).getLast? = some ⟨.endOfInput, "", stop, stop, joined⟩ := by
   unfold lex at lexed
@@ -237,22 +246,27 @@ def GrammarToken.shiftedBy (offset : Nat) (token : GrammarToken) : GrammarToken 
 
 /-- The terminals the lexer reads from a token's characters after its
 first: `lex` on them, the end-of-input token dropped, each moved to
-stand after the first character, at `start`. -/
-def restRead (start : Nat) (characters : List Char) : Option (List GrammarToken) :=
+stand after the first character, at `start`. They are read in `dialect`,
+the module's, whose lexical rules read the token (decision 28): in
+NewspeakNext `|||` is one binary selector, in Newspeak3 `||` and `|`
+(`r[lex.next.binary-selector]`). -/
+def restRead (dialect : Dialect) (start : Nat) (characters : List Char) :
+    Option (List GrammarToken) :=
   let restText := String.ofList characters
-  match lex restText with
+  match lex dialect restText with
   | .ok pieces => some (((tokensOf restText pieces).dropLast).map (GrammarToken.shiftedBy start))
   | .error _ => none
 
 /-- What a split guarantees: the first terminal begins where the token
-begins and is joined as it was; the rest is what the lexer reads from the
-token's characters after the first, each terminal joined to the one
-before it (decision 28); and together they are spelled as the token is
-and cover exactly its bytes. -/
-def SplitCovers (token first : GrammarToken) (rest : List GrammarToken) : Prop :=
+begins and is joined as it was; the rest is what the lexer reads in
+`dialect` from the token's characters after the first, each terminal
+joined to the one before it (decision 28); and together they are
+spelled as the token is and cover exactly its bytes. -/
+def SplitCovers (dialect : Dialect) (token first : GrammarToken) (rest : List GrammarToken) :
+    Prop :=
   first.start = token.start ∧ first.joined = token.joined ∧ rest ≠ [] ∧
     (∀ later ∈ rest, later.joined = true) ∧
-    (∃ pieces, lex (String.ofList (token.text.toList.drop 1)) = .ok pieces ∧
+    (∃ pieces, lex dialect (String.ofList (token.text.toList.drop 1)) = .ok pieces ∧
       rest = ((tokensOf (String.ofList (token.text.toList.drop 1)) pieces).dropLast).map
         (GrammarToken.shiftedBy (token.start + 1))) ∧
     String.join ((first :: rest).map GrammarToken.text) = token.text ∧
@@ -260,14 +274,15 @@ def SplitCovers (token first : GrammarToken) (rest : List GrammarToken) : Prop :
 
 /-- A token split after its first character, `character`: a terminal of
 `kind` for it, and the terminals the lexer reads from the characters
-after it; none unless the token begins with `character` and the answer
-is checked to cover the token. -/
-def splitAfterFirst (kind : TokenKind) (character : Char) (token : GrammarToken) :
+after it in `dialect`; none unless the token begins with `character`
+and the answer is checked to cover the token. -/
+def splitAfterFirst (dialect : Dialect) (kind : TokenKind) (character : Char)
+    (token : GrammarToken) :
     Option (GrammarToken × List GrammarToken) :=
   match token.text.toList with
   | first :: characters =>
     if first = character then
-      match restRead (token.start + 1) characters with
+      match restRead dialect (token.start + 1) characters with
       | some rest =>
         if !rest.isEmpty && touchesThrough (token.start + 1) token.stop rest &&
             String.join (rest.map GrammarToken.text) == String.ofList characters then
@@ -287,11 +302,11 @@ theorem join_after_first {character : Char} {characters : List Char} {text : Str
   simp [spelled]
 
 /-- A split after the first character covers the token it splits. -/
-theorem splitAfterFirst_covers {kind : TokenKind} {character : Char}
+theorem splitAfterFirst_covers {dialect : Dialect} {kind : TokenKind} {character : Char}
     {token first : GrammarToken} {rest : List GrammarToken}
-    (split : splitAfterFirst kind character token = some (first, rest)) :
+    (split : splitAfterFirst dialect kind character token = some (first, rest)) :
     first.kind = kind ∧ first.text = String.ofList [character] ∧
-      first.stop = first.start + 1 ∧ SplitCovers token first rest := by
+      first.stop = first.start + 1 ∧ SplitCovers dialect token first rest := by
   unfold splitAfterFirst at split
   split at split
   · rename_i firstCharacter characters spelled
@@ -339,18 +354,22 @@ def continuesSelector : TokenKind → Bool
 
 /-- Decision 28's closing `>`: a binary selector that begins with `>`,
 where a type, a class's type parameters in Bracha §6's form or a pattern
-literal closes, is the `>` and the tokens the lexical rules read from
-the rest of its characters, each joined to the one before it; none for
+literal closes, is the `>` and the tokens the lexical rules of
+`dialect`, the module's, read from the rest of its characters, each
+joined to the one before it; none for
 any other token. The answer is checked to cover the token, and each
 token of the rest to be of a kind a selector's characters are read as
 (`continuesSelector`), as the bar's split checks its rest; both hold for
 every binary selector the lexer reads: `>>` is two `>`, `>>=` the `>`
 and the selector `>=`, which a closing `>` further out may split
-again. -/
+again. The split is Newspeak3's alone: NewspeakNext's closing `>` is
+the token `>` and nothing else (`r[syntax.next.closing-angle]`). -/
 -- spec: syntax.closing-angle
-def splitClosingAngle (token : GrammarToken) : Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .binarySelector then
-    match splitAfterFirst .greaterThan '>' token with
+-- spec: syntax.next.closing-angle
+def splitClosingAngle (dialect : Dialect) (token : GrammarToken) :
+    Option (GrammarToken × List GrammarToken) :=
+  if dialect == .newspeak3 && token.kind == .binarySelector then
+    match splitAfterFirst dialect .greaterThan '>' token with
     | some (first, rest) =>
       if rest.all (fun later => continuesSelector later.kind) then some (first, rest) else none
     | none => none
@@ -362,11 +381,11 @@ reads from the selector's other characters, each joined to the one
 before it and of a kind a selector's characters are read as, spelled
 together as the selector and covering exactly its bytes. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List GrammarToken}
-    (split : splitClosingAngle token = some (first, rest)) :
+theorem splitClosingAngle_covers {dialect : Dialect} {token first : GrammarToken}
+    {rest : List GrammarToken} (split : splitClosingAngle dialect token = some (first, rest)) :
     token.kind = .binarySelector ∧ first.kind = .greaterThan ∧ first.text = ">" ∧
       first.stop = first.start + 1 ∧ (∀ later ∈ rest, continuesSelector later.kind = true) ∧
-      SplitCovers token first rest := by
+      SplitCovers dialect token first rest := by
   unfold splitClosingAngle at split
   split at split
   · rename_i selector
@@ -377,7 +396,8 @@ theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List Gramm
         simp only [Option.some.injEq, Prod.mk.injEq] at split
         obtain ⟨rfl, rfl⟩ := split
         obtain ⟨kind, spelled, stops, covers⟩ := splitAfterFirst_covers splitAfter
-        exact ⟨by simpa using selector, kind, by rw [spelled], stops,
+        exact ⟨by simp only [Bool.and_eq_true, beq_iff_eq] at selector; exact selector.2, kind,
+          by rw [spelled], stops,
           fun later member => List.all_eq_true.mp kinds later member, covers⟩
       · cases split
     · cases split
@@ -385,11 +405,15 @@ theorem splitClosingAngle_covers {token first : GrammarToken} {rest : List Gramm
 
 /-- Decision 28's bar: where a `|` is expected, the token `||` is two
 `|`, the second the bar the lexer reads after the first, joined to it;
-none for any other token. -/
+none for any other token. The split is Newspeak3's alone: NewspeakNext's
+delimiter `|` is the token `|` and nothing else
+(`r[syntax.next.vertical-bar]`). -/
 -- spec: syntax.vertical-bar
-def splitDoubleBar (token : GrammarToken) : Option (GrammarToken × List GrammarToken) :=
-  if token.kind == .doubleBar then
-    match splitAfterFirst .bar '|' token with
+-- spec: syntax.next.vertical-bar
+def splitDoubleBar (dialect : Dialect) (token : GrammarToken) :
+    Option (GrammarToken × List GrammarToken) :=
+  if token.kind == .doubleBar && dialect == .newspeak3 then
+    match splitAfterFirst dialect .bar '|' token with
     | some (first, rest) =>
       if rest.map GrammarToken.kind == [.bar] then some (first, rest) else none
     | none => none
@@ -399,11 +423,11 @@ def splitDoubleBar (token : GrammarToken) : Option (GrammarToken × List Grammar
 joined as it was, the second what the lexer reads after it, joined to
 it, spelled together as the `||` and covering exactly its bytes. -/
 -- spec: syntax.vertical-bar
-theorem splitDoubleBar_covers {token first : GrammarToken} {rest : List GrammarToken}
-    (split : splitDoubleBar token = some (first, rest)) :
+theorem splitDoubleBar_covers {dialect : Dialect} {token first : GrammarToken}
+    {rest : List GrammarToken} (split : splitDoubleBar dialect token = some (first, rest)) :
     token.kind = .doubleBar ∧ first.kind = .bar ∧ first.text = "|" ∧
       (∀ later ∈ rest, later.kind = .bar) ∧ rest.length = 1 ∧
-      SplitCovers token first rest := by
+      SplitCovers dialect token first rest := by
   unfold splitDoubleBar at split
   split at split
   · rename_i bars
@@ -416,7 +440,7 @@ theorem splitDoubleBar_covers {token first : GrammarToken} {rest : List GrammarT
         subst sameFirst sameRest
         obtain ⟨kind, spelled, _, covers⟩ := splitAfterFirst_covers splitAfter
         simp only [beq_iff_eq] at kinds
-        refine ⟨by simpa using bars, kind, by rw [spelled], ?_, ?_, covers⟩
+        refine ⟨by simp only [Bool.and_eq_true, beq_iff_eq] at bars; exact bars.1, kind, by rw [spelled], ?_, ?_, covers⟩
         · intro later member
           have mapped : later.kind ∈ madeRest.map GrammarToken.kind :=
             List.mem_map_of_mem member
@@ -427,19 +451,22 @@ theorem splitDoubleBar_covers {token first : GrammarToken} {rest : List GrammarT
     · cases split
   · cases split
 
-/-! ## The splits computed -/
+/-! ## The splits computed
+
+A closing `>` is split in Newspeak3 alone, and so is a `||` where a `|`
+is expected. -/
 
 /-- `>>` closes two types or patterns, `<x: <y: 1>>`: two `>`. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_twice :
-    splitClosingAngle ⟨.binarySelector, ">>", 4, 6, true⟩ =
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>", 4, 6, true⟩ =
       some (⟨.greaterThan, ">", 4, 5, true⟩, [⟨.greaterThan, ">", 5, 6, true⟩]) := by
   decide +kernel
 
 /-- `>=` after a type, `| count <Integer>= 1. |`: the `>` and `=`. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_equals :
-    splitClosingAngle ⟨.binarySelector, ">=", 3, 5, true⟩ =
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">=", 3, 5, true⟩ =
       some (⟨.greaterThan, ">", 3, 4, true⟩, [⟨.equals, "=", 4, 5, true⟩]) := by
   decide +kernel
 
@@ -447,7 +474,7 @@ theorem splitClosingAngle_equals :
 simultaneous section. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_double_bar :
-    splitClosingAngle ⟨.binarySelector, ">||", 0, 3, false⟩ =
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">||", 0, 3, false⟩ =
       some (⟨.greaterThan, ">", 0, 1, false⟩, [⟨.doubleBar, "||", 1, 3, true⟩]) := by
   decide +kernel
 
@@ -455,23 +482,47 @@ theorem splitClosingAngle_double_bar :
 out splits again. -/
 -- spec: syntax.closing-angle
 theorem splitClosingAngle_again :
-    splitClosingAngle ⟨.binarySelector, ">>=", 7, 10, true⟩ =
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">>=", 7, 10, true⟩ =
       some (⟨.greaterThan, ">", 7, 8, true⟩, [⟨.binarySelector, ">=", 8, 10, true⟩]) := by
   decide +kernel
 
 /-- No other token is split at a closing `>`: `>` alone is already one,
 and a selector that does not begin with `>` stays whole. -/
 -- spec: syntax.closing-angle
-theorem splitClosingAngle_only_angles :
-    splitClosingAngle ⟨.greaterThan, ">", 0, 1, false⟩ = none ∧
-      splitClosingAngle ⟨.binarySelector, "<=", 0, 2, false⟩ = none := by
-  decide +kernel
+theorem splitClosingAngle_only_angles (dialect : Dialect) :
+    splitClosingAngle dialect ⟨.greaterThan, ">", 0, 1, false⟩ = none ∧
+      splitClosingAngle dialect ⟨.binarySelector, "<=", 0, 2, false⟩ = none := by
+  cases dialect <;> decide +kernel
 
 /-- `||` where a `|` is expected, `[:x || t | t]`: two `|`. -/
 -- spec: syntax.vertical-bar
 theorem splitDoubleBar_two_bars :
-    splitDoubleBar ⟨.doubleBar, "||", 5, 7, false⟩ =
+    splitDoubleBar .newspeak3 ⟨.doubleBar, "||", 5, 7, false⟩ =
       some (⟨.bar, "|", 5, 6, false⟩, [⟨.bar, "|", 6, 7, true⟩]) := by
   decide +kernel
+
+/-- `>|||` after a type: the `>`, then `||` and `|`, which Newspeak3
+reads from `|||`. -/
+-- spec: syntax.closing-angle
+theorem splitClosingAngle_reads_its_rest :
+    splitClosingAngle .newspeak3 ⟨.binarySelector, ">|||", 0, 4, false⟩ =
+      some (⟨.greaterThan, ">", 0, 1, false⟩,
+        [⟨.doubleBar, "||", 1, 3, true⟩, ⟨.bar, "|", 3, 4, true⟩]) := by
+  decide +kernel
+
+/-- NewspeakNext splits no closing `>`: `>>`, `>=` and `>|` stay the
+binary selectors they are, refused where a `>` closes a type, a class's
+type parameters or a pattern. -/
+-- spec: syntax.next.closing-angle
+theorem splitClosingAngle_none_in_newspeakNext (token : GrammarToken) :
+    splitClosingAngle .newspeakNext token = none := by
+  simp [splitClosingAngle]
+
+/-- NewspeakNext splits no `||`: where a `|` is expected, `||` stays the
+token it is, refused there, `{:x || t | t}`. -/
+-- spec: syntax.next.vertical-bar
+theorem splitDoubleBar_none_in_newspeakNext (token : GrammarToken) :
+    splitDoubleBar .newspeakNext token = none := by
+  simp [splitDoubleBar]
 
 end FormalModel.Grammar

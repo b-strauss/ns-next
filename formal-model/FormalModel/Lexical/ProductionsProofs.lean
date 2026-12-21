@@ -1,4 +1,4 @@
-import FormalModel.Lexical.Productions
+import FormalModel.Lexical.Determinism
 
 /-!
 # Reading the lexical productions
@@ -17,20 +17,6 @@ open CharacterExpression
 
 /-! ## Spellings -/
 
-theorem restAt_of_characterAt {text : String} {position : Nat} {character : Char}
-    (first : characterAt text position = some character) :
-    ∃ rest, restAt text position = some (character :: rest) := by
-  unfold characterAt at first
-  cases equation : restAt text position with
-  | none => simp [equation] at first
-  | some suffix =>
-    rw [equation] at first
-    cases suffix with
-    | nil => simp at first
-    | cons head tail =>
-      simp at first
-      exact ⟨tail, by rw [first]⟩
-
 theorem standsAt_single {text : String} {position : Nat} {character : Char} :
     standsAt text position [character] = true ↔ characterAt text position = some character := by
   constructor
@@ -38,30 +24,6 @@ theorem standsAt_single {text : String} {position : Nat} {character : Char} :
   · intro first
     obtain ⟨rest, equation⟩ := restAt_of_characterAt first
     simp [standsAt, equation, List.isPrefixOf]
-
-theorem standsAt_cons {text : String} {position : Nat} {character : Char} {rest : List Char} :
-    standsAt text position (character :: rest) =
-      (characterAt text position == some character &&
-        standsAt text (position + character.utf8Size) rest) := by
-  cases stands : standsAt text position (character :: rest)
-  · symm
-    cases first : characterAt text position with
-    | none => simp
-    | some other =>
-      by_cases same : other = character
-      · subst same
-        obtain ⟨suffix, equation⟩ := restAt_of_characterAt first
-        have stepped := suffixAt_step _ _ _ _ equation
-        simp only [standsAt, equation, List.isPrefixOf, beq_self_eq_true, Bool.true_and] at stands
-        simp only [beq_self_eq_true, Bool.true_and, standsAt, restAt, stepped]
-        exact stands
-      · simp [same]
-  · rw [standsAt_head stands, standsAt_tail stands]
-    simp
-
-theorem byteLength_cons (character : Char) (rest : List Char) :
-    byteLength (character :: rest) = character.utf8Size + byteLength rest := by
-  simp [byteLength]
 
 /-! ## Expressions that read one character -/
 
@@ -231,168 +193,6 @@ theorem Matches.not_none {text : String} {position : Nat} {expression : Characte
     ∃ stop, Matches text position expression (some stop) := by
   cases matched with
   | notFails taken => exact ⟨_, taken⟩
-
-/-! ## One outcome -/
-
-/-- An expression has one outcome at a position: the grammar is a
-parsing expression grammar, each choice ordered and each repetition
-greedy. -/
--- spec: lex.longest-token
-theorem Matches.deterministic {text : String} {position : Nat} {expression : CharacterExpression}
-    {result : Option Nat} (matched : Matches text position expression result) :
-    ∀ {other : Option Nat}, Matches text position expression other → result = other := by
-  induction matched with
-  | literalStands stands =>
-    intro other second
-    cases second with
-    | literalStands => rfl
-    | literalAbsent absent => rw [stands] at absent; cases absent
-  | literalAbsent absent =>
-    intro other second
-    cases second with
-    | literalStands stands => rw [stands] at absent; cases absent
-    | literalAbsent => rfl
-  | rangeTaken first within =>
-    intro other second
-    cases second with
-    | rangeTaken first' => rw [same_character first first']
-    | rangeAbsent absent => rw [characterIs_of first, within] at absent; cases absent
-  | rangeAbsent absent =>
-    intro other second
-    cases second with
-    | rangeTaken first within => rw [characterIs_of first, within] at absent; cases absent
-    | rangeAbsent => rfl
-  | anyTaken first =>
-    intro other second
-    cases second with
-    | anyTaken first' => rw [same_character first first']
-    | anyAbsent ends => rw [first] at ends; cases ends
-  | anyAbsent ends =>
-    intro other second
-    cases second with
-    | anyTaken first => rw [first] at ends; cases ends
-    | anyAbsent => rfl
-  | classTaken first holding =>
-    intro other second
-    cases second with
-    | classTaken first' => rw [same_character first first']
-    | classAbsent absent => rw [characterIs_of first, holding] at absent; cases absent
-  | classAbsent absent =>
-    intro other second
-    cases second with
-    | classTaken first holding => rw [characterIs_of first, holding] at absent; cases absent
-    | classAbsent => rfl
-  | rule _ innerIh =>
-    intro other second
-    cases second with
-    | rule inner => exact innerIh inner
-  | sequenceEmpty =>
-    intro other second
-    cases second
-    rfl
-  | sequenceFails _ firstIh =>
-    intro other second
-    cases second with
-    | sequenceFails => rfl
-    | sequenceStep first' => cases firstIh first'
-  | sequenceStep _ _ firstIh restIh =>
-    intro other second
-    cases second with
-    | sequenceFails first' => cases firstIh first'
-    | sequenceStep first' rest' =>
-      cases firstIh first'
-      exact restIh rest'
-  | choiceEmpty =>
-    intro other second
-    cases second
-    rfl
-  | choiceFirst _ firstIh =>
-    intro other second
-    cases second with
-    | choiceFirst first' => exact firstIh first'
-    | choiceNext first' => cases firstIh first'
-  | choiceNext _ _ firstIh restIh =>
-    intro other second
-    cases second with
-    | choiceFirst first' => cases firstIh first'
-    | choiceNext _ rest' => exact restIh rest'
-  | starStop _ innerIh =>
-    intro other second
-    cases second with
-    | starStop => rfl
-    | starStep inner' => cases innerIh inner'
-  | starStep _ _ innerIh restIh =>
-    intro other second
-    cases second with
-    | starStop inner' => cases innerIh inner'
-    | starStep inner' rest' =>
-      cases innerIh inner'
-      exact restIh rest'
-  | plusFails _ innerIh =>
-    intro other second
-    cases second with
-    | plusFails => rfl
-    | plusStep inner' => cases innerIh inner'
-  | plusStep _ _ innerIh restIh =>
-    intro other second
-    cases second with
-    | plusFails inner' => cases innerIh inner'
-    | plusStep inner' rest' =>
-      cases innerIh inner'
-      exact restIh rest'
-  | optionalTaken _ innerIh =>
-    intro other second
-    cases second with
-    | optionalTaken inner' => exact innerIh inner'
-    | optionalAbsent inner' => cases innerIh inner'
-  | optionalAbsent _ innerIh =>
-    intro other second
-    cases second with
-    | optionalTaken inner' => cases innerIh inner'
-    | optionalAbsent => rfl
-  | notSucceeds _ innerIh =>
-    intro other second
-    cases second with
-    | notSucceeds => rfl
-    | notFails inner' => cases innerIh inner'
-  | notFails _ innerIh =>
-    intro other second
-    cases second with
-    | notSucceeds inner' => cases innerIh inner'
-    | notFails => rfl
-  | andSucceeds _ innerIh =>
-    intro other second
-    cases second with
-    | andSucceeds => rfl
-    | andFails inner' => cases innerIh inner'
-  | andFails _ innerIh =>
-    intro other second
-    cases second with
-    | andSucceeds inner' => cases innerIh inner'
-    | andFails => rfl
-
-/-- What an expression reads it reads forward. -/
-theorem Matches.le {text : String} {position : Nat} {expression : CharacterExpression}
-    {result : Option Nat} (matched : Matches text position expression result) :
-    ∀ {stop : Nat}, result = some stop → position ≤ stop := by
-  induction matched with
-  | sequenceStep _ _ firstIh restIh =>
-    intro stop same
-    exact Nat.le_trans (firstIh rfl) (restIh same)
-  | starStep _ _ innerIh restIh =>
-    intro stop same
-    exact Nat.le_trans (innerIh rfl) (restIh same)
-  | plusStep _ _ innerIh restIh =>
-    intro stop same
-    exact Nat.le_trans (innerIh rfl) (restIh same)
-  | rule _ innerIh => exact innerIh
-  | choiceFirst _ firstIh => exact firstIh
-  | choiceNext _ _ _ restIh => exact restIh
-  | optionalTaken _ innerIh => exact innerIh
-  | _ =>
-    intro stop same
-    cases same
-    all_goals omega
 
 /-! ## Combining one-character expressions -/
 

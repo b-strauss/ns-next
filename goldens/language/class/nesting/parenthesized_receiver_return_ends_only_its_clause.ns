@@ -1,0 +1,89 @@
+NewspeakNext
+/// Each inheritance clause is evaluated on its own, as if it were an
+/// instance method of the enclosing class (the book's
+/// semantics.superclass.clause): a `return` in a block of a clause's
+/// parenthesized receiver ends that clause alone, its value that clause's
+/// class, and the clauses after it are evaluated as usual. Returned from
+/// the superclass clause, Base is Mixed's superclass and Trait is still
+/// applied over it; returned from a mixin clause, Trait is the class whose
+/// mixin is applied. The log shows that no name after the parentheses was
+/// sent and that the mixin clause ran after the superclass clause had
+/// returned. A tuple returned from the superclass clause is a plain value,
+/// which is no class object.
+class ParenthesizedReceiverReturnEndsOnlyItsClause {
+  |
+    log ::= ''.
+  |
+} {
+  public class Base {} {
+    public method kind {
+      return 'base'.
+    }
+  }
+
+  public class Trait {} {
+    public method trait {
+      return 'trait'.
+    }
+  }
+
+  class Source {} {
+    public method Panel {
+      outer ParenthesizedReceiverReturnEndsOnlyItsClause note: 'Panel sent '.
+      return outer ParenthesizedReceiverReturnEndsOnlyItsClause Base.
+    }
+
+    public method Trait {
+      return outer ParenthesizedReceiverReturnEndsOnlyItsClause Trait.
+    }
+
+    public method Other {
+      outer ParenthesizedReceiverReturnEndsOnlyItsClause note: 'Other sent '.
+      return outer ParenthesizedReceiverReturnEndsOnlyItsClause Trait.
+    }
+  }
+
+  public class Mixed
+      extends (evaluate: {return Base} noting: 'superclass ') Panel
+      with (sourceNoting: 'mixin ') Trait {} {}
+
+  public class Applied extends Base with (evaluate: {return Trait} noting: 'mixin ') Other {} {}
+
+  public class Tupled
+      extends (evaluate: {return [Base. Trait]} noting: 'tuple ') Panel with Trait {} {}
+
+  public method note: text {
+    log:: log , text.
+  }
+
+  public method sourceNoting: text {
+    note: text.
+    return Source new.
+  }
+
+  public method evaluate: closure noting: text {
+    note: text.
+    closure value.
+    return Source new.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      mixed = Mixed new.
+      applied = Applied new.
+    |
+    transcript
+        show: mixed kind , ' ' , mixed trait;
+        newLine;
+        show: applied kind , ' ' , applied trait;
+        newLine;
+        show: '[' , log , ']';
+        newLine;
+        show: ({
+          Tupled new.
+          'made'.
+        } on: Error do: {:error | error messageText});
+        newLine.
+  }
+}

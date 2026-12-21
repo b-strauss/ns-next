@@ -49,7 +49,7 @@ fails naming each that differs; `cargo xtask grammar-blocks` writes them
 (`xtask/src/grammar_blocks.rs`).
 -/
 
-open Lean Elab Term Meta FormalModel.Lexical FormalModel.Grammar
+open Lean Elab Term Meta FormalModel FormalModel.Lexical FormalModel.Grammar
 
 namespace GenerateGrammar
 
@@ -220,6 +220,9 @@ def tokenKindText : TokenKind → String
   | .singleQuotedString => "singleQuotedString"
   | .doubleQuotedString => "doubleQuotedString"
   | .symbol => "symbol"
+  | .stringHead => "stringHead"
+  | .stringMiddle => "stringMiddle"
+  | .stringTail => "stringTail"
   | .endOfInput => "end"
 
 /-- A terminal as the book writes it. -/
@@ -234,6 +237,12 @@ def terminalText : Terminal → String
   | .selectorButNotMinus => "(binarySelector but not minusSelector)"
   | .closingAngle => "closingAngle"
   | .expectedBar => "expectedBar"
+  | .nameButNotWith => "(name but not \"with\")"
+  -- NewspeakNext's reserved words are seven, `return` among them
+  -- (`lex.next.reserved-words`): the book names them
+  -- `nextReservedWord`, so that its blocks show `return` excluded.
+  | .nameButNotReservedNext => "(name but not nextReservedWord)"
+  | .nameButNotReturn => "(name but not \"return\")"
 
 /-- The predicates the PEG writes once and names, so that both blocks
 name them where they stand (`r[syntax.super]`). -/
@@ -389,7 +398,7 @@ def premisePredicates : List (String × PegExpression) :=
   premise_predicates% [accessModifierPredicate, newspeakNextPredicate,
     classOrAccessModifierPredicate, inheritancePrefixPredicate, joinedSpecialTokenPredicate,
     languageIdFollowsPredicate, languageIdBeginsPredicate, classHeadPredicate,
-    messageBeginsPredicate]
+    messageBeginsPredicate, extendsPredicate, leftBracePredicate, objectLiteralPredicate]
 
 /-- The predicate proved for `function`. -/
 def predicateOf (function : String) : Except String PegExpression :=
@@ -611,6 +620,11 @@ def bookBlocks : List (String × List Nonterminal × List String) :=
     ("syntax.class-declaration", [.classDeclaration, .inheritanceListAndOrBody], []),
     ("syntax.inheritance-clause", [.inheritanceClause, .inheritancePrefix, .message], []),
     ("syntax.mixin-application", [.mixinApplications], []),
+    ("syntax.next.class-declaration", [.classFactory], []),
+    ("syntax.next.inheritance-clause",
+      [.clauseUnaryMessage, .clauseBinaryMessage, .clauseKeywordArgument], []),
+    ("syntax.next.inheritance-clause.parenthesized", [.receiverClause], []),
+    ("syntax.next.interpolation", [.interpolation], []),
     ("syntax.class-body", [.classBody], []),
     ("syntax.class-header", [.classHeader], []),
     ("syntax.instance-side", [.instanceSide, .nestedClass], []),
@@ -635,6 +649,7 @@ def bookBlocks : List (String × List Nonterminal × List String) :=
       [.genericKeyword, .genericKeywordMessage, .genericKeywordPattern, .keywordArgument], []),
     ("syntax.code-body", [.codeBody], []),
     ("syntax.statements", [.statements], []),
+    ("syntax.next.return", [.implicitKeywordMessage, .implicitGenericKeyword], []),
     ("syntax.expression", [.expression, .sendExpression], []),
     ("syntax.precedence", [.messages, .unaryMessage, .binaryMessage, .keywordMessage], []),
     ("syntax.binary-operator", [.binaryOperator], []),
@@ -726,6 +741,7 @@ def escaped (character : Char) : String :=
   match character with
   | '\n' => "\\n"
   | '\r' => "\\r"
+  | '\t' => "\\t"
   | '"' => "\\\""
   | '\\' => "\\\\"
   | other => other.toString
@@ -752,6 +768,13 @@ partial def printLexical : CharacterExpression → String × LexicalBinding
   | .optional inner => (printLexicalAs .atom inner ++ "?", .postfix)
   | .notFollowedBy inner => ("!" ++ printLexicalAs .atom inner, .prefix)
   | .followedBy inner => ("&" ++ printLexicalAs .atom inner, .prefix)
+  | .capture name captured body =>
+    let items := match body with
+      | .sequence items => items
+      | other => [other]
+    (" ".intercalate ((name ++ ":" ++ printLexicalAs .postfix captured) ::
+      items.map (printLexicalAs .prefix)), .sequence)
+  | .reference name => (name, .atom)
 
 /-- A lexical expression printed where `required` binds. -/
 partial def printLexicalAs (required : LexicalBinding) (expression : CharacterExpression) :

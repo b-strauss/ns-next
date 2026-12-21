@@ -3445,6 +3445,9 @@ Machine code reads a row through the entry block's
 offset, compiled into the template from the body's base -- never an
 embedded handle ([execution.md](execution.md), "The literal's row").
 
+Open: [issue 436](../issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md),
+optimized code loads a literal made once through a frame node.
+
 ### The allocator of the Rust side
 
 Everything Rust allocates -- the syntax tree, the resolver's and the
@@ -3475,7 +3478,7 @@ front end, allocating and freeing a node at a time, pays for heavily.
 Measured on 2026-10-17, under mimalloc 3.3.2, on the measuring workstation
 (Windows 11, release builds with the alignment pin, three builds a side;
 every figure of this and the next paragraph is of that version): `parse` over the 211
-corpus modules (`cargo bench -p ns-syntax --bench corpus`) takes 92-96 ms
+corpus modules, each timed on its own, takes 92-96 ms
 on the process heap, 54 ms under mimalloc, 56 ms under snmalloc, 53 ms
 under rpmalloc and 168 ms under the segment heap a manifest can select;
 `ns-next-analyzer parse-corpus corpus/modules` 164 ms against 77 ms; a boot
@@ -3504,8 +3507,9 @@ mimalloc over snmalloc and rpmalloc, which measured the same: it is the
 most used of the three. It is C (compiled as C++ under MSVC) built by
 `cc`, so the build needs a C compiler, which every target's Rust toolchain
 here already has beside its linker, and it links `advapi32` and a few
-other system libraries on Windows. The corpus benchmark runs on the
-platform's allocator, so that it still shows what the front end allocates.
+other system libraries on Windows. The front end's benchmark,
+`ns-next-analyzer bench-parse`, runs under mimalloc too
+([frontend.md](frontend.md), "Benchmarks").
 
 Measured again on 2026-11-29 under mimalloc 3.7.1 (pinned release builds,
 15 alternating rounds, performance-core affinity): the boot of

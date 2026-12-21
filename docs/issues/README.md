@@ -36,6 +36,7 @@ copy.
 | [308](0308-a-float-floored-can-answer-the-divisor-itself.md) | A `Float`'s floored `\\` can answer the divisor itself | bug, wrong-output | library | P1 |
 | [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
 | [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
+| [432](0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md) | `parse` takes about a mebibyte of a debug build's stack for 128 nested classes in open methods | bug | syntax | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [3](0003-optimized-code-makes-no-frame-object-for-an.md) | Optimized code makes no frame object for an inlined activation and no non-local return into an inlined home | enhancement | jit | P2 |
@@ -148,10 +149,10 @@ copy.
 | [306](0306-instance-of-program-subclass-of-string-passes-string.md) | An instance of a program's subclass of `String` passes the String checks it then fails | bug | library | P2 |
 | [307](0307-hash-that-answers-no-integer-surfaces-as-does.md) | A `hash` that answers no Integer surfaces as "does not understand `#\\`" from a `Map` or a `Set` | bug | library | P2 |
 | [310](0310-ns-root-declaring-packageusing-is-refused-with-message.md) | A `.ns` root declaring `packageUsing:` is refused with the message meant for a factory that takes the platform | bug | tooling | P2 |
-| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | Editor recovery keeps only the first of more than 128 consecutive unclosed methods | bug | syntax | P2 |
-| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | Editor recovery's work budget is the whole parse's | bug | syntax | P2 |
+| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | `parse`'s diagnostics stop at the depth limit in a run of more than 128 unclosed methods | bug | syntax | P2 |
+| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | `parse`'s recovery work budget is the whole parse's | bug | syntax | P2 |
 | [313](0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) | Editor recovery gives two diagnostics for the one missing `=` of `class Module () (` | bug | syntax | P2 |
-| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | Editor recovery can describe one token two ways at one span | bug | syntax | P2 |
+| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | `parse` can describe one token two ways at one span | bug | syntax | P2 |
 | [315](0315-plugin-structure-view-keeps-stale-tree-after-timeout.md) | The plugin's structure view keeps a stale tree after a timeout and sends duplicate requests | bug | plugin | P2 |
 | [316](0316-core-library-breakable-lines-need-analyzer-and-ns.md) | The core library's breakable lines need the analyzer and `ns-next` to be one build | bug | analyzer, plugin | P2 |
 | [317](0317-project-plugin-once-took-for-newspeak-project-keeps.md) | A project the plugin once took for a Newspeak project keeps its core library | bug | plugin | P2 |
@@ -188,14 +189,16 @@ copy.
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
 | [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
-| [421](0421-newspeaknext-has-no-syntax-of-its-own.md) | NewspeakNext has no syntax of its own | design-question | syntax | P2 |
-| [422](0422-the-formatter-spaces-some-tokens-of-types-and-where-clauses-against-its-rules.md) | The formatter spaces some tokens of types and where clauses against its rules | bug | syntax | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
 | [425](0425-the-static-semantics-are-checked-by-no-formal-model.md) | The static semantics are checked by no formal model | enhancement | compiler, tooling | P2 |
 | [426](0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md) | The dynamic semantics have no executable reference interpreter | enhancement | interpreter, tooling | P2 |
 | [427](0427-the-runtimes-algorithms-are-proved-by-no-formal-model.md) | The runtime's algorithms are proved by no formal model | enhancement | compiler, interpreter, jit, tooling | P2 |
 | [428](0428-no-checker-of-the-optional-types-is-proved-sound.md) | No checker of the optional types is proved sound | enhancement | compiler, tooling | P2 |
+| [438](0438-a-newspeaknext-class-bodys-layout-is-not-decided.md) | A NewspeakNext class body's layout is not decided | design-question | syntax | P2 |
+| [439](0439-an-install-in-a-creations-clause-leaves-the-nested-class-unobtainable.md) | An install that migrates the enclosing object inside a creation's clause leaves the nested class unobtainable | bug | interpreter, library | P2 |
+| [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
+| [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
@@ -391,7 +394,6 @@ copy.
 | [350](0350-reservation-prefix-growing-back-after-protect-readwrite-has.md) | `Reservation::prefix` growing back after `protect(ReadWrite)` has no test | missing-test | memory | P3 |
 | [352](0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md) | The decoder's refusal of a wrongly sized class placeholder has no test | missing-test | image | P3 |
 | [353](0353-fresh-range-refusing-range-past-u32-and-decoded.md) | `fresh_range` refusing a range past `u32`, and a decoded closure's base write-back, have no test | missing-test | interpreter | P3 |
-| [354](0354-no-test-aims-at-superclass-clause-own-activation.md) | No test aims a `^` at a superclass clause's own activation | missing-test | image, interpreter | P3 |
 | [355](0355-the-instantiation-refusals-selector-and-receiver-are-untested.md) | The instantiation refusals' selector and receiver are untested | missing-test | interpreter | P3 |
 | [356](0356-encoder-refusal-of-class-record-without-metaclass-has.md) | The encoder's refusal of a class record without a metaclass has no test | missing-test | image | P3 |
 | [358](0358-tests-collector-rs-give-back-test-proves-little.md) | `tests/collector.rs`'s give-back test proves little and runs in debug builds only | missing-test | memory | P3 |
@@ -438,4 +440,13 @@ copy.
 | [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
 | [415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md) | Optimized code computes every `SmallInteger` chain tagged | performance | jit | P3 |
 | [416](0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md) | The emitter and the metadata take untyped words and program counters | code-quality | jit | P3 |
+| [429](0429-there-is-no-map-literal.md) | There is no map literal | enhancement | syntax, library | P3 |
+| [431](0431-a-where-clause-is-a-type-language-of-its-own.md) | A where clause is a type language of its own | design-question | syntax, tooling | P3 |
+| [433](0433-the-editors-repair-pass-keeps-fewer-members-than-it-could-on-some-damaged-texts.md) | The editor's repair pass keeps fewer members than it could on some damaged texts | enhancement | syntax | P3 |
+| [434](0434-an-interpolated-string-makes-one-intermediate-string-per-part.md) | An interpolated string makes one intermediate `String` per part, where one join could make none | performance | compiler, jit | P3 |
+| [435](0435-optimized-code-builds-an-array-literal-through-a-frame-node.md) | Optimized code builds an array literal through a frame node, with no node of its own | performance | jit | P3 |
+| [436](0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md) | Optimized code loads a String, Symbol, `LargeInteger` or boxed `Float` literal through a frame node | performance | jit | P3 |
+| [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
+| [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
+| [443](0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md) | The editor cannot turn a string concatenation into an interpolation | enhancement | analyzer, plugin | P3 |
 <!-- end index -->

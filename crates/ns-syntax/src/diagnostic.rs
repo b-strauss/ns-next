@@ -34,4 +34,14 @@ impl Diagnostic {
             rule,
         }
     }
+
+    /// Whether the diagnostic refuses a condition on the derived tree
+    /// rather than a failure to derive it (decision 37 of
+    /// `docs/design/formal-model.md`): a reserved word where a name
+    /// stands, a radix number with a radix or a digit its radix does not
+    /// allow, an unknown language id or a module's class with an access
+    /// modifier.
+    pub fn is_condition(&self) -> bool {
+        crate::parser::is_condition(self)
+    }
 }

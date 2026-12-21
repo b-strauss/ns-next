@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-10-22
 origin: "Noted with the user on 2026-10-22 (scalar replacement of value objects); road step 9's design, 2026-11-04 and 2026-11-05"
-related: [46, 85]
+related: [46, 85, 435]
 ---
 
 ### Motivation

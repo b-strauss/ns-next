@@ -1,0 +1,104 @@
+NewspeakNext
+/// NewspeakNext's multi-line strings (the book's lex.next.string.multi-line,
+/// lex.next.string.indentation, lex.next.string.line-ending and
+/// lex.next.string.continuation): `"""` and a line break, the lines, and a
+/// closing `"""` on a line of its own whose indentation is taken from every
+/// line; the first and the last line break are not the string's, the others
+/// are line feeds, and a blank line the indentation does not begin is an
+/// empty one. Escapes apply, a `"` or two stand in a line freely and `\"""`
+/// is three of them, and a `\` before a line break joins the line to the
+/// next. Each line prints a string between brackets, then its size.
+class NewspeakNextMultiLineStrings {
+  |
+    transcript ::= nil.
+  |
+} {
+  method report: text {
+    transcript
+        show: '[' , text , ']';
+        newLine;
+        show: text size printString;
+        newLine.
+  }
+
+  public method main: platform args: arguments {
+    transcript:: platform transcript.
+    report: indented.
+    report: flush.
+    report: blanks.
+    report: empty.
+    report: emptyLine.
+    report: quotes.
+    report: escapes.
+    report: joined.
+    report: interpolated.
+    report: tabs.
+  }
+
+  method indented {
+    return """
+        deeper
+      flush
+    """.
+  }
+
+  public method flush {
+    return """
+      one
+      two
+      """.
+  }
+
+  public method blanks {
+    return """
+      before
+
+
+      after
+      """.
+  }
+
+  public method empty {
+    return """
+    """.
+  }
+
+  public method emptyLine {
+    return """
+
+    """.
+  }
+
+  public method quotes {
+    return """
+      a "quoted" word, two "" and one \""" of three
+      """.
+  }
+
+  public method escapes {
+    return """
+      tab\there \u{41} \\ end
+      """.
+  }
+
+  public method joined {
+    return """
+      one \
+      two\
+      three
+      """.
+  }
+
+  public method interpolated {
+    return """
+      sum \(1 + 2) done
+        and \(3 * 4)
+      """.
+  }
+
+  public method tabs {
+    return """
+			tabbed
+			""".
+  }
+}

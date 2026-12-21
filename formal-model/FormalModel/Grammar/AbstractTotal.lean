@@ -1,3 +1,4 @@
+import Lean
 import FormalModel.Grammar.Abstract
 import FormalModel.Grammar.Conditions
 
@@ -21,10 +22,12 @@ the children of an alternative mean matches the alternative's items
 or absent, a repetition's fragments its runs one after another, each a
 match of its items, one alternative of a choice. Each alternative's
 case then inverts the match over its concrete items and evaluates
-`readNode`: one closing tactic for every alternative but the twelve
-that read a repetition or a cascade, each a lemma of its own
-(`fits_typeTerm` to `fits_genericKeywordMessage`). So the alternative
-indices `readNode` names and the child lists it matches are checked
+`readNode`: the twelve that read a repetition or a cascade are lemmas
+written out (`fits_typeTerm` to `fits_genericKeywordMessage`), and
+every other alternative's case is a lemma `declare_alternative_fits`
+declares and proves by one closing tactic
+(`Derives.alternativeFits_<alternative>`), so that no declaration closes
+every node's shape at once. So the alternative indices `readNode` names and the child lists it matches are checked
 against every alternative of the relation: a reordered alternative or
 a changed item list fails the proof. The object literal's node, which
 `readNode` refuses, is left free, since no other production names it
@@ -35,6 +38,10 @@ code body holds one.
 namespace FormalModel.Grammar
 
 open FormalModel.Lexical
+
+-- The dialect a tree's strings and symbols are read in, which no shape
+-- depends on.
+variable {reading : Dialect}
 
 /-! ## The shapes -/
 
@@ -70,6 +77,12 @@ inductive LeafFits : Terminal → Fragment → Prop where
       LeafFits .selectorButNotMinus (.token .binarySelector text)
   | closingAngle (text : String) : LeafFits .closingAngle (.token .greaterThan text)
   | expectedBar (text : String) : LeafFits .expectedBar (.token .bar text)
+  | nameButNotWith {kind : TokenKind} (text : String) (isName : NameKind kind) :
+      LeafFits .nameButNotWith (.token kind text)
+  | nameButNotReservedNext {kind : TokenKind} (text : String) (isName : NameKind kind) :
+      LeafFits .nameButNotReservedNext (.token kind text)
+  | nameButNotReturn {kind : TokenKind} (text : String) (isName : NameKind kind) :
+      LeafFits .nameButNotReturn (.token kind text)
 
 /-- What a derived node of `nonterminal` means: the fragment of its
 shape, which the nodes above it read it as. The object literal's node,
@@ -175,6 +188,10 @@ inductive Fits : Nonterminal → Fragment → Prop where
   | unaryMessage (message : MessageSend) : Fits .unaryMessage (.message message)
   | binaryMessage (message : MessageSend) : Fits .binaryMessage (.message message)
   | keywordMessage (message : MessageSend) : Fits .keywordMessage (.message message)
+  | implicitKeywordMessage (message : MessageSend) :
+      Fits .implicitKeywordMessage (.message message)
+  | implicitGenericKeyword (name : String) (typeArguments : List TypeExpression) :
+      Fits .implicitGenericKeyword (.genericKeyword name typeArguments)
   | binaryOperator (text : String) : Fits .binaryOperator (.text text)
   | doubleBarSelector (text : String) : Fits .doubleBarSelector (.text text)
   | specialToken (text : String) : Fits .specialToken (.text text)
@@ -190,6 +207,15 @@ inductive Fits : Nonterminal → Fragment → Prop where
   | patternLiteral (literal : PatternLiteral) : Fits .patternLiteral (.patternLiteral literal)
   | patternValue (value : PatternValue) : Fits .patternValue (.patternValue value)
   | objectLiteral (fragment : Fragment) : Fits .objectLiteral fragment
+  | interpolation (expression : Expression) : Fits .interpolation (.expression expression)
+  | receiverClause (clause : InheritanceClause) : Fits .receiverClause (.inheritanceClause clause)
+  | classFactory (pattern : MessagePattern) (returnType : Option TypeExpression)
+      (whereClause : Option WhereClause) :
+      Fits .classFactory (.patternWithTypes pattern returnType whereClause)
+  | clauseUnaryMessage (message : MessageSend) : Fits .clauseUnaryMessage (.message message)
+  | clauseBinaryMessage (message : MessageSend) : Fits .clauseBinaryMessage (.message message)
+  | clauseKeywordArgument (expression : Expression) :
+      Fits .clauseKeywordArgument (.expression expression)
 
 /-- `FragmentsMatch items fragments`: what the children of a node mean
 matches the items they were derived by, as `DerivesItems` reads them,
@@ -229,7 +255,7 @@ inductive FragmentsMatch : List Item → List Fragment → Prop where
 
 /-- A leaf a terminal reads is a token of the terminal's class. -/
 theorem Matches.leafFits {terminal : Terminal} {input after : List GrammarToken}
-    {token : GrammarToken} (matched : Matches terminal input after token) :
+    {token : GrammarToken} (matched : Matches dialect terminal input after token) :
     LeafFits terminal (.token token.kind token.text) := by
   cases matched with
   | whole accepted =>
@@ -238,8 +264,11 @@ theorem Matches.leafFits {terminal : Terminal} {input after : List GrammarToken}
       simp only [Terminal.accepts, beq_iff_eq] at accepted
       rw [accepted]
       exact .kind _ _
-    | name | nameButNotReserved =>
-      simp only [Terminal.accepts, TokenCondition.isNameButNotReserved, TokenCondition.isName,
+    | name | nameButNotReserved | nameButNotWith | nameButNotReservedNext | nameButNotReturn =>
+      simp only [Terminal.accepts, TokenCondition.isNameButNotReserved,
+        TokenCondition.isNameButNotWith, TokenCondition.isNameButNotReservedNext,
+        TokenCondition.isNameButNotReturn,
+        TokenCondition.isName,
         Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at accepted
       first
         | (rcases accepted with ((((kind | kind) | kind) | kind) | kind) <;> rw [kind] <;>
@@ -385,9 +414,9 @@ theorem FragmentsMatch.manyCons {inner items : List Item} {first fragments : Lis
 mean, matching its items, reads into one. -/
 theorem fits_of_build {nonterminal : Nonterminal} {alternative : Nat} {items : List Item}
     (step : ∀ fragments, FragmentsMatch items fragments →
-      Fits nonterminal (buildNode nonterminal alternative fragments))
-    {children : DerivationForest} (matched : FragmentsMatch items children.fragments) :
-    Fits nonterminal (DerivationTree.node nonterminal alternative children).fragment :=
+      Fits nonterminal (buildNode reading nonterminal alternative fragments))
+    {children : DerivationForest} (matched : FragmentsMatch items (children.fragments reading)) :
+    Fits nonterminal ((DerivationTree.node nonterminal alternative children).fragment reading) :=
   step _ matched
 
 /-! ## What `readNode` reads from a repetition -/
@@ -510,7 +539,7 @@ macro "runs_have" : tactic => `(tactic|
 /-- A type term's primaries after its factor. -/
 theorem fits_typeTerm {fragments : List Fragment}
     (matched : FragmentsMatch [.rule .typeFactor, .many [.rule .typePrimary]] fragments) :
-    Fits .typeTerm (buildNode .typeTerm 0 fragments) := by
+    Fits .typeTerm (buildNode reading .typeTerm 0 fragments) := by
   invert_fragments
   obtain ⟨primaries, equal⟩ := mapM_of_forall (read := Fragment.typePrimary?)
     (flatten_forall ‹∀ run ∈ _, FragmentsMatch _ run› (by runs_have))
@@ -521,7 +550,7 @@ theorem fits_typeTerm {fragments : List Fragment}
 theorem fits_keywordTerm {fragments : List Fragment}
     (matched : FragmentsMatch [.rule .typeFactor, .many [.rule .typePrimary], .token .keyword]
       fragments) :
-    Fits .keywordTerm (buildNode .keywordTerm 1 fragments) := by
+    Fits .keywordTerm (buildNode reading .keywordTerm 1 fragments) := by
   invert_fragments
   obtain ⟨primaries, equal⟩ := mapM_of_forall (read := Fragment.typePrimary?)
     (flatten_forall ‹∀ run ∈ _, FragmentsMatch _ run› (by runs_have))
@@ -532,7 +561,7 @@ theorem fits_keywordTerm {fragments : List Fragment}
 theorem fits_setterTerm {fragments : List Fragment}
     (matched : FragmentsMatch
       [.rule .typeFactor, .many [.rule .typePrimary], .token .setterKeyword] fragments) :
-    Fits .setterTerm (buildNode .setterTerm 1 fragments) := by
+    Fits .setterTerm (buildNode reading .setterTerm 1 fragments) := by
   invert_fragments
   obtain ⟨primaries, equal⟩ := mapM_of_forall (read := Fragment.typePrimary?)
     (flatten_forall ‹∀ run ∈ _, FragmentsMatch _ run› (by runs_have))
@@ -542,7 +571,7 @@ theorem fits_setterTerm {fragments : List Fragment}
 /-- An expression's setter keywords before its send expression. -/
 theorem fits_expression {fragments : List Fragment}
     (matched : FragmentsMatch [.many [.token .setterKeyword], .rule .sendExpression] fragments) :
-    Fits .expression (buildNode .expression 0 fragments) := by
+    Fits .expression (buildNode reading .expression 0 fragments) := by
   invert_fragments
   obtain ⟨targets, equal⟩ := mapM_of_forall (read := (·.tokenText? .setterKeyword))
     (flatten_forall ‹∀ run ∈ _, FragmentsMatch _ run› (by runs_have))
@@ -553,19 +582,20 @@ theorem fits_expression {fragments : List Fragment}
 theorem fits_doubleBarSelector {fragments : List Fragment}
     (matched : FragmentsMatch [.token .doubleBar, .many [.touching [.rule .specialToken]]]
       fragments) :
-    Fits .doubleBarSelector (buildNode .doubleBarSelector 0 fragments) := by
+    Fits .doubleBarSelector (buildNode reading .doubleBarSelector 0 fragments) := by
   invert_fragments
   obtain ⟨texts, equal⟩ := mapM_of_forall (read := Fragment.text?)
     (flatten_forall ‹∀ run ∈ _, FragmentsMatch _ run› (by runs_have))
   simp [buildNode, readNode, readAll, equal]
   constructor
 
-/-- A block's parameters before its code body. -/
-theorem fits_block {fragments : List Fragment}
-    (matched : FragmentsMatch [.token .leftBracket,
+/-- A block's parameters before its code body, in either dialect's
+brackets. -/
+theorem fits_block {fragments : List Fragment} {opening closing : TokenKind}
+    (matched : FragmentsMatch [.token opening,
       .optional [.token .colon, .rule .parameter, .many [.token .colon, .rule .parameter],
-        .terminal .expectedBar], .rule .codeBody, .token .rightBracket] fragments) :
-    Fits .block (buildNode .block 0 fragments) := by
+        .terminal .expectedBar], .rule .codeBody, .token closing] fragments) :
+    Fits .block (buildNode reading .block 0 fragments) := by
   invert_fragments
   all_goals first
     | (simp [buildNode, readNode, List.findSome?_cons]; constructor)
@@ -580,7 +610,20 @@ theorem fits_mixinApplications {fragments : List Fragment}
     (matched : FragmentsMatch [.token .mixinOperator, .rule .inheritanceClause,
       .many [.token .mixinOperator, .rule .inheritanceClause],
       .choice [[.token .dot], [.rule .classBody]]] fragments) :
-    Fits .mixinApplications (buildNode .mixinApplications 0 fragments) := by
+    Fits .mixinApplications (buildNode reading .mixinApplications 0 fragments) := by
+  invert_fragments
+  all_goals simp [buildNode, readNode, List.getLast?_cons, List.getLast?_append, Fragment.sides?]
+  all_goals constructor
+
+/-- NewspeakNext's superclass clause after `extends`, and its class body
+or its mixin applications. -/
+theorem fits_inheritanceListAndOrBodyExtends {fragments : List Fragment}
+    (matched : FragmentsMatch [.word "extends", .rule .receiverClause,
+      .choice [[.rule .classBody],
+        [.word "with", .rule .receiverClause,
+          .many [.word "with", .rule .receiverClause],
+          .choice [[.token .dot], [.rule .classBody]]]]] fragments) :
+    Fits .inheritanceListAndOrBody (buildNode reading .inheritanceListAndOrBody 1 fragments) := by
   invert_fragments
   all_goals simp [buildNode, readNode, List.getLast?_cons, List.getLast?_append, Fragment.sides?]
   all_goals constructor
@@ -624,7 +667,7 @@ theorem parameterRuns_lengths {fragments : List Fragment}
 theorem fits_keywordPattern {fragments : List Fragment}
     (matched : FragmentsMatch [.token .keyword, .rule .parameter,
       .many [.token .keyword, .rule .parameter]] fragments) :
-    Fits .keywordPattern (buildNode .keywordPattern 1 fragments) := by
+    Fits .keywordPattern (buildNode reading .keywordPattern 1 fragments) := by
   cases matched with
   | terminal fits rest =>
     cases fits
@@ -638,7 +681,7 @@ theorem fits_keywordPattern {fragments : List Fragment}
 theorem fits_genericKeywordPattern {fragments : List Fragment}
     (matched : FragmentsMatch [.rule .genericKeyword, .rule .parameter,
       .many [.token .keyword, .rule .parameter]] fragments) :
-    Fits .genericKeywordPattern (buildNode .genericKeywordPattern 0 fragments) := by
+    Fits .genericKeywordPattern (buildNode reading .genericKeywordPattern 0 fragments) := by
   cases matched with
   | symbol fits rest =>
     cases fits
@@ -650,7 +693,7 @@ theorem fits_genericKeywordPattern {fragments : List Fragment}
 /-- A send expression's primary, its messages and their cascade. -/
 theorem fits_cascadeSend (expression : Expression) (first : MessageSend)
     (later rest : List MessageSend) :
-    Fits .sendExpression (buildNode .sendExpression 1
+    Fits .sendExpression (buildNode reading .sendExpression 1
       [.expression expression, .messages (first :: later) (some rest)]) := by
   obtain ⟨result, equal⟩ := cascadeOn_cons expression first later rest
   simp [buildNode, readNode, Fragment.expression?, equal]
@@ -659,7 +702,7 @@ theorem fits_cascadeSend (expression : Expression) (first : MessageSend)
 /-- A send expression's primary, messages and cascade. -/
 theorem fits_sendExpression {fragments : List Fragment}
     (matched : FragmentsMatch [.rule .primary, .optional [.rule .messages]] fragments) :
-    Fits .sendExpression (buildNode .sendExpression 1 fragments) := by
+    Fits .sendExpression (buildNode reading .sendExpression 1 fragments) := by
   invert_fragments
   all_goals try cases ‹Option (List MessageSend)›
   all_goals first
@@ -681,6 +724,21 @@ theorem keywordPart_run {run : List Fragment} (matched : FragmentsMatch Item.key
   · exact flatten_forall (property := fun fragment => fragment.tokenText? .keyword = none)
       ‹∀ run ∈ _, FragmentsMatch [.rule .binaryMessage] run› (by runs_have) fragment member
 
+/-- A NewspeakNext superclass clause's keyword part's fragments are a
+keyword run, as a keyword message's part's are. -/
+theorem clauseKeywordPart_run {run : List Fragment}
+    (matched : FragmentsMatch Item.clauseKeywordPart run) : KeywordRun run := by
+  invert_fragments
+  refine ⟨_, _, _, rfl, ?_⟩
+  intro fragment member
+  simp only [List.append_nil, List.mem_append] at member
+  rcases member with member | member
+  · exact flatten_forall (property := fun fragment => fragment.tokenText? .keyword = none)
+      ‹∀ run ∈ _, FragmentsMatch [.rule .clauseUnaryMessage] run› (by runs_have) fragment member
+  · exact flatten_forall (property := fun fragment => fragment.tokenText? .keyword = none)
+      ‹∀ run ∈ _, FragmentsMatch [.rule .clauseBinaryMessage] run› (by runs_have) fragment
+      member
+
 /-- Every group of keyword runs reads as a keyword argument. -/
 theorem keywordArguments_some {runs : List (List Fragment)}
     (each : ∀ run ∈ runs, KeywordRun run) :
@@ -695,7 +753,7 @@ theorem keywordArguments_some {runs : List (List Fragment)}
 theorem fits_keywordMessage {fragments : List Fragment}
     (matched : FragmentsMatch ([.optional [.token .eventualSendOperator]] ++ Item.keywordPart ++
       [.many Item.keywordPart]) fragments) :
-    Fits .keywordMessage (buildNode .keywordMessage 1 fragments) := by
+    Fits .keywordMessage (buildNode reading .keywordMessage 1 fragments) := by
   obtain ⟨front, manyPart, rfl, frontMatched, manyMatched⟩ :=
     matched.split (front := [.optional [.token .eventualSendOperator]] ++ Item.keywordPart)
       (back := [.many Item.keywordPart]) rfl
@@ -742,7 +800,44 @@ theorem keywordArgument_expression (expression : Expression) (later : List Fragm
 theorem fits_genericKeywordMessage {fragments : List Fragment}
     (matched : FragmentsMatch [.optional [.token .eventualSendOperator], .rule .genericKeyword,
       .rule .keywordArgument, .many [.token .keyword, .rule .keywordArgument]] fragments) :
-    Fits .genericKeywordMessage (buildNode .genericKeywordMessage 0 fragments) := by
+    Fits .genericKeywordMessage (buildNode reading .genericKeywordMessage 0 fragments) := by
+  invert_fragments
+  all_goals
+    have runs : ∀ run ∈ ‹List (List Fragment)›, KeywordRun run := by
+      intro run member
+      have matched := ‹∀ run ∈ _, FragmentsMatch _ run› run member
+      invert_fragments
+      exact ⟨_, _, [], rfl, by simp⟩
+    obtain ⟨empty, -⟩ := keywordGroups_runs runs
+    obtain ⟨arguments, equal⟩ := keywordArguments_some runs
+    simp only [buildNode, readNode, readGenericKeywordMessage, afterEventual, beginsEventual,
+      Fragment.isToken, Fragment.tokenText?, List.append_nil, List.cons_append, List.nil_append]
+    simp [keywordGroups_expression, empty, keywordArgument_expression, Function.comp_def, equal]
+    constructor
+
+/-- A keyword message sent to the implicit receiver in NewspeakNext
+reads as a keyword message does. -/
+theorem fits_implicitKeywordMessagePlain {fragments : List Fragment}
+    (matched : FragmentsMatch ([.optional [.token .eventualSendOperator]] ++ Item.keywordPart ++
+      [.many Item.keywordPart]) fragments) :
+    Fits .implicitKeywordMessage (buildNode reading .implicitKeywordMessage 1 fragments) := by
+  have fits := fits_keywordMessage (reading := reading) matched
+  have same :
+      buildNode reading .implicitKeywordMessage 1 fragments =
+        buildNode reading .keywordMessage 1 fragments :=
+    rfl
+  rw [same]
+  generalize buildNode reading .keywordMessage 1 fragments = fragment at fits ⊢
+  cases fits
+  constructor
+
+/-- A generic keyword message sent to the implicit receiver in
+NewspeakNext reads as a generic keyword message does. -/
+theorem fits_implicitKeywordMessageGeneric {fragments : List Fragment}
+    (matched : FragmentsMatch [.optional [.token .eventualSendOperator],
+      .rule .implicitGenericKeyword, .rule .keywordArgument,
+      .many [.token .keyword, .rule .keywordArgument]] fragments) :
+    Fits .implicitKeywordMessage (buildNode reading .implicitKeywordMessage 0 fragments) := by
   invert_fragments
   all_goals
     have runs : ∀ run ∈ ‹List (List Fragment)›, KeywordRun run := by
@@ -761,11 +856,14 @@ theorem fits_genericKeywordMessage {fragments : List Fragment}
 does, with no `<-:` before it. -/
 theorem fits_messageKeyword {fragments : List Fragment}
     (matched : FragmentsMatch (Item.keywordPart ++ [.many Item.keywordPart]) fragments) :
-    Fits .message (buildNode .message 3 fragments) := by
-  have fits := fits_keywordMessage (fragments := fragments) (.optionalAbsent matched)
-  have same : buildNode .message 3 fragments = buildNode .keywordMessage 1 fragments := rfl
+    Fits .message (buildNode reading .message 3 fragments) := by
+  have fits := fits_keywordMessage (reading := reading) (fragments := fragments)
+    (.optionalAbsent matched)
+  have same :
+      buildNode reading .message 3 fragments = buildNode reading .keywordMessage 1 fragments :=
+    rfl
   rw [same]
-  generalize buildNode .keywordMessage 1 fragments = fragment at fits ⊢
+  generalize buildNode reading .keywordMessage 1 fragments = fragment at fits ⊢
   cases fits
   constructor
 
@@ -774,14 +872,66 @@ keyword message does, with no `<-:` before it. -/
 theorem fits_messageGeneric {fragments : List Fragment}
     (matched : FragmentsMatch [.rule .genericKeyword, .rule .keywordArgument,
       .many [.token .keyword, .rule .keywordArgument]] fragments) :
-    Fits .message (buildNode .message 2 fragments) := by
-  have fits := fits_genericKeywordMessage (fragments := fragments) (.optionalAbsent matched)
-  have same : buildNode .message 2 fragments = buildNode .genericKeywordMessage 0 fragments :=
+    Fits .message (buildNode reading .message 2 fragments) := by
+  have fits := fits_genericKeywordMessage (reading := reading) (fragments := fragments)
+    (.optionalAbsent matched)
+  have same :
+      buildNode reading .message 2 fragments =
+        buildNode reading .genericKeywordMessage 0 fragments :=
     rfl
   rw [same]
-  generalize buildNode .genericKeywordMessage 0 fragments = fragment at fits ⊢
+  generalize buildNode reading .genericKeywordMessage 0 fragments = fragment at fits ⊢
   cases fits
   constructor
+
+/-- A NewspeakNext superclass clause's keyword message reads as a
+keyword message does, with no `<-:` before it. -/
+theorem fits_messageKeywordNext {fragments : List Fragment}
+    (matched : FragmentsMatch (Item.clauseKeywordPart ++ [.many Item.clauseKeywordPart])
+      fragments) :
+    Fits .message (buildNode reading .message 3 fragments) := by
+  obtain ⟨firstRun, manyPart, rfl, firstMatched, manyMatched⟩ :=
+    matched.split (front := Item.clauseKeywordPart) (back := [.many Item.clauseKeywordPart]) rfl
+  cases manyMatched with
+  | @many _ _ runList _ each ended =>
+    cases ended
+    clear matched
+    have runs : ∀ run ∈ firstRun :: runList, KeywordRun run := by
+      intro run member
+      simp only [List.mem_cons] at member
+      rcases member with rfl | member
+      · exact clauseKeywordPart_run firstMatched
+      · exact clauseKeywordPart_run (each run member)
+    obtain ⟨arguments, equal⟩ := keywordArguments_some runs
+    have groupsEqual : (keywordGroups (firstRun ++ (runList.flatten ++ []))).2 =
+        (keywordGroups (List.flatten (firstRun :: runList))).2 := by
+      simp
+    generalize pairEqual : keywordGroups (firstRun ++ (runList.flatten ++ [])) = pair at groupsEqual
+    obtain ⟨before, groups⟩ := pair
+    simp only at groupsEqual
+    subst groupsEqual
+    simp only [buildNode, readNode, readKeywordMessage, pairEqual, equal]
+    constructor
+
+/-- A NewspeakNext superclass clause's generic keyword message reads as
+a generic keyword message does, with no `<-:` before it. -/
+theorem fits_messageGenericNext {fragments : List Fragment}
+    (matched : FragmentsMatch [.rule .genericKeyword, .rule .clauseKeywordArgument,
+      .many [.token .keyword, .rule .clauseKeywordArgument]] fragments) :
+    Fits .message (buildNode reading .message 2 fragments) := by
+  invert_fragments
+  all_goals
+    have runs : ∀ run ∈ ‹List (List Fragment)›, KeywordRun run := by
+      intro run member
+      have matched := ‹∀ run ∈ _, FragmentsMatch _ run› run member
+      invert_fragments
+      exact ⟨_, _, [], rfl, by simp⟩
+    obtain ⟨empty, -⟩ := keywordGroups_runs runs
+    obtain ⟨arguments, equal⟩ := keywordArguments_some runs
+    simp only [buildNode, readNode, readGenericKeywordMessage, afterEventual, beginsEventual,
+      Fragment.isToken, Fragment.tokenText?]
+    simp [keywordGroups_expression, empty, keywordArgument_expression, Function.comp_def, equal]
+    constructor
 
 /-- Closes an alternative whose `readNode` reads no repetition: inverts
 the match and evaluates the node. -/
@@ -795,18 +945,87 @@ macro "close_node" : tactic => `(tactic| (invert_fragments
     | (constructor <;> first | rfl | simp_all)
     | (split <;> constructor)))
 
--- One induction over every constructor of `Derives`, each node's shape
--- closed by `close_node`'s inversion: it needs between 800,000 and
--- 1,200,000 heartbeats (measured on 2026-12-14), the default being
--- 200,000, so the limit stands at about twice that.
-set_option maxHeartbeats 2000000 in
+/-- The name of the lemma that an alternative's items read into its
+nonterminal's shape (`declare_alternative_fits`). -/
+def alternativeFitsName (constructor : Lean.Name) : Lean.Name :=
+  .str ``Derives ("alternativeFits_" ++ constructor.getString!)
+
+open Lean Meta Elab in
+/-- Declares, for every alternative of `Derives` but the ones named,
+`Derives.alternativeFits_<alternative>`: what the children of a node of
+the alternative mean, matching its items, reads into its nonterminal's
+shape, proved by `close_node`. Each is a theorem of its own, so that
+`Derives.fits` only names it and no declaration closes every node's
+shape at once. -/
+elab "declare_alternative_fits" special:ident* : command => do
+  let special := special.map (fun name => Name.str ``Derives name.getId.toString)
+  let constructors := (← getConstInfoInduct ``Derives).ctors.filter (!special.contains ·)
+  for constructor in constructors do
+    -- each lemma elaborated on its own, its heartbeats counted alone and
+    -- its information trees, which would keep every proof's partial
+    -- terms alive to the command's end, never built
+    Command.liftTermElabM <| withCurrHeartbeats <| withEnableInfoTree false do
+      let type ← forallTelescopeReducing (← getConstInfo constructor).type
+        fun fields conclusion => do
+          let tree := conclusion.getArg! 4
+          let nonterminal := tree.getArg! 0
+          let alternative := tree.getArg! 1
+          let mut items? : Option Expr := none
+          for field in fields do
+            let fieldType ← inferType field
+            if fieldType.isAppOf ``DerivesItems && fieldType.getArg! 4 == tree.getArg! 2 then
+              items? := some (fieldType.getArg! 1)
+          let some items := items? | throwError "{constructor} derives no items"
+          let used := fields.filter fun field =>
+            items.containsFVar field.fvarId! || nonterminal.containsFVar field.fvarId! ||
+              alternative.containsFVar field.fvarId!
+          withLocalDecl `reading .implicit (mkConst ``Dialect) fun reading =>
+          withLocalDeclD `fragments (mkApp (mkConst ``List [.zero]) (mkConst ``Fragment))
+            fun fragments =>
+          withLocalDeclD `matched (mkApp2 (mkConst ``FragmentsMatch) items fragments)
+            fun matched =>
+            mkForallFVars (#[reading] ++ used ++ #[fragments, matched])
+              (mkApp2 (mkConst ``Fits) nonterminal
+                (mkApp4 (mkConst ``buildNode) reading nonterminal alternative fragments))
+      let proof ← mkFreshExprMVar type
+      let (_, goal) ← proof.mvarId!.intros
+      let remaining ← Tactic.run goal (Tactic.evalTactic (← `(tactic| close_node)))
+      unless remaining.isEmpty do throwError "close_node left goals for {constructor}"
+      Term.synthesizeSyntheticMVarsNoPostponing
+      addDecl <| .thmDecl {
+        name := alternativeFitsName constructor
+        levelParams := []
+        type
+        value := ← instantiateMVars proof }
+
+-- The heartbeats count for each alternative's lemma alone; the
+-- parenthesized receiver of a superclass clause needs more than the
+-- default 200,000 (measured on 2026-12-21), so the limit stands at twice
+-- that.
+set_option maxHeartbeats 400000 in
+declare_alternative_fits typeTerm keywordTermTerm setterTermTerm expression
+    doubleBarSelector block blockNext mixinApplications keywordPatternPlain
+    genericKeywordPattern sendExpressionPrimary keywordMessagePlain
+    genericKeywordMessage implicitKeywordMessagePlain
+    implicitKeywordMessageGeneric messageKeyword messageGeneric
+    inheritanceListAndOrBodyExtends messageKeywordNext messageGenericNext
+    statementsNone interpolation
+
+open Lean Elab Tactic in
+/-- Closes the case of an alternative by its
+`Derives.alternativeFits_<alternative>`, the case's tag naming the
+alternative. -/
+elab "alternative_fits" : tactic => do
+  let tag ← getMainTag
+  evalTactic (← `(tactic| exact $(mkIdent (alternativeFitsName tag.eraseMacroScopes)):ident))
+
 /-- What a derived node means has its nonterminal's shape. -/
 theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
     (derivation : Derives dialect nonterminal input rest tree) :
-    Fits nonterminal tree.fragment := by
+    Fits nonterminal (tree.fragment reading) := by
   induction derivation using Derives.rec
-    (motive_2 := fun _ items _ _ children _ => FragmentsMatch items children.fragments)
+    (motive_2 := fun _ items _ _ children _ => FragmentsMatch items (children.fragments reading))
   case done => exact .done
   case terminal matched _ later =>
     simpa only [DerivationForest.fragments_cons, DerivationTree.fragment_leaf] using
@@ -843,6 +1062,8 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     exact fits_of_build (fun _ matched => fits_doubleBarSelector matched) ‹_›
   case block =>
     exact fits_of_build (fun _ matched => fits_block matched) ‹_›
+  case blockNext =>
+    exact fits_of_build (fun _ matched => fits_block matched) ‹_›
   case mixinApplications =>
     exact fits_of_build (fun _ matched => fits_mixinApplications matched) ‹_›
   case keywordPatternPlain =>
@@ -855,25 +1076,33 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     exact fits_of_build (fun _ matched => fits_keywordMessage matched) ‹_›
   case genericKeywordMessage =>
     exact fits_of_build (fun _ matched => fits_genericKeywordMessage matched) ‹_›
+  case implicitKeywordMessagePlain =>
+    exact fits_of_build (fun _ matched => fits_implicitKeywordMessagePlain matched) ‹_›
+  case implicitKeywordMessageGeneric =>
+    exact fits_of_build (fun _ matched => fits_implicitKeywordMessageGeneric matched) ‹_›
   case messageKeyword =>
     exact fits_of_build (fun _ matched => fits_messageKeyword matched) ‹_›
   case messageGeneric =>
     exact fits_of_build (fun _ matched => fits_messageGeneric matched) ‹_›
+  case inheritanceListAndOrBodyExtends =>
+    exact fits_of_build (fun _ matched => fits_inheritanceListAndOrBodyExtends matched) ‹_›
+  case messageKeywordNext =>
+    exact fits_of_build (fun _ matched => fits_messageKeywordNext matched) ‹_›
+  case messageGenericNext =>
+    exact fits_of_build (fun _ matched => fits_messageGenericNext matched) ‹_›
   case statementsNone => exact .statements []
+  case interpolation =>
+    exact fits_of_build (fun _ _ => Fits.interpolation _) ‹_›
   all_goals
     refine fits_of_build ?_ (by assumption)
-    -- The children's match was used by `fits_of_build`; left in the
-    -- context, every round of the inversion would try to split it.
-    clear ‹FragmentsMatch _ _›
-    intro _ matched
-    close_node
+    alternative_fits
 
 /-! ## Every valid tree has an abstract syntax -/
 
 /-- What a valid tree means has its start symbol's shape. -/
 theorem Valid.fits {dialect : Dialect} {start : Nonterminal} {tokens : List GrammarToken}
     {tree : DerivationTree} (valid : Valid dialect start tokens tree) :
-    Fits start tree.fragment := by
+    Fits start (tree.fragment reading) := by
   obtain ⟨-, _, -, derivation, -, -⟩ := valid
   exact derivation.fits
 
@@ -883,11 +1112,15 @@ theorem Valid.fits {dialect : Dialect} {start : Nonterminal} {tokens : List Gram
 theorem abstractOf_of_valid {dialect : Dialect} {tokens : List GrammarToken}
     {tree : DerivationTree} (valid : Valid dialect .compilationUnit tokens tree) :
     ∃ module, abstractOf tree = some module := by
-  have fits := valid.fits
+  have fitsThree := valid.fits (reading := .newspeak3)
+  have fitsNext := valid.fits (reading := .newspeakNext)
   unfold abstractOf
-  generalize tree.fragment = fragment at fits ⊢
-  cases fits
-  exact ⟨_, rfl⟩
+  generalize tree.fragment .newspeak3 = fragment at fitsThree ⊢
+  generalize tree.fragment .newspeakNext = otherFragment at fitsNext ⊢
+  cases fitsThree
+  cases fitsNext
+  simp only
+  split <;> exact ⟨_, rfl⟩
 
 /-- A valid code body's tree has an abstract syntax:
 `abstractCodeBodyOf` answers `none` for no tree the grammar derives
@@ -895,10 +1128,10 @@ theorem abstractOf_of_valid {dialect : Dialect} {tokens : List GrammarToken}
 -- spec: syntax.code-body
 theorem abstractCodeBodyOf_of_valid {dialect : Dialect} {tokens : List GrammarToken}
     {tree : DerivationTree} (valid : Valid dialect .codeBody tokens tree) :
-    ∃ body, abstractCodeBodyOf tree = some body := by
-  have fits := valid.fits
+    ∃ body, abstractCodeBodyOf reading tree = some body := by
+  have fits := valid.fits (reading := reading)
   unfold abstractCodeBodyOf
-  generalize tree.fragment = fragment at fits ⊢
+  generalize tree.fragment reading = fragment at fits ⊢
   cases fits
   exact ⟨_, rfl⟩
 

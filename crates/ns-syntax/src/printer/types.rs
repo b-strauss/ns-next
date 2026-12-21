@@ -10,6 +10,7 @@
 
 use super::comments::{OwnTokens, after, before};
 use super::document::{Document, concat, text};
+use crate::ast::Dialect;
 use crate::ast::{
     InferenceExpression, Selector, TypeAnnotation, TypeArguments, TypeExpression,
     TypeExpressionKind, TypeOperator, TypeParameterForm, TypeParameters, TypePrimary, WhereClause,
@@ -19,11 +20,15 @@ use crate::token::TokenKind;
 /// A type annotation `<…>` after `separator`, its `<` and `>` own tokens
 /// of the node `tokens` counts, the type expression inside a child.
 pub(super) fn annotation(
+    dialect: Dialect,
     annotation: &TypeAnnotation,
     tokens: &mut OwnTokens,
     separator: &str,
 ) -> Document {
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.token(tokens.next_opener(), TokenKind::LessThan, "<");
     writer.child(&annotation.expression);
     tokens.child();
@@ -33,16 +38,30 @@ pub(super) fn annotation(
 
 /// Type arguments, `[A, B]`, right after the name they follow, their
 /// brackets and commas own tokens of the node `tokens` counts.
-pub(super) fn type_arguments(arguments: &TypeArguments, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn type_arguments(
+    dialect: Dialect,
+    arguments: &TypeArguments,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.arguments(arguments, tokens);
     writer.finish("")
 }
 
 /// A class's or a selector's type parameters: §6's ` <[K, V]>` after a
 /// space, the bracketed `[E <: Bound]` right after the name.
-pub(super) fn type_parameters(parameters: &TypeParameters, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn type_parameters(
+    dialect: Dialect,
+    parameters: &TypeParameters,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     let angled = parameters.form == TypeParameterForm::Angled;
     if angled {
         writer.token(tokens.next_opener(), TokenKind::LessThan, "<");
@@ -54,7 +73,7 @@ pub(super) fn type_parameters(parameters: &TypeParameters, tokens: &mut OwnToken
         }
         writer.name(tokens.next(), &parameter.name.name);
         if let Some(bound) = &parameter.bound {
-            writer.token(tokens.next(), TokenKind::MixinOperator, "<:");
+            writer.bound_operator(tokens.next());
             writer.child(bound);
             tokens.child();
         }
@@ -71,8 +90,15 @@ pub(super) fn type_parameters(parameters: &TypeParameters, tokens: &mut OwnToken
 /// A where clause after a space, `where { E <: Bound :: arg 1 }`, its
 /// words, punctuation and inference expressions own tokens of the node
 /// `tokens` counts, its bounds children.
-pub(super) fn where_clause(clause: &WhereClause, tokens: &mut OwnTokens) -> Document {
-    let mut writer = Writer::default();
+pub(super) fn where_clause(
+    dialect: Dialect,
+    clause: &WhereClause,
+    tokens: &mut OwnTokens,
+) -> Document {
+    let mut writer = Writer {
+        dialect,
+        items: Vec::new(),
+    };
     writer.token(tokens.next(), TokenKind::Identifier, "where");
     writer.token(tokens.next_opener(), TokenKind::LeftBrace, "{");
     for (index, entry) in clause.entries.iter().enumerate() {
@@ -81,7 +107,7 @@ pub(super) fn where_clause(clause: &WhereClause, tokens: &mut OwnTokens) -> Docu
         }
         writer.name(tokens.next(), &entry.name.name);
         if let Some(bound) = &entry.bound {
-            writer.token(tokens.next(), TokenKind::MixinOperator, "<:");
+            writer.bound_operator(tokens.next());
             writer.child(bound);
             tokens.child();
         }
@@ -110,6 +136,7 @@ enum Item {
     Leading(Document),
     Token {
         kind: TokenKind,
+        role: TokenKind,
         text: String,
     },
     /// Text that touches the token before it: the `::` of a setter keyword
@@ -122,11 +149,20 @@ enum Item {
 #[derive(Clone)]
 struct Written {
     kind: TokenKind,
+    /// The kind the spacing reads the token as: a block type's and a tuple
+    /// type's brackets, in either dialect's spelling, are both read as
+    /// Newspeak3's block type brackets, with no space inside, so that both
+    /// dialects lay a type out alike (rule 26) and a tuple type is spaced
+    /// as a tuple expression is (rule 17); only a `where` clause's braces
+    /// are read as braces, with a space inside.
+    role: TokenKind,
     text: String,
 }
 
-#[derive(Default)]
 struct Writer {
+    /// The dialect of the module being printed, in which a token written
+    /// touching the next is lexed back.
+    dialect: Dialect,
     items: Vec<Item>,
 }
 
@@ -144,6 +180,41 @@ impl Writer {
         self.comments(comments);
         self.items.push(Item::Token {
             kind,
+            role: kind,
+            text: written.to_string(),
+        });
+    }
+
+    /// A block type's or a tuple type's bracket in the dialect's `bracket`,
+    /// spaced as Newspeak3's `role` is.
+    fn bracket(&mut self, comments: Document, bracket: TokenKind, role: TokenKind) {
+        self.comments(comments);
+        let text = match bracket {
+            TokenKind::LeftBracket => "[",
+            TokenKind::RightBracket => "]",
+            TokenKind::LeftBrace => "{",
+            TokenKind::RightBrace => "}",
+            other => unreachable!("a block or tuple type's bracket is no {other:?}"),
+        };
+        self.items.push(Item::Token {
+            kind: bracket,
+            role,
+            text: text.to_string(),
+        });
+    }
+
+    /// A bound's operator in the dialect's spelling, Newspeak3's `<:` or
+    /// NewspeakNext's `satisfies` (`r[syntax.next.type-parameters]`),
+    /// spaced as the operator is.
+    fn bound_operator(&mut self, comments: Document) {
+        let (kind, written) = match self.dialect {
+            Dialect::Newspeak3 => (TokenKind::MixinOperator, "<:"),
+            Dialect::NewspeakNext => (TokenKind::Identifier, "satisfies"),
+        };
+        self.comments(comments);
+        self.items.push(Item::Token {
+            kind,
+            role: TokenKind::MixinOperator,
             text: written.to_string(),
         });
     }
@@ -195,7 +266,8 @@ impl Writer {
                 colons_in_keywords,
                 result,
             } => {
-                self.token(tokens.next_opener(), TokenKind::LeftBracket, "[");
+                let bracket = self.dialect.brackets().block;
+                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBracket);
                 for (index, parameter) in parameters.iter().enumerate() {
                     if colons_in_keywords.get(index).copied().unwrap_or(false) {
                         // The end of the keyword the name before spelled.
@@ -213,10 +285,11 @@ impl Writer {
                     self.child(result);
                     tokens.child();
                 }
-                self.token(tokens.next_closer(), TokenKind::RightBracket, "]");
+                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBracket);
             }
             TypeExpressionKind::Tuple(elements) => {
-                self.token(tokens.next_opener(), TokenKind::LeftBrace, "{");
+                let bracket = self.dialect.brackets().tuple;
+                self.bracket(tokens.next_opener(), bracket.open, TokenKind::LeftBracket);
                 for (index, element) in elements.iter().enumerate() {
                     if index > 0 {
                         // A `.` right after a child goes with it, and is not
@@ -226,7 +299,7 @@ impl Writer {
                     self.child(element);
                     tokens.child();
                 }
-                self.token(tokens.next_closer(), TokenKind::RightBrace, "}");
+                self.bracket(tokens.next_closer(), bracket.close, TokenKind::RightBracket);
             }
             TypeExpressionKind::Parenthesized(inner) => {
                 self.token(tokens.next_opener(), TokenKind::LeftParenthesis, "(");
@@ -320,12 +393,24 @@ impl Writer {
             match item {
                 Item::Comments(document) => comments.push(document),
                 Item::Leading(document) => leading.push(document),
-                Item::Token { kind, text: token } => {
-                    let next = Written { kind, text: token };
+                Item::Token {
+                    kind,
+                    role,
+                    text: token,
+                } => {
+                    let next = Written {
+                        kind,
+                        role,
+                        text: token,
+                    };
                     let space = match &previous {
                         None => separator,
                         Some(_) if after_glued => " ",
-                        Some(written) if spaced(before_previous.as_ref(), written, &next) => " ",
+                        Some(written)
+                            if spaced(self.dialect, before_previous.as_ref(), written, &next) =>
+                        {
+                            " "
+                        }
                         Some(_) => "",
                     };
                     parts.append(&mut comments);
@@ -377,15 +462,23 @@ fn operator_kind(operator: &str) -> TokenKind {
 
 /// Whether one space separates `previous` from `next` inside a type, from
 /// the tokens alone: rule 20's spaces, the spacing expressions have (after
-/// a keyword, around a binary operator, a `where` clause's `::` and its
-/// braces), and a space wherever the two written together would lex as
-/// something else, so a reprinted type always reads back the same. The
-/// token before `previous` tells the second `:` of `::` from a block
-/// type's `:`.
-fn spaced(before_previous: Option<&Written>, previous: &Written, next: &Written) -> bool {
+/// a keyword, around a binary operator, after a tuple's `.` and a `;`,
+/// between an operand and the word or number after it -- two types one
+/// after the other, an inference's unary word after its number, a number
+/// after its word -- a `where` clause's `::` and its braces), and a space
+/// wherever the two written together would lex as something else, so a
+/// reprinted type always reads back the same. The token before `previous`
+/// tells the second `:` of `::` from a block type's `:`.
+fn spaced(
+    dialect: Dialect,
+    before_previous: Option<&Written>,
+    previous: &Written,
+    next: &Written,
+) -> bool {
     use TokenKind::{
-        Bar, BinarySelector, Colon, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
-        LeftParenthesis, LessThan, MixinOperator, RightBrace, RightBracket,
+        Bar, BinarySelector, Colon, Dot, DoubleBar, Identifier, Keyword, LeftBrace, LeftBracket,
+        LeftParenthesis, LessThan, MixinOperator, Number, RightBrace, RightBracket,
+        RightParenthesis, Semicolon,
     };
     let is_comma = |token: &Written| token.kind == BinarySelector && token.text == ",";
     let is_double_colon = before_previous.is_some_and(|before| before.kind == Colon);
@@ -394,25 +487,30 @@ fn spaced(before_previous: Option<&Written>, previous: &Written, next: &Written)
     } else if is_comma(previous) || (previous.kind == Colon && is_double_colon) {
         true
     } else {
-        match (previous.kind, next.kind) {
-            (Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace, _)
+        match (previous.role, next.role) {
+            (
+                Bar | DoubleBar | MixinOperator | BinarySelector | Keyword | LeftBrace | Dot
+                | Semicolon,
+                _,
+            )
             | (_, Bar | DoubleBar | MixinOperator | BinarySelector | LeftBrace | RightBrace) => {
                 true
             }
+            (Identifier | Number | RightParenthesis | RightBracket, Identifier | Number) => true,
             (Identifier | RightBracket, LessThan) | (Identifier, LeftParenthesis) => true,
             (LeftBracket | LeftParenthesis, Colon) => false,
             (_, Colon) => true,
             _ => false,
         }
     };
-    wanted || !joins_cleanly(previous, next)
+    wanted || !joins_cleanly(dialect, previous, next)
 }
 
 /// Whether `previous` and `next` written without a space lex back as the
-/// same two tokens.
-fn joins_cleanly(previous: &Written, next: &Written) -> bool {
+/// same two tokens, read in the dialect of the module being printed.
+fn joins_cleanly(dialect: Dialect, previous: &Written, next: &Written) -> bool {
     let joined = format!("{}{}", previous.text, next.text);
-    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined).run();
+    let (tokens, diagnostics) = crate::lexer::Lexer::new(&joined, dialect).run();
     if !diagnostics.is_empty() {
         return false;
     }

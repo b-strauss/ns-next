@@ -68,11 +68,17 @@ const FRACTION_FIELD_BITS: u32 = 52;
 
 /// The value `text` denotes, a number token's text as `ns-syntax` hands it
 /// over: a decimal number with its sign, `-4`, `1.5e-3`, or a radix
-/// number, `16rFF`, `16r-1.8e2`. A number with a fraction or an exponent
-/// is a float, any other an integer, as the parser classifies them.
-/// Returns a message for a text no parser admits -- a malformed radix,
-/// one outside 2 to 36, a digit not of its radix -- and never panics.
+/// number, `16rFF`, `16r-1.8e2`, and in NewspeakNext either with `_`
+/// between its digits, `1_000`, or an integer after a base prefix,
+/// `-0x1F`, read as Newspeak3 spells it
+/// (`ns_syntax::lexer::number_in_radix_form`). A number with a fraction
+/// or an exponent is a float, any other an integer, as the parser
+/// classifies them. Returns a message for a text no parser admits -- a
+/// malformed radix, one outside 2 to 36, a digit not of its radix -- and
+/// never panics.
 pub fn read_number_literal(text: &str) -> Result<NumberLiteral, String> {
+    let spelled = ns_syntax::lexer::number_in_radix_form(text);
+    let text = spelled.as_ref();
     let parts = NumberParts::read_from(text)?;
     let significand = parts.significand()?;
     if parts.fraction_digits.is_none() && parts.exponent_digits.is_none() {
@@ -660,6 +666,34 @@ mod tests {
             };
             assert_eq!(value.to_decimal_string(), expected, "{text}");
         }
+    }
+
+    /// NewspeakNext's separators and base prefixes
+    /// (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`) change
+    /// no value: a number is its digits without its separators, a prefix
+    /// its radix.
+    // spec: lex.next.number.separator
+    // spec: lex.next.number.prefix
+    #[test]
+    fn separated_and_prefixed_integers_have_their_values() {
+        for (text, expected) in [
+            ("1_000", "1000"),
+            ("0xFF_FF", "65535"),
+            ("-0x1F", "-31"),
+            ("0b1010", "10"),
+            ("0o17", "15"),
+            ("1_6rF_F", "255"),
+        ] {
+            let Ok(NumberLiteral::Integer(value)) = read_number_literal(text) else {
+                panic!("{text} is an integer")
+            };
+            assert_eq!(value.to_decimal_string(), expected, "{text}");
+        }
+        assert_eq!(
+            read_number_literal("1_000.5"),
+            Ok(NumberLiteral::Float(1000.5))
+        );
+        assert_eq!(read_number_literal("1e1_0"), Ok(NumberLiteral::Float(1e10)));
     }
 
     #[test]

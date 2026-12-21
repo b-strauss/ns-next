@@ -11,6 +11,7 @@ use ns_syntax::{Diagnostic, Severity, Span};
 use crate::document_symbols::{self, Symbol};
 use crate::folding::{self, Fold};
 use crate::hover::{Declared, Reference};
+use crate::incremental::{AcceptedVersion, Answered};
 use crate::semantic_tokens::{self, Classified};
 
 /// One error to show, with the message `ns-next` itself produces.
@@ -66,7 +67,29 @@ pub fn analyze(text: &str) -> Analysis {
 /// names one: the module metadata's check tells the binary's own core
 /// library by its path (`module_metadata::check`).
 pub fn analyze_at(text: &str, path: Option<&Path>) -> Analysis {
-    guarded(text, |text| analyze_unguarded(text, path))
+    analyze_with_history(text, path, None).0
+}
+
+/// `analyze_at` for a document whose last version `parse` accepted is
+/// `previous`: a refused text is read from it where the change allows, so
+/// that every member the change did not touch keeps its place
+/// (`incremental.rs`). Answers the analysis and the version to keep for
+/// the next change: `text`'s where `parse` accepts it, `previous`
+/// otherwise -- or none, where a panic kept the module an answer borrowed
+/// from it.
+pub fn analyze_with_history(
+    text: &str,
+    path: Option<&Path>,
+    mut previous: Option<AcceptedVersion>,
+) -> (Analysis, Option<AcceptedVersion>) {
+    let mut accepted = None;
+    let analysis = guarded(text, |text| {
+        let (analysis, version) = analyze_unguarded(text, path, previous.as_mut());
+        accepted = version;
+        analysis
+    });
+    let kept = accepted.or_else(|| previous.filter(|version| version.module().is_some()));
+    (analysis, kept)
 }
 
 /// Runs `analyzer`, turning a panic into one finding at the start of the
@@ -111,13 +134,20 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "no message".to_string())
 }
 
-fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
-    let ns_syntax::EditorParse {
-        tokens,
-        module,
-        comments,
-        diagnostics,
-    } = ns_syntax::parse_for_editor(text);
+fn analyze_unguarded(
+    text: &str,
+    path: Option<&Path>,
+    mut previous: Option<&mut AcceptedVersion>,
+) -> (Analysis, Option<AcceptedVersion>) {
+    let (
+        ns_syntax::EditorParse {
+            tokens,
+            module,
+            comments,
+            diagnostics,
+        },
+        answered,
+    ) = crate::incremental::parse_with_history(previous.as_deref_mut(), text);
     // The resolver runs on a recovered module too. Recovery adds no
     // declaration the source does not contain, so it causes no duplicate or
     // clashing-member error; an unbound name is a send in Newspeak, not an
@@ -156,7 +186,7 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
         text,
     ));
     findings.extend(module_metadata.findings);
-    Analysis {
+    let analysis = Analysis {
         findings,
         classified,
         references,
@@ -168,7 +198,25 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
         expression_index,
         hints,
         radix_signs,
-    }
+    };
+    // The resolver hands its module back unchanged: the version kept is the
+    // parse's own module, not a copy, and a module borrowed from the kept
+    // version goes back to it.
+    let accepted = match answered {
+        Answered::Accepted => Some(AcceptedVersion::new(
+            text.to_string(),
+            tokens,
+            resolution.module,
+        )),
+        Answered::FromLastAccepted => {
+            if let Some(previous) = previous {
+                previous.give_back(resolution.module);
+            }
+            None
+        }
+        Answered::Pure => None,
+    };
+    (analysis, accepted)
 }
 
 #[cfg(test)]
@@ -315,7 +363,9 @@ mod tests {
             .join()
             .expect("the analysis answers on a small stack");
         assert!(valid_findings.is_empty(), "{:?}", valid_findings.first());
-        assert_eq!(unclosed_findings.len(), 10_001);
+        // A finding for each open method's body and for the open
+        // instance side, and one more.
+        assert_eq!(unclosed_findings.len(), 10_002);
         assert!(
             unclosed_findings
                 .iter()

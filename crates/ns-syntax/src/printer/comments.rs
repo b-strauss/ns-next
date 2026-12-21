@@ -144,6 +144,11 @@ impl<'comments> OwnTokens<'comments> {
         self.last = Written::Child;
     }
 
+    /// How many own tokens are counted so far.
+    pub(super) fn count(&self) -> u32 {
+        self.count
+    }
+
     /// The comments after the last own token, before the node ends.
     pub(super) fn end(&self) -> Document {
         let style = self.style(true);

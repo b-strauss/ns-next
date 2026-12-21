@@ -9,6 +9,11 @@
 # 2026-12-01). The run's summary says how ns-next stands against Java and
 # CPython, overall and program by program (`.github/scripts/
 # benchmark_summary.py`); the scores themselves go into a CSV artifact.
+# Beside them, `ns-next-analyzer bench-parse` times the front end's
+# fixed sets from the same release build -- the lexer, `parse` and the
+# editor's parse (`docs/design/frontend.md`, "Benchmarks") -- its section
+# of the summary written by `.github/scripts/parse_benchmark_summary.py`
+# and its JSON kept in the same artifact.
 #
 # A shared runner is noisy, ten to twenty percent between two nights, so
 # the numbers show a large regression and how ns-next stands against the
@@ -102,10 +107,11 @@ jobs:
       # The `measuring-performance` skill's pins: x86-64-v2, as every
       # x86_64 build here, and functions aligned to 64 bytes, so that a
       # change elsewhere moves no hot loop across a cache line.
-      - name: Build ns-next for release
+      - name: Build ns-next and ns-next-analyzer for release
+        id: build
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v2 -C llvm-args=-align-all-functions=6
-        run: cargo build --release --package ns-cli
+        run: cargo build --release --package ns-cli --package ns-analyzer
 
       - name: Compile the Java benchmarks
         working-directory: benchmarks/are-we-fast-yet/java
@@ -157,9 +163,27 @@ jobs:
           python -E -S -B .github/scripts/benchmark_summary.py "$RESULTS" "${GITHUB_SHA::8}" >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"
 
+      # The front end's sets from the repository's root, whose `corpus`,
+      # `goldens`, `crates/ns-runtime/core-library` and `benchmarks` the
+      # command reads when it names no directory, the files `parse`
+      # accepts. At least 44 seconds by the protocol: four sets, each a
+      # calibrating run and ten timed runs of at least a second. A set
+      # that fails fails the run, a slower figure does not. It runs after
+      # the Are We Fast Yet programs whatever they answered, so that
+      # neither's failure keeps the other from being timed.
+      - name: Time the parser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          FIGURES: ${{ runner.temp }}/bench-parse.json
+        run: |
+          target/release/ns-next-analyzer bench-parse --json "$FIGURES"
+          python -E -S -B .github/scripts/parse_benchmark_summary.py "$FIGURES" "${GITHUB_SHA::8}" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: are-we-fast-yet-${{ github.sha }}
-          path: ${{ runner.temp }}/scores.csv
+          path: |
+            ${{ runner.temp }}/scores.csv
+            ${{ runner.temp }}/bench-parse.json
           retention-days: 90

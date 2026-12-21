@@ -98,6 +98,116 @@ fn formatting_preserves_the_module() {
     }
 }
 
+/// The NewspeakNext fixtures `parse` accepts and refuses. Each fixture is
+/// pinned by count, so that one that turns refused -- and would leave the
+/// properties unchecked on it -- or a new one fails until it is counted.
+const ACCEPTED_FIXTURES: usize = 54;
+const REFUSED_FIXTURES: usize = 91;
+
+/// Every NewspeakNext module of the repository that `parse` accepts: the
+/// goldens, which `all_sources` holds too and which must all be accepted,
+/// and the formal model's syntax fixtures and the analyzer's, which hold
+/// the dialect's corners -- escapes, raw and multi-line
+/// strings, interpolations, numbers, bars, headers -- written by hand and
+/// formatted by no one. A refused fixture pins a refusal, not a module the
+/// printer reads, and is counted rather than checked.
+fn newspeak_next_sources() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut goldens = Vec::new();
+    collect(&root.join("goldens"), &mut goldens);
+    let mut fixtures = Vec::new();
+    for directory in [
+        "formal-model/fixtures/syntax/modules",
+        "crates/ns-analyzer/tests/fixtures/syntax",
+    ] {
+        collect(&root.join(directory), &mut fixtures);
+    }
+    let newspeak_next = |paths: Vec<PathBuf>| {
+        let mut sources: Vec<(PathBuf, String)> = paths
+            .into_iter()
+            .map(|path| {
+                let source = std::fs::read_to_string(&path).expect("a readable source");
+                (path, source)
+            })
+            .filter(|(_, source)| {
+                ns_syntax::lexer::dialect_of(source) == ns_syntax::ast::Dialect::NewspeakNext
+            })
+            .collect();
+        sources.sort();
+        sources
+    };
+    let goldens = newspeak_next(goldens);
+    for (path, source) in &goldens {
+        if let Err(diagnostics) = ns_syntax::parse(source) {
+            panic!("{} parses: {diagnostics:?}", path.display());
+        }
+    }
+    assert!(
+        goldens.len() >= 20,
+        "found only {} NewspeakNext goldens",
+        goldens.len()
+    );
+    let (accepted, refused): (Vec<_>, Vec<_>) = newspeak_next(fixtures)
+        .into_iter()
+        .partition(|(_, source)| ns_syntax::parse(source).is_ok());
+    assert_eq!(
+        (accepted.len(), refused.len()),
+        (ACCEPTED_FIXTURES, REFUSED_FIXTURES),
+        "the NewspeakNext fixtures accepted and refused changed; refused: {:?}",
+        refused.iter().map(|(path, _)| path).collect::<Vec<_>>()
+    );
+    goldens.into_iter().chain(accepted).collect()
+}
+
+/// NewspeakNext's modules are fixed points after one format, as
+/// Newspeak3's are, their strings, interpolations and brackets included.
+// spec: syntax.next.class-body
+// spec: syntax.next.method
+// spec: syntax.next.interpolation
+// spec: lex.next.string.interpolation
+#[test]
+fn formatting_a_newspeak_next_module_is_idempotent() {
+    for (path, source) in newspeak_next_sources() {
+        let once = ns_syntax::format(&source)
+            .unwrap_or_else(|diagnostics| panic!("{} formats: {diagnostics:?}", path.display()));
+        let twice = ns_syntax::format(&once)
+            .unwrap_or_else(|diagnostics| panic!("{} reparses: {diagnostics:?}", path.display()));
+        assert!(
+            once == twice,
+            "{} is not a fixed point after one format:\n{}",
+            path.display(),
+            first_difference(&once, &twice)
+        );
+    }
+}
+
+/// A formatted NewspeakNext module says what it said: a string keeps its
+/// value and its form -- an escape stays an escape, a raw or multi-line
+/// string stays one -- and the dialect stays NewspeakNext.
+// spec: syntax.next.class-body
+// spec: syntax.next.interpolation
+// spec: lex.next.string.escape
+// spec: lex.next.string.raw
+// spec: lex.next.string.multi-line
+#[test]
+fn formatting_preserves_a_newspeak_next_module() {
+    for (path, source) in newspeak_next_sources() {
+        let before = ns_syntax::parse(&source).expect("accepted above");
+        let formatted = ns_syntax::format(&source)
+            .unwrap_or_else(|diagnostics| panic!("{} formats: {diagnostics:?}", path.display()));
+        let after = ns_syntax::parse(&formatted)
+            .unwrap_or_else(|diagnostics| panic!("{} reparses: {diagnostics:?}", path.display()));
+        let before = before.without_positions();
+        let after = after.without_positions();
+        assert!(
+            before == after,
+            "{} says something else after formatting:\n{}",
+            path.display(),
+            first_difference(&format!("{before:#?}"), &format!("{after:#?}"))
+        );
+    }
+}
+
 /// Comments where the repository's sources have none: around and inside
 /// every kind of node, in every placement, each source kept and a fixed
 /// point after one format.

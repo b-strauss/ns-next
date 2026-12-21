@@ -138,6 +138,11 @@ fn block_spans(root: &ast::ClassDeclaration) -> Vec<Span> {
             .iter()
             .chain(&declaration.mixin_applications);
         for clause in clauses {
+            // A parenthesized receiver's blocks are real blocks of the
+            // clause's body (`r[semantics.superclass.parenthesized-receiver]`).
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                expressions.push(expression);
+            }
             expressions.extend(
                 clause
                     .messages
@@ -161,7 +166,12 @@ fn block_spans(root: &ast::ClassDeclaration) -> Vec<Span> {
     let mut blocks = Vec::new();
     while let Some(expression) = expressions.pop() {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                expressions.extend(interpolation.expressions());
+            }
             ast::ExpressionKind::Send(send) => {
                 expressions.push(&send.receiver);
                 expressions.extend(&send.message.arguments);

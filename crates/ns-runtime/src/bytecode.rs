@@ -24,16 +24,18 @@ pub(crate) use compact::{CachedSend, CachedSendKind, CreatedBlock};
 
 /// A compiled instruction-set literal -- a lowered form of `ast::Literal` that
 /// keeps only what execution needs. Int/float text is parsed once at compile
-/// time; `String`/`Symbol`/`Array` still allocate a fresh heap
-/// object each time they execute (a literal string is a fresh `Object` on every
-/// evaluation).
+/// time; a `String`, `Symbol`, `LargeInteger` and boxed `Float` literal is made
+/// once, at its first evaluation, into its body's row of the literal table
+/// (`heap/literal_rows.rs`; `r[vm.heap.literal-rows-live-with-body]`), so
+/// every evaluation answers the same object. An array is no `Literal` but
+/// `Instruction::MakeArray`, which builds a fresh one each time.
 ///
 /// `LargeInteger` is an integer literal beyond a `SmallInteger`'s 61 bits
 /// (§5.1.1 bounds none), and never holds one that fits: that is a
 /// `SmallInteger`. Its digits live in the code, which holds no handle and so
 /// survives every move and every heap;
-/// `LoadLiteral` allocates the `LargeInteger` object each time it runs, which
-/// is sound because a value has no identity.
+/// `LoadLiteral` makes the `LargeInteger` object once, into the body's row of
+/// the literal table.
 ///
 /// `UnresolvedIdentifier` is the one unbound name a *resolved* module can
 /// still carry: an identifier with no binding -- a module root's clause

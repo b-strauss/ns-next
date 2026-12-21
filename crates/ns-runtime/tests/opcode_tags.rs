@@ -194,7 +194,7 @@ fn no_two_tags_share_a_number() {
     let mut deduplicated = sorted.to_vec();
     deduplicated.dedup();
     assert_eq!(deduplicated.len(), literals.len(), "duplicate literal tag");
-    assert_eq!(RETIRED_LITERALS, [6, 7, 8]);
+    assert_eq!(RETIRED_LITERALS, [6, 7, 8, 16, 17]);
     for retired in RETIRED_LITERALS {
         assert!(
             !literals.contains(&retired),

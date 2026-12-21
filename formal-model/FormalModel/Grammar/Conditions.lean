@@ -48,45 +48,65 @@ def DerivationForest.leafAfterClass (children : DerivationForest) : Option Gramm
 
 /-! ## The conditions at a node -/
 
-/-- Whether a token is a reserved word standing where a name stands. -/
-def reservedName (token : Option GrammarToken) : Bool :=
-  token.any TokenCondition.isReservedWord
-
 /-- The name a setter keyword assigns: its text without `::`. -/
 def setterTarget (token : GrammarToken) : String :=
   String.ofList (token.text.toList.reverse.dropWhile (· == ':')).reverse
 
-/-- The rules of the reserved-word condition a node breaks
-(`r[syntax.reserved-word]`): a reserved word naming a parameter, a block
-parameter, a slot or a temporary (`slotName`), a class, a superclass, an
-enclosing class after `outer` in a superclass clause or an outer send, a
-type parameter or a method (a unary message pattern's selector),
-assigned by a setter keyword, or standing as a unary message's selector,
-a superclass clause's among them.
+/-- The reserved word a node's reserved-word condition finds, the token
+its refusal points at (`r[syntax.reserved-word]`): a reserved word
+naming a parameter, a block parameter, a slot or a temporary
+(`slotName`), a class, a superclass -- the name after a NewspeakNext
+clause's parenthesized receiver among them --, an enclosing class after
+`outer` in a superclass clause or an outer send, a type parameter or a
+method (a unary message pattern's selector), assigned by a setter
+keyword, or standing as a unary message's selector, a superclass
+clause's among them -- in NewspeakNext a `clauseUnaryMessage`.
 The places of a type -- a type primary's name, a where clause entry's
 name and its message form's unary selector -- and a generic keyword's
-name take one, and `primary`'s name never derives one. -/
--- spec: syntax.reserved-word
-def reservedWordRefused : Nonterminal → Nat → DerivationForest → Bool
-  | .parameter, _, children => reservedName children.firstLeaf
-  | .slotName, _, children => reservedName children.firstLeaf
-  | .classDeclaration, _, children => reservedName children.leafAfterClass
-  | .inheritanceClause, _, children => reservedName children.firstLeaf
-  | .inheritancePrefix, 0, children => reservedName (children.leaves[1]?)
-  | .typeParameter, _, children => reservedName children.firstLeaf
-  | .classTypeParameters, 0, children => children.leaves.any TokenCondition.isReservedWord
+name take one, and `primary`'s name never derives one. The condition
+and the place its refusal is ordered by are this one function, so that
+neither names a token the other does not. A name place takes the words
+`dialect` reserves, NewspeakNext's `return` among them; a selector's
+place the six alone, so that `e return` sends `return`
+(`r[syntax.next.return]`). -/
+def reservedWordToken (dialect : Dialect) : Nonterminal → Nat → DerivationForest →
+    Option GrammarToken
+  | .parameter, _, children => children.firstLeaf.filter (TokenCondition.isReservedWordOf dialect)
+  | .slotName, _, children => children.firstLeaf.filter (TokenCondition.isReservedWordOf dialect)
+  | .classDeclaration, _, children =>
+    children.leafAfterClass.filter (TokenCondition.isReservedWordOf dialect)
+  | .inheritanceClause, _, children =>
+    children.firstLeaf.filter (TokenCondition.isReservedWordOf dialect)
+  | .receiverClause, 1, children =>
+    children.leaves[2]?.filter (TokenCondition.isReservedWordOf dialect)
+  | .inheritancePrefix, 0, children =>
+    children.leaves[1]?.filter (TokenCondition.isReservedWordOf dialect)
+  | .typeParameter, _, children =>
+    children.firstLeaf.filter (TokenCondition.isReservedWordOf dialect)
+  | .classTypeParameters, 0, children =>
+    children.leaves.find? (TokenCondition.isReservedWordOf dialect)
   | .selectorTypeParameters, _, children =>
-    children.leaves.any TokenCondition.isReservedWord
-  | .unaryPattern, _, children => reservedName children.firstLeaf
-  | .outerSend, _, children => reservedName (children.leaves[1]?)
+    children.leaves.find? (TokenCondition.isReservedWordOf dialect)
+  | .unaryPattern, _, children => children.firstLeaf.filter TokenCondition.isReservedWord
+  | .outerSend, _, children => children.leaves[1]?.filter (TokenCondition.isReservedWordOf dialect)
   | .expression, _, children =>
-    children.leaves.any fun token =>
-      token.kind == .setterKeyword && Lexical.isReservedWord (setterTarget token)
+    children.leaves.find? fun token =>
+      token.kind == .setterKeyword && (Lexical.reservedWordsOf dialect).contains (setterTarget token)
   | .unaryMessage, _, children =>
-    children.leaves.any fun token =>
+    children.leaves.find? fun token =>
       token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
-  | .message, 0, children => children.leaves.any TokenCondition.isReservedWord
-  | _, _, _ => false
+  | .clauseUnaryMessage, _, children =>
+    children.leaves.find? fun token =>
+      token.kind != .eventualSendOperator && TokenCondition.isReservedWord token
+  | .message, 0, children => children.leaves.find? TokenCondition.isReservedWord
+  | _, _, _ => none
+
+/-- Whether a node breaks the reserved-word condition
+(`r[syntax.reserved-word]`): `reservedWordToken` finds a reserved word. -/
+-- spec: syntax.reserved-word
+def reservedWordRefused (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
+    (children : DerivationForest) : Bool :=
+  (reservedWordToken dialect nonterminal alternative children).isSome
 
 /-- Whether the language id of a compilation unit names no dialect
 (`r[syntax.language-id.unknown]`). -/
@@ -96,9 +116,7 @@ def languageIdRefused (children : DerivationForest) : Bool :=
   | some (.node .languageId _ idChildren) =>
     match idChildren.firstLeaf with
     | some identifier =>
-      match dialectOfLanguageId (some identifier.text) with
-      | .ok _ => false
-      | .error _ => true
+      (dialectOfLanguageId (some identifier.text)).isNone
     | none => false
   | _ => false
 
@@ -140,9 +158,9 @@ build (decision 14). -/
 -- spec: syntax.module-class-access
 -- spec: syntax.literal.number
 -- spec: syntax.gap.object-literal
-def localRefusals (nonterminal : Nonterminal) (alternative : Nat)
+def localRefusals (dialect : Dialect) (nonterminal : Nonterminal) (alternative : Nat)
     (children : DerivationForest) : List RefusalRule :=
-  (if reservedWordRefused nonterminal alternative children then [.reservedWord] else []) ++
+  (if reservedWordRefused dialect nonterminal alternative children then [.reservedWord] else []) ++
   (match nonterminal with
     | .compilationUnit =>
       (if languageIdRefused children then [.languageIdUnknown] else []) ++
@@ -291,27 +309,27 @@ derived tree, and its theorem relates the two (decision 37). -/
 -- spec: syntax.literal.number
 -- spec: syntax.nesting-limit
 -- spec: syntax.gap.object-literal
-inductive Refuses : DerivationTree → Refusal → Prop where
+inductive Refuses (dialect : Dialect) : DerivationTree → Refusal → Prop where
   | here {nonterminal : Nonterminal} {alternative : Nat} {children : DerivationForest}
       {rule : RefusalRule}
-      (broken : rule ∈ localRefusals nonterminal alternative children) :
-      Refuses (.node nonterminal alternative children) ⟨rule⟩
+      (broken : rule ∈ localRefusals dialect nonterminal alternative children) :
+      Refuses dialect (.node nonterminal alternative children) ⟨rule⟩
   | within {nonterminal : Nonterminal} {alternative : Nat} {children : DerivationForest}
       {refusal : Refusal}
-      (inside : RefusesAmong children refusal) :
-      Refuses (.node nonterminal alternative children) refusal
+      (inside : RefusesAmong dialect children refusal) :
+      Refuses dialect (.node nonterminal alternative children) refusal
   | tooDeep {tree : DerivationTree}
       (deep : nestingLimit < nestingDepth tree) :
-      Refuses tree ⟨.nestingLimit⟩
+      Refuses dialect tree ⟨.nestingLimit⟩
 
 /-- Some tree of the forest breaks the condition `refusal` names. -/
-inductive RefusesAmong : DerivationForest → Refusal → Prop where
+inductive RefusesAmong (dialect : Dialect) : DerivationForest → Refusal → Prop where
   | head {head : DerivationTree} {tail : DerivationForest} {refusal : Refusal}
-      (refused : Refuses head refusal) :
-      RefusesAmong (.cons head tail) refusal
+      (refused : Refuses dialect head refusal) :
+      RefusesAmong dialect (.cons head tail) refusal
   | tail {head : DerivationTree} {tail : DerivationForest} {refusal : Refusal}
-      (refused : RefusesAmong tail refusal) :
-      RefusesAmong (.cons head tail) refusal
+      (refused : RefusesAmong dialect tail refusal) :
+      RefusesAmong dialect (.cons head tail) refusal
 
 end
 
@@ -323,25 +341,26 @@ and no gap. -/
 -- spec: syntax.module-class-access
 -- spec: syntax.nesting-limit
 -- spec: syntax.gap.object-literal
-inductive WellFormed : DerivationTree → Prop where
-  | intro {tree : DerivationTree} (unrefused : ∀ refusal, ¬ Refuses tree refusal) :
-      WellFormed tree
+inductive WellFormed (dialect : Dialect) : DerivationTree → Prop where
+  | intro {tree : DerivationTree} (unrefused : ∀ refusal, ¬ Refuses dialect tree refusal) :
+      WellFormed dialect tree
 
 /-- A well-formed tree has no gap anywhere in it: so a function over
 well-formed trees eliminates a gap's node by contradiction, as the
 abstract syntax, which has no gap, needs (decision 14). -/
 -- spec: syntax.gap.object-literal
-theorem WellFormed.no_object_literal {children : DerivationForest} {alternative : Nat}
-    (wellFormed : WellFormed (.node .objectLiteral alternative children)) : False := by
+theorem WellFormed.no_object_literal {dialect : Dialect} {children : DerivationForest}
+    {alternative : Nat}
+    (wellFormed : WellFormed dialect (.node .objectLiteral alternative children)) : False := by
   cases wellFormed with
   | intro unrefused =>
     exact unrefused ⟨.gapObjectLiteral⟩ (.here (by simp [localRefusals]))
 
 /-- A tree of a forest that breaks a condition makes the forest break
 it. -/
-theorem RefusesAmong.of_mem {child : DerivationTree} {refusal : Refusal}
-    (refused : Refuses child refusal) :
-    (children : DerivationForest) → child ∈ children.toList → RefusesAmong children refusal
+theorem RefusesAmong.of_mem {dialect : Dialect} {child : DerivationTree} {refusal : Refusal}
+    (refused : Refuses dialect child refusal) :
+    (children : DerivationForest) → child ∈ children.toList → RefusesAmong dialect children refusal
   | .nil, absent => by cases absent
   | .cons _ others, present => by
     cases present with
@@ -350,10 +369,10 @@ theorem RefusesAmong.of_mem {child : DerivationTree} {refusal : Refusal}
 
 /-- The children of a well-formed node are well formed, so that a
 function over well-formed trees recurses with the proof. -/
-theorem WellFormed.child {nonterminal : Nonterminal} {alternative : Nat}
+theorem WellFormed.child {dialect : Dialect} {nonterminal : Nonterminal} {alternative : Nat}
     {children : DerivationForest} {child : DerivationTree}
-    (wellFormed : WellFormed (.node nonterminal alternative children))
-    (member : child ∈ children.toList) : WellFormed child := by
+    (wellFormed : WellFormed dialect (.node nonterminal alternative children))
+    (member : child ∈ children.toList) : WellFormed dialect child := by
   cases wellFormed with
   | intro unrefused =>
     refine .intro fun refusal refused => unrefused refusal ?_
@@ -369,15 +388,16 @@ mutual
 
 /-- Whether no node of a tree breaks a condition by itself
 (`localRefusals`). -/
-def DerivationTree.unrefusedNodes : DerivationTree → Bool
+def DerivationTree.unrefusedNodes (dialect : Dialect) : DerivationTree → Bool
   | .leaf _ => true
   | .node nonterminal alternative children =>
-    (localRefusals nonterminal alternative children).isEmpty && children.unrefusedNodes
+    (localRefusals dialect nonterminal alternative children).isEmpty &&
+      children.unrefusedNodes dialect
 
 /-- Whether no node of a forest's trees breaks a condition by itself. -/
-def DerivationForest.unrefusedNodes : DerivationForest → Bool
+def DerivationForest.unrefusedNodes (dialect : Dialect) : DerivationForest → Bool
   | .nil => true
-  | .cons head tail => head.unrefusedNodes && tail.unrefusedNodes
+  | .cons head tail => head.unrefusedNodes dialect && tail.unrefusedNodes dialect
 
 end
 
@@ -385,9 +405,9 @@ mutual
 
 /-- A tree no node of which breaks a condition by itself, nesting no
 deeper than the limit, breaks no condition. -/
-theorem Refuses.excluded {tree : DerivationTree} {refusal : Refusal} :
-    Refuses tree refusal → tree.unrefusedNodes = true → nestingDepth tree ≤ nestingLimit →
-      False
+theorem Refuses.excluded {dialect : Dialect} {tree : DerivationTree} {refusal : Refusal} :
+    Refuses dialect tree refusal → tree.unrefusedNodes dialect = true →
+      nestingDepth tree ≤ nestingLimit → False
   | .here broken, unrefused, _ => by
     simp only [DerivationTree.unrefusedNodes, Bool.and_eq_true, List.isEmpty_iff] at unrefused
     rw [unrefused.1] at broken
@@ -399,8 +419,9 @@ theorem Refuses.excluded {tree : DerivationTree} {refusal : Refusal} :
   | .tooDeep deep, _, shallow => Nat.lt_irrefl _ (Nat.lt_of_lt_of_le deep shallow)
 
 /-- A forest none of whose trees breaks a condition breaks none. -/
-theorem RefusesAmong.excluded {children : DerivationForest} {refusal : Refusal} :
-    RefusesAmong children refusal → children.unrefusedNodes = true →
+theorem RefusesAmong.excluded {dialect : Dialect} {children : DerivationForest}
+    {refusal : Refusal} :
+    RefusesAmong dialect children refusal → children.unrefusedNodes dialect = true →
       (∀ child ∈ children.toList, nestingDepth child ≤ nestingLimit) → False
   | .head refused, unrefused, shallow => by
     simp only [DerivationForest.unrefusedNodes, Bool.and_eq_true] at unrefused
@@ -415,8 +436,9 @@ end
 /-- A tree is well formed when no node of it breaks a condition by
 itself and it nests no deeper than the limit: the check a concrete tree
 is decided by. -/
-theorem WellFormed.of_check {tree : DerivationTree} (unrefused : tree.unrefusedNodes = true)
-    (shallow : nestingDepth tree ≤ nestingLimit) : WellFormed tree :=
+theorem WellFormed.of_check {dialect : Dialect} {tree : DerivationTree}
+    (unrefused : tree.unrefusedNodes dialect = true)
+    (shallow : nestingDepth tree ≤ nestingLimit) : WellFormed dialect tree :=
   .intro fun _ refused => Refuses.excluded refused unrefused shallow
 
 /-! ## The placement
@@ -501,7 +523,7 @@ def PlacedChildren (readings : Readings) (dialect : Dialect) (insideDepth outsid
   | .nil => True
   | .cons head tail =>
     Placed readings dialect (if inside = 0 then outsideDepth else insideDepth) input head ∧
-      ∃ after, consumeAll input head.frontier = some after ∧
+      ∃ after, consumeAll dialect input head.frontier = some after ∧
         PlacedChildren readings dialect insideDepth outsideDepth (inside - 1) after tail
 
 end
@@ -525,23 +547,24 @@ the check computes where they stand. -/
 mutual
 
 /-- Where the nodes with a negative premise of a tree read from `input`
-stand, each with its nonterminal, in the order of the walk; none where
-a tree's terminals are not what the input begins with. -/
-def DerivationTree.premiseSites (input : List GrammarToken) :
+stand, each with its nonterminal, in the order of the walk, a split
+token's rest read in `dialect`; none where a tree's terminals are not
+what the input begins with. -/
+def DerivationTree.premiseSites (dialect : Dialect) (input : List GrammarToken) :
     DerivationTree → Option (List (Nonterminal × List GrammarToken))
   | .leaf _ => some []
   | .node nonterminal alternative children =>
-    (children.premiseSites input).map fun sites =>
+    (children.premiseSites dialect input).map fun sites =>
       if hasNegativePremise nonterminal alternative then (nonterminal, input) :: sites else sites
 
 /-- Where the nodes with a negative premise of a forest's trees stand,
 the trees read one after another from `input`. -/
-def DerivationForest.premiseSites (input : List GrammarToken) :
+def DerivationForest.premiseSites (dialect : Dialect) (input : List GrammarToken) :
     DerivationForest → Option (List (Nonterminal × List GrammarToken))
   | .nil => some []
   | .cons head tail =>
-    match head.premiseSites input, consumeAll input head.frontier with
-    | some headSites, some after => (tail.premiseSites after).map (headSites ++ ·)
+    match head.premiseSites dialect input, consumeAll dialect input head.frontier with
+    | some headSites, some after => (tail.premiseSites dialect after).map (headSites ++ ·)
     | _, _ => none
 
 end
@@ -556,14 +579,15 @@ theorem Placed.of_premiseSites {readings : Readings} {dialect : Dialect}
       readings dialect nonterminal input rest tree depth →
         Derives dialect nonterminal input rest tree) :
     (tree : DerivationTree) → (input : List GrammarToken) → (depth : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → tree.premiseSites input = some sites →
+      (sites : List (Nonterminal × List GrammarToken)) →
+      tree.premiseSites dialect input = some sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       Placed readings dialect depth input tree
   | .leaf _, _, _, _, _, _ => trivial
   | .node nonterminal alternative children, input, depth, sites, found, absent => by
     simp only [DerivationTree.premiseSites] at found
-    cases childrenFound : children.premiseSites input with
+    cases childrenFound : children.premiseSites dialect input with
     | none => rw [childrenFound] at found; cases found
     | some childSites =>
       rw [childrenFound] at found
@@ -592,22 +616,23 @@ theorem PlacedChildren.of_premiseSites {readings : Readings} {dialect : Dialect}
         Derives dialect nonterminal input rest tree) :
     (children : DerivationForest) → (input : List GrammarToken) →
       (insideDepth outsideDepth inside : Nat) →
-      (sites : List (Nonterminal × List GrammarToken)) → children.premiseSites input = some sites →
+      (sites : List (Nonterminal × List GrammarToken)) →
+      children.premiseSites dialect input = some sites →
       (∀ site ∈ sites, ∀ after children,
         ¬ Derives dialect site.1 site.2 after (.node site.1 0 children)) →
       PlacedChildren readings dialect insideDepth outsideDepth inside input children
   | .nil, _, _, _, _, _, _, _ => trivial
   | .cons head tail, input, insideDepth, outsideDepth, inside, sites, found, absent => by
     simp only [DerivationForest.premiseSites] at found
-    cases headFound : head.premiseSites input with
+    cases headFound : head.premiseSites dialect input with
     | none => rw [headFound] at found; cases found
     | some headSites =>
-      cases consumed : consumeAll input head.frontier with
+      cases consumed : consumeAll dialect input head.frontier with
       | none => rw [headFound, consumed] at found; cases found
       | some after =>
         rw [headFound, consumed] at found
         dsimp only at found
-        cases tailFound : tail.premiseSites after with
+        cases tailFound : tail.premiseSites dialect after with
         | none => rw [tailFound] at found; cases found
         | some tailSites =>
           rw [tailFound] at found
@@ -660,6 +685,7 @@ def Valid (dialect : Dialect) (start : Nonterminal) (tokens : List GrammarToken)
     (tree : DerivationTree) : Prop :=
   isStartSymbol start = true ∧
     ∃ last, last.kind = .endOfInput ∧ Derives dialect start tokens [last] tree ∧
-      Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree ∧ WellFormed tree
+      Placed (readingsBelow (inputWeight tokens + 1)) dialect 0 tokens tree ∧
+        WellFormed dialect tree
 
 end FormalModel.Grammar

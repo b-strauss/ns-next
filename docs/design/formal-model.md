@@ -33,7 +33,19 @@ readings, pattern literals kept structured, vertical bars read as
 Bracha's, a `||` split where a `|` is expected, a binary selector that
 begins with `||` and goes on, the dialect the language id selects,
 which the parser carries, and every parser diagnostic naming the rule
-of the book that refuses its text; and the model has the grammar's
+of the book that refuses its text. The grammar is two dialects'
+(decision 33, [issue
+421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)):
+Newspeak3's, and NewspeakNext's, which is Newspeak3's but where a
+`syntax.next.*` rule says otherwise -- its brackets, its class header
+with `extends` and `with`, its types, its bars, its interpolated
+strings, its parenthesized superclass receiver, its object literal
+refused as a gap, its contextual words, its methods beginning with
+`method`, its return `return` and its return type after `->`
+(`r[syntax.dialect]`) --, each difference a constructor of `Derives`
+and an arm of `grammarTable` holding in its dialect alone, so that
+every theorem below holds in both, and every differential run, long
+input and generated frame below reads both; and the model has the grammar's
 alphabet and the abstract syntax ("The grammar's alphabet and the
 abstract syntax"), the grammar over tokens with its side conditions
 ("The grammar as a declarative relation"), and the book's PEG as data
@@ -89,10 +101,8 @@ productive ([issue
 423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md)),
 the printer's round trip ([issue
 424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md)),
-NewspeakNext's own productions, a later batch's (decision 33; [issue
-421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)), and the
-later layers: the static semantics ([issue
-425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
+and the later layers, which follow NewspeakNext's syntax: the static semantics
+([issue 425](../issues/0425-the-static-semantics-are-checked-by-no-formal-model.md)),
 the dynamic semantics as a reference interpreter ([issue
 426](../issues/0426-the-dynamic-semantics-have-no-executable-reference-interpreter.md)),
 the runtime's algorithms ([issue
@@ -294,21 +304,109 @@ decided with the user the same day:
 **The language id selects the dialect**, as §8.1 says it identifies the
 language a compilation unit is written in: `Newspeak3` or no id, the
 grammar of today; `NewspeakNext`, a dialect of its own
-(`r[syntax.language-id]`, `r[syntax.dialect]`). The lexical structure is
-shared, and a code body the debugger evaluates takes the dialect of the
-module its frame stands in. Two decisions with the user on 2026-12-11:
+(`r[syntax.language-id]`, `r[syntax.dialect]`). A module's dialect is
+decided before its first token, from its characters: NewspeakNext where
+the first token after whitespace and comments is the identifier
+`NewspeakNext`, Newspeak3 otherwise (`r[lex.next.dialect]`), the
+decision the language id makes wherever the text lexes; a code body the
+debugger evaluates takes the dialect of the module its frame stands in.
+Two decisions with the user on 2026-12-11:
 
-- **Only the switch is built** (decision 33): NewspeakNext's grammar
-  is Newspeak3's until a later batch gives it productions of its own
-  ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
-  and the model, `ns-syntax`, the dumps and the
-  differential tests carry the dialect, so that the later batch adds
-  productions without rebuilding them. `ns-syntax` carries it: a module's
-  id decides `Module::dialect`, the parser holds it as one field that
-  nothing branches on yet, and `parse_code_body` takes the dialect of the
+- **The dialects' syntaxes differ, and every layer takes the dialect**
+  (decision 33): NewspeakNext's lexical structure and grammar are
+  its own ([issue 421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md)),
+  each of its rules a `lex.next.*` or `syntax.next.*` rule beside
+  Newspeak3's, so `ns-syntax`, the dumps, the differential tests and the
+  model carry the dialect. `ns-syntax` decides it before the first token
+  (`dialect_of`), lexes and parses in it and gives it to the module
+  (`Module::dialect`), and `parse_code_body` takes the dialect of the
   module the code stands in, which the debugger's evaluation reads from
   the module text its frame's metadata is compiled again from
-  (`docs/design/frontend.md`, "The module header").
+  (`docs/design/frontend.md`, "The module header"). The model's lexical
+  structure takes the dialect -- the segmentation, the lexer,
+  `lexReading` and the generator, every theorem about them stated for
+  every dialect ("The lexical model") -- and its grammar derives in it
+  (`Derives dialect`). NewspeakNext's rules come to Rust and to the
+  model together, a rule at a time; the two dialects derive the same
+  trees but where a rule of NewspeakNext's own says otherwise -- its
+  brackets: the class body, the method, the closure and the tuple, each
+  a constructor of `Derives` and an arm of `grammarTable` of its own,
+  its refusals labeled with its `syntax.next.*` rule -- and its class
+  header: the declaration without `=` and its factory pattern, which no
+  `extends` begins but the unary pattern `extends` before a `{`
+  (`classFactory`, a PEG point at both alternatives), the superclass
+  clause after `extends` with its mixin applications after `with`
+  inside NewspeakNext's `inheritanceListAndOrBody`, and the clause's
+  messages, which take `with` as a unary message only before a `{`
+  (`message`'s NewspeakNext alternatives over `clauseUnaryMessage`,
+  `clauseBinaryMessage` and `clauseKeywordArgument`, the terminal
+  `nameButNotWith`, and the PEG points `messageWithNext` and
+  `clauseUnaryMessageWith`, whose premise `beginsWithLeftBrace` is the
+  `&"{"`) -- and its contextual words: a primary that is a name, a PEG
+  point of its own, is no `object` before a `{` or `extends`
+  (`primaryNameNext`'s premise `beginsWithObjectLiteral`), where the PEG
+  throws `syntax.gap.object-literal` before the name
+  (`r[syntax.next.unreserved-word]`), and a method begins with the word
+  `method` after its access modifier, which commits it, the pattern and
+  the body's `{` labeled `syntax.next.method` (`methodWithModifierNext`,
+  `methodWithoutModifierNext`, `r[syntax.next.method]`) -- and its
+  types: the block type in
+  braces and the tuple type in brackets (`blockTypeNext`,
+  `tupleTypeNext`, a type factor's `&"{"` and `&"["` swapped,
+  `r[syntax.next.type]`), a bound after the word `satisfies`
+  (`typeParameterNext`, `whereClauseEntrySetterBoundNext`,
+  `whereClauseEntryColonsNext`, `r[syntax.next.type-parameters]`,
+  `r[syntax.next.where-clause]`), the closers' and the type parameters'
+  and where clauses' labels NewspeakNext's own, and a closing `>` that
+  splits nothing, missing labeled `syntax.next.closing-angle` -- and its
+  bars: a `||` split nowhere, so that `expectedBar` is the token `|`
+  alone, and the simultaneous slot section between two tokens `||`
+  (`slotSectionSimultaneousNext`, `r[syntax.next.slot-section]`,
+  `r[syntax.next.vertical-bar]`), the sequential section's constructor
+  shared with Newspeak3 and its PEG alternative labeled
+  `syntax.next.slot-section`; the two stay a labeled choice, as
+  Newspeak3's, which reads as a plain one would -- the same language
+  and the same refusals -- since no text begins both alternatives, the
+  negative premise vacuous -- and its interpolated strings, a primary of
+  its own (`primaryInterpolationNext`, `r[syntax.next.interpolation]`),
+  and a superclass clause's or mixin application's receiver in
+  parentheses (`receiverClauseParenthesized`,
+  `r[syntax.next.inheritance-clause.parenthesized]`). Every other
+  constructor holds in both dialects, so that the two grammars differ
+  exactly where a `syntax.next.*` rule says (`r[syntax.dialect]`). A production
+  only NewspeakNext reaches stands in Newspeak3's table too, since every
+  production has an alternative in both, so the mixin applications have
+  no production of their own: its superclass clause followed by `with`
+  would put `with` in Newspeak3's follow of the clause, whose message may
+  send `with`. `extends`, `with`, `object`, `satisfies` and `return` are
+  shapes of their own, 57 to 61, after every other kind's, so that no
+  shape was renumbered (`headerWords`); NewspeakNext's primary reads a
+  name that is none of its seven reserved words
+  (`nameButNotReservedNext`), and a generic keyword sent to the implicit
+  receiver is `implicitKeywordMessage`'s, whose name is any but `return`
+  (`nameButNotReturn`), so that no NewspeakNext expression begins with
+  `return`; the lockstep clause steps both sides where
+  a predicate meets a nonterminal it unfolds (`stepSide`), so that a
+  type factor's `&"["`, whose block type's first shapes the one table
+  over both dialects counts with the tuple type's, is settled by the
+  dialect's own unfolding; the PEG's analysis reads a throw over a
+  negative predicate, `!x^r`, as throwing only where `x` may succeed or
+  throw (`startsOf`), so that the object literal's refusal before the
+  primary's name leaves the other first tokens to settle the primary's
+  alternatives; and the class-side lemma, about Newspeak3's second
+  alternative, takes the dialect to be Newspeak3 where it compares the
+  declaration's pieces (`ClassSide.lean`). The tables the
+  kernel checks the PEG against stay one over both dialects where a
+  fact about them must hold whatever the dialect -- the first shapes the
+  class-side lemma reads (`relationLookahead`) and the PEG's analysis
+  (`grammarStarts`) -- and are one a dialect where what one dialect
+  reads must not count in the other: the first shapes the follow and
+  the site checks read (`dialectLookahead`), since NewspeakNext's
+  `return` begins no expression, the follow (`relationFollow`), since a
+  dialect's closing bracket ends no code body of the other, and the PEG
+  points' constructors (`pointItems`). The lexer's decision
+  of the dialect rests only on the pieces before the first token, which
+  every dialect reads alike whatever its rules (`LeadsWith.inDialect`).
 - **An unknown language id is refused** (decision 34,
   `r[syntax.language-id.unknown]`): once the id means something, reading
   a misspelt one silently as Newspeak3 is worse than refusing it, and no
@@ -484,7 +582,25 @@ read the text past the comment's closing `*)`, where a tag holding
 `metadataText ← whitespace* ":" tag ":" payload`, read against the
 comment's text between `(*` and the `*)` that closes it, the comment's
 extent being `blockComment`'s, and `r[lex.comment.metadata]` says so;
-the language is unchanged. Options weighed: the relations derived from
+the language is unchanged. A raw string's closing delimiter repeats as
+many `#` as its opening has (`r[lex.next.string.raw]`), which no
+production of a fixed text states, so the notation holds a capture and
+a back-reference, as pest's `PUSH` and `PEEK` do: `name:x` reads `x`,
+then what follows it with each reference `name` read as a literal of
+the characters `x` read, and a reference outside its capture fails; an
+expression without a capture reads by the other constructors alone, as
+it did before: its substitution leaves it as it is
+(`substitute_of_not_mentions`), and one capture-free through every
+production it reaches reads by `Matches` as by `PlainMatches`, `Matches`
+without the capture's and the reference's constructors
+(`matches_iff_plainMatches`), which every production but the raw
+strings' is (`withoutCaptures_closed`,
+`production_matches_iff_plainMatches`). The raw strings' productions are then
+printed and proved as every other is (`rawString_matches`,
+`rawMultiLineString_matches`), the capture read as the count of `#`s the
+relations name; an infinite family of productions, one for each count, and prose
+beside a production, which the model would print but not prove, were weighed.
+Options weighed: the relations derived from
 the data, which would restate the lexer's proofs over the data's
 meaning for no gain the equivalences do not give; and the productions
 kept by hand with a test comparing their text, which would compare
@@ -631,7 +747,7 @@ error, an input it refuses at least one error (decision 16).
 The book's lexical structure, `docs/spec/language/lexical-structure.md`,
 is modelled in `formal-model/FormalModel/Lexical/`, every rule of it
 named by the declarations that state it in a `-- spec:` line, about
-9,900 lines of Lean.
+13,950 lines of Lean.
 
 - **Characters and tokens** (`Characters.lean`, `Token.lean`): the
   character classes by code point, the book's tables row by row as
@@ -648,26 +764,174 @@ named by the declarations that state it in a `-- spec:` line, about
   exceptions -- `(` before `(*`, `:` before `:=`, a lone `=`, `<`, `>`
   or `|`, a selector at `///`, a selector outside a symbol at `||`, a
   radix number after a sign -- as premises, a symbol's selector
-  (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a candidate no other at its position outstops
-  (`lex.longest-token`); `LexicalRefusal`, one constructor a lexical
-  refusal; and `Segments text result`, the text read left to right
-  into its pieces ending with the `endOfInput` token, or its first
-  refusal. `Determinism.lean` proves `Lexeme.deterministic`,
-  `LexicalRefusal.deterministic`, `Lexeme.not_refused`,
-  `Lexeme.advances` and `Segments.unique`; `Examples.lean` states the
-  book's near ties as named theorems -- `a:=`, `x::=`, `16rZZ`, `2r`,
-  `1e`, `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`,
-  `(* (* *)`, `'it''s'`, `#'abc`, `#(` among them.
-- **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex`, one total
-  function, a scanner a production, every call a tail call, which
-  terminates by the bytes left to read without fuel;
-  `lex_sound`, `lex_complete` and `segmentation_exists_unique` --
-  every text has exactly one segmentation and `lex` computes it -- and
-  each example of `Examples.lean` computed again as `lex_<name>` by
-  `decide +kernel`. `lake exe lex-file <path>` (`LexFile.lean`) prints
-  a file's pieces one a line.
+  (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a
+  candidate no other at its position outstops (`lex.longest-token`);
+  `LexicalRefusal`, one constructor a lexical refusal; `Step` and
+  `RefusedAt`, the piece or the refusal the reading meets at a position
+  with the interpolations open there; and `Segments dialect text
+  result`, the text read in `dialect` left to right into its pieces
+  ending with the `endOfInput` token, or its first refusal.
+  The relations that choose among the productions -- `Candidate`,
+  `Lexeme`, `LexicalRefusal`, `Step`, `RefusedAt`, `SegmentsFrom` and
+  `Segments` -- take the
+  dialect, and a production is named by its rule and takes none, so that
+  a rule that differs by dialect is a constructor holding in its dialect
+  alone and touches only its own cases of the proofs (decision 33).
+  NewspeakNext's numbers are the first such rules: a number's digit runs
+  (`Digits`, `DigitsRest`) take whether a `_` may separate two digits,
+  `separates dialect`, so that Newspeak3's productions are the same
+  relations with separation off; a candidate number holds a premise,
+  `NumberPlaced`, that in NewspeakNext no reading of it is directly
+  followed by a misplaced separator (`misplacedAfter`); the prefixed
+  number (`PrefixedNumber`, `Candidate.prefixedNumber`) and the refusal
+  of a misplaced separator (`LexicalRefusal.numberSeparator`, which reads
+  whether a sign stands before the number from the piece before it)
+  hold in NewspeakNext alone (`r[lex.next.number.separator]`,
+  `r[lex.next.number.prefix]`). The bar is the second: a binary
+  selector (`BinarySelector`) takes whether bars are munched,
+  `munchesBars dialect`, so that in NewspeakNext a run of special
+  characters may begin with `||` and a run of exactly `||` is the
+  punctuation `||` (`selectorIsPunctuation`), and a punctuation token
+  holds a premise that its dialect has it (`isPunctuationOf`), which
+  leaves NewspeakNext without `<:` (`r[lex.next.binary-selector]`).
+  The strings are the third: a NewspeakNext string of either quote
+  (`NextStringRest`, `Candidate.nextSingleQuotedString`,
+  `.nextDoubleQuotedString`, `SymbolBody.nextSingleQuoted` and
+  `.nextDoubleQuoted`) takes each escape by the book's production,
+  `Matches` of `escape` (`r[lex.next.string.escape]`), and its refusal
+  (`NextStringFails`, `LexicalRefusal.nextSingleQuotedString` to
+  `.nextSymbolDoubleQuoted`) stands at the first problem a reading from
+  its opening quote meets -- the text's end at the opening quote, a line
+  break, a `\` that begins no escape -- while Newspeak3's strings hold
+  a premise that their dialect is Newspeak3 (`r[lex.next.string]`,
+  `r[lex.next.string.escape.invalid]`, `r[lex.next.string.one-line]`,
+  `r[lex.next.symbol.quoted]`). Its multi-line string
+  (`MultiLineString`, `Candidate.multiLineString`) is its opening
+  `"""`, a line break (`LineEnding`), its lines (`MultiLineLines`, each
+  line a `LineRest` -- escapes, characters and a closing continuation or
+  line break -- up to the line that `"""` after spaces and tabs alone
+  closes, `closesAt`) and the condition the book states beside the
+  production, that the closing line's indentation begins every line but
+  a blank one (`lineIndented`); its refusal (`MultiLineRefused`) is the
+  first problem the reading meets -- no line break after the opening,
+  a refused escape, a `"""` after other text on its line, a
+  continuation that the closing line follows (`Continuation`, a `\`,
+  spaces and tabs and a line break), the text's end at the opening --
+  and only once the closing line is read the
+  first line its indentation does not begin
+  (`r[lex.next.string.multi-line]`, `r[lex.next.string.indentation]`,
+  `r[lex.next.string.line-ending]`, `r[lex.next.string.continuation]`);
+  a one-line `"` string and a symbol's begin where no `"""` stands.
+  Its raw strings (`RawString`, `RawMultiLineString`,
+  `Candidate.rawString`, `.rawMultiLineString`) stand where a raw
+  string's prefix does (`rawPrefixStands`: NewspeakNext, and at the
+  token's start an `r` that a `'`, or `#`s and a `"`, follow), where
+  no identifier is a candidate (`Candidate.identifier`'s premise), so
+  that the prefix's string is read or refused; a one-line raw string is
+  its opening, any characters but a line break and its closing
+  delimiter, the opening's quote and as many `#` (`RawRest`), and a
+  multi-line one a multi-line string's lines with no escape and no
+  continuation, each ended by a line break and holding no closing
+  delimiter (`RawLines`, `RawLineRest`); its refusal (`RawRefused`) is
+  the first problem the reading meets -- the text's end at the `r`, a
+  line break in a one-line one, no line break after the opening `"""`,
+  at the `r`, a closing delimiter after other text on its line, where
+  it stands -- and the indentation judged as a multi-line string's
+  (`r[lex.next.string.raw]`, `r[lex.next.string.raw.multi-line]`).
+  The interpolations are the fourth, and the one rule whose reading is
+  no longer a lexeme at a time: a string's head (`InterpolationHead`, a
+  one-line string's text or a multi-line string's lines up to the first
+  `\(`, `MultiLineHeadLines`) opens an interpolation (`Interpolation`,
+  its string's form, its opening quote, how many of its expression's own
+  `(` are open and, of a multi-line string, the lines read so far, the
+  latest first, so that the lexer adds an interpolation's lines in one
+  step and puts them in order once, at the closing line), the
+  expression's own pieces are lexemes as anywhere else, `(` and `)`
+  counted (`countParentheses`), and the `)` that no `(` takes
+  (`closesInterpolation`) reads the string's text on, to the next
+  `\(`, a middle, or to the closing delimiter, a tail (`SegmentRead`),
+  or to its refusal (`SegmentRefused`); the segmentation carries the
+  interpolations open as a stack (`SegmentsFrom dialect text stack
+  position previous result`), and an interpolation the text ends in is
+  refused once, at the innermost string's opening quote
+  (`RefusedAt.unclosed`). Inside a one-line string's interpolation,
+  the innermost open (`innermostOneLine`), a lexeme or a head holds no
+  line break (`Step`'s premises) and one that holds one is refused at
+  its first (`lineBreakBetween`, `RefusedAt.brokenLexeme`,
+  `.brokenHead`), so that the whole literal stands on one line
+  (`r[lex.next.string.one-line]`). A
+  multi-line string's indentation is judged once its closing line is
+  read, over the lines of its text that begin outside an
+  interpolation, so that a refusal may stand before pieces read after
+  it (`r[lex.next.string.interpolation]`).
+  `Positions.lean` holds the positions in
+  a text and their facts, which the productions' `Matches` and the
+  segmentation share.
+  `Determinism.lean` proves
+  `Lexeme.deterministic`, `LexicalRefusal.deterministic`,
+  `Lexeme.not_refused`, `Lexeme.advances` and `Segments.unique`;
+  `Examples.lean` states the book's near ties as named theorems of
+  Newspeak3, whose rules they pin -- `a:=`, `x::=`, `16rZZ`, `2r`, `1e`,
+  `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`, `(* (*
+  *)`, `'it''s'`, `#'abc`, `#(` among them, each segmentation built
+  apart (`prove_apart`, "The project and its gate").
+- **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex dialect
+  text`, one total function, a scanner a production, every call a tail
+  call, which terminates by the bytes left to read without fuel, the
+  dialect handed to the candidates (`candidatesAt`) and the refusal
+  (`refusalAt`) at each step; `lex_sound`, `lex_complete` and
+  `segmentation_exists_unique` -- in every dialect every text has
+  exactly one segmentation and `lex` computes it -- and each example of
+  `Examples.lean` computed again as `lex_<name>` by `decide +kernel`,
+  beside NewspeakNext's numbers, the examples of `ns-syntax`'s tests
+  (`lex_digit_separator_in_every_run`, `lex_misplaced_separators_refused`,
+  `lex_base_prefixes`, `lex_numbers_read_by_each_dialect` and their
+  neighbours; `lex_bar_runs_in_newspeakNext`,
+  `lex_no_mixin_operator_in_newspeakNext` and
+  `lex_bars_read_by_newspeak3`; `lex_strings_hold_their_escapes`,
+  `lex_the_boundary_code_points`, `lex_an_unknown_escape_is_refused`,
+  `lex_a_line_break_ends_an_ordinary_string_with_a_refusal`,
+  `lex_a_doubled_quote_is_two_strings` and their neighbours;
+  `lex_a_raw_string_keeps_its_backslashes`,
+  `lex_r_alone_stays_an_identifier`,
+  `lex_an_unterminated_raw_string_is_refused_at_its_opening` and their
+  neighbours; `lex_an_interpolation_is_a_head_its_tokens_and_a_tail`,
+  `lex_parentheses_inside_an_interpolation_are_counted`,
+  `lex_interpolations_nest`, `lex_a_multi_line_string_interpolates`,
+  `lex_raw_strings_and_symbols_do_not_interpolate`,
+  `lex_an_unterminated_interpolation_is_refused_at_its_head` and their
+  neighbours). The scanner (`lexFrom`) carries the interpolations open
+  as a list of its own, never as calls, so that an interpolation
+  nested as deep as the text likes costs no stack. An escape
+  is read by `evaluateExpression`, the book's production evaluated over
+  the text's characters with a bound on its steps that
+  `hasFuelFor_escapeBody` proves enough, and proved to answer what
+  `Matches` says (`evaluateExpression_sound`), so that the lexer and the
+  relation read an escape by one production.
+  `lake exe lex-file <path>` (`LexFile.lean`) prints a file's pieces
+  one a line, read in the dialect the file decides.
+- **The dialect of a text** (`TextDialect.lean`): `dialectOfText`, the
+  decision `r[lex.next.dialect]` states and
+  `ns_syntax::lexer::dialect_of` makes -- the whitespace and comments at
+  the text's start and its first token, read in Newspeak3 and nothing
+  past them (`firstTokenFrom`), NewspeakNext where that token is the
+  identifier `NewspeakNext` -- which `dialectOfText_eq` proves the
+  decision of the first token `lexReading` keeps. A piece that begins
+  with whitespace, `(`, `/`, a letter or `_`, where no raw string's
+  prefix stands, has the same candidates in every dialect
+  (`Candidate.inDialect`), so the whitespace, the comments and the
+  identifier a reading leads with -- `NewspeakNext`, which holds no `r`
+  (`not_raw_of_spelled`) -- are every dialect's
+  (`LeadsWith.inDialect`); a rule that differs by dialect touches that
+  proof only in its own constructor's case, whose first character is
+  another. `dialectOfFirstToken_of_segments` concludes that a text read
+  in the dialect it decides keeps the token that decided it, and
+  `Grammar/Composition.lean` proves that dialect the one the module's
+  language id selects (`dialectOfText_agrees`) and, of an accepted tree,
+  `dialectOfLanguageId` of its language id (`languageIdOf`) the dialect
+  the text was read in (`parseText_languageId`).
 - **The projection** (`Projection.lean`): `projectToRust` maps the
-  model's tokens onto `ns-syntax`'s 30 kinds, whitespace and comments
+  model's tokens onto `ns-syntax`'s 33 kinds, whitespace and comments
   dropped and a sign merged with its number, by a total table
   (`kindTable_is_toRust`, `TokenKind.toRust_reaches_every_kind`,
   `TokenKind.toRust_merges_only_numbers_and_strings`), proved to hide
@@ -677,28 +941,46 @@ named by the declarations that state it in a `-- spec:` line, about
   characters from a cursor it carries forward rather than through
   `characterAt`, which walks the text from its start
   (`projectToRustLoop`, made the compiled code by the `@[csimp]`
-  theorem `projectToRust_eq_projectToRustLoop`); `lexReading` is `lex`
-  with the pieces before a refusal kept (`lexReading_result`), and the
-  pieces it keeps are the book's: an accepted text's are its
+  theorem `projectToRust_eq_projectToRustLoop`), which takes no dialect,
+  since no kind maps differently by dialect; `lexReading dialect text`
+  is `lex` with the pieces before a refusal kept (`lexReading_result`),
+  and the pieces it keeps are the book's: an accepted text's are its
   segmentation's (`lexReading_accepted`), a refused text's a chain of
-  lexemes from its start, each after the one before it, up to the byte
-  where the refusal holds, the chain and the refusal its segmentation
-  (`lexReading_refused`, `LexemeChain`, `LexicalRefusal.position_eq`).
+  steps from its start, each after the one before it, and the refusal
+  the reading meets after the last, the chain and the refusal its
+  segmentation (`lexReading_refused`, `StepChain`, `RefusedAt`); a
+  refusal outside every interpolation holds at or past the chain's end
+  (`RefusedAt.stop_le_position`), and one an interpolation's string
+  meets may stand before pieces the chain read -- an interpolation the
+  text ends in at its string's head, a multi-line string's line at its
+  start -- so the differential run compares each side's pieces up to
+  the refusal.
 - **The productions as data** (`Productions.lean`,
   `ProductionsProofs.lean`, `ProductionsEquivalence.lean`; decision
   45): `CharacterExpression`, the lexical chapter's notation -- a
   spelling, a range, any character, a class the prose defines, a
   production by its name, a sequence, an ordered choice, `*`, `+`, `?`,
-  `!` and `&` --, `production`, each of the chapter's productions as a
-  value of it, by `LexicalName`, and `Matches`, its meaning, the
-  parsing expression grammar's over a text's characters, proved to have
-  one outcome at a position (`Matches.deterministic`); each production
-  read by it is proved equal to the relation of `Segmentation.lean`
-  that states its rule -- `identifier_matches`, `keyword_matches`,
-  `setterKeyword_matches`, `lineComment_matches`,
+  `!`, `&`, and a capture and its reference (decision 45) --, `production`, each
+  of the chapter's productions as a value of it, by `LexicalName`, and
+  `Matches`, its meaning, the parsing expression grammar's over a text's
+  characters, proved to have one outcome at a position
+  (`Matches.deterministic`); each production read by it is proved equal to the
+  relation of `Segmentation.lean` that states its rule -- `identifier_matches`,
+  `keyword_matches`, `setterKeyword_matches`, `lineComment_matches`,
   `blockComment_matches`, `metadataComment_matches`,
   `symbolSelector_matches`, `binarySelector_matches`,
   `decimalNumber_matches`, `radixNumber_matches`,
+  NewspeakNext's `nextDecimalNumber_matches`, `nextRadixNumber_matches`,
+  `prefixedNumber_matches`, `nextString_matches`,
+  `multiLineString_matches`, `rawString_matches`,
+  `rawMultiLineString_matches`, `stringHead_matches`,
+  `singleQuotedPart_matches`, `doubleQuotedPart_matches`,
+  `multiLinePart_matches`, `singleQuotedEnd_matches`,
+  `doubleQuotedEnd_matches`, `multiLineEnd_matches`, `nextSymbol_matches` and
+  `nextBinarySelector_matches`, which reads
+  the same production as `binarySelector_matches` with the bars
+  munched, a separated run of digits through
+  `DigitsLike` as an unseparated one,
   `singleQuotedString_matches`, `doubleQuotedString_matches`,
   `symbol_matches`, and the one-character productions through
   `CharacterLike`, whose repetitions are the relations' greedy runs.
@@ -707,9 +989,14 @@ named by the declarations that state it in a `-- spec:` line, about
   (`r[lex.number.sign]`), and a symbol's ordered choice takes the
   longest body the segmentation's relation allows, as its longest
   candidate does. `lex_sound`, `lex_complete`,
-  `segmentation_exists_unique` and `Segments.unique` are unchanged.
+  `segmentation_exists_unique` and `Segments.unique` are unchanged. A
+  production states one rule and takes no dialect: a NewspeakNext rule
+  that differs is a `LexicalName` of its own, `lex.next.*`.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
-  `GenerateProofs.lean`): "The differential run", below.
+  `GenerateOperatorSteps.lean`, `GenerateNumberSteps.lean`,
+  `GenerateNextNumberSteps.lean`, `GenerateOwnSteps.lean`, `GenerateProofs.lean`,
+  `GenerateInterpolations.lean`): "The
+  differential run", below.
 
 Every theorem the lexical model declares depends on Lean's standard
 axioms only.
@@ -794,14 +1081,35 @@ token. The compiled code reads the spellings from a cursor carried
 forward (`tokensOfLoop`, the `@[csimp]` theorem
 `tokensOf_eq_tokensOfLoop`), as the projection does, so that a long
 source takes linear time.
+An interpolated string's head, middle and tail are terminals of their
+own kinds, each a shape of its own (`Grammar/Shapes.lean`), which the
+production `interpolation` reads, NewspeakNext's primary its last
+alternative (`r[syntax.next.interpolation]`); in Newspeak3 the lexer
+reads no such terminal, and no production of its dialect reaches the
+production. `abstractOf` values each text as `ns-syntax`'s
+`literal_values::interpolation_values` does (`interpolationValues`,
+`interpolations_have_their_values`): its delimiters dropped, its escapes
+read, and in a multi-line string the closing line's indentation taken
+from each line that begins in a text, never from the text an
+interpolation's `)` begins.
 
 The two splits of decision 28 are functions from a terminal to the
 terminals it is read as, or none, both a split after the token's first
 character (`splitAfterFirst`): `splitClosingAngle`, a binary selector
-that begins with `>` read as `>` and the terminals `lex` reads from the
-rest of its characters (`r[syntax.closing-angle]`), and
-`splitDoubleBar`, a `||` read as `|` and the `|` `lex` reads after it
-(`r[syntax.vertical-bar]`). Each is proved to cover the terminal it
+that begins with `>` read in Newspeak3 as `>` and the terminals `lex`
+reads from the rest of its characters (`r[syntax.closing-angle]`), the
+rest of `>|||` `||` and `|` (`splitClosingAngle_reads_its_rest`), and in
+NewspeakNext nowhere, since NewspeakNext splits no closing `>`
+(`r[syntax.next.closing-angle]`, `splitClosingAngle_none_in_newspeakNext`),
+and `splitDoubleBar`, a `||` read in Newspeak3 as `|` and the `|` `lex`
+reads after it (`r[syntax.vertical-bar]`), and in NewspeakNext split
+nowhere, the `||` one token (`r[syntax.next.vertical-bar]`,
+`splitDoubleBar_none_in_newspeakNext`), each rest read in the
+module's dialect (`restRead`), as `Parser::take_closing_angle` and
+`Parser::take_bar` read it. The dialect is
+therefore a parameter of everything that reads a terminal -- `Matches`,
+`consumeAll`, `premiseSites`, the interpreter's `readTerminal` and the
+relation's `readAt`. Each is proved to cover the terminal it
 splits (`splitClosingAngle_covers`, `splitDoubleBar_covers`,
 `SplitCovers`): the first terminal begins where the token began and is
 joined as it was, the rest is exactly what `lex` reads from the token's
@@ -843,9 +1151,10 @@ lexical one extended, since a grammar refusal is never a lexical one --
 `lex` refuses before any grammar reads -- and the differential runs
 compare the two separately. `Refusal` holds the rule alone, positions
 not being compared (decision 7); the grammar's side conditions refuse
-through it. `Dialect` and `dialectOfLanguageId` give the dialect a
-language id selects, `syntax.language-id.unknown` refusing every other
-id (decisions 33 and 34).
+through it. `Dialect` and `dialectOfLanguageId`, in
+`FormalModel/Dialect.lean`, which both layers import, give the dialect
+a language id selects, none for every other id, which
+`syntax.language-id.unknown` refuses (decisions 33 and 34).
 
 The abstract syntax is `ns-syntax`'s AST (`crates/ns-syntax/src/ast.rs`)
 without layout, field for field: spans, comments, delimiters,
@@ -874,15 +1183,30 @@ number no farther from the value than any other, and of two as near the
 even significand -- and `nearestBinary64_isNearest` proves the bits
 below the sign bit that number and the sign bit the literal's sign, for
 every exact number of a positive radix; a string's is the text it holds,
-a single-quoted one's doubled quote read as one
-(`r[semantics.literal.string]`); a symbol's is its text, a quoted
-one's read as a string's (`r[semantics.literal.symbol]`). Each integer
+in Newspeak3 a single-quoted one's doubled quote read as one, in
+NewspeakNext each escape read as the character it names
+(`r[semantics.literal.string]`, `r[lex.next.string.escape]`), a
+multi-line string's its lines without the closing line's indentation,
+joined by line feeds but where a continuation joins two
+(`multiLineValue`, `r[lex.next.string.multi-line]`); a
+symbol's is its text, a quoted one's read as a string's
+(`r[semantics.literal.symbol]`). The value of a string or a symbol
+depends on the dialect, so a tree's meaning is read in one
+(`DerivationTree.fragment`, `readNode`), and `abstractOf` reads a
+module's in the dialect its language id selects: once in Newspeak3,
+whose reading of the id is every dialect's, and where that is
+NewspeakNext again in it; a code body's in the dialect it is parsed in
+(`abstractCodeBodyOf`). Each integer
 is written in JSON as a string of lowercase hexadecimal digits without
 a leading zero after a `-` where it is negative, which no reader rounds
 and which both sides write and read from the bits, in time linear in
 its length where decimal takes time quadratic in it, and a float's
 bits as sixteen hexadecimal digits. The model computes the values from
-the text (`Abstract.lean`'s `numberParts`, `integerValue`, `floatValue`,
+the text (`Abstract.lean`'s `numberParts`, which reads a NewspeakNext
+number as Newspeak3 writes its value -- its separators left out, its
+base prefix written as its radix, `Derivation.lean`'s
+`numberInRadixForm`, as `ns_syntax::lexer::number_in_radix_form` --,
+`integerValue`, `floatValue`,
 `stringValue`, `symbolValue`), its compiled code reading a literal's
 digits by halves (`digitsValueByHalves`, the `@[csimp]` theorem
 `digitsValue_eq_digitsValueByHalves`), so that a literal of a mebibyte
@@ -953,7 +1277,7 @@ of an object's keys never counts.
 | `ClassBody` | `header_slots`, `initializer_expressions` (expressions), `members` |
 | `Member` | `Class` `class`; `LazySlot` `slot`; `Method` `method` |
 | `InheritanceClause` | `prefix`, `receiver`, `receiver_type_arguments`, `messages` |
-| `InheritancePrefix` | `SelfPrefix`; `SuperPrefix`; `Outer` `name` |
+| `InheritancePrefix` | `SelfPrefix`; `SuperPrefix`; `Outer` `name`; `Parenthesized` `expression` |
 | `Slot` | `access`, `name`, `type_annotation`, `mutability`, `initializer`, `lazy`, `simultaneous` |
 | `SlotMutability` | `"Immutable"`, `"MutableInitialized"`, `"MutableBare"` |
 | `Method` | `access`, `pattern`, `return_type`, `where_clause`, `body` |
@@ -962,7 +1286,8 @@ of an object's keys never counts.
 | `KeywordPart` | `keyword` (without its colon), `parameter` |
 | `CodeBody` | `temporaries`, `statements` |
 | `Statement` | `Expression` `expression`; `Return` `expression` |
-| `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value` |
+| `Expression` | `Name` `name`, `type_arguments`; `Self` `type_arguments`; `Super` `type_arguments`; `Outer` `type_arguments`, `name`, `name_type_arguments`; `Literal` `literal`; `Tuple` `elements`; `Pattern` `pattern`; `Block` `parameters`, `body`; `Send` `receiver` (`null` for the implicit receiver), `messages`; `Cascade` `receiver`, `first`, `rest`; `Assignment` `target`, `value`; `Interpolation` `parts` |
+| `InterpolationPart` | `Text` `text` (the head's, a middle's or the tail's token as written), `value`; `Expression` `expression` |
 | `MessageSend` | `selector`, `arguments`, `eventual`, `type_arguments` |
 | `Selector` | `Unary`, `Binary` or `Keyword`, each `name`, a keyword selector with every colon |
 | `Literal` | `Integer` `text`, `value` (lowercase hexadecimal, `-` before a negative one); `Float` `text`, `value` (the binary64 bits, sixteen lowercase hexadecimal digits); `String` `text`, `value`; `Symbol` `text`, `value`; `Boolean` `value`, `type_arguments`; `Nil` `type_arguments` |
@@ -990,12 +1315,21 @@ grammar as an inductive relation, `Derives dialect nonterminal
 input rest tree`: `nonterminal` derives the terminals of `input` before
 `rest`, as the derivation tree `tree`, in `dialect`. `Nonterminal` has a
 constructor for every production of the book, the canonical type
-grammar's among them, and two the model adds: `number`, a number token
-or a `-` joined to a decimal number (decision 2), and `objectLiteral`,
-the gap's production. `Derives` has one constructor for every
-alternative of every production, in the book's order, every one holding
-in both dialects, since NewspeakNext has no production of its own yet
-(decision 33). An alternative's right-hand side is data, a list of
+grammar's among them, and three the model adds: `number`, a number
+token or a `-` joined to a decimal number (decision 2), `objectLiteral`,
+the gap's production, and `receiverClause`, the clause NewspeakNext's
+superclass clause, mixin applications and object literal read, an
+inheritance clause or one whose receiver is an expression in
+parentheses (`r[syntax.next.inheritance-clause.parenthesized]`).
+`receiverClause` stands apart from `inheritanceClause`, which
+Newspeak3's productions read, because the class-side lemma reads the
+first shapes of both dialects as one table (`relationLookahead`): a clause that
+may begin with `(` in `inheritanceClause` would begin as Newspeak3's class body
+does after a class header's `=`, and the check of that choice would no longer be
+settled by the first token. `Derives` has one constructor for every
+alternative of every production, in the book's order, holding in both
+dialects or, where a dialect has an alternative of its own, in that
+dialect alone (decision 33). An alternative's right-hand side is data, a list of
 `Item`s -- terminals, nonterminals, optional parts, repetitions, inner
 choices and joined parts -- which `DerivesItems` reads as a
 context-free grammar does: an optional part present or absent, a
@@ -1192,8 +1526,9 @@ its messages make, and an outer send, `outer [typeArguments] name
 [typeArguments]`, is the expression `Outer`, the receiver of the
 messages after it, as the projection of `ns-syntax`'s tree has both.
 
-`formal-model/FormalModel/Grammar/Examples.lean` proves the texts the
-book decides by these points and the splits, each a named theorem with
+`formal-model/FormalModel/Grammar/Examples.lean` and, from the splits
+on, `SplitExamples.lean` prove the texts the book decides by these
+points and the splits, each a named theorem with
 its tree or its refusal: `class Pair = other = Object new () ()` has the
 binary factory, `class A = p = S foo bar () ()` the superclass clause `p
 = S foo bar`, `[:x | || x + 1]` an empty temporary section, `lazy public
@@ -1209,7 +1544,18 @@ and a reserved word after `outer` and a where clause's malformed
 argument index break their conditions. Each theorem names the rules it
 shows in its `-- spec:` lines. A derivation is found by a search tactic
 and a refusal by inverting every derivation a hypothesis could be; the
-kernel checks what they prove.
+kernel checks what they prove; both are `ExampleTactics.lean`'s, which
+`NextExamples.lean`, NewspeakNext's examples, shares. A derivation of a
+nonterminal is inverted through its own case analysis,
+`Derives.cases_<nonterminal>`, which `ExampleTactics.lean` declares for
+every nonterminal and whose cases are the
+nonterminal's alternatives alone, so that the alternatives of every
+other nonterminal are refuted once there and not again at each
+inversion. Each search and each inversion is proved apart
+(`proveApart`, `ProveApart.lean`), a refusal for every dialect refuted
+one dialect at a time, and the theorems are elaborated one after
+another (`Elab.async` off), so that the largest refusals' peaks of
+memory never add up ("The project and its gate").
 
 ### The abstract syntax of a derivation tree
 
@@ -1237,9 +1583,12 @@ match the alternative's items (`FragmentsMatch`): a terminal's leaf a
 token of the terminal's class, a nonterminal's node its shape, an
 optional part present or absent, a repetition's runs one after another,
 one alternative of a choice. Each alternative's case inverts that match
-over its concrete items and evaluates `readNode`, one closing tactic for
-all of them but the twelve that read a repetition or a cascade, which
-are lemmas of their own. So the alternative indices and the child
+over its concrete items and evaluates `readNode`: the twelve that read a
+repetition or a cascade are lemmas written out, and every other
+alternative's case is `Derives.alternativeFits_<alternative>`, a lemma
+the module declares for it and proves by one closing tactic, so that
+the induction only names it and no declaration closes every node's
+shape at once. So the alternative indices and the child
 shapes `readNode` matches are checked against every alternative of the
 relation: reordering an alternative or changing its items fails the
 proof rather than the differential run. The object literal's node is
@@ -1458,13 +1807,16 @@ a throw or a level to what it holds, `x+` to `x` followed by `x*` -- and
 meaning, that a success derives its erased items wherever every
 nonterminal it called derives its tree (`CallsDerive`). Where the
 relation's constructor is the alternative's items, `derives_of_items`
-makes the node at once; at the eleven PEG points (`pegPoint`) a bridge
+makes the node at once; at the PEG points (`pegPoint`) a bridge
 reads the premise off the predicate the PEG checked: the compilation
 unit's guard and the language id it did or did not find
 (`bridge_compilationUnit`, `languageId_failure_not_begins`), the
 language id's two forms, the inheritance clause without a prefix, the
 access modifier a method, a lazy slot or a slot definition did not take,
 the first tokens of the message after `super` (`messageBegins_success`),
+the `{` after a factory's `extends` and a clause's unary `with`
+(`EvaluatesSequence.brace_last`), the object literal a primary's name
+does not begin (`bridge_primaryName`),
 the end of a `||` selector's joined special tokens, and an instance
 side's members, each a nested class or read behind `!([accessModifier]
 "class" name)` -- where no class head begins the input, so from
@@ -1808,12 +2160,16 @@ alternatives' soundness up to the point's weight
 (`FirstAlternativesSoundBelow`, "The negative premises answered") --
 and
 bounds the relation by the shapes of first tokens: `relationLookahead`,
-what each nonterminal's derivations begin with, and `relationFollow`,
-what each may leave, both computed once and checked closed by the kernel
-(`derives_accounted`, `follows_accounted`); a shape is a token's kind,
-an identifier or a binary selector the grammar names by its text counted
-apart (`Grammar/Shapes.lean`), and a name that is not reserved has no
-reserved word's shape (`terminalStarts`), so that the first token
+what each nonterminal's derivations begin with in either dialect, which
+the class-side lemma reads, `dialectLookahead`, what they begin with in
+a dialect, which the follow and the site checks read, since NewspeakNext's
+`return` begins no expression while Newspeak3's name `return` may, and
+`relationFollow`, what each may leave in a dialect, all computed once
+and checked closed by the kernel
+(`derives_accounted`, `dialect_derives_accounted`, `follows_accounted`); a shape
+is a token's kind, an identifier or a binary selector the grammar names by its
+text counted apart (`Grammar/Shapes.lean`), and a name that is not reserved has
+no reserved word's shape (`terminalStarts`), so that the first token
 tells it from `self`, `super`, `outer` and the literal words.
 `Grammar/Starts.lean` bounds the PEG the same way: by the first token,
 where an expression fails, reads nothing or throws (`Evaluates.obeys`),
@@ -1889,7 +2245,8 @@ then follows (`followed_of_placedIn`).
 
 It settles all 28 obligations the first token left in each dialect, so
 that `nodeResidue` is empty at every nonterminal, which the kernel
-checks (`nodeResidue_empty_check`): the items two or three tokens settle
+checks, a quarter of the nonterminals at a time
+(`nodeResidue_empty_check`): the items two or three tokens settle
 -- alternatives that share a leading `<-:` or `name`, or that part at
 the token after a `.`, in `message`, `messages`, `cascade`,
 `keywordMessage`, `keywordArgument`, `inferenceExpr`,
@@ -1992,7 +2349,17 @@ lockstep clause (`instanceSideExclusion_holds`). And
 inside the primary's level and the `&` where `beginsWithMessage` says a
 message's first tokens follow (`messageBegins_succeeds`), and its
 earlier alternatives, each a level, fail inside it, since `super`'s
-shape begins none of them. The class declaration's and the slot
+shape begins none of them; `primary_name_pointComplete` reads the name
+and its type arguments inside the level, in NewspeakNext after the `!`
+that `beginsWithObjectLiteral` passes (`objectLiteralBegins_fails`).
+`classFactory_extends_pointComplete`, `message_with_pointComplete` and
+`clauseUnaryMessage_with_pointComplete` read `extends` or `with` and the
+`&"{"` (`leftBrace_succeeds`), their earlier alternatives failing at the
+word: the factory's `!"extends"`, a clause's `(name but not "with")`
+after the same `<-:`, and the message's other alternatives by its shape
+but the generic keyword's, which reads `with` and fails at the `{`
+where its type arguments' `[` is expected
+(`genericKeyword_fails_at_brace`). The class declaration's and the slot
 section's second alternatives are proved by one theorem,
 `secondAlternative_pointComplete`: the node's negative premise
 (`FirstAlternativeTooDeep`, below) says no reading through the first
@@ -2054,15 +2421,15 @@ what follows runs at depths the item list does not fix. The lockstep
 clause needs none: the types it calls by the induction's hypothesis
 stand wherever they derive (`Derives.stands`).
 
-**The literal tables.** The kernel checks the three tables the analyses
-read -- `relationLookahead`, `relationFollow` and `grammarStarts` -- as
-literals, far faster than it would run the iterations that find them,
-and checks each table closed, which keeps it sound whatever it holds.
-`Grammar/Tables.lean` computes the least solution each literal must be,
-by the same iterations in Lean's interpreter, and holds every literal to
-it with `#guard`, so that a grammar change that leaves a table sound but
-no longer the least fails the build, naming the table; its last check
-then fails with the computed tables as the Lean source of the literals,
+**The literal tables.** The kernel checks the tables the analyses
+read -- `relationLookahead`, `dialectLookahead`'s and `relationFollow`'s
+table for each dialect and `grammarStarts` -- as literals, far faster than it
+would run the iterations that find them, and checks each table closed, which
+keeps it sound whatever it holds. `Grammar/Tables.lean` computes the least
+solution each literal must be, by the same iterations in Lean's interpreter, and
+holds every literal to it with `#guard`, so that a grammar change that leaves a
+table sound but no longer the least fails the build, naming the table; its last
+check then fails with the computed tables as the Lean source of the literals,
 which replaces them. No proof depends on the iterations.
 `FirstAlternativeExcluded` is answered at every evaluation ("The
 negative premises answered", "The class-side lemma").
@@ -2129,27 +2496,48 @@ exists.
 theorem parseText_spec :
     (∀ tree, (∃ result, parseText text = .parsed result ∧
         result.Accepted tree) ↔
-      ∃ pieces, Segments text (.ok pieces) ∧
-        Valid (moduleDialect (tokensOf text pieces)) .compilationUnit
+      ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+        Valid (dialectOfText text) .compilationUnit
           (tokensOf text pieces) tree) ∧
     (∀ refusal, parseText text = .lexRefused refusal ↔
-      Segments text (.error refusal)) ∧
+      Segments (dialectOfText text) text (.error refusal)) ∧
     (∀ rule, parseText text = .parsed (.thrown rule) →
-      ∃ pieces, Segments text (.ok pieces) ∧
-        RefusalExplained (moduleDialect (tokensOf text pieces))
-          .compilationUnit (tokensOf text pieces) rule)
+      ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+        RefusalExplained (dialectOfText text) .compilationUnit
+          (tokensOf text pieces) rule)
+theorem dialectOfText_agrees
+    (segments : Segments (dialectOfText text) text (.ok pieces)) :
+    moduleDialect (tokensOf text pieces) = dialectOfText text
+theorem parseText_languageId (parsed : parseText text = .parsed result)
+    (accepted : result.Accepted tree) :
+    dialectOfLanguageId (languageIdOf tree) = some (dialectOfText text)
+theorem parseText_accepted_balanced
+    (parsed : parseText text = .parsed result)
+    (accepted : result.Accepted tree) :
+    ∃ pieces, Segments (dialectOfText text) text (.ok pieces) ∧
+      ∀ pair : BracketPair, tokensProfile pair (tokensOf text pieces) = (0, 0)
 ```
 
+`parseText` lexes and parses a module in the dialect its lexer decides
+before its first token, as `ns-syntax` does, and `dialectOfText_agrees`
+proves that dialect the one the module's language id selects wherever
+the text lexes; of an accepted tree, `parseText_languageId` says it of
+the language id the tree holds, `dialectOfLanguageId` reading its text.
+`parseText_accepted_balanced` says that an accepted module's tokens
+balance in each pair of brackets, from `Derives.balanced` and
+`Valid.balanced`, the input a valid derivation reads having its
+frontier's profile; `parse_for_editor` sends a source whose tokens do
+not balance to the bracket-repair pass without a first read on it
+(`frontend.md`, "Recovery").
 A module's text is accepted with a tree exactly where its one
-segmentation's terminals have that valid tree in the dialect their
-language id selects, refused by the lexer exactly where its
-segmentation is that refusal, and refused by the grammar only where
-those terminals have no valid tree; `RefusalExplained` is
-`parse_refusal_sound`'s conclusion of those terminals, so that the
-refusal's rule is the condition their tree breaks first where they
-derive within the limit. `parseCodeBodyText_spec` says the same of a
-code body in the dialect of its frame; both are instances of
-`parseTextWith_spec`.
+segmentation's terminals have that valid tree in that dialect, refused
+by the lexer exactly where its segmentation is that refusal, and refused
+by the grammar only where those terminals have no valid tree;
+`RefusalExplained` is `parse_refusal_sound`'s conclusion of those
+terminals, so that the refusal's rule is the condition their tree breaks
+first where they derive within the limit. `parseCodeBodyText_spec` says
+the same of a code body in the dialect of its frame; both are instances
+of `parseTextWith_spec`.
 
 ## Trust
 
@@ -2186,10 +2574,10 @@ runs:
 
 What the differential run compares is tied to the proofs too: the
 pieces `lexReading` keeps of a refused text, which `lex` drops, are
-proved to be lexemes read one after another from the text's start up
-to the byte where the compared refusal holds (`lexReading_refused`), so
-that a token or comment compared before a refusal is the book's, not
-only a final answer.
+proved to be steps read one after another from the text's start, the
+compared refusal the one the reading meets after them
+(`lexReading_refused`), so that a token or comment compared before a
+refusal is the book's, not only a final answer.
 
 A proof by evaluation is `decide +kernel`, which the kernel checks. The
 differential tests are tests, run as compiled Lean programs; theorems
@@ -2211,21 +2599,26 @@ text begins -- and both lexers stop reading there.
 
 The lexer's comparison is built. `cargo xtask gates lean` runs
 `ns-next-analyzer dump-tokens` over every `.ns` under `corpus`,
-`goldens`, `crates/ns-runtime/core-library`, `benchmarks` and
-`formal-model/fixtures/lexical` into
+`goldens`, `crates/ns-runtime/core-library`, `benchmarks`,
+`formal-model/fixtures/lexical` and `formal-model/fixtures/syntax` into
 `target/formal-model/dump-tokens.jsonl`, one JSON document a file, and
 then the compiled `lexer-differential` over it
 (`formal-model/Differential/Lexer.lean`,
 `xtask/src/lexer_differential.rs`). The runner reads of each document
-the file's name, its tokens' kinds and `"bytes": [start, end]` -- UTF-8
-byte offsets, `EndOfInput` left out -- and its `"refusals"`, each lexer
-diagnostic's `rule` and `bytes`; it lexes the file itself with
-`lexReading`, which is `lex` with the pieces before a refusal kept
-(`lexReading_result`) -- what it keeps proved to be the book's reading,
-so that the tokens and comments compared before a refusal are the
-lexemes the rules give, each after the one before it, ending where the
-compared refusal holds (`lexReading_refused`, `lexReading_accepted`)
--- and projects the pieces onto `ns-syntax`'s
+the file's name, its dialect, which it compares with the one the
+model's lexer decides from the text (`dialectOfText`), its tokens'
+kinds and `"bytes": [start, end]` -- UTF-8 byte offsets, `EndOfInput`
+left out -- and its `"refusals"`, each lexer diagnostic's `rule` and
+`bytes`; it lexes the file itself in the dump's dialect with
+`lexReading`, which is `lex` with the pieces
+before a refusal kept (`lexReading_result`) -- what it keeps proved to
+be the book's reading, so that the tokens and comments compared before a
+refusal are the steps the rules give, each after the one before it,
+the compared refusal the one the reading meets after them
+(`lexReading_refused`, `lexReading_accepted`), each side's pieces
+compared up to the refusal's byte, since a refusal an interpolated
+string meets may stand before pieces read after it --
+and projects the pieces onto `ns-syntax`'s
 tokens with `projectToRust` (`formal-model/FormalModel/Lexical/Projection.lean`):
 whitespace and comments dropped, a `-` that is a number's sign merged
 with its number as `lex.number.sign` reads it, the two kinds of number
@@ -2270,67 +2663,126 @@ under which rule, and an xtask test holds it to the files.
 
 Beside the sources and the fixtures the lexers are compared over
 generated texts (`formal-model/FormalModel/Lexical/Generate.lean`, the
-executable `lake exe generate-lexical --random <count> --seed <seed>
---exhaustive <length> <out-dir>`, `xtask/src/generated_texts.rs`), in
-three families. Random sequences of *atoms* -- a token, a run of
-whitespace or a comment, each spelled concretely -- drawn with
-Plausible's `Gen` from a catalogue of 137 that holds every kind of token
-the book names, every punctuation token, the reserved words and the
-words with tokens of their own, the words the grammar reads by their
-text and the language ids of both dialects, which the generated
-programs print, whitespace of each of the book's five
-characters, a carriage return and a line feed together among them,
-block, nested, metadata and line comments, characters outside ASCII of
-two, three and four bytes in strings and comments, and the near
-ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||` and `|`,
-`#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a boundary which first characters may
-follow it without changing how it is read, and `arrange` puts a space, a
-line break or an empty comment between two atoms that may not touch, so
-that two identifiers never fuse, `a` before `:` never becomes a keyword
-and `-` before a radix number never becomes its sign. Such a sequence
-prints as a text `lex` reads back into exactly its pieces
+executable `lake exe generate-lexical [--dialect <dialect>] --random
+<count> --seed <seed> --exhaustive <length> <out-dir>`,
+`xtask/src/generated_texts.rs`), in three families, each text of the
+dialect `--dialect` names, `newspeak3` where it is left out, and a
+NewspeakNext text beginning with its language id and a line feed
+(`dialectHeader`), so that both lexers read it in its dialect. Random
+sequences of *atoms* -- a token, a run of whitespace or a comment, each
+spelled concretely -- drawn with Plausible's `Gen` from a catalogue of
+138 read alike in both dialects, for Newspeak3 its `||`, `<:`, `^`,
+`'it''s'` and `"""` besides (`newspeak3Atoms`), and for NewspeakNext 12
+numbers of its own (`nextNumberAtoms`) -- separators in every run of a
+number, each base prefix, `0x0` -- which Newspeak3 reads as several
+tokens, `||`, `|||`, `||=` and `||>` (`nextBarAtoms`), which it reads
+otherwise, and 19 strings and quoted symbols (`nextStringAtoms`) --
+every escape, a scalar value's escape at the ends of its ranges and in
+either case, a quote escaped in a string of either quote, `#"a b"` --
+which it reads otherwise too, and 9 multi-line strings
+(`nextMultiLineAtoms`) -- each of the three line breaks, an
+indentation of spaces, of a tab and of none, no line, blank lines, a
+line indented further, a continuation, directly and after a space and
+a tab, quotes, escapes and characters
+outside ASCII inside -- which Newspeak3 reads as one-character strings
+around other tokens, and 10 raw strings (`nextRawAtoms`) -- of either
+quote, a `\` its own, a quote that fewer `#` follow inside, the empty
+ones, multi-line ones with a line feed, a carriage return and a line
+feed together and no line, a `\` and a `"""` inside -- which it reads
+as the identifier `r` before a string (`catalogueOf`), the identifier
+`r` of the catalogue followed by no quote and no `#`; the catalogue holds every
+kind of token the book names, every punctuation token, the reserved words and
+the words with tokens of their own, the words the grammar reads by their text
+and the language ids of both dialects, which the generated programs print,
+whitespace of each of the book's five characters, a carriage return and a line
+feed together among them, block, nested, metadata and line comments, characters
+outside ASCII of two, three and four bytes in strings and comments, and the near
+ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, in Newspeak3 `|||` as
+`||` and `|`, `#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each
+atom states by a
+boundary which first characters may follow it without changing how it is
+read, and `arrange` puts a space, a line break or an empty comment
+between two atoms that may not touch, so that two identifiers never
+fuse, `a` before `:` never becomes a keyword and `-` before a radix
+number never becomes its sign. Such a sequence prints as a text `lex`
+reads back, in its dialect, into exactly its pieces
 (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
-itself before whatever its boundary allows, `GenerateSteps.lean`), so a
+itself before whatever its boundary allows, `GenerateSteps.lean`,
+`GenerateOperatorSteps.lean`, `GenerateNumberSteps.lean`,
+`GenerateNextNumberSteps.lean` and `GenerateOwnSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
-text stand six near misses, about which nothing is claimed: a
-character deleted, doubled or swapped at a boundary between two atoms,
-a reserved word where a name stands, and a `$` and a byte-order mark
-inserted at a boundary -- the characters no rule reads that the
-exhaustive alphabet leaves out. And every text up to a length
-over a reduced alphabet of 27 characters, one for each class the
-lexical rules tell apart (`reducedAlphabet`, each justified in its
-comment): `a`, `z`, `A`, `1`, `9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`,
-`<`, `>`, `|`, `/`, `*`, `(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed
-and `é`. The gate draws 10,000 random texts from a seed fresh at every
-run, which its log prints and `NS_NEXT_LEXICAL_SEED` repeats, writes
-every text of up to four characters -- 621,881 files with the near
-misses, into `target/formal-model/generated/` -- and compares them as it
-compares the sources, the dumps run in parallel, in about 100 seconds
-on the development machine. A generator whose draws fail, or a run that
-writes fewer texts than asked, fails twice over: `generate-lexical`
-exits with status 1 when it wrote fewer random texts, near misses or
-exhaustive texts than its arguments ask, and the gate counts the files
-in each directory it had written, so that a failed seed never leaves the
+text stand seven near misses, about which nothing is claimed: a
+character deleted, doubled or swapped at a boundary between two atoms, a
+reserved word of the text's dialect where a name stands (`return` among
+NewspeakNext's, `reservedWordsOf`), a `$` and a byte-order mark inserted
+at a boundary -- the characters no rule reads that the exhaustive
+alphabet leaves out -- and a string NewspeakNext refuses inserted at a
+boundary (`nearMissStrings`): an unknown escape, a scalar value's
+escape just past each end of its ranges, empty, of seven digits or
+without its braces, a line break in a string and in a quoted symbol, a
+`\` before a line break in a one-line string, and a `"""` that no line
+break follows, a multi-line string the text ends in, one with a line
+indented less than its closing line or by a tab where it has spaces,
+one whose closing `"""` follows other text, one with an unknown escape,
+one whose last line ends in a continuation, a `\` before a space and a
+line break in a one-line string and a symbol of one, a raw string the
+text ends in, of either quote and with `#`s, one with fewer `#`s at its
+end than at its start, a line break in a one-line raw string, a raw
+`"""` that no line break follows, a multi-line raw string with a line
+indented less than its closing line, one whose closing delimiter
+follows other text, and `r#"""#`; and interpolations -- one, two and
+nested ones a string reads, one the text ends in, alone and inside
+another, a string the text ends in after one, a line break after one
+in a one-line string, a multi-line string's line after one indented
+less than its closing line, a closing `"""` after one on its line, an
+unknown escape after one, and a quoted symbol's `\(`, which is no
+interpolation -- and a `^`, which NewspeakNext refuses
+(`lex.next.caret-refused`), beside one in a string, which it reads.
+And every text up to a length over a reduced alphabet of 27
+characters, one for each class the lexical rules tell apart
+(`reducedAlphabet`, each justified in its comment): `a`, `z`, `A`, `1`,
+`9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`, `<`, `>`, `|`, `/`, `*`,
+`(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed and `é`, and for
+NewspeakNext the base prefixes' `x`, `o` and `b` and the `\` of an
+escape besides (`reducedAlphabetOf`), 31. The gate draws 10,000 random texts of
+each dialect from a seed fresh at every run, which its log prints and
+`NS_NEXT_LEXICAL_SEED` repeats, writes every Newspeak3 text of up to
+four characters -- 631,881 files with the near misses, into
+`target/formal-model/generated/newspeak3/` -- and every NewspeakNext
+text of up to three, each after its language id -- 110,784 files, into
+`target/formal-model/generated/newspeakNext/`, three characters meeting
+every near tie of a separator and a prefix, `1__`, `0x_`, `_.` and
+`0b2`, and an escape's, `'\'` and `'\0`, in a twentieth of four's
+texts; a multi-line string takes seven characters at the least,
+`"""`, a line break and `"""`, so that no exhaustive text forms one, and
+three characters meet only its opening without a line break, `"""`
+refused at its first `"` -- the multi-line strings are the catalogue's
+and the near misses' -- and compares them as it compares the
+sources, the dumps run in parallel, in about 120 seconds on the
+development machine. A generator whose draws fail, or a run that writes
+fewer texts than asked, fails twice over: `generate-lexical` exits with
+status 1 when it wrote fewer random texts, near misses or exhaustive
+texts than its arguments ask, and the gate counts the files in each
+directory it had written, so that a failed seed never leaves the
 exhaustive texts alone to compare. Once the generated programs are
 compared too (below), the gate runs the plugin's `lexerComparisonTest`
 once through its Gradle wrapper over both directories, which the
 variables `NS_NEXT_GENERATED_LEXER_TEXTS` and
-`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, which hands
-them to the test as system properties, declares the directories' names
-inputs and the run never up to date nor cached, so that every fresh
-draw is compared -- not each text an input, whose fingerprints took
-longer than the comparison and exhausted Gradle's heap: the Kotlin lexer
-meets every text and every program the model met. The texts are written
-at every run and never committed; without the variable, as in the commit
-gate, the test compares the sources and the fixtures alone.
+`NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, which hands them
+to the test as system properties, declares the directories' names inputs
+and the run never up to date nor cached, so that every fresh draw is
+compared -- not each text an input, whose fingerprints took longer than
+the comparison and exhausted Gradle's heap: the Kotlin lexer meets every
+text and every program the model met. The texts are written at every run
+and never committed; without the variable, as in the commit gate, the
+test compares the sources and the fixtures alone.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,137 files,
-848,227 tokens, 24,175 comments and 38 refusals; the generated texts,
-621,881 files, 2,133,977 tokens, 151,894 comments and 255,980 refusals,
-the counts of the random ones varying with the seed; no disagreement.
-The generated texts took 100 seconds on the development machine, their
-writing 65 and the model's comparison 35, and the plugin's test 11
-seconds of its run over the texts and the programs.
+The last run, on 2026-12-19: the sources and the fixtures, 1,514 files,
+867,035 tokens, 24,223 comments and 96 refusals; the generated texts of
+both dialects, 742,665 files, 3,575,272 tokens, 283,264 comments and
+304,209 refusals, the counts of the random ones varying with the seed;
+no disagreement. The generated texts took 127 seconds on the
+development machine, their writing 81 and the model's comparison 46.
 
 The grammar's comparison is built over the sources and fixtures of its
 own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
@@ -2381,20 +2833,24 @@ files. They are test inputs: neither the formatter nor a formatting
 test reads them.
 
 The long inputs (`xtask/src/long_inputs.rs`) hold the grammar too: a
-chain of 100,000 messages, 50,000 unary and 50,000 binary, and each
-kind `r[syntax.nesting-limit]` counts -- nested classes, parentheses,
-setter keywords, patterns, the four type factors and inference
-expressions -- at the deepest nesting the limit allows and a level
-deeper, and a mebibyte each of four texts that split a token again and
-again: statements closing two patterns with one `>>`, methods whose
-annotation's `>` touches their `=`, blocks whose `||` ends their
-parameters and opens their temporaries, and subtractions of a negative
-number ([frontend.md](frontend.md), "Splitting a token"), and four
+chain of 100,000 messages, 50,000 unary and 50,000 binary, in a module
+of each dialect, and each kind `r[syntax.nesting-limit]` counts --
+nested classes, parentheses, setter keywords, patterns, the four type
+factors, inference expressions and interpolated strings, and in
+NewspeakNext's own braces and brackets its nested classes, closures,
+tuples, block types and tuple types -- at the deepest nesting the limit
+allows and a level deeper, a NewspeakNext interpolation nested 10,000
+deep, which both parsers refuse at its 129th level, and a mebibyte each of four
+texts that split a token again and again: statements closing two patterns with
+one `>>`, methods whose annotation's `>` touches their `=`, blocks whose `||`
+ends their parameters and opens their temporaries, and subtractions of a
+negative number ([frontend.md](frontend.md), "Splitting a token"), and four
 number literals of a mebibyte of digits each, a decimal integer, a
 decimal float, a radix-36 integer and a radix-7 float, which the
 runtime's reader reads into the dump and the model reads from the
-text. `dump-syntax` must accept the first of each pair, the texts of
-splits and the literals and refuse the second of each pair naming
+text. `dump-syntax` must accept the chains, the first of each pair, the
+texts of splits and the literals and refuse the second of each pair and
+the deep interpolation naming
 `syntax.nesting-limit`, and the grammar's differential run over them
 must find the same verdicts and abstract syntax, each `dump-syntax`
 process and the run refused after 60 seconds: the compiled reference
@@ -2407,10 +2863,10 @@ splits, or a reader of digits quadratic in a literal's length -- the
 runtime's took 23 s on the radix-36 literal in a release build when
 the dump wrote it in decimal -- fails the limit.
 
-The last run, on 2026-12-14: the sources and the fixtures, 1,075
-files, 1,023 accepted and 52 refused, the round trip over the same
-1,075 lines; the long inputs, 23 files, 14 accepted and 9 refused, in
-about 16 seconds, most of it the debug build's dumps of the four
+The last run, on 2026-12-19: the sources and the fixtures, 1,261
+files, 1,100 accepted and 161 refused, the round trip over the same
+1,261 lines; the long inputs, 41 files, 25 accepted and 16 refused, in
+about 21 seconds, most of it the debug build's dumps of the four
 mebibytes of splits; no disagreement. The run over the sources and the
 fixtures took about seven seconds on the development machine, most of
 it the dumps.
@@ -2427,49 +2883,99 @@ alternative -- headed by `Newspeak3`, `NewspeakNext` or no language id,
 each a third of the time, and walked over the table of the dialect its
 header selects, so that a production one dialect has of its own is drawn
 in its programs and in no other's, its tokens spelled by
-the lexical catalogue's atoms and separated by spaces, line breaks, a
+the lexical catalogue's atoms -- a program's tokens drawn from its
+dialect's (`catalogueOf`, `atomsOfKindIn`, `numberAtomsIn`), so that a
+NewspeakNext program holds no `<:` -- and separated by spaces, line breaks, a
 tab and comments, `arrange` putting a space where two would touch; the
 first two programs hold a unary and a binary chain of 20,000 messages,
 as long as
 [issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s.
-A draft is written only where a decidable check holds -- its atoms
-catalogued, its arrangement one `arrange` joins, its text within the
-source limit, and the reference parser accepting its tree -- and such a
+The catalogue holds `extends`, `with`, `object` and `satisfies`, which
+NewspeakNext's grammar reads by their text and the lexer reads as
+names: without an atom of each the walk finds none where a class
+header's superclass clause or mixin application, an object literal or a
+type parameter's bound begins and the draft fails the check, so that
+before they were added no program held a clause. With them a
+NewspeakNext program draws class headers with `extends` and `with`
+clauses, the parenthesized receiver of either among them, and the
+words where they are names.
+A NewspeakNext program draws interpolated strings too: their heads,
+middles and tails are no atoms of the catalogue, since how a middle or a
+tail is read depends on the interpolations open around it, but
+`interpolationAtoms` beside it (`Lexical/Generate.lean`) -- a head of
+either quote, a middle and a tail of either quote, each with an empty
+text, one character and one outside ASCII, none holding a `\`, a quote
+or a line break -- and the walk takes primary's interpolation
+alternative as any other, its tail of the innermost open string's
+quote, and between two tokens inside an interpolation draws only a
+space, a tab or a comment of one line, since a one-line string holds no
+line break (`separatorChoicesOnOneLine`). A draft is written only where
+a decidable check holds -- its atoms the catalogue's of the dialect its
+text is read in or, in NewspeakNext, an interpolated string's parts
+(`programAtomsOf`), its arrangement one `arrange` joins, its
+interpolations closing in order as the lexer's stack would read them
+(`interpolationsClose`: a head opens one, a middle or a tail stands where
+its expression holds no `(` open, a tail is of its string's quote, and
+inside one no atom holds a line break), its text within the source
+limit, and the reference parser accepting its tree -- and such a
 program prints as a text `parseText` accepts with exactly the tree the
 walk built (`parseText_print`, `GenerateProofs.lean`, and with it a
 `Valid` tree in the dialect its id selects), so a failed comparison is
-never the generator's fault; about three drafts in ten fail the check,
+never the generator's fault; about two drafts in five fail the check,
 most of them at a `super` or a label the walk does not look ahead for.
-Beside each program stand four near misses, about which nothing is
+The lexical part of that rests on `lex_print_interpolated`
+(`Lexical/GenerateInterpolations.lean`): the reading follows the
+lexer's stack of open interpolations with the generator's own
+(`Represents`, `interpolationStep`), a catalogue atom inside an
+interpolation read as outside it -- no `)` of its own closes the
+interpolation, a `(` and a `)` counted, none holding a line break --, a
+head opening an interpolation of its quote, and a middle or a tail,
+its `)` reached where the expression holds no `(` open, reading the
+string's text to its `\(` or its quote whatever follows.
+Beside each program stand six near misses, about which nothing is
 claimed: a token deleted, two neighbouring tokens swapped, a name made a
-reserved word, and a header no dialect has -- `class`, an access
+reserved word, a header no dialect has -- `class`, an access
 modifier or another name as the language id, in place of the program's
-own or before its first token. No program the walk draws is so headed:
-such an id selects no dialect, and the text is refused
+own or before its first token --, an interpolation left open, its
+string's last tail deleted or, in a program with none, a head put before
+a token, and an interpolation's `)` dropped, a middle's or a tail's or,
+in a program with neither, a `)` token deleted. No program the walk draws is so
+headed: such an id selects no dialect, and the text is refused
 (`r[syntax.language-id.unknown]`), so the headers stand among the near
 misses, beside the fixtures that pin each. And every sequence of up to
-three tokens over a reduced alphabet of 39, each token justified in
+three tokens over a reduced alphabet of 46, each token justified in
 its comment (`tokenAlphabet`) -- a name, the pseudo-variables, `lazy`,
-`_`, `where`, `class` and an access word, a keyword and a setter
-keyword, the literals, the binary selectors and the punctuation that
-is one (`-` for the sign, `<`, `>`, `|` and `||` for the two splits),
+`_`, `where`, NewspeakNext's contextual words `extends`, `with`,
+`object`, `satisfies` and `method`, its reserved `return`, `class` and an access
+word, a keyword and a setter keyword, the literals, the binary selectors and
+the punctuation that is one (`-` for the sign, `->` for NewspeakNext's
+return type, `<`, `>`, `|` and `||` for the two splits),
 the brackets, `^`, `.`, `;`, `:`, `<:` and `<-:` -- one for each class
 of tokens the grammar tells apart within three tokens of a frame: the
 words read only inside a where clause, `arg`, `of`, `message`,
 `receiverType` and `returnType`, stand after its `{`, four tokens and
 more into a sequence, and the language ids only before a module's
 class, where no frame puts a sequence, so that each reads as any name
-where a sequence stands. Each sequence stands in five frames, a code
-body, read in both dialects, and a class header and an instance side in
-a module of each dialect, the NewspeakNext one headed by its language
-id, so that no sequence is read in one dialect only,
+where a sequence stands; its `||`, `<:` and `^` are Newspeak3's atoms
+(`tokenAtomOf`), which a NewspeakNext frame reads as its own lexer
+does, `<:` as `<` and `:` and `^` refused. Each sequence stands in seven frames
+(`ExhaustiveFrame`), a code body, read in both dialects, and in a
+module of each dialect a class declaration's head, between the class's
+name and its body, where a superclass clause, mixin applications,
+type parameters and a factory's pattern stand, a class header and an
+instance side, each in its dialect's own brackets -- `class a … = ( )
+( )`, `class a = ( … ) ( )` and `class a = ( ) ( … )`, and after the
+language id `NewspeakNext` `class a … {} {}`, `class a { … } {}` and
+`class a {} { … }` -- so that no sequence is read in one dialect only,
 since the cases a PEG decides silently are short (the small-scope
-hypothesis; SmallCheck); four tokens would write 39 times as many
-files. The gate draws 10,000 programs from a seed fresh at every run,
+hypothesis; SmallCheck); four tokens would write 46 times as many
+files. The class side's members are the instance side's production,
+and its opening, `) : (` or `} : {`, is a sequence the instance side's
+frame reaches. The gate draws 10,000 programs from a seed fresh at every run,
 which its log prints and `NS_NEXT_SYNTAX_SEED` repeats, and writes them
-with the near misses and the 304,400 framed sequences into
-`target/formal-model/generated-programs/`, 354,400 files, never
-committed, and compares 415,280, the code bodies once in each dialect;
+with the near misses and the 696,493 framed sequences into
+`target/formal-model/generated-programs/`, 766,493 files, never
+committed, and compares 865,992, the code bodies once in each dialect;
 `generate-syntax` exits with status 1 and the gate fails where fewer
 were written than asked, as for the texts. They are compared as the
 sources are, by `dump-syntax` and `syntax-differential`, and then, with
@@ -2477,14 +2983,14 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-14: 10,000 programs from 14,256 drafts, 3,308
-headed by `Newspeak3`, 3,363 by `NewspeakNext` and 3,329 by none, and
-40,000 near misses, the 304,400 sequences, 415,280 compared, 34,990
-accepted and 380,290 refused, the counts varying with the seed; no
-disagreement. The programs took about 90 seconds on the development
-machine, their writing 47 and the model's comparison 45; the plugin's
-one run over the texts and the programs took 26 seconds, its test 20 of
-them, 11 over the texts and 8 over the programs. The runs before it
+The last run, on 2026-12-19: 10,000 programs from 16,241 drafts, 3,375
+headed by `Newspeak3`, 3,273 by `NewspeakNext` and 3,352 by none, and
+60,000 near misses, the 696,493 sequences, 865,992 compared, 58,640
+accepted and 807,352 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 101 seconds on the development
+machine, their comparison 80, and the plugin's one run over the texts
+and the programs 71.
+The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted
 the grammar derives nothing from -- and one language question, decision
@@ -2540,6 +3046,10 @@ message pattern wherever its header reaches a class body, which refuses
 message pattern speculatively and keeps the reading each declaration
 takes by its position, so that a nest of such declarations is not read
 both ways again at every level ([frontend.md](frontend.md), "Grammar").
+
+Open: [issue 441](../issues/0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md),
+the differential runs do not hold the runner's file count to the names
+handed in.
 
 ## The book
 
@@ -2639,8 +3149,9 @@ indented or inside a list item, a block quote, a definition or a
 footnote, read by `pulldown-cmark` at exactly the version and with the
 options mdBook 0.5.4 renders the book with, a dependency of xtask alone
 (decided with the user on 2026-12-14) -- but the lexical chapter's
-three tables, `spec-table reserved-words`, `spec-table
-words-with-tokens` and `spec-table special-characters`, which
+four tables, `spec-table reserved-words`, `spec-table
+next-reserved-words`, `spec-table words-with-tokens` and `spec-table
+special-characters`, which
 `ns-syntax`'s tests read and hold to the lexer and the parser, and no
 other name, so that no block of productions goes unchecked. This
 closed issue 4. Each lexical rule lists the model's declarations that
@@ -2666,18 +3177,25 @@ library `FormalModel` holds the model, and eight executables run it:
 `syntax-round-trip`, `syntax-differential`, `generate-syntax` and
 `generate-grammar` (`formal-model/README.md`, "The layout").
 
-The group `cargo xtask gates lean` runs, in this order: `lake build`;
-`lake exe check-axioms` ("Trust"); the book's grammar and lexical
+The group `cargo xtask gates lean` runs, in this order: `lake build`,
+each module's peak private memory measured as it builds and held to
+3 GB (below); `lake exe check-axioms` ("Trust"); the book's grammar
+and lexical
 blocks held to what `lake exe generate-grammar` prints ("The book"); the
 compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep,
-an identifier of one mebibyte and a mebibyte of signed numbers, `-1`
-again and again, their pieces checked, and the differential run over the
-three, every run refused after 60 seconds -- the proofs say nothing of
+an identifier of one mebibyte, a mebibyte of signed numbers, `-1`
+again and again, a NewspeakNext multi-line string of a mebibyte in
+16,384 lines, a NewspeakNext string interpolated 10,000 deep and a
+NewspeakNext multi-line string of 16,384 lines with an interpolation
+on each, their pieces checked, and the differential run over the six,
+every run refused after 60 seconds -- the proofs say nothing of
 the stack or of time, and a lexer that recursed as deep as its input
 would overflow the stack on one of them, a lexer or a projection
 quadratic in its input take hours on one -- then a chain of 100,000
-messages, every kind
-the nesting limit counts at 128 and 129 levels deep, a mebibyte
+messages in a module of each dialect, every kind
+the nesting limit counts at 128 and 129 levels deep, NewspeakNext's
+braces and brackets among them, a NewspeakNext interpolation 10,000
+deep, a mebibyte
 each of four texts of splits and four number literals of a mebibyte of
 digits, through `dump-syntax` and the grammar's
 differential run, refused after 60 seconds too
@@ -2687,10 +3205,96 @@ and its fixtures, then the round trip of every line of its dump and of
 the analyzer's recorded line through the model's JSON; and the
 generated texts and programs, compared with the model and then by the
 plugin's `lexerComparisonTest`, which needs a JDK ("The differential
-run"). On the development machine the group takes about four minutes
-where the model is built, three and a half of them the generated
+run"). On the development machine the group takes about seven minutes
+where the model is built, six of them the generated
 inputs, and about two minutes more where `lake build` builds it from a
 clean library.
+The memory check (`xtask/src/lean_memory.rs`) holds every module of
+the model, the executables' roots among them, to 3 GB of private
+resident memory, the user's decision of 2026-12-21: the CI's runner has
+16 GB and Lake elaborates up to four modules at once, and a runner out
+of memory ends the job with a shutdown signal and exit code 143, naming
+no module, where the development machine passes the same build. Private
+memory, because Lean maps every `.olean` it imports: the mapped files'
+pages count in a resident figure -- `VmHWM` gave 466 MB on Linux for
+`Dialect.lean`, whose private memory is 46 MB -- yet are shared between
+the four `lean`s at once and reclaimable, and are not what takes the
+runner down. While `lake build` runs, a sampler polls the process table
+and keeps, for each `lean` process whose command line names a source
+of the model, the largest private resident memory it saw: on Linux
+`RssAnon` and `RssShmem` in `/proc/<pid>/status`, every 50
+milliseconds; on Windows the private working set of the process
+performance counters, read through CIM with the command lines by one
+PowerShell that runs for the whole build, about every 150. A source
+a command line names relative is read against the process's working
+directory on Linux and names no module on Windows, whose sampler reads
+none, so that a `lean` run by hand on a copy under `.temp/` is never
+taken for the model's module; Lake names every source absolute. Neither
+system keeps a peak of it, so a peak shorter than an interval can fall
+between two samples, and the growth in a process's last interval is
+missed; Lean's memory grows over a module and seldom falls, so the
+largest sample lies within one interval's growth of the peak. The
+peaks Windows keeps count the mapped files: the peak working set their
+touched pages, the peak private commit, `PeakPageFileUsage`, every
+copy-on-write view of an `.olean`, touched or not -- 3,891 MB for the
+lexical model's examples, whose private working set peaked at 1,769
+MB and whose `RssAnon` on Linux at 1,625 MB. The build is measured,
+not repeated. Lake runs the `lean` of its own toolchain, and a wrapper
+in its place needs a sysroot of its own, whose Lean Lake hashes into
+every trace; Lean's `-M` refuses past a limit but names no figure; and
+a child's peak read after it ends needs a platform call, which xtask,
+forbidding `unsafe`, does not make. The modules Lake rebuilt are those
+whose `.olean` changed; one the sampler did not see is measured again
+alone, through `lake env lean`, and one still unmeasured fails the
+check, as does every module over the budget, each named with its
+figure. The gate prints every figure it took, the largest first, or
+says that Lake rebuilt nothing. A module taken
+unchanged from Lake's directory was measured by the build that wrote it:
+Lake rebuilds a module whenever its source, an import or the toolchain
+changed, so every module a pull request changes, and every module that
+imports one, is measured by its run, whatever Lake directory the CI
+restored.
+
+What a module holds is kept within the budget by its proofs. A tactic
+that computes a large proof leaves the partial proofs of every step in
+the metavariable context, which the theorem's information trees keep
+alive until the module ends, so that the module's memory grows with
+every such theorem; `prove_apart` (`ProveApart.lean`) runs a tactic in
+a metavariable context of its own without information trees and closes
+the goal by the proof as an auxiliary theorem, the kernel checking the
+same proof. The grammar's examples prove each search and each
+inversion apart, the lexical model's examples each segmentation
+(`Lexical/Examples.lean`), its generated-text steps each atom of a
+group (`GenerateSteps.lean` and the four after it), and all of them
+elaborate one theorem after another (`Elab.async` off), so that the
+peaks of their largest theorems never add up. Writing a module's
+`.olean` at its end takes memory as the module's proofs grow, about
+half a gigabyte for 70 MB of `.olean`, so that a module whose proofs
+are large is split where its theorems fall apart: the examples'
+tactics and case analyses (`ExampleTactics.lean`), Newspeak3's texts
+at the PEG points (`Examples.lean`) and at the splits and after
+(`SplitExamples.lean`) and NewspeakNext's (`NextExamples.lean`), and
+the catalogue's words, keywords, strings, whitespace and comments
+(`GenerateSteps.lean`), its selectors and punctuation
+(`GenerateOperatorSteps.lean`), its numbers
+(`GenerateNumberSteps.lean`), NewspeakNext's numbers
+(`GenerateNextNumberSteps.lean`) and each dialect's other own atoms
+(`GenerateOwnSteps.lean`). The abstract syntax's totality declares a
+lemma for each alternative (`AbstractTotal.lean`); and an evaluation
+by the kernel over a list, which keeps what it computes until it ends,
+takes the list a part at a time, each an evaluation of its own:
+`separatorBetween_joins` (`GenerateProofs.lean`) the pairs of a
+dialect's catalogue as Booleans, one group of first atoms at a time,
+never as a decision over both memberships, and
+`nodeResidue_empty_check` (`SiteCheck.lean`) a quarter of the
+nonterminals at a time. Measured from a clean library on the development
+machine on 2026-12-21 as peak working sets, which count the mapped
+`.olean`s too and so lie above the check's private memory, no module
+takes more than 1.9 GB, the largest `AbstractTotal.lean`, from 6.8 GB;
+before, the grammar's examples took 15.3 GB in one module, the
+generated-text steps 5.4 GB, `GenerateProofs.lean` 3.2 GB, the lexical
+model's examples 2.5 GB and `SiteCheck.lean` 2.3 GB.
+
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
 syntax dump, the runtime's reader of number literals and the
@@ -2706,31 +3310,33 @@ every push to `master`; its timeout is 65 minutes, three times the
 21.5-minute run measured on the batch's pull request with a cold Lake
 directory, rounded.
 
-The model is about 46,000 lines of Lean: 9,940 in the lexical model's 14
-modules, 34,100 in the grammar's 37 -- a fifth of them the alphabet, the
-abstract syntax, the relation, its conditions, the PEG table and the
+The model is about 50,500 lines of Lean: 13,950 in the lexical model's
+16 modules, 34,500 in the grammar's 37 -- a fifth of them the alphabet,
+the abstract syntax, the relation, its conditions, the PEG table and the
 examples, the rest the interpreter, the reference parser's proofs, the
 abstract syntax and its totality, the nearest binary64 number, the
-premises' predicates and the generated programs -- and 1,940 in the root
-and the executables. It declares 13,669 constants, 6,824 of them
-theorems, the equation lemmas and induction principles Lean derives
-among them. On the development machine `lake build` from a clean library
-takes two to two and a half minutes, 134 seconds on 2026-12-14,
-the length of the chain of imports from `Characters.lean` through the
-lexical model's determinism and the reference parser's proofs to
-`Composition.lean`, each module of which waits for the one before; the
-longest modules off that chain, the lexical model's generated-text
-steps (`GenerateSteps.lean`), the grammar's examples and the abstract
-syntax's totality (`AbstractTotal.lean`, about 55 seconds, most of it
-`Derives.fits`), finish while it runs. A change to one proof module
-rebuilds it and what imports it in seconds, but for
-`AbstractTotal.lean`, and `check-axioms` takes
-seconds, reading the library's environment and compiling none of its
-modules to native code. A proof by induction over every alternative of
-the relation is one induction over its mutual recursor
+premises' predicates and the generated programs -- 56 in the dialects'
+module and 1,990 in the root and the executables. It declares 14,551
+constants, 7,404 of them theorems, the equation lemmas and induction
+principles Lean derives among them. On the development machine `lake
+build` from a clean library takes two to two and a half minutes, 134
+seconds on 2026-12-14, the length of the chain of imports from
+`Characters.lean` through the lexical model's determinism and the
+reference parser's proofs to `Composition.lean`, each module of which
+waits for the one before; the longest modules off that chain, the
+lexical model's generated-text steps (`GenerateSteps.lean` and the
+four after it, about two and a half minutes in a chain of three
+modules, each elaborated one theorem at a time), the
+grammar's examples and the abstract syntax's totality
+(`AbstractTotal.lean`, about 55 seconds, most of it the alternatives'
+lemmas), finish while it runs or after it. A change to one proof module rebuilds it and what
+imports it in seconds, but for `AbstractTotal.lean`, and `check-axioms`
+takes seconds, reading the library's environment and compiling none of
+its modules to native code. A proof by induction over every alternative
+of the relation is one induction over its mutual recursor
 (`Derives.consumes`, `DerivesItems.profile`), a proof about the
-interpreter one induction over the principle Lean derives for its
-eight functions (`interpreter_weighed`, `interpreter_sound`,
+interpreter one induction over the principle Lean derives for its eight
+functions (`interpreter_weighed`, `interpreter_sound`,
 `interpreterMemo_agrees`), and the arms of a case analysis that end
 alike share one body, or one tactic closes them all.
 
@@ -2757,8 +3363,6 @@ alike share one body, or one tactic closes them all.
   languages, the later layers' precedents.
 
 Open: [issue
-421](../issues/0421-newspeaknext-has-no-syntax-of-its-own.md),
-NewspeakNext has no syntax of its own; [issue
 423](../issues/0423-not-every-grammar-production-is-proved-reachable-and-productive.md),
 not every grammar production is proved reachable and productive; [issue
 424](../issues/0424-the-printers-round-trip-is-proved-by-no-formal-model.md),

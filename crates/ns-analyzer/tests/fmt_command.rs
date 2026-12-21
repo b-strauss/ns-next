@@ -175,3 +175,58 @@ fn a_file_with_a_byte_order_mark_is_formatted_and_keeps_it() {
     let check = run(&directory.path, &[&file], true);
     assert_eq!(check.status.code(), Some(0), "{check:?}");
 }
+
+fn run_to(directory: &Path, file: &Path, dialect: &str, check: bool) -> Output {
+    let mut command = common::target_command(env!("CARGO_BIN_EXE_ns-next-analyzer"));
+    command
+        .current_dir(directory)
+        .arg("fmt")
+        .arg("--to")
+        .arg(dialect);
+    if check {
+        command.arg("--check");
+    }
+    command.arg(file).output().expect("run fmt --to")
+}
+
+/// `--to` converts each module into the dialect and writes it in the
+/// layout, `--check` only lists it, and a module with something that has
+/// no form there is reported with its rule and left as it is.
+// spec: syntax.next.conversion
+#[test]
+fn fmt_to_converts_a_module_into_the_other_dialect() {
+    let directory = TemporaryDirectory::new("convert");
+    let module = directory.write("Sample.ns", UNFORMATTED);
+    let next = ns_syntax::convert_source(UNFORMATTED, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+
+    let checked = run_to(&directory.path, &module, "NewspeakNext", true);
+    assert_eq!(checked.status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), UNFORMATTED);
+
+    let converted = run_to(&directory.path, &module, "NewspeakNext", false);
+    assert_eq!(converted.status.code(), Some(0), "{converted:?}");
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), next);
+    assert!(next.starts_with("NewspeakNext\n"), "{next}");
+
+    let back = run_to(&directory.path, &module, "Newspeak3", false);
+    assert_eq!(back.status.code(), Some(0), "{back:?}");
+    assert_eq!(
+        std::fs::read_to_string(&module).unwrap(),
+        format!("Newspeak3\n{}", formatted(UNFORMATTED))
+    );
+
+    let refused_text = "NewspeakNext class A {} { method m { return '\\u{202E}'. } }\n";
+    let refused = directory.write("Refused.ns", refused_text);
+    let output = run_to(&directory.path, &refused, "Newspeak3", false);
+    assert_eq!(output.status.code(), Some(1));
+    // The refusal names its place, its code point and its rule.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Refused.ns:1:45: error: ")
+            && stderr.contains("U+202E")
+            && stderr.trim_end().ends_with("[syntax.next.conversion]"),
+        "{output:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&refused).unwrap(), refused_text);
+}

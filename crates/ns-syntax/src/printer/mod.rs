@@ -11,6 +11,10 @@ use crate::ast::Module;
 use crate::diagnostic::Diagnostic;
 use document::layout;
 
+pub(crate) use declarations::{
+    class_tokens_before_inheritance, kept_simultaneous_section, method_tokens_before_body,
+};
+
 /// The width every printed line is held to, in `char`s.
 const WIDTH: u32 = 100;
 
@@ -60,7 +64,7 @@ impl LineEnding {
 /// block. A tree `parse` answered reads back with every comment where it
 /// was.
 pub fn print_module(module: &Module, line_ending: LineEnding) -> String {
-    let document = declarations::module(module);
+    let document = declarations::module(module.dialect, module);
     let mut printed = layout(&document, WIDTH, line_ending.as_str());
     // The document ends at the root class's last token, never at a line
     // break, so the one final line ending is added here.

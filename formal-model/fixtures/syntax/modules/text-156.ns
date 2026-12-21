@@ -1,0 +1,1 @@
+NewspeakNext class A {} { method m { return <x: <y: 1>> } }

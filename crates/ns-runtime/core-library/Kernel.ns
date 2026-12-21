@@ -199,6 +199,17 @@ class Kernel vmMirror: mirror = Value (
       ^vmMirror objectPrintString: self ifFail: [^super printString].
     )
 
+    /// Answers the receiver's `printString`: the method sends
+    /// `printString` to the receiver, so a class that declares its own
+    /// `printString` changes what `asString` answers, and a class that
+    /// declares its own `asString` overrides this method.
+    ///
+    /// @answers what the receiver's `printString` answers.
+    /// @see `printString`.
+    public asString = (
+      ^self printString.
+    )
+
     /// Does nothing, for a cascade: `(Array new: 2) at: 1 put: x;
     /// yourself` answers the array, not the last message's answer.
     ///
@@ -1845,6 +1856,14 @@ class Kernel vmMirror: mirror = Value (
     /// @see `Object>>printString`.
     protected printString = (
       ^super printString.
+    )
+
+    /// As `Object>>asString`, for a send from inside the proxy only.
+    ///
+    /// @answers what the receiver's `printString` answers.
+    /// @see `Object>>asString`.
+    protected asString = (
+      ^super asString.
     )
 
     /// As `Object>>isNil`, for a send from inside the proxy only.

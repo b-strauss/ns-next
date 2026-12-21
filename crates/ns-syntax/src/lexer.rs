@@ -1,5 +1,9 @@
-//! Single-pass lexer for Newspeak3 source.
+//! Single-pass lexer for Newspeak source, in the dialect a module's first
+//! token selects (`dialect_of`).
 
+use std::borrow::Cow;
+
+use crate::ast::Dialect;
 use crate::comment::{
     Comment, CommentKind, continues_line_block, first_line_break, first_of_either,
 };
@@ -10,10 +14,50 @@ use crate::token::{Token, TokenKind};
 pub struct Lexer<'a> {
     source: &'a str,
     bytes: &'a [u8],
+    /// The dialect the source is lexed in, decided before its first token
+    /// (`dialect_of`, `r[lex.next.dialect]`).
+    dialect: Dialect,
     position: usize,
     tokens: Vec<Token>,
     comments: Vec<Comment>,
     diagnostics: Vec<Diagnostic>,
+    /// The interpolations open at the cursor, the innermost last
+    /// (`lex.next.string.interpolation`): a stack, not the call stack, so
+    /// that an interpolation nested as deep as the text likes costs no
+    /// native stack.
+    interpolations: Vec<OpenInterpolation>,
+}
+
+/// An interpolation whose `\(` has been read and whose closing `)` has
+/// not: where its string began, how many of the expression's own
+/// parentheses are open, and how the string's text goes on after the
+/// closing `)`.
+struct OpenInterpolation {
+    /// The string's first token, its opening quote through its first
+    /// `\(`, at which an interpolation the text ends in is refused.
+    head: Span,
+    /// The `(` read inside the interpolation and not yet closed: only a
+    /// `)` none of them takes closes the interpolation.
+    parentheses: usize,
+    /// The string's text after the closing `)`.
+    text: InterpolatedText,
+}
+
+/// How an interpolated string's text is read after an interpolation.
+enum InterpolatedText {
+    /// A one-line string closed by `quote`.
+    OneLine { quote: u8 },
+    /// A multi-line string, with what its lines read so far decided.
+    MultiLine(MultiLineText),
+}
+
+/// How a run of a string's text ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextEnd {
+    /// At the string's closing delimiter, or at a refusal that ends it.
+    Closed,
+    /// At the `\(` of an interpolation, past it.
+    Interpolation,
 }
 
 /// A source's tokens with its comments kept, for an editor: the parser and
@@ -40,21 +84,59 @@ const WORDS_WITH_TOKENS: [(&str, TokenKind); 4] = [
     ("protected", TokenKind::Protected),
 ];
 
+/// The dialect `source` is written in, decided before its first token is
+/// lexed: NewspeakNext when its first token after whitespace and comments
+/// is the identifier `NewspeakNext`, Newspeak3 otherwise
+/// (`r[lex.next.dialect]`). It is the decision the parser makes from the
+/// module's language id (`Module::dialect`, `r[syntax.language-id]`), made
+/// here from the characters alone, since the lexer must know the dialect
+/// before it reads the tokens the parser decides from. A source longer
+/// than a span can address is Newspeak3, as the module answered for it is.
+pub fn dialect_of(source: &str) -> Dialect {
+    if crate::source_too_long(source.len()).is_some() {
+        return Dialect::Newspeak3;
+    }
+    let mut lexer = Lexer::new(source, Dialect::Newspeak3);
+    lexer.skip_trivia();
+    let starts_word = lexer
+        .peek()
+        .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic());
+    if starts_word {
+        lexer.lex_word();
+        if let Some(token) = lexer.tokens.last()
+            && token.kind == TokenKind::Identifier
+            && token.span.text(source) == "NewspeakNext"
+        {
+            return Dialect::NewspeakNext;
+        }
+    }
+    Dialect::Newspeak3
+}
+
 /// Whether `byte` can start a binary selector.
 fn starts_binary_selector(byte: u8) -> bool {
     byte == b'-' || SPECIAL.contains(&byte)
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(source: &'a str) -> Lexer<'a> {
+    /// A lexer of `source` in `dialect`, which is [`dialect_of`]'s for a
+    /// module and the dialect of the module it stands in for a fragment.
+    pub fn new(source: &'a str, dialect: Dialect) -> Lexer<'a> {
         Lexer {
             source,
             bytes: source.as_bytes(),
+            dialect,
             position: 0,
             tokens: Vec::new(),
             comments: Vec::new(),
             diagnostics: Vec::new(),
+            interpolations: Vec::new(),
         }
+    }
+
+    /// The dialect this lexer reads its source in.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn run(self) -> (Vec<Token>, Vec<Diagnostic>) {
@@ -68,8 +150,23 @@ impl<'a> Lexer<'a> {
             if self.position >= self.bytes.len() {
                 break;
             }
+            let start = self.position;
+            let diagnostics = self.diagnostics.len();
+            let one_line = self.in_one_line_interpolation();
             self.lex_one();
+            self.refuse_line_break_in_one_line_literal(one_line, start, diagnostics);
         }
+        // An interpolation the text ends in is refused once, at the head of
+        // the innermost string still open (`lex.next.string.interpolation`):
+        // the reading stops there, as at every refusal the book states.
+        if let Some(open) = self.interpolations.last() {
+            self.diagnostics.push(Diagnostic::refusal(
+                open.head,
+                "an interpolation is not closed by a `)` before the end of the text",
+                "lex.next.string.interpolation",
+            ));
+        }
+        self.interpolations.clear();
         self.push(TokenKind::EndOfInput, self.position, self.position);
         Lexed {
             tokens: self.tokens,
@@ -79,20 +176,68 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_trivia(&mut self) {
+        let one_line = self.in_one_line_interpolation();
         loop {
+            let start = self.position;
+            let diagnostics = self.diagnostics.len();
             match self.peek() {
                 // The run counted in a local, not `self.position` stored at
                 // every byte: indentation is most of a source's whitespace.
                 Some(byte) if byte.is_ascii_whitespace() => {
-                    self.position += self.bytes[self.position..]
+                    let run = self.bytes[self.position..]
                         .iter()
                         .take_while(|byte| byte.is_ascii_whitespace())
                         .count();
+                    crate::work::count(run);
+                    self.position += run;
                 }
                 Some(b'(') if self.peek_at(1) == Some(b'*') => self.skip_block_comment(),
                 Some(b'/') if self.starts_line_comment(0) => self.skip_line_comment(),
                 _ => break,
             }
+            self.refuse_line_break_in_one_line_literal(one_line, start, diagnostics);
+        }
+    }
+
+    /// Whether the innermost open interpolation is a one-line string's.
+    fn in_one_line_interpolation(&self) -> bool {
+        matches!(
+            self.interpolations.last(),
+            Some(OpenInterpolation {
+                text: InterpolatedText::OneLine { .. },
+                ..
+            })
+        )
+    }
+
+    /// A one-line string stands on one line, its interpolations included
+    /// (`lex.next.string.one-line`, `lex.next.string.interpolation`): a
+    /// piece read from `start` inside a one-line string's interpolation,
+    /// `one_line`, that holds a line break is refused at its first -- in
+    /// whitespace, in a block comment, in a multi-line string, whose
+    /// opening needs one -- unless the piece was refused for its own
+    /// reason, which the diagnostics past `diagnostics` say. A line feed
+    /// or a carriage return byte is never part of a longer UTF-8
+    /// character, so the bytes are searched as they are.
+    fn refuse_line_break_in_one_line_literal(
+        &mut self,
+        one_line: bool,
+        start: usize,
+        diagnostics: usize,
+    ) {
+        if !one_line || self.diagnostics.len() != diagnostics {
+            return;
+        }
+        if let Some(offset) = self.bytes[start..self.position]
+            .iter()
+            .position(|byte| matches!(byte, b'\n' | b'\r'))
+        {
+            let line_break = start + offset;
+            self.diagnostics.push(Diagnostic::refusal(
+                Span::from_offsets(line_break, line_break + 1),
+                "a one-line string's interpolation holds no line break",
+                "lex.next.string.one-line",
+            ));
         }
     }
 
@@ -120,7 +265,9 @@ impl<'a> Lexer<'a> {
                 // comment, rather than one byte at a time through the text.
                 (Some(_), _) => {
                     let rest = &self.bytes[self.position + 1..];
-                    self.position += 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
+                    let skipped = 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
+                    crate::work::count(skipped);
+                    self.position += skipped;
                 }
                 (None, _) => {
                     self.diagnostics.push(Diagnostic::refusal(
@@ -170,6 +317,7 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position = first_line_break(&self.bytes[start..])
             .map_or(self.bytes.len(), |length| start + length);
+        crate::work::count(self.position - start);
         let span = Span::from_offsets(start, self.position);
         if let Some(previous) = self.comments.last_mut()
             && previous.kind == CommentKind::Line
@@ -191,11 +339,16 @@ impl<'a> Lexer<'a> {
         });
     }
 
+    /// The byte at the cursor: every byte the lexer reads one at a time,
+    /// counted as a unit of the editor's work (`crate::work`), as are the
+    /// runs it reads at once.
     fn peek(&self) -> Option<u8> {
+        crate::work::count(1);
         self.bytes.get(self.position).copied()
     }
 
     fn peek_at(&self, offset: usize) -> Option<u8> {
+        crate::work::count(1);
         self.bytes.get(self.position + offset).copied()
     }
 
@@ -203,12 +356,39 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         let byte = self.bytes[self.position];
         match byte {
-            b'(' => self.single(TokenKind::LeftParenthesis),
-            b')' => self.single(TokenKind::RightParenthesis),
+            // Inside an interpolation a `(` is counted, so that only the
+            // `)` none takes closes it (`lex.next.string.interpolation`).
+            b'(' => {
+                if let Some(open) = self.interpolations.last_mut() {
+                    open.parentheses += 1;
+                }
+                self.single(TokenKind::LeftParenthesis)
+            }
+            b')' => match self.interpolations.last_mut() {
+                Some(open) if open.parentheses == 0 => self.lex_string_after_interpolation(),
+                Some(open) => {
+                    open.parentheses -= 1;
+                    self.single(TokenKind::RightParenthesis)
+                }
+                None => self.single(TokenKind::RightParenthesis),
+            },
             b'[' => self.single(TokenKind::LeftBracket),
             b']' => self.single(TokenKind::RightBracket),
             b'{' => self.single(TokenKind::LeftBrace),
             b'}' => self.single(TokenKind::RightBrace),
+            // NewspeakNext returns with the word `return` and writes a
+            // return type after `->` (`r[lex.next.caret-refused]`): `^`
+            // begins none of its tokens. Named here, and the rest read on,
+            // so that the editor keeps the module after it.
+            b'^' if self.dialect == Dialect::NewspeakNext => {
+                self.position += 1;
+                self.diagnostics.push(Diagnostic::refusal(
+                    Span::from_offsets(start, self.position),
+                    "`^` is not NewspeakNext syntax; a return is written `return expression` \
+                     and a return type `-> <Type>`",
+                    "lex.next.caret-refused",
+                ));
+            }
             b'^' => self.single(TokenKind::Caret),
             b'.' => self.single(TokenKind::Dot),
             b';' => self.single(TokenKind::Semicolon),
@@ -225,6 +405,24 @@ impl<'a> Lexer<'a> {
                 ));
             }
             b'#' => self.lex_symbol(),
+            // In NewspeakNext the bar is read by maximal munch, as every
+            // special character is: a run of exactly one `|` is the bar, of
+            // exactly `||` the double bar, and any longer run a binary
+            // selector (`lex.next.binary-selector`).
+            b'|' if self.dialect == Dialect::NewspeakNext => {
+                let mut length = 1;
+                while self.continues_binary_selector(length) {
+                    length += 1;
+                }
+                match length {
+                    1 => self.single(TokenKind::Bar),
+                    2 if self.peek_at(1) == Some(b'|') => {
+                        self.position += 2;
+                        self.push(TokenKind::DoubleBar, start, self.position);
+                    }
+                    _ => self.lex_operator(),
+                }
+            }
             b'|' => {
                 if self.peek_at(1) == Some(b'|') {
                     self.position += 2;
@@ -258,8 +456,31 @@ impl<'a> Lexer<'a> {
                     self.single(TokenKind::Colon);
                 }
             }
+            b'r' if self.dialect == Dialect::NewspeakNext && self.raw_prefix_stands() => {
+                self.scan_raw_string();
+                self.push(TokenKind::String, start, self.position);
+            }
             _ if byte == b'_' || byte.is_ascii_alphabetic() => self.lex_word(),
             _ if byte.is_ascii_digit() => self.lex_number(),
+            b'"' if self.dialect == Dialect::NewspeakNext
+                && self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) =>
+            {
+                match self.scan_multi_line_string(start, MultiLineForm::ESCAPED) {
+                    (TextEnd::Interpolation, Some(text)) => {
+                        self.open_interpolation(start, InterpolatedText::MultiLine(text));
+                    }
+                    _ => self.push(TokenKind::String, start, self.position),
+                }
+            }
+            b'\'' | b'"' if self.dialect == Dialect::NewspeakNext => {
+                self.position += 1;
+                match self.scan_one_line_text(start, byte, true) {
+                    TextEnd::Interpolation => {
+                        self.open_interpolation(start, InterpolatedText::OneLine { quote: byte });
+                    }
+                    TextEnd::Closed => self.push(TokenKind::String, start, self.position),
+                }
+            }
             b'\'' => self.lex_string(),
             b'"' => self.lex_double_quoted_string(),
             // §4.2's `decimalNum → ["-"] digits ...`: a `-` against a digit is
@@ -351,7 +572,9 @@ impl<'a> Lexer<'a> {
         // (the specification's lexical grammar, `specialCharacter`), so no
         // binary selector spelled `<:` exists that a program could have meant
         // instead. `<` and `<=` are unaffected: neither is followed by `:`.
-        if byte == b'<' && next == Some(b':') {
+        // NewspeakNext has no mixin operator (`lex.next.binary-selector`):
+        // there `<:` is `<` and `:`.
+        if byte == b'<' && next == Some(b':') && self.dialect == Dialect::Newspeak3 {
             self.position += 2;
             self.push(TokenKind::MixinOperator, start, self.position);
             return;
@@ -387,14 +610,44 @@ impl<'a> Lexer<'a> {
     /// when it is complete -- a radix `r` with an extended digit after it, a
     /// fraction's `.` with a digit -- so `16r` is `16` followed by `r`, and
     /// `1.foo` a `1` and a statement's end. Only `decimalNum` has a leading
-    /// `-`, so `-16rFF` is `-16` followed by the name `rFF`.
+    /// `-`, so `-16rFF` is `-16` followed by the name `rFF`. NewspeakNext
+    /// reads two things more: a `_` between two digits of any of the
+    /// number's runs (`r[lex.next.number.separator]`) and an integer
+    /// after the base prefix `0x`, `0o` or `0b`
+    /// (`r[lex.next.number.prefix]`), and refuses a number that a
+    /// misplaced separator follows.
     fn lex_number(&mut self) {
         let start = self.position;
         let negative = self.peek() == Some(b'-');
         if negative {
             self.position += 1;
         }
-        self.eat_digits();
+        let digits_start = self.position;
+        if let Some(is_base_digit) = self.base_prefix() {
+            self.position += 2;
+            self.eat_digits_of(is_base_digit);
+        } else {
+            self.lex_radix_or_decimal_number(negative);
+        }
+        if self.dialect == Dialect::NewspeakNext && self.separator_misplaced(digits_start) {
+            if negative {
+                // The sign is the binary selector it is before any number
+                // (`r[lex.number.sign]`), so that the refusal stands at the
+                // number's first digit, where the next call finds it.
+                self.position = digits_start;
+                self.push(TokenKind::BinarySelector, start, digits_start);
+                return;
+            }
+            self.refuse_misplaced_separator(digits_start);
+            return;
+        }
+        self.push(TokenKind::Number, start, self.position);
+    }
+
+    /// A radix or decimal number's digits, fraction and exponent, the
+    /// cursor at its first digit.
+    fn lex_radix_or_decimal_number(&mut self, negative: bool) {
+        self.eat_digits_of(is_decimal_digit);
         let extended_digit_at = |offset: usize| self.peek_at(offset).is_some_and(is_extended_digit);
         let radix = !negative
             && self.peek() == Some(b'r')
@@ -404,25 +657,74 @@ impl<'a> Lexer<'a> {
             if self.peek() == Some(b'-') {
                 self.position += 1;
             }
-            self.eat_extended_digits();
+            self.eat_digits_of(is_extended_digit);
             if self.peek() == Some(b'.') && self.peek_at(1).is_some_and(is_extended_digit) {
                 self.position += 1;
-                self.eat_extended_digits();
+                self.eat_digits_of(is_extended_digit);
             }
         } else if self.peek() == Some(b'.')
             && self.peek_at(1).is_some_and(|byte| byte.is_ascii_digit())
         {
             self.position += 1;
-            self.eat_digits();
+            self.eat_digits_of(is_decimal_digit);
         }
         if self.peek() == Some(b'e') && self.exponent_follows() {
             self.position += 1;
             if self.peek() == Some(b'-') {
                 self.position += 1;
             }
-            self.eat_digits();
+            self.eat_digits_of(is_decimal_digit);
         }
-        self.push(TokenKind::Number, start, self.position);
+    }
+
+    /// NewspeakNext's base prefix at the cursor -- `0x`, `0o` or `0b` that a
+    /// digit of its base follows -- as its digits' test
+    /// (`r[lex.next.number.prefix]`); none in Newspeak3 and where no digit
+    /// of the base follows, `0x` alone being `0` and `x`.
+    fn base_prefix(&self) -> Option<fn(u8) -> bool> {
+        if self.dialect != Dialect::NewspeakNext || self.peek() != Some(b'0') {
+            return None;
+        }
+        let is_base_digit: fn(u8) -> bool = match self.peek_at(1)? {
+            b'x' => is_hexadecimal_digit,
+            b'o' => is_octal_digit,
+            b'b' => is_binary_digit,
+            _ => return None,
+        };
+        self.peek_at(2)
+            .is_some_and(is_base_digit)
+            .then_some(is_base_digit)
+    }
+
+    /// Whether the number from `digits_start` to the cursor is followed by
+    /// a separator no digit can take (`r[lex.next.number.separator]`): `__`
+    /// or `_.`, or, after the number `0`, a base prefix's letter and `_`.
+    fn separator_misplaced(&self, digits_start: usize) -> bool {
+        let after = |offset: usize| self.peek_at(offset);
+        let doubled_or_before_point =
+            after(0) == Some(b'_') && matches!(after(1), Some(b'_' | b'.'));
+        let after_bare_prefix = self.position == digits_start + 1
+            && self.bytes[digits_start] == b'0'
+            && matches!(after(0), Some(b'x' | b'o' | b'b'))
+            && after(1) == Some(b'_');
+        doubled_or_before_point || after_bare_prefix
+    }
+
+    /// Refuses the number from `digits_start` to the cursor and the
+    /// misplaced separator after it -- a base prefix's letter, then the
+    /// run of `_` -- as one diagnostic, and goes on after them.
+    fn refuse_misplaced_separator(&mut self, digits_start: usize) {
+        if matches!(self.peek(), Some(b'x' | b'o' | b'b')) {
+            self.position += 1;
+        }
+        while self.peek() == Some(b'_') {
+            self.position += 1;
+        }
+        self.diagnostics.push(Diagnostic::refusal(
+            Span::from_offsets(digits_start, self.position),
+            "a `_` in a number stands between two digits, one at a time",
+            "lex.next.number.separator",
+        ));
     }
 
     fn exponent_follows(&self) -> bool {
@@ -434,15 +736,21 @@ impl<'a> Lexer<'a> {
             .is_some_and(|byte| byte.is_ascii_digit())
     }
 
-    fn eat_digits(&mut self) {
-        while matches!(self.peek(), Some(byte) if byte.is_ascii_digit()) {
-            self.position += 1;
-        }
-    }
-
-    fn eat_extended_digits(&mut self) {
-        while self.peek().is_some_and(is_extended_digit) {
-            self.position += 1;
+    /// A run of the digits `is_digit_of` holds of; in NewspeakNext a `_`
+    /// that such a digit follows continues it
+    /// (`r[lex.next.number.separator]`).
+    fn eat_digits_of(&mut self, is_digit_of: fn(u8) -> bool) {
+        loop {
+            match self.peek() {
+                Some(byte) if is_digit_of(byte) => self.position += 1,
+                Some(b'_')
+                    if self.dialect == Dialect::NewspeakNext
+                        && self.peek_at(1).is_some_and(is_digit_of) =>
+                {
+                    self.position += 2;
+                }
+                _ => return,
+            }
         }
     }
 
@@ -479,6 +787,20 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position += 1; // '#'
         match self.peek() {
+            // NewspeakNext's quoted symbol, `#` and a one-line string of
+            // either quote, its escapes applying (`lex.next.symbol.quoted`).
+            // `"""` begins a multi-line string wherever it stands, and a
+            // quoted symbol's string is a one-line string, so `#"""` is a
+            // `#` no symbol's form follows.
+            Some(b'\'' | b'"')
+                if self.dialect == Dialect::NewspeakNext
+                    && !self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) =>
+            {
+                let opening = self.position;
+                let quote = self.bytes[opening];
+                self.position += 1;
+                self.scan_one_line_text(opening, quote, false);
+            }
             Some(b'\'') => {
                 self.lex_string();
                 self.tokens.pop(); // replace String token with Symbol span
@@ -528,6 +850,371 @@ impl<'a> Lexer<'a> {
         self.push(TokenKind::Symbol, start, self.position);
     }
 
+    /// NewspeakNext's one-line string text from the cursor, past its
+    /// opening quote or the `)` that closed an interpolation, to past its
+    /// closing `quote` or, where `interpolates`, past the `\(` of an
+    /// interpolation (`lex.next.string`, `lex.next.string.interpolation`):
+    /// a quote is never doubled, and a `\` begins an escape (`escape_at`).
+    /// An escape no rule takes is refused at its `\` and the string goes on
+    /// after it -- a quoted symbol's `\(` among them, since a symbol does
+    /// not interpolate; a line break before the closing quote is refused
+    /// where it stands and ends the string past it, so that the string
+    /// stands for the refused text; a string the text ends in is refused
+    /// at its opening quote, `opening`.
+    fn scan_one_line_text(&mut self, opening: usize, quote: u8, interpolates: bool) -> TextEnd {
+        loop {
+            match self.peek() {
+                None => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(opening, self.position),
+                        "unterminated string literal",
+                        "lex.next.string",
+                    ));
+                    return TextEnd::Closed;
+                }
+                Some(byte) if byte == quote => {
+                    self.position += 1;
+                    return TextEnd::Closed;
+                }
+                Some(b'\\') if interpolates && self.peek_at(1) == Some(b'(') => {
+                    self.position += 2;
+                    return TextEnd::Interpolation;
+                }
+                Some(b'\\') => self.scan_escape(),
+                Some(b'\n' | b'\r') => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(self.position, self.position + 1),
+                        "a line break ends a one-line string before its closing quote",
+                        "lex.next.string.one-line",
+                    ));
+                    self.position += 1;
+                    return TextEnd::Closed;
+                }
+                // Every other byte, the bytes of a character outside ASCII
+                // among them, which are none of the ASCII bytes above.
+                Some(_) => self.position += 1,
+            }
+        }
+    }
+
+    /// The string's head, from `opening` to the cursor past its `\(`, and
+    /// the interpolation it opens, whose string's text goes on as `text`.
+    fn open_interpolation(&mut self, opening: usize, text: InterpolatedText) {
+        self.push(TokenKind::StringHead, opening, self.position);
+        self.interpolations.push(OpenInterpolation {
+            head: Span::from_offsets(opening, self.position),
+            parentheses: 0,
+            text,
+        });
+    }
+
+    /// The string's text from the `)` at the cursor, which closes the
+    /// innermost interpolation, to past the next interpolation's `\(`, a
+    /// middle, or past the string's closing delimiter, its tail, which
+    /// closes the interpolation's string (`lex.next.string.interpolation`).
+    /// A refusal that ends the string ends its tail.
+    fn lex_string_after_interpolation(&mut self) {
+        let start = self.position;
+        self.position += 1;
+        let Some(mut open) = self.interpolations.pop() else {
+            return;
+        };
+        let opening = open.head.start as usize;
+        let end = match &mut open.text {
+            InterpolatedText::OneLine { quote } => {
+                let quote = *quote;
+                self.scan_one_line_text(opening, quote, true)
+            }
+            InterpolatedText::MultiLine(text) => self.scan_multi_line_text(text, false),
+        };
+        match end {
+            TextEnd::Interpolation => {
+                self.push(TokenKind::StringMiddle, start, self.position);
+                self.interpolations.push(open);
+            }
+            TextEnd::Closed => self.push(TokenKind::StringTail, start, self.position),
+        }
+    }
+
+    /// The escape whose `\\` is at the cursor, to past it
+    /// (`lex.next.string.escape`). An escape no rule takes is refused at
+    /// its `\\`, and the string goes on after the `\\`.
+    fn scan_escape(&mut self) {
+        let backslash = self.position;
+        match crate::literal_values::escape_at(&self.source[backslash + 1..]) {
+            Some((_, length)) => self.position += 1 + length,
+            None => {
+                self.position += 1;
+                let escaped = self.source[self.position..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+                self.diagnostics.push(Diagnostic::refusal(
+                    Span::from_offsets(backslash, self.position + escaped),
+                    "invalid escape: a string's escapes are `\\n`, `\\t`, `\\r`, \
+                     `\\0`, `\\\\`, `\\'`, `\\\"` and `\\u{…}` of one to six \
+                     hexadecimal digits naming a Unicode scalar value",
+                    "lex.next.string.escape.invalid",
+                ));
+            }
+        }
+    }
+
+    /// Whether `expected` stands `offset` bytes past the cursor.
+    fn stands_at(&self, offset: usize, expected: &[u8]) -> bool {
+        self.bytes
+            .get(self.position + offset..)
+            .is_some_and(|rest| rest.starts_with(expected))
+    }
+
+    /// Whether a NewspeakNext raw string's prefix stands at the cursor, an
+    /// `r` directly followed by a quote, or by `#`s and a `"`
+    /// (`lex.next.string.raw`); an `r` before anything else is the
+    /// identifier it begins.
+    fn raw_prefix_stands(&self) -> bool {
+        match self.peek_at(1) {
+            Some(b'\'' | b'"') => true,
+            Some(b'#') => {
+                let after_hashes = self.bytes[self.position + 1..]
+                    .iter()
+                    .position(|&byte| byte != b'#');
+                after_hashes.is_some_and(|offset| self.peek_at(1 + offset) == Some(b'"'))
+            }
+            _ => false,
+        }
+    }
+
+    /// NewspeakNext's raw string from its `r` to past its closing
+    /// delimiter (`lex.next.string.raw`): `r`, its `#`s and a quote, any
+    /// characters but a line break, and the quote again with as many `#`;
+    /// no `\` begins an escape. A `"""` after the `#`s opens a multi-line
+    /// raw string (`lex.next.string.raw.multi-line`). A line break before
+    /// the closing delimiter is refused where it stands and ends the
+    /// string past it, as in an ordinary string
+    /// (`lex.next.string.one-line`); a string the text ends in is refused
+    /// at its `r`.
+    fn scan_raw_string(&mut self) {
+        let opening = self.position;
+        self.position += 1;
+        let hashes_start = self.position;
+        while self.peek() == Some(b'#') {
+            self.position += 1;
+        }
+        let hashes = self.position - hashes_start;
+        if self.stands_at(0, MULTI_LINE_QUOTES.as_bytes()) {
+            self.scan_multi_line_string(opening, MultiLineForm { raw: true, hashes });
+            return;
+        }
+        let quote = self.bytes[self.position];
+        self.position += 1;
+        loop {
+            match self.peek() {
+                None => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(opening, self.position),
+                        "unterminated raw string literal",
+                        "lex.next.string.raw",
+                    ));
+                    return;
+                }
+                Some(byte) if byte == quote && self.hashes_stand(1, hashes) => {
+                    self.position += 1 + hashes;
+                    return;
+                }
+                Some(b'\n' | b'\r') => {
+                    self.diagnostics.push(Diagnostic::refusal(
+                        Span::from_offsets(self.position, self.position + 1),
+                        "a line break ends a one-line string before its closing quote",
+                        "lex.next.string.one-line",
+                    ));
+                    self.position += 1;
+                    return;
+                }
+                Some(_) => self.position += 1,
+            }
+        }
+    }
+
+    /// Whether `count` `#`s stand `offset` bytes past the cursor.
+    fn hashes_stand(&self, offset: usize, count: usize) -> bool {
+        self.bytes
+            .get(self.position + offset..self.position + offset + count)
+            .is_some_and(|hashes| hashes.iter().all(|&byte| byte == b'#'))
+    }
+
+    /// Whether a multi-line string of `form` closes at the cursor: `"""`,
+    /// and after a raw string's `"""` as many `#` as its opening has.
+    fn closing_stands(&self, form: MultiLineForm) -> bool {
+        self.stands_at(0, MULTI_LINE_QUOTES.as_bytes())
+            && self.hashes_stand(MULTI_LINE_QUOTES.len(), form.hashes)
+    }
+
+    /// NewspeakNext's multi-line string of `form` opened at `opening`, its
+    /// `"""` at the cursor, to past its closing delimiter
+    /// (`lex.next.string.multi-line`, `lex.next.string.raw.multi-line`):
+    /// `"""` and a line break, the lines, and the closing delimiter after
+    /// nothing but spaces and tabs on a line of its own -- or, an ordinary
+    /// string's, to past the `\(` of its first interpolation, its text
+    /// then answered to be read on after the interpolation
+    /// (`lex.next.string.interpolation`). A `"""` no line break follows
+    /// is refused, and ends the string past it.
+    fn scan_multi_line_string(
+        &mut self,
+        opening: usize,
+        form: MultiLineForm,
+    ) -> (TextEnd, Option<MultiLineText>) {
+        let rule = form.rule();
+        self.position += MULTI_LINE_QUOTES.len();
+        let Some(length) = line_break_length(self.bytes, self.position) else {
+            self.diagnostics.push(Diagnostic::refusal(
+                Span::from_offsets(opening, self.position),
+                "a multi-line string's opening `\"\"\"` is followed by a line break",
+                rule,
+            ));
+            return (TextEnd::Closed, None);
+        };
+        let mut text = MultiLineText {
+            opening: Span::from_offsets(opening, self.position),
+            form,
+            indentation: Indentation::default(),
+        };
+        self.position += length;
+        let end = self.scan_multi_line_text(&mut text, true);
+        (end, Some(text))
+    }
+
+    /// A multi-line string's text from the cursor, at the start of a line
+    /// where `at_line_start`, otherwise just past the `)` that closed an
+    /// interpolation, to past the string's closing delimiter or the next
+    /// interpolation's `\(`. Its lines are read once, front to back: each
+    /// line that is not blank and begins in the string's text -- not inside
+    /// an interpolation -- narrows the indentation the lines share
+    /// ([`Indentation`]), so that the first line the closing line's
+    /// indentation does not begin is known when the closing delimiter is
+    /// read, without a second pass over the lines
+    /// (`lex.next.string.indentation`). The refusals come in the order the
+    /// reading meets them: an escape no rule takes where it stands, then
+    /// the closing delimiter after other text on its line where it stands,
+    /// the end of the text at the opening, or, once the closing delimiter
+    /// is read, the first line indented otherwise. A raw string's `\`
+    /// begins nothing.
+    fn scan_multi_line_text(&mut self, text: &mut MultiLineText, at_line_start: bool) -> TextEnd {
+        let form = text.form;
+        let rule = form.rule();
+        let closing_length = MULTI_LINE_QUOTES.len() + form.hashes;
+        // The `\\` of the continuation that ended the line before, which the
+        // closing line may not follow (`lex.next.string.continuation`).
+        let mut continued_at = None;
+        let mut at_line_start = at_line_start;
+        loop {
+            if at_line_start {
+                let line_start = self.position;
+                while matches!(self.peek(), Some(b' ' | b'\t')) {
+                    self.position += 1;
+                }
+                let whitespace_end = self.position;
+                if self.closing_stands(form) {
+                    if let Some(backslash) = continued_at {
+                        self.position += closing_length;
+                        self.diagnostics.push(Diagnostic::refusal(
+                            Span::from_offsets(backslash, backslash + 1),
+                            "a continuation ends a multi-line string's last line",
+                            "lex.next.string.continuation",
+                        ));
+                        return TextEnd::Closed;
+                    }
+                    self.position += closing_length;
+                    let closing = &self.bytes[line_start..whitespace_end];
+                    if let Some(line) = text
+                        .indentation
+                        .first_line_not_beginning_with(self.bytes, closing)
+                    {
+                        self.diagnostics.push(Diagnostic::refusal(
+                            line,
+                            "a line of a multi-line string does not begin with the indentation \
+                             of its closing `\"\"\"`",
+                            "lex.next.string.indentation",
+                        ));
+                    }
+                    return TextEnd::Closed;
+                }
+                continued_at = None;
+                if let Some(length) = line_break_length(self.bytes, self.position) {
+                    // A blank line, which needs no indentation.
+                    self.position += length;
+                    continue;
+                }
+                if self.position == self.bytes.len() {
+                    self.refuse_unterminated_multi_line_string(text.opening, rule);
+                    return TextEnd::Closed;
+                }
+                let first_character = self.source[whitespace_end..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+                text.indentation.record(
+                    self.bytes,
+                    Span::from_offsets(line_start, whitespace_end + first_character),
+                    whitespace_end - line_start,
+                );
+            }
+            at_line_start = true;
+            // The rest of the line, to past its line break.
+            loop {
+                match self.peek() {
+                    None => {
+                        self.refuse_unterminated_multi_line_string(text.opening, rule);
+                        return TextEnd::Closed;
+                    }
+                    Some(b'\n' | b'\r') => {
+                        self.position += line_break_length(self.bytes, self.position).unwrap_or(1);
+                        break;
+                    }
+                    Some(b'"') if self.closing_stands(form) => {
+                        let quotes = self.position;
+                        self.position += closing_length;
+                        self.diagnostics.push(Diagnostic::refusal(
+                            Span::from_offsets(quotes, self.position),
+                            "a multi-line string's closing `\"\"\"` stands on a line of its own",
+                            rule,
+                        ));
+                        return TextEnd::Closed;
+                    }
+                    // `\(` opens an interpolation (`lex.next.string.interpolation`).
+                    Some(b'\\') if !form.raw && self.peek_at(1) == Some(b'(') => {
+                        self.position += 2;
+                        return TextEnd::Interpolation;
+                    }
+                    // `\\` before a line break, directly or after spaces and
+                    // tabs, joins the lines (`lex.next.string.continuation`).
+                    Some(b'\\') if !form.raw => {
+                        let mut line_break = self.position + 1;
+                        while matches!(self.bytes.get(line_break), Some(b' ' | b'\t')) {
+                            line_break += 1;
+                        }
+                        match line_break_length(self.bytes, line_break) {
+                            Some(length) => {
+                                continued_at = Some(self.position);
+                                self.position = line_break + length;
+                                break;
+                            }
+                            None => self.scan_escape(),
+                        }
+                    }
+                    Some(_) => self.position += 1,
+                }
+            }
+        }
+    }
+
+    fn refuse_unterminated_multi_line_string(&mut self, opening: Span, rule: &'static str) {
+        self.diagnostics.push(Diagnostic::refusal(
+            opening,
+            "unterminated multi-line string literal",
+            rule,
+        ));
+    }
+
     /// A double-quoted string literal (§5.1.5), which has no escape: it ends
     /// at the next `"`. The one exception is the one-character form -- any
     /// single character between two quotes, `"` included -- so `"""` is the
@@ -547,8 +1234,12 @@ impl<'a> Lexer<'a> {
             }
         }
         match self.source[self.position..].find('"') {
-            Some(offset) => self.position += offset + 1,
+            Some(offset) => {
+                crate::work::count(offset + 1);
+                self.position += offset + 1;
+            }
             None => {
+                crate::work::count(self.source.len() - self.position);
                 self.position = self.source.len();
                 self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
@@ -567,14 +1258,169 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// The quotes that open and close a NewspeakNext multi-line string.
+pub(crate) const MULTI_LINE_QUOTES: &str = "\"\"\"";
+
+/// A multi-line string's text as far as it is read: its opening `"""`,
+/// its form, and the indentation the lines read so far share, which its
+/// closing line is judged against (`lex.next.string.indentation`).
+struct MultiLineText {
+    opening: Span,
+    form: MultiLineForm,
+    indentation: Indentation,
+}
+
+/// What a multi-line string's lines are read as: an ordinary one's, its
+/// escapes and continuations taken, or a raw one's, closed by `"""` and
+/// the `#`s of its opening (`lex.next.string.raw.multi-line`).
+#[derive(Clone, Copy)]
+struct MultiLineForm {
+    raw: bool,
+    hashes: usize,
+}
+
+impl MultiLineForm {
+    /// An ordinary multi-line string, `"""` alone.
+    const ESCAPED: Self = Self {
+        raw: false,
+        hashes: 0,
+    };
+
+    /// The rule whose refusals of the string's opening, its closing and
+    /// its end name.
+    fn rule(self) -> &'static str {
+        if self.raw {
+            "lex.next.string.raw.multi-line"
+        } else {
+            "lex.next.string.multi-line"
+        }
+    }
+}
+
+/// The length of the line break at `offset`, a carriage return and a line
+/// feed together one, none where no line break stands
+/// (`lex.next.string.line-ending`).
+pub(crate) fn line_break_length(bytes: &[u8], offset: usize) -> Option<usize> {
+    match bytes.get(offset..)? {
+        [b'\r', b'\n', ..] => Some(2),
+        [b'\n' | b'\r', ..] => Some(1),
+        _ => None,
+    }
+}
+
+/// The indentation the lines of a multi-line string read so far share,
+/// kept as the lines are read (`lex.next.string.indentation`): the
+/// indentation of the first line that is not blank, the reference, and
+/// each line at which the prefix of the reference that every such line
+/// begins with became shorter, with that prefix's length. The lengths only
+/// shrink, so the list is no longer than the reference. The closing line's
+/// indentation begins every line exactly when it is a prefix of the shared
+/// one, so the first line it does not begin is the first at which the
+/// shared prefix fell below its length -- or the first line, where it is
+/// no prefix of the reference at all.
+#[derive(Default)]
+struct Indentation {
+    /// The byte offset of the reference, the first such line's start.
+    reference: usize,
+    /// Each line at which the shared prefix became shorter, with its new
+    /// length, the first line first; empty before such a line is read.
+    narrowings: Vec<(Span, usize)>,
+}
+
+impl Indentation {
+    /// The line `line`, which is not blank and whose indentation is
+    /// `length` bytes from its start.
+    fn record(&mut self, bytes: &[u8], line: Span, length: usize) {
+        let start = line.start as usize;
+        let Some(&(_, shared)) = self.narrowings.last() else {
+            self.reference = start;
+            self.narrowings.push((line, length));
+            return;
+        };
+        let common = bytes[self.reference..self.reference + shared]
+            .iter()
+            .zip(&bytes[start..start + length])
+            .take_while(|(reference, own)| reference == own)
+            .count();
+        if common < shared {
+            self.narrowings.push((line, common));
+        }
+    }
+
+    /// The first line read that `closing`, the closing line's indentation
+    /// in `bytes`, does not begin, none where it begins every one.
+    fn first_line_not_beginning_with(&self, bytes: &[u8], closing: &[u8]) -> Option<Span> {
+        let &(first, reference_length) = self.narrowings.first()?;
+        if reference_length < closing.len() || !bytes[self.reference..].starts_with(closing) {
+            return Some(first);
+        }
+        self.narrowings
+            .iter()
+            .find(|(_, shared)| *shared < closing.len())
+            .map(|&(line, _)| line)
+    }
+}
+
 /// Whether `byte` begins an identifier, a letter or `_` (`lex.identifier`).
 fn starts_identifier(byte: u8) -> bool {
     byte == b'_' || byte.is_ascii_alphabetic()
 }
 
+/// A decimal digit (`lex.number`).
+fn is_decimal_digit(byte: u8) -> bool {
+    byte.is_ascii_digit()
+}
+
 /// §4.2's `extendedDigits`: a digit or an uppercase letter.
 fn is_extended_digit(byte: u8) -> bool {
     byte.is_ascii_digit() || byte.is_ascii_uppercase()
+}
+
+/// A digit of a NewspeakNext number after `0x`: a decimal digit or `A` to
+/// `F`, uppercase as a radix number's extended digits are
+/// (`r[lex.next.number.prefix]`).
+fn is_hexadecimal_digit(byte: u8) -> bool {
+    byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte)
+}
+
+/// A digit of a NewspeakNext number after `0o`.
+fn is_octal_digit(byte: u8) -> bool {
+    (b'0'..=b'7').contains(&byte)
+}
+
+/// A digit of a NewspeakNext number after `0b`.
+fn is_binary_digit(byte: u8) -> bool {
+    byte == b'0' || byte == b'1'
+}
+
+/// A number token's text as Newspeak3 spells its value: every `_` left
+/// out and a NewspeakNext base prefix written as its radix, `-0x1F` as
+/// `-16r1F` (`r[lex.next.number.separator]`, `r[lex.next.number.prefix]`),
+/// so that the checks and the reader of a number's value read one
+/// spelling. A Newspeak3 number holds neither and comes back unchanged.
+pub fn number_in_radix_form(text: &str) -> Cow<'_, str> {
+    let (sign, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let radix = match unsigned.as_bytes() {
+        [b'0', b'x', ..] => Some("16r"),
+        [b'0', b'o', ..] => Some("8r"),
+        [b'0', b'b', ..] => Some("2r"),
+        _ => None,
+    };
+    if radix.is_none() && !text.contains('_') {
+        return Cow::Borrowed(text);
+    }
+    let digits = match radix {
+        Some(_) => &unsigned[2..],
+        None => unsigned,
+    };
+    let mut spelled = String::with_capacity(text.len() + 1);
+    spelled.push_str(sign);
+    spelled.push_str(radix.unwrap_or(""));
+    spelled.extend(digits.chars().filter(|character| *character != '_'));
+    Cow::Owned(spelled)
 }
 
 #[cfg(test)]
@@ -583,8 +1429,36 @@ mod tests {
     use crate::comment::CommentKind;
     use crate::token::TokenKind::*;
 
+    /// NewspeakNext reserves `return` beside Newspeak3's six, the book's
+    /// two tables joined, and both dialects lex it as an identifier.
+    // spec: lex.next.reserved-words
+    // spec: lex.reserved-words
+    #[test]
+    fn return_is_reserved_in_newspeaknext_alone() {
+        let sorted = |mut words: Vec<std::string::String>| {
+            words.sort_unstable();
+            words
+        };
+        let six = crate::spec_tables::lexical_table("reserved-words");
+        let mut seven = six.clone();
+        seven.extend(crate::spec_tables::lexical_table("next-reserved-words"));
+        let words = |dialect| {
+            crate::parser::reserved_words(dialect)
+                .iter()
+                .map(|word| word.to_string())
+                .collect::<Vec<std::string::String>>()
+        };
+        assert_eq!(sorted(words(Dialect::NewspeakNext)), sorted(seven));
+        assert_eq!(sorted(words(Dialect::Newspeak3)), sorted(six));
+        for dialect in [Dialect::Newspeak3, Dialect::NewspeakNext] {
+            let (tokens, diagnostics) = Lexer::new("return", dialect).run();
+            assert!(diagnostics.is_empty());
+            assert_eq!(tokens[0].kind, Identifier);
+        }
+    }
+
     fn kinds(source: &str) -> Vec<crate::token::TokenKind> {
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(
             diagnostics.is_empty(),
             "unexpected diagnostics: {diagnostics:?}"
@@ -598,7 +1472,7 @@ mod tests {
     #[test]
     fn comment_spans_are_kept_on_request() {
         let source = "a (* outer (* inner *) still *) 'not (* a comment' (* open";
-        let lexed = Lexer::new(source).run_keeping_comments();
+        let lexed = Lexer::new(source, Dialect::Newspeak3).run_keeping_comments();
         let texts: Vec<&str> = lexed
             .comments
             .iter()
@@ -690,7 +1564,7 @@ mod tests {
         // §5.4.3 gives Newspeak one assignment form, the setter send. Both the
         // spaced and the glued spelling are named, not split into `:` and `=`.
         for (source, start, end) in [("x := 1", 2, 4), ("x:=1", 1, 3)] {
-            let (_, diagnostics) = Lexer::new(source).run();
+            let (_, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
             let diagnostic = &diagnostics[0];
             assert_eq!(
@@ -817,7 +1691,7 @@ mod tests {
     #[test]
     fn a_minus_only_starts_a_binary_selector() {
         let source = "a +-1 -> b --c";
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let texts: Vec<&str> = tokens.iter().map(|token| token.span.text(source)).collect();
         assert_eq!(texts, vec!["a", "+", "-1", "->", "b", "-", "-", "c", ""]);
@@ -840,7 +1714,7 @@ mod tests {
     #[test]
     fn each_part_of_a_number_is_taken_only_when_complete() {
         let texts = |source: &'static str| -> Vec<&'static str> {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens.iter().map(|token| token.span.text(source)).collect()
         };
@@ -862,7 +1736,7 @@ mod tests {
     #[test]
     fn a_symbols_keywords_each_end_in_a_colon() {
         let texts = |source: &'static str| -> Vec<&'static str> {
-            let (tokens, _) = Lexer::new(source).run();
+            let (tokens, _) = Lexer::new(source, Dialect::Newspeak3).run();
             tokens.iter().map(|token| token.span.text(source)).collect()
         };
         assert_eq!(texts("#at:put"), vec!["#at:", "put", ""]);
@@ -873,7 +1747,7 @@ mod tests {
     // spec: lex.string.single-quoted
     #[test]
     fn strings_with_escaped_quote() {
-        let (tokens, diagnostics) = Lexer::new("'it''s'").run();
+        let (tokens, diagnostics) = Lexer::new("'it''s'", Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty());
         assert_eq!(tokens[0].kind, String);
         assert_eq!(tokens[0].span.text("'it''s'"), "'it''s'");
@@ -891,7 +1765,7 @@ mod tests {
     // spec: lex.literal-array-refused
     #[test]
     fn a_literal_array_is_refused_by_name() {
-        let (_, diagnostics) = Lexer::new("#(1)").run();
+        let (_, diagnostics) = Lexer::new("#(1)", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(
             diagnostics[0]
@@ -917,7 +1791,7 @@ mod tests {
     #[test]
     fn a_one_character_double_quoted_string_may_be_a_double_quote() {
         let source = r#"(char: """) x"#;
-        let (tokens, diagnostics) = Lexer::new(source).run();
+        let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let strings: Vec<_> = tokens
             .iter()
@@ -941,20 +1815,20 @@ mod tests {
     // spec: lex.string.double-quoted
     #[test]
     fn unterminated_double_quoted_string_is_diagnostic() {
-        let (_tokens, diagnostics) = Lexer::new("\"oops").run();
+        let (_tokens, diagnostics) = Lexer::new("\"oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
     // spec: lex.string.single-quoted
     #[test]
     fn unterminated_string_is_diagnostic() {
-        let (_tokens, diagnostics) = Lexer::new("'oops").run();
+        let (_tokens, diagnostics) = Lexer::new("'oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
     /// Every comment of `source` as its kind and the text its span covers.
     fn comments_of(source: &str) -> Vec<(CommentKind, &str)> {
-        Lexer::new(source)
+        Lexer::new(source, Dialect::Newspeak3)
             .run_keeping_comments()
             .comments
             .iter()
@@ -991,7 +1865,7 @@ mod tests {
     #[test]
     fn a_line_comment_ends_every_selector_before_it() {
         let texts = |source: &'static str| -> Vec<(crate::token::TokenKind, &'static str)> {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
             tokens
                 .into_iter()
@@ -1042,7 +1916,7 @@ mod tests {
     // spec: lex.symbol
     #[test]
     fn a_hash_before_a_line_comment_names_no_symbol() {
-        let (_, diagnostics) = Lexer::new("#/// x").run();
+        let (_, diagnostics) = Lexer::new("#/// x", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "expected symbol after `#`");
     }
@@ -1057,7 +1931,7 @@ mod tests {
     #[test]
     fn a_symbols_keyword_ends_only_in_a_keywords_colon() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             let tokens: Vec<_> = tokens
                 .iter()
                 .map(|token| (token.kind, token.span.text(source)))
@@ -1118,7 +1992,7 @@ mod tests {
     #[test]
     fn a_symbols_further_keyword_begins_as_an_identifier() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens
                 .iter()
@@ -1154,7 +2028,7 @@ mod tests {
     #[test]
     fn a_hash_before_two_bars_names_a_symbol() {
         let read = |source: &'static str| {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             tokens
                 .iter()
@@ -1252,7 +2126,7 @@ mod tests {
     // spec: lex.comment.block
     #[test]
     fn unterminated_comment_is_diagnostic() {
-        let (_t, diagnostics) = Lexer::new("a (* oops").run();
+        let (_t, diagnostics) = Lexer::new("a (* oops", Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1);
     }
 
@@ -1292,7 +2166,7 @@ mod tests {
     #[test]
     fn stray_non_ascii_character_is_one_codepoint_aligned_diagnostic() {
         let source = "é";
-        let (_tokens, diagnostics) = Lexer::new(source).run();
+        let (_tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         // Span is codepoint-aligned: `text` must not panic and covers the character.
         assert_eq!(diagnostics[0].span.text(source), "é");
@@ -1303,7 +2177,7 @@ mod tests {
     #[test]
     fn a_double_quoted_string_may_hold_a_multibyte_character() {
         for source in ["\"é\"", "\"éé\""] {
-            let (tokens, diagnostics) = Lexer::new(source).run();
+            let (tokens, diagnostics) = Lexer::new(source, Dialect::Newspeak3).run();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             let strings: Vec<_> = tokens.iter().filter(|token| token.kind == String).collect();
             assert_eq!(strings.len(), 1);
@@ -1316,7 +2190,8 @@ mod tests {
     fn literalmessage_pragma_comment_is_plain_trivia() {
         // `(* :literalmessage: ... *)` is an ordinary block comment: no tokens,
         // no diagnostics.
-        let (tokens, diagnostics) = Lexer::new("(* :literalmessage: foo bar *)").run();
+        let (tokens, diagnostics) =
+            Lexer::new("(* :literalmessage: foo bar *)", Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             tokens
@@ -1330,7 +2205,7 @@ mod tests {
     #[test]
     fn lexes_vendored_grammar_without_error() {
         let source = std::fs::read_to_string("../../corpus/reference/NewspeakGrammar.ns").unwrap();
-        let (_tokens, diagnostics) = Lexer::new(&source).run();
+        let (_tokens, diagnostics) = Lexer::new(&source, Dialect::Newspeak3).run();
         assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     }
 }

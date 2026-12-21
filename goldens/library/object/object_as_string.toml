@@ -1,0 +1,9 @@
+rules = ["semantics.object.as-string"]
+stdout = '''
+true
+named
+abc
+abc
+42
+true
+'''

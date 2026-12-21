@@ -3,15 +3,18 @@
 
 use crate::comment::CommentKind;
 use crate::span::Span;
+use crate::token::TokenKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
     /// The language id that opens the module, e.g. `Newspeak3`; `None` when
     /// the source leaves it out.
     pub language_id: Option<Identifier>,
-    /// The dialect the language id selects (`r[syntax.language-id]`):
-    /// Newspeak3 for no id and for an id the parser refused, which only an
-    /// editor's recovered module carries.
+    /// The dialect the lexer decided before the module's first token
+    /// (`r[lex.next.dialect]`), which on a source the lexer accepts is the
+    /// one the language id selects (`r[syntax.language-id]`): Newspeak3 for
+    /// no id and for an id the parser refused, which only an editor's
+    /// recovered module carries.
     pub dialect: Dialect,
     /// The category string before the root class; `None` when the source
     /// leaves it out.
@@ -25,8 +28,13 @@ pub struct Module {
 
 /// The dialect a module is written in, which its language id selects
 /// (`r[syntax.language-id]`, `r[syntax.dialect]`). Both derive the same
-/// trees until a production says otherwise; the parser carries the dialect
-/// to where such a production will branch.
+/// trees but where a production of NewspeakNext's own says otherwise: so
+/// far its brackets (`Dialect::brackets`) -- class bodies and method
+/// bodies in braces without `=`, closures in braces, tuples in brackets
+/// and a `[` after a name opening type arguments --, its class header
+/// with `extends` and `with`, and its types -- a tuple type in brackets,
+/// a block type in braces, a bound after `satisfies` and a closing `>`
+/// never split (the `syntax.next` rules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
     /// Bracha's Newspeak3, selected by `Newspeak3` and by a module without
@@ -47,6 +55,125 @@ impl Dialect {
             _ => None,
         }
     }
+
+    /// The brackets the dialect writes its groups in: Newspeak3's class
+    /// bodies and method bodies in parentheses, its blocks in brackets and
+    /// its tuples in braces, a method's body after an `=`; NewspeakNext's
+    /// bodies and blocks in braces and its tuples in brackets, a method's
+    /// body right after its pattern (`r[syntax.next.class-body]`,
+    /// `r[syntax.next.method]`, `r[syntax.next.block]`,
+    /// `r[syntax.next.tuple]`).
+    pub fn brackets(self) -> Brackets {
+        let parentheses = Bracket {
+            open: TokenKind::LeftParenthesis,
+            close: TokenKind::RightParenthesis,
+            open_text: "(",
+            close_text: ")",
+        };
+        let square = Bracket {
+            open: TokenKind::LeftBracket,
+            close: TokenKind::RightBracket,
+            open_text: "[",
+            close_text: "]",
+        };
+        let braces = Bracket {
+            open: TokenKind::LeftBrace,
+            close: TokenKind::RightBrace,
+            open_text: "{",
+            close_text: "}",
+        };
+        match self {
+            Dialect::Newspeak3 => Brackets {
+                body: parentheses,
+                block: square,
+                tuple: braces,
+                equals_before_body: true,
+            },
+            Dialect::NewspeakNext => Brackets {
+                body: braces,
+                block: braces,
+                tuple: square,
+                equals_before_body: false,
+            },
+        }
+    }
+
+    /// The rule a refusal at a class body's, a method's, a block's or a
+    /// tuple's brackets names, given Newspeak3's: Newspeak3's own, and in
+    /// NewspeakNext the rule of the construct its brackets are, a class
+    /// body's every group under `r[syntax.next.class-body]`, as the
+    /// formal model's reference parser labels them.
+    pub fn bracket_rule(self, newspeak3: &'static str) -> &'static str {
+        match self {
+            Dialect::Newspeak3 => newspeak3,
+            Dialect::NewspeakNext => match newspeak3 {
+                "syntax.class-header"
+                | "syntax.class-body"
+                | "syntax.instance-side"
+                | "syntax.class-side" => "syntax.next.class-body",
+                "syntax.method" => "syntax.next.method",
+                "syntax.block" => "syntax.next.block",
+                "syntax.tuple" => "syntax.next.tuple",
+                other => other,
+            },
+        }
+    }
+
+    /// The rule a refusal names where NewspeakNext's production differs
+    /// from Newspeak3's by more than its brackets: `newspeak3` in
+    /// Newspeak3 and `next` in NewspeakNext, as the formal model's
+    /// reference parser labels the two dialects' productions -- a type's
+    /// tuple and block brackets (`r[syntax.next.type]`), a class's type
+    /// parameters (`r[syntax.next.type-parameters]`), a where clause
+    /// (`r[syntax.next.where-clause]`) and a closing `>`
+    /// (`r[syntax.next.closing-angle]`).
+    pub fn rule_of(self, newspeak3: &'static str, next: &'static str) -> &'static str {
+        match self {
+            Dialect::Newspeak3 => newspeak3,
+            Dialect::NewspeakNext => next,
+        }
+    }
+
+    /// Whether a binary selector that begins with `>` is split where a
+    /// `>` closes a type, a class's §6 type parameters or a pattern
+    /// literal (`r[syntax.closing-angle]`): in Newspeak3 alone, since
+    /// NewspeakNext's closing `>` is the token `>` and nothing else
+    /// (`r[syntax.next.closing-angle]`).
+    pub fn splits_closing_angle(self) -> bool {
+        self == Dialect::Newspeak3
+    }
+
+    /// Whether a `||` is read as two `|` where the grammar expects one --
+    /// a block's parameters' end, a slot section's delimiter
+    /// (`r[syntax.vertical-bar]`): in Newspeak3 alone, since NewspeakNext's
+    /// delimiter `|` is the token `|` alone and its simultaneous section's
+    /// the token `||` (`r[syntax.next.vertical-bar]`).
+    pub fn splits_double_bar(self) -> bool {
+        self == Dialect::Newspeak3
+    }
+}
+
+/// One kind of group: the token that opens it and the one that closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bracket {
+    pub open: TokenKind,
+    pub close: TokenKind,
+    pub open_text: &'static str,
+    pub close_text: &'static str,
+}
+
+/// The groups a dialect writes in brackets of their own (`Dialect::brackets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Brackets {
+    /// A class's header, its instance side and its class side, and a
+    /// method's body.
+    pub body: Bracket,
+    /// A block, the closure a primary writes.
+    pub block: Bracket,
+    /// A tuple.
+    pub tuple: Bracket,
+    /// Whether an `=` stands between a method's pattern and its body.
+    pub equals_before_body: bool,
 }
 
 /// The module's category string (§8.1's `classCategory`).
@@ -66,6 +193,15 @@ pub enum AccessModifier {
     Private,
 }
 
+/// A side of a class: the instance side, whose members follow the
+/// header, or the class side after the `:` (`r[syntax.instance-side]`,
+/// `r[syntax.class-side]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePlace {
+    Instance,
+    Class,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDeclaration {
     pub access: Option<AccessModifier>,
@@ -73,7 +209,9 @@ pub struct ClassDeclaration {
     /// The type parameters after the name, `<[K, V]>` or `[E <: Bound]`.
     pub type_parameters: Option<TypeParameters>,
     pub factory: Option<MessagePattern>, // absent form: `class C = Super (...)`
-    /// The factory's `^<Type>`, the caret left out.
+    /// The factory's return type, Newspeak3's `^<Type>` or NewspeakNext's
+    /// `-> <Type>` (`r[syntax.next.return-type]`), the caret or the arrow
+    /// left out.
     pub factory_return_type: Option<TypeAnnotation>,
     /// The factory's `where { ... }` clause.
     pub factory_where_clause: Option<WhereClause>,
@@ -210,8 +348,10 @@ impl ClassBody {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SuperclassClause {
-    pub prefix: Option<SuperclassPrefix>,
-    pub receiver: Identifier, // the unaryMsg receiver identifier
+    /// What the clause's unary send names its class by: a name after an
+    /// optional prefix, or in NewspeakNext a name sent to a parenthesized
+    /// expression (`r[syntax.next.inheritance-clause.parenthesized]`).
+    pub receiver: SuperclassReceiver,
     /// Type arguments written right after the receiver, `Collection[E]`.
     pub receiver_type_arguments: Option<TypeArguments>,
     pub messages: Vec<MessageSend>, // trailing `message?` (0 or more sends)
@@ -219,6 +359,60 @@ pub struct SuperclassClause {
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
     pub span: Span,
+}
+
+impl SuperclassClause {
+    /// The name the clause's unary send sends, `Panel` in `extends (platform
+    /// ui) Panel` as in `= Panel`: the class it names.
+    pub fn name(&self) -> &Identifier {
+        match &self.receiver {
+            SuperclassReceiver::Name { name, .. }
+            | SuperclassReceiver::Parenthesized { name, .. } => name,
+        }
+    }
+
+    /// The prefix before the name, `self`, `super` or `outer` and a name;
+    /// `None` without one and for a parenthesized receiver.
+    pub fn prefix(&self) -> Option<&SuperclassPrefix> {
+        match &self.receiver {
+            SuperclassReceiver::Name { prefix, .. } => prefix.as_ref(),
+            SuperclassReceiver::Parenthesized { .. } => None,
+        }
+    }
+
+    /// Whether the clause's receiver is NewspeakNext's parenthesized
+    /// expression (`r[syntax.next.inheritance-clause.parenthesized]`).
+    pub fn is_parenthesized(&self) -> bool {
+        matches!(self.receiver, SuperclassReceiver::Parenthesized { .. })
+    }
+
+    /// Whether the clause names its class by a bare name: no prefix and
+    /// no parenthesized receiver.
+    pub fn is_bare(&self) -> bool {
+        matches!(self.receiver, SuperclassReceiver::Name { prefix: None, .. })
+    }
+}
+
+/// What a superclass clause's unary send goes to and the name it sends
+/// (§6.1's `inheritanceClause → [inheritancePrefix] unarySelector
+/// [message]`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SuperclassReceiver {
+    /// The name, sent to the implicit receiver, `self`, `super` or `outer
+    /// N`, which `prefix` says.
+    Name {
+        prefix: Option<SuperclassPrefix>,
+        name: Identifier,
+    },
+    /// NewspeakNext's `(expression) Name`, the name sent to what the
+    /// parenthesized expression evaluates to, §6.1's announced receiver
+    /// (`r[syntax.next.inheritance-clause.parenthesized]`; issue 430).
+    /// `expression` holds its parentheses as every parenthesized
+    /// expression does.
+    Parenthesized {
+        expression: Box<Expression>,
+        name: Identifier,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,7 +464,9 @@ pub enum SlotMutability {
 pub struct MethodDeclaration {
     pub access: Option<AccessModifier>,
     pub pattern: MessagePattern,
-    /// The `^<Type>` after the pattern, the caret left out.
+    /// The return type after the pattern, Newspeak3's `^<Type>` or
+    /// NewspeakNext's `-> <Type>` (`r[syntax.next.return-type]`), the caret
+    /// or the arrow left out.
     pub return_type: Option<TypeAnnotation>,
     /// The `where { ... }` clause after the pattern.
     pub where_clause: Option<WhereClause>,
@@ -335,7 +531,8 @@ pub struct Statement {
     /// The comments attached to the statement, in source order (the rule is
     /// `attach.rs`'s).
     pub comments: Vec<AttachedComment>,
-    /// From the statement's first token (`^` for a return) to its last,
+    /// From the statement's first token (for a return Newspeak3's `^` or
+    /// NewspeakNext's `return`, `r[syntax.next.return]`) to its last,
     /// the separating period excluded.
     pub span: Span,
 }
@@ -351,7 +548,7 @@ impl Statement {
     }
 
     /// A statement returning `expression`, spanning the expression: one
-    /// the compiler builds, which has no `^` in the source.
+    /// the compiler builds, which has no `^` or `return` in the source.
     pub fn of_return(expression: Expression) -> Statement {
         Statement {
             span: expression.span,
@@ -364,7 +561,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatementKind {
     Expression(Expression),
-    Return(Expression), // `^ expression`
+    Return(Expression), // `^ expression`, NewspeakNext's `return expression`
 }
 
 /// An expression: its shape, and what surrounds the shape in the source
@@ -407,7 +604,7 @@ pub struct Parenthesis {
 }
 
 /// A type, `<…>`, after a slot's, a temporary's or a parameter's name, or
-/// a return type's `^` (`r[syntax.type]`). Like every annotation it has no
+/// a return type's `^` or NewspeakNext's `->` (`r[syntax.type]`). Like every annotation it has no
 /// meaning (`r[syntax.type-annotation]`): the resolver and the compiler
 /// ignore it. Its `<` and `>` are own tokens of the node it annotates, so
 /// a comment around an annotation attaches as it does around a name; the
@@ -660,6 +857,64 @@ pub enum ExpressionKind {
         elements: Vec<Expression>,
         span: Span,
     },
+    /// NewspeakNext's interpolated string, `"x = \(x)!"`
+    /// (`r[syntax.next.interpolation]`).
+    Interpolation(Box<Interpolation>),
+    /// NewspeakNext's object literal, `object extends P with M { } { }`,
+    /// which the parser refuses as Newspeak3's, its tree kept for the
+    /// editor (`r[syntax.next.object-literal]`,
+    /// `r[syntax.gap.object-literal]`).
+    ObjectLiteral(Box<ObjectLiteral>),
+}
+
+/// An interpolated string: its text before, between and after the
+/// interpolated expressions, and each expression, in source order -- a
+/// text, then an expression and a text for each `\( … )`
+/// (`r[syntax.next.interpolation]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interpolation {
+    pub parts: Vec<InterpolationPart>,
+    pub span: Span,
+}
+
+impl Interpolation {
+    /// The interpolated expressions, in source order.
+    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.parts.iter().filter_map(|part| match part {
+            InterpolationPart::Expression(expression) => Some(expression),
+            InterpolationPart::Text { .. } => None,
+        })
+    }
+}
+
+/// A part of an interpolated string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpolationPart {
+    /// The text of a head, a middle or a tail token: `value` the text it
+    /// holds, its escapes read and a multi-line string's indentation
+    /// taken from the lines that begin in it
+    /// (`literal_values::interpolation_values`), `text` the token as
+    /// written, `"x = \(`, `) and \(`, `)!"`.
+    Text {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    Expression(Expression),
+}
+
+/// A NewspeakNext object literal, `object`, an optional superclass clause
+/// after `extends` and mixin applications after `with`, and a class body
+/// (`r[syntax.next.object-literal]`), whose semantics is issue 134's: the
+/// parser refuses it (`r[syntax.gap.object-literal]`) and keeps its tree
+/// for the editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectLiteral {
+    pub superclass: Option<SuperclassClause>,
+    pub mixin_applications: Vec<SuperclassClause>,
+    pub body: ClassBody,
+    pub class_side: Option<ClassBody>,
+    pub span: Span,
 }
 
 impl ExpressionKind {
@@ -683,6 +938,8 @@ impl ExpressionKind {
             ExpressionKind::Assign { span, .. } => *span,
             ExpressionKind::Block(block) => block.span,
             ExpressionKind::DynamicArray { span, .. } => *span,
+            ExpressionKind::Interpolation(interpolation) => interpolation.span,
+            ExpressionKind::ObjectLiteral(literal) => literal.span,
         }
     }
 }

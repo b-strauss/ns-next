@@ -48,18 +48,22 @@ theorem Derives.first_alternative_leaf_head {dialect : Dialect} {nonterminal : N
   cases nonterminal <;> simp only [hasNegativePremise, reduceCtorEq] at negative
   · cases derived with
     | classDeclarationWithFactory items => exact DerivesItems.leaf_head_of_optional_terminal items
+    | classDeclarationNext items => exact DerivesItems.leaf_head_of_optional_terminal items
   · cases derived with
     | slotSectionSimultaneous items =>
+      cases items with
+      | terminal _ _ => exact ⟨_, _, rfl⟩
+    | slotSectionSimultaneousNext items =>
       cases items with
       | terminal _ _ => exact ⟨_, _, rfl⟩
 
 /-- What follows a leading leaf is strictly lighter than the input it
 was consumed from. -/
 theorem consumeAll_leaf_lighter {input rest : List GrammarToken} {token : GrammarToken}
-    (consumed : consumeAll input (DerivationTree.leaf token).frontier = some rest) :
+    (consumed : consumeAll dialect input (DerivationTree.leaf token).frontier = some rest) :
     inputWeight rest < inputWeight input := by
   simp only [DerivationTree.frontier, consumeAll] at consumed
-  cases terminalConsumed : consumeTerminal input token with
+  cases terminalConsumed : consumeTerminal dialect input token with
   | none => rw [terminalConsumed] at consumed; cases consumed
   | some afterToken =>
     rw [terminalConsumed] at consumed

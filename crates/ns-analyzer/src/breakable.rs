@@ -208,6 +208,12 @@ pub fn nested_sends(root: &ast::ClassDeclaration) -> usize {
             .iter()
             .chain(&declaration.mixin_applications);
         for clause in clauses {
+            // A parenthesized receiver is compiled into the clause's body,
+            // its sends nesting from the clause's `^` as any expression's
+            // (`r[semantics.superclass.parenthesized-receiver]`).
+            if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+                expressions.push((expression, 1));
+            }
             let depth = clause.messages.len();
             expressions.extend(
                 clause
@@ -237,7 +243,16 @@ pub fn nested_sends(root: &ast::ClassDeclaration) -> usize {
     let mut deepest = 0;
     while let Some((expression, depth)) = expressions.pop() {
         match &expression.kind {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::Literal(_)
+            | ast::ExpressionKind::ObjectLiteral(_) => {}
+            // Each expression is the receiver of an `asString` that is a
+            // `,`'s argument (`r[semantics.interpolation]`): one send
+            // deeper, as an argument is.
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                deepest = deepest.max(depth + 1);
+                expressions.extend(interpolation.expressions().map(|inner| (inner, depth + 1)));
+            }
             ast::ExpressionKind::Send(send) => {
                 let (links, receiver) = send.receiver_chain();
                 // The outermost link nests one send, the receiver all of

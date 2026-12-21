@@ -1,0 +1,95 @@
+NewspeakNext
+/// An install that changes any of a nested class's inheritance clauses
+/// evaluates every clause again, each on its own and left to right, for
+/// every class object of the class in the order the class objects were
+/// made: the unchanged superclass clause runs before the changed mixin
+/// clause, for the first Holder's Inner and then for the second's. A
+/// `return` in a block of the superclass clause's receiver ends that clause
+/// alone during the install too, its value the superclass, and the mixin
+/// clause after it is still evaluated.
+class EveryClauseIsEvaluatedAgainInOrder {
+  |
+    log ::= ''.
+  |
+} {
+  class Holder label: text {
+    |
+      label = text.
+    |
+  } {
+    public class Base {} {
+      public method kind {
+        return #base.
+      }
+    }
+
+    public class Trait {} {
+      public method trait {
+        return #trait.
+      }
+    }
+
+    public class Inner extends (self note: 'a') Base {} {}
+
+    public method note: text {
+      outer EveryClauseIsEvaluatedAgainInOrder note: label , ':' , text.
+      return self.
+    }
+
+    public method evaluate: closure {
+      closure value.
+      return self.
+    }
+  }
+
+  public method note: text {
+    log:: log , text , ' '.
+  }
+
+  public method outcome: action {
+    return {
+      action value.
+      'installed'.
+    } on: Error do: {:error | error messageText}.
+  }
+
+  public method main: platform args: arguments {
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      first = Holder label: 'first'.
+      second = Holder label: 'second'.
+      firstInner = first Inner.
+      secondInner = second Inner.
+      builder = (ClassMirror reflecting: firstInner) mixin declaration asBuilder.
+    |
+    transcript
+        show: '[';
+        show: log;
+        show: ']';
+        newLine.
+    log:: ''.
+    builder
+        header source: 'public class Inner extends (self note: \'a\') Base with (self note: \'b\') Trait {}'.
+    transcript
+        show: (outcome: {builder install});
+        show: ' [';
+        show: log;
+        show: ']';
+        newLine.
+    log:: ''.
+    builder
+        header source: 'public class Inner extends (evaluate: {return Base}) Panel with (self note: \'c\') Trait {}'.
+    transcript
+        show: (outcome: {builder install});
+        show: ' [';
+        show: log;
+        show: ']';
+        newLine.
+    transcript
+        print: firstInner new kind;
+        show: ' ';
+        print: secondInner new trait;
+        newLine.
+  }
+}

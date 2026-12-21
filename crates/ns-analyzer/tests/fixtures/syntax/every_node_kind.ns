@@ -18,7 +18,7 @@ class EveryNodeKind <[K, V]>
     |
       public sequential ::= 2.
       protected bare.
-      private typed <Integer | nil;Object / Symbol>.
+      private typed <Integer | nil; Object / Symbol>.
     |
   ) (
     class Applied = Object <: Mixin.
@@ -37,15 +37,15 @@ class EveryNodeKind <[K, V]>
   )
 
   pick[T]: value <T>
-      from: list <List[T]> ^<T> where { E <: Bound:: arg 1of (returnType of (arg 2)), F <: A | B:: at: put: message of (receiverType), G <: Object :: + message of (arg-3), H:: size message of (receiverType) } = (
+      from: list <List[T]> ^<T> where { E <: Bound:: arg 1 of (returnType of (arg 2)), F <: A | B:: at: put: message of (receiverType), G <: Object :: + message of (arg -3), H:: size message of (receiverType) } = (
     ^value.
   )
 
   types: first <[R]>
       second: second <[]>
-      third: third < { A.B }>
-      fourth: fourth < { }>
-      fifth: fifth <(A;B / C)JS Array[String]>
+      third: third <{A. B}>
+      fourth: fourth <{}>
+      fifth: fifth <(A; B / C) JS Array[String]>
       sixth: sixth <[:Class: Symbol]>
       seventh: seventh <[:JS Array: Symbol | R]> = (
     ^first.

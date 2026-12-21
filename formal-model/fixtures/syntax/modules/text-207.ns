@@ -1,0 +1,1 @@
+NewspeakNext class A extends S with (mixins at: 1) M[T] new: 1 {} {}

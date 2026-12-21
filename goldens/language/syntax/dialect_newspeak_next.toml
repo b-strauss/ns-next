@@ -1,5 +1,7 @@
 stdout = '''
 6
 3
+hello world!
+hi plain
 '''
-rules = ["syntax.language-id", "syntax.dialect", "syntax.compilation-unit", "semantics.program.main"]
+rules = ["syntax.language-id", "syntax.dialect", "syntax.compilation-unit", "syntax.next.class-declaration", "syntax.next.inheritance-clause", "syntax.next.mixin-application", "semantics.mixin.application", "semantics.program.main"]

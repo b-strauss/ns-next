@@ -9,8 +9,8 @@ class BlockAndTupleTypes = Object new () (
       add <[:Integer :Integer | Integer]> = [:a :b | a + b].
       answer <[Integer]> = [42].
       nothing <[]> = [].
-      pair < { Integer.String }> = {1. 'one'}.
-      none < { }> = {}.
+      pair <{Integer. String}> = {1. 'one'}.
+      none <{}> = {}.
       keyed <[:Class: Symbol]> = [:a :b | b].
     |
     t

@@ -256,7 +256,7 @@ fn in_corpus(path: &Path) -> bool {
 /// inside every kind of construct the corpus holds. With `mid_token`, the
 /// middle of each token too: a string, comment or keyword half typed.
 fn cut_points(path: &Path, text: &str, mid_token: bool) -> Vec<usize> {
-    let (tokens, _) = ns_syntax::lexer::Lexer::new(text).run();
+    let (tokens, _) = ns_syntax::lexer::Lexer::new(text, ns_syntax::lexer::dialect_of(text)).run();
     let stride = if in_corpus(path) {
         (tokens.len() / 64).max(1)
     } else {
@@ -327,8 +327,11 @@ fn declared_names_of_class(class: &ast::ClassDeclaration, names: &mut Vec<String
         declared_names_of_pattern(factory, names);
     }
     for clause in class.superclass.iter().chain(&class.mixin_applications) {
-        names.push(clause.receiver.name.clone());
-        if let Some(ast::SuperclassPrefix::Outer(name)) = &clause.prefix {
+        names.push(clause.name().name.clone());
+        if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+            declared_names_of_expression(expression, names);
+        }
+        if let Some(ast::SuperclassPrefix::Outer(name)) = clause.prefix() {
             names.push(name.name.clone());
         }
         for message in &clause.messages {
@@ -400,7 +403,12 @@ fn declared_names_of_statement(statement: &ast::Statement, names: &mut Vec<Strin
 
 fn declared_names_of_expression(expression: &ast::Expression, names: &mut Vec<String>) {
     match &expression.kind {
-        ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::Literal(_) => {}
+        ast::ExpressionKind::Identifier(_)
+        | ast::ExpressionKind::Literal(_)
+        | ast::ExpressionKind::ObjectLiteral(_) => {}
+        ast::ExpressionKind::Interpolation(interpolation) => interpolation
+            .expressions()
+            .for_each(|inner| declared_names_of_expression(inner, names)),
         // A chain of messages is walked link by link: it nests as deep as
         // the source is long.
         ast::ExpressionKind::Send(send) => {

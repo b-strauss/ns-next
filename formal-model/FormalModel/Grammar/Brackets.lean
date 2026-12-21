@@ -258,7 +258,7 @@ class says: only a token of exactly a bracket's kind is a bracket, and a
 split's piece is a `>` or a `|`. -/
 theorem Matches.bracketStep {pair : BracketPair} {terminal : Terminal}
     {input after : List GrammarToken} {token : GrammarToken}
-    (matched : Matches terminal input after token) :
+    (matched : Matches dialect terminal input after token) :
     pair.step token.kind = terminal.bracketStep pair := by
   cases matched with
   | whole accepted =>
@@ -272,7 +272,8 @@ theorem Matches.bracketStep {pair : BracketPair} {terminal : Terminal}
       revert accepted
       simp only [Terminal.accepts, TokenCondition.isName, TokenCondition.isNameButNotReserved,
         TokenCondition.isAccessModifier, TokenCondition.isString, TokenCondition.isWord,
-        TokenCondition.isSelectorButNotMinus]
+        TokenCondition.isSelectorButNotMinus, TokenCondition.isNameButNotWith,
+        TokenCondition.isNameButNotReservedNext, TokenCondition.isNameButNotReturn]
       generalize token.kind = kind
       cases kind <;> simp [isBracketKind]
   | closingAngleSplit split =>
@@ -408,7 +409,7 @@ theorem tokensProfile_bracketFree {pair : BracketPair} :
 in every pair, or a split's first piece, the split's other pieces left
 in front of the rest. -/
 theorem consumeTerminal_carries {input rest : List GrammarToken} {terminal : GrammarToken}
-    (consumed : consumeTerminal input terminal = some rest) :
+    (consumed : consumeTerminal dialect input terminal = some rest) :
     ∃ token suffix pieces, input = token :: suffix ∧ rest = pieces ++ suffix ∧
       BracketFree pieces ∧ ∀ pair : BracketPair, pair.step token.kind = pair.step terminal.kind := by
   cases input with
@@ -419,7 +420,7 @@ theorem consumeTerminal_carries {input rest : List GrammarToken} {terminal : Gra
       simp only [consumeTerminal, ite_true, Option.some.injEq] at consumed
       subst consumed
       exact ⟨token, later, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
-    · cases angle : splitClosingAngle token with
+    · cases angle : splitClosingAngle dialect token with
       | some split =>
         obtain ⟨first, more⟩ := split
         by_cases isFirst : first = terminal
@@ -435,7 +436,7 @@ theorem consumeTerminal_carries {input rest : List GrammarToken} {terminal : Gra
           cases pair <;> rfl
         · simp [consumeTerminal, same, angle, isFirst] at consumed
       | none =>
-        cases bar : splitDoubleBar token with
+        cases bar : splitDoubleBar dialect token with
         | some split =>
           obtain ⟨first, more⟩ := split
           by_cases isFirst : first = terminal
@@ -456,7 +457,7 @@ profile in every pair, and the input after it, with bracket-free pieces
 of a split in front, left. -/
 theorem consumeAll_carries :
     (frontier : List GrammarToken) → {input rest : List GrammarToken} →
-      consumeAll input frontier = some rest →
+      consumeAll dialect input frontier = some rest →
         ∃ consumed suffix pieces, input = consumed ++ suffix ∧ rest = pieces ++ suffix ∧
           BracketFree pieces ∧
           ∀ pair : BracketPair, tokensProfile pair consumed = tokensProfile pair frontier
@@ -466,7 +467,7 @@ theorem consumeAll_carries :
     exact ⟨[], input, [], rfl, rfl, bracketFree_nil, fun _ => rfl⟩
   | terminal :: later, input, rest, consumed => by
     simp only [consumeAll] at consumed
-    cases first : consumeTerminal input terminal with
+    cases first : consumeTerminal dialect input terminal with
     | none => simp [first] at consumed
     | some middle =>
       simp only [first, Option.bind_some] at consumed
@@ -500,7 +501,7 @@ theorem consumeAll_carries :
 of the input after a part of the frontier's profile: no piece of a split
 stands in front of a bracket. -/
 theorem consumeAll_before_closing {pair : BracketPair} {frontier input rest : List GrammarToken}
-    (consumed : consumeAll input frontier = some rest)
+    (consumed : consumeAll dialect input frontier = some rest)
     (closes : ∃ token later, rest = token :: later ∧ pair.step token.kind = -1) :
     ∃ part, input = part ++ rest ∧ tokensProfile pair part = tokensProfile pair frontier := by
   obtain ⟨part, suffix, pieces, rfl, rfl, free, profiles⟩ := consumeAll_carries frontier consumed
@@ -519,8 +520,8 @@ the input they consume would be followed in the longer by an unmatched
 closing bracket. -/
 theorem balanced_rests_agree {pair : BracketPair}
     {input first second firstRest secondRest : List GrammarToken}
-    (firstConsumed : consumeAll input first = some firstRest)
-    (secondConsumed : consumeAll input second = some secondRest)
+    (firstConsumed : consumeAll dialect input first = some firstRest)
+    (secondConsumed : consumeAll dialect input second = some secondRest)
     (firstBalanced : tokensProfile pair first = (0, 0))
     (secondBalanced : tokensProfile pair second = (0, 0))
     (firstCloses : ∃ token later, firstRest = token :: later ∧ pair.step token.kind = -1)

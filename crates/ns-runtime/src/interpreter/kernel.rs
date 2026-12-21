@@ -796,17 +796,17 @@ pub(super) fn check_kernel_shape(heap: &Heap<'_>, root: &Rc<Mixin>, resolved: &R
 /// kernel can either.
 fn check_clause(name: &str, kind: BuiltinClass, clause: &ast::SuperclassClause) {
     assert!(
-        clause.prefix.is_none()
+        clause.is_bare()
             && clause
                 .messages
                 .iter()
                 .all(|message| message.arguments.is_empty()),
         "internal: Kernel.ns's {name} must name its superclass by a bare name, with no message arguments"
     );
-    let superclass = kernel_kind_named(&clause.receiver.name).unwrap_or_else(|| {
+    let superclass = kernel_kind_named(&clause.name().name).unwrap_or_else(|| {
         panic!(
             "internal: Kernel.ns's {name} names {}, which is no kernel class",
-            clause.receiver.name
+            clause.name().name
         )
     });
     assert!(
@@ -827,9 +827,9 @@ fn check_applied_kernel_class(
     name: &str,
     applied: &ast::SuperclassClause,
 ) {
-    let applied_name = applied.receiver.name.as_str();
+    let applied_name = applied.name().name.as_str();
     assert!(
-        applied.prefix.is_none() && applied.messages.is_empty(),
+        applied.is_bare() && applied.messages.is_empty(),
         "internal: Kernel.ns's {name} must apply {applied_name} by a bare name, with no message"
     );
     assert!(
@@ -851,10 +851,10 @@ fn check_applied_kernel_class(
         panic!("internal: Kernel.ns's {applied_name} declares no superclass clause")
     });
     assert!(
-        clause.prefix.is_none()
+        clause.is_bare()
             && clause.messages.is_empty()
             && declaration.mixin_applications.is_empty()
-            && kernel_kind_named(&clause.receiver.name)
+            && kernel_kind_named(&clause.name().name)
                 .is_some_and(|superclass| superclass != BuiltinClass::Top),
         "internal: Kernel.ns's {applied_name}, which {name} applies, must name a builtin other than Top as its superclass by a bare name, with no message and no mixin of its own"
     );
@@ -1036,6 +1036,14 @@ fn for_each_send(resolved: &ResolvedModule, mut visit: impl FnMut(&ast::Send)) {
                     expression(element, visit);
                 }
             }
+            ast::ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    expression(inner, visit);
+                }
+            }
+            // NewspeakNext's, which no kernel module is written in, and
+            // refused by `parse` (`r[syntax.gap.object-literal]`).
+            ast::ExpressionKind::ObjectLiteral(_) => {}
         }
     }
     class(&resolved.module.root_class, &mut visit);
@@ -1075,12 +1083,12 @@ mod tests {
                 let written = declaration
                     .superclass
                     .as_ref()
-                    .map(|clause| Symbol::intern(&clause.receiver.name));
+                    .map(|clause| Symbol::intern(&clause.name().name));
                 assert_eq!(nested.superclass_receiver, written, "{}", nested.name);
                 let applied: Vec<Option<Symbol>> = declaration
                     .mixin_applications
                     .iter()
-                    .map(|clause| Some(Symbol::intern(&clause.receiver.name)))
+                    .map(|clause| Some(Symbol::intern(&clause.name().name)))
                     .collect();
                 let recorded: Vec<Option<Symbol>> = nested
                     .mixin_applications
@@ -1162,6 +1170,8 @@ mod tests {
         // `hash` above, whose integer literal is none either.
         ("True", "printString"),
         ("False", "printString"),
+        // A send of `printString`, which no leaf may make.
+        ("Object", "asString"),
         ("True", "asString"),
         ("False", "asString"),
         ("UndefinedObject", "printString"),

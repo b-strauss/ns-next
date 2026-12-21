@@ -1,8 +1,9 @@
 //! The `lean` group's differential run of the lexer
 //! (`docs/design/formal-model.md`, "The differential run"): every `.ns`
 //! source of the repository's corpus, goldens, core library and
-//! benchmarks is lexed by `ns-syntax` through `ns-next-analyzer
-//! dump-tokens`, the documents written into
+//! benchmarks, and every lexical and syntax fixture, is lexed by
+//! `ns-syntax` through `ns-next-analyzer dump-tokens`, the documents
+//! written into
 //! `target/formal-model/dump-tokens.jsonl`, and the formal model's
 //! compiled `lexer-differential` compares each with what the proved lexer
 //! reads of the same file. Any disagreement fails the gate; the runner's
@@ -14,8 +15,8 @@ use std::time::{Duration, Instant};
 
 /// The directories whose sources are compared, relative to the
 /// repository's root: every module the repository runs, parses or
-/// ships, and the formal model's lexical fixtures.
-pub const SOURCE_DIRECTORIES: [&str; 5] = [
+/// ships, and the formal model's lexical and syntax fixtures.
+pub const SOURCE_DIRECTORIES: [&str; 6] = [
     "corpus",
     "goldens",
     "crates/ns-runtime/core-library",
@@ -23,6 +24,13 @@ pub const SOURCE_DIRECTORIES: [&str; 5] = [
     // Near ties and refused texts, which no source above has: the
     // refusal comparison runs at every gate.
     "formal-model/fixtures/lexical",
+    // The grammar's fixtures, so that every text a differential run
+    // reads is compared token by token too: each module in the dialect
+    // its language id decides, and each code body, which carries no
+    // id, as Newspeak3 -- a NewspeakNext code body's own tokens are held
+    // to the model only by the grammar's run, which reads it in its
+    // dialect.
+    "formal-model/fixtures/syntax",
 ];
 
 /// The dump, relative to the repository's root.

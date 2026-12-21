@@ -586,7 +586,13 @@ impl Resolver<'_> {
     ) {
         match &expression.kind {
             ExpressionKind::Identifier(id) => self.resolve_identifier(id, scope, chain),
-            ExpressionKind::Literal(_) => {}
+            // `parse` refuses an object literal (`r[syntax.gap.object-literal]`).
+            ExpressionKind::Literal(_) | ExpressionKind::ObjectLiteral(_) => {}
+            ExpressionKind::Interpolation(interpolation) => {
+                for inner in interpolation.expressions() {
+                    self.resolve_expression(inner, scope, chain);
+                }
+            }
             ExpressionKind::Send(send) => self.resolve_send(send, scope, chain),
             ExpressionKind::Cascade(cascade) => {
                 self.resolve_expression(&cascade.receiver, scope, chain);
@@ -859,21 +865,35 @@ impl Resolver<'_> {
         clause: &ast::SuperclassClause,
         enclosing_chain: &[EnclosingClass],
     ) {
-        match &clause.prefix {
+        // NewspeakNext's parenthesized receiver is an expression of an
+        // instance method of the enclosing class without parameters
+        // (§6.1): a scope of no locals over the enclosing chain, so that
+        // the declaration's factory parameters are not visible in it
+        // (§6.3) -- a name there is the enclosing class's -- and `outer`
+        // names a class around the declaration, never the declaration
+        // itself. The name after the parentheses is sent to its value and
+        // binds nothing.
+        if let ast::SuperclassReceiver::Parenthesized { expression, .. } = &clause.receiver {
+            let mut scope = ScopeStack::new();
+            scope.push(LocalScope::new(&[], &[]));
+            self.resolve_expression(expression, &mut scope, enclosing_chain);
+            return;
+        }
+        let receiver_span = clause.name().span;
+        match clause.prefix() {
             Some(ast::SuperclassPrefix::SelfPrefix) => {
                 self.bindings
-                    .insert(clause.receiver.span, Binding::LexicalSend { depth: 0 });
+                    .insert(receiver_span, Binding::LexicalSend { depth: 0 });
             }
             Some(ast::SuperclassPrefix::SuperPrefix) => {
-                self.bindings
-                    .insert(clause.receiver.span, Binding::SuperSend);
+                self.bindings.insert(receiver_span, Binding::SuperSend);
             }
             Some(ast::SuperclassPrefix::Outer(outer_id)) => {
                 let name = Symbol::intern(&outer_id.name);
                 match sends::depth_of_named_outer(enclosing_chain, name) {
                     Some(depth) => {
                         self.bindings
-                            .insert(clause.receiver.span, Binding::LexicalSend { depth });
+                            .insert(receiver_span, Binding::LexicalSend { depth });
                     }
                     None => self.errors.push(ResolveError {
                         span: clause.span,
@@ -896,10 +916,10 @@ impl Resolver<'_> {
                 // the enclosing class only inherits, and a predefined class
                 // through `Object`'s accessor, are found that way, at run
                 // time.
-                let name = Symbol::intern(&clause.receiver.name);
+                let name = Symbol::intern(&clause.name().name);
                 let depth = sends::find_member_depth(enclosing_chain, name).unwrap_or(0);
                 self.bindings
-                    .insert(clause.receiver.span, Binding::LexicalSend { depth });
+                    .insert(receiver_span, Binding::LexicalSend { depth });
             }
         }
     }

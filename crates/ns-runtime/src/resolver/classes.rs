@@ -165,8 +165,8 @@ pub(crate) fn root_clause_defect(
     let value_superclass = match &declaration.superclass {
         None => None,
         Some(clause) => {
-            let named = clause.receiver.name.as_str();
-            if clause.prefix.is_some() || !matches!(named, "Object" | "Value") {
+            let named = clause.name().name.as_str();
+            if !clause.is_bare() || !matches!(named, "Object" | "Value") {
                 return Some((
                     RootClauseDefect::Superclass {
                         clause: clause_as_written(clause),
@@ -189,7 +189,7 @@ pub(crate) fn root_clause_defect(
         }
     };
     for (index, clause) in declaration.mixin_applications.iter().enumerate() {
-        if index > 0 || clause.prefix.is_some() || clause.receiver.name != "Value" {
+        if index > 0 || !clause.is_bare() || clause.name().name != "Value" {
             return Some((
                 RootClauseDefect::MixinApplication {
                     index,
@@ -234,7 +234,7 @@ pub(crate) fn root_shape(declaration: &ast::ClassDeclaration) -> Option<RootShap
         over_value: declaration
             .superclass
             .as_ref()
-            .is_some_and(|clause| clause.receiver.name == "Value"),
+            .is_some_and(|clause| clause.name().name == "Value"),
         applies_value: !declaration.mixin_applications.is_empty(),
     })
 }
@@ -248,15 +248,25 @@ pub fn root_class_is_value(declaration: &ast::ClassDeclaration) -> bool {
 }
 
 /// A clause's prefix and receiver, as the program wrote them -- what a
-/// refusal names; a message at fault is named apart.
+/// refusal names, a parenthesized receiver by what it is: an expression a
+/// root class, which has no enclosing object, has nothing to evaluate in
+/// (`r[semantics.superclass.parenthesized-receiver]`); a message at fault
+/// is named apart.
 fn clause_as_written(clause: &ast::SuperclassClause) -> String {
-    let prefix = match &clause.prefix {
+    if clause.is_parenthesized() {
+        return format!(
+            "{} sent to an expression in parentheses, which a root class has no enclosing \
+             object to evaluate",
+            clause.name().name
+        );
+    }
+    let prefix = match clause.prefix() {
         None => String::new(),
         Some(ast::SuperclassPrefix::SelfPrefix) => "self ".to_string(),
         Some(ast::SuperclassPrefix::SuperPrefix) => "super ".to_string(),
         Some(ast::SuperclassPrefix::Outer(name)) => format!("outer {} ", name.name),
     };
-    format!("{prefix}{}", clause.receiver.name)
+    format!("{prefix}{}", clause.name().name)
 }
 
 fn selector_name(selector: &ast::Selector) -> &str {

@@ -1,0 +1,7 @@
+NewspeakNext class A {} { method m { return """
+    a
+      b
+
+    c \
+    d
+    """ } }

@@ -2,6 +2,7 @@
 
 mod declaration;
 mod expression;
+pub(crate) mod repair;
 mod tokens;
 mod types;
 
@@ -86,6 +87,13 @@ pub struct Parser<'a> {
     /// the reading each level keeps, not anew for every reading of every
     /// level above it, which took work exponential in the nest's depth.
     class_readings: std::collections::HashMap<(u32, u32, u32), bool>,
+    /// The depth a NewspeakNext superclass clause's message is read at,
+    /// while it is: there no unary message `with` is sent, since `with`
+    /// begins the next mixin application (`r[syntax.next.mixin-application]`).
+    /// The unary messages of the message's arguments are read at the same
+    /// depth, those inside a primary of theirs deeper, where `with` is a
+    /// selector again.
+    mixin_word_depth: Option<u32>,
     /// Whether a slot section that opens with two bars was read as a
     /// simultaneous one (`parse_slot_declarations`), keyed as
     /// `class_readings` is, by the offset of its first bar, the innermost
@@ -122,10 +130,36 @@ pub struct Parser<'a> {
     /// the first derivation failure of the parse without recovery; left
     /// unset for `parse_for_editor`, which shows the member it recovered.
     keeps_dropped_failure: bool,
+    /// Whether the parse never looks at a statement again and finds no
+    /// member start inside what a production reads, as the editor's mode
+    /// does, without its placements and closer bookkeeping
+    /// (`Parser::without_relook`): the editor's first read of a source,
+    /// which answers `parse`'s module where the source has no error and
+    /// costs no recovery work where it has one.
+    reads_without_relook: bool,
+    /// Whether the read stops at its first derivation failure, as the
+    /// editor's first read of a source does (`Parser::stopping_at_first_failure`):
+    /// it only decides whether the source is accepted, and a source with
+    /// an error is read again by the repair pass, so reading it on would
+    /// be spent for nothing.
+    stops_at_first_failure: bool,
+    /// The index among the diagnostics of the failure the read stopped
+    /// at, while it stands: the cursor is held at the end of input, so
+    /// that every production ends as at the end of a text. A restore that
+    /// discards the failure resumes the read where the checkpoint stood.
+    stopped_at: Option<usize>,
+    /// How many lookaheads are open (`Parser::begin_lookahead`): a
+    /// speculation that is always undone, whose answer must be the one a
+    /// read to the end gives, so that a failure inside one never stops
+    /// the read.
+    lookaheads: u32,
     /// The dialect the source is written in (`r[syntax.dialect]`): a
-    /// module's, decided by its language id, or the one a code body
-    /// standing alone is read in. A production NewspeakNext changes will
-    /// branch on it; none does yet.
+    /// module's, which the lexer decided before its first token
+    /// (`lexer::dialect_of`, `r[lex.next.dialect]`), or the one a code body
+    /// standing alone is read in. The parser takes it from its caller and
+    /// never decides it again, so that the lexer's tokens and the parser's
+    /// productions are one dialect's. Every production NewspeakNext
+    /// changes branches on it (`r[syntax.dialect]`).
     dialect: Dialect,
     /// The rule of the label the book's grammar meets where the
     /// expression being parsed cannot begin (`r[syntax.peg]`): the closer
@@ -142,6 +176,130 @@ pub struct Parser<'a> {
     /// a test can hold the parse's work to a bound without timing it.
     #[cfg(test)]
     steps: usize,
+    /// How many tokens the splits standing behind the cursor have
+    /// inserted: a token at the cursor is the one R's output holds at the
+    /// cursor less this many, so that the editor's mode finds a placement
+    /// by R's index.
+    split_inserted: usize,
+    /// The editor's mode over R's tokens (`Parser::reading_repaired_stream`),
+    /// `None` for `parse`, `parse_code_body` and every other reading.
+    editor: Option<Box<EditorState>>,
+}
+
+/// What the editor's mode keeps (`docs/design/frontend.md`, "The
+/// parser's local repair"): R's placements by the index of the token
+/// they start at, the closers the open groups expect, the bounds and the
+/// closers skipped.
+struct EditorState {
+    /// For each of R's tokens, the index of the closer of the placed
+    /// header, side or body it opens, `NOT_PLACED` where it opens none.
+    group_end: Vec<usize>,
+    /// For each token, the kind of the placed group it opens.
+    group_kind: Vec<Option<repair::PlacedKind>>,
+    /// The module's class's groups as R placed them; none for a side's
+    /// members read alone.
+    root: ClassGroups,
+    /// Each nested class's groups as R placed them, by the index of its
+    /// `class` among R's tokens (`repair::PlacedClass`).
+    nested: std::collections::HashMap<usize, ClassGroups>,
+    /// The groups of each class declaration being read, innermost last; an
+    /// object literal's none.
+    classes: Vec<ClassGroups>,
+    /// Whether the next class declaration read is the module's class.
+    module_class_next: bool,
+    /// For each of R's tokens, the index of the token that ends the reach
+    /// of the placed member it begins, `NOT_PLACED` where it begins none.
+    member_end: Vec<usize>,
+    /// The closers the open groups expect, innermost last.
+    open_closers: Vec<TokenKind>,
+    /// How many of `open_closers` each slot holds (`closer_slot`).
+    open_counts: [usize; CLOSER_SLOTS],
+    /// Every closer popped from `open_closers`, with the index it stood
+    /// at, so that `restore` rebuilds the stack a speculation changed
+    /// below its checkpoint's height.
+    popped_closers: Vec<(usize, TokenKind)>,
+    /// The bounds, innermost last.
+    bounds: Vec<EditorBound>,
+    /// The closers skipped because no open group expects them.
+    skipped_closers: Vec<SkippedCloser>,
+}
+
+/// A closer the editor's parser skipped because no open group expected
+/// it: one of the source's, or a zero-width closer R wrote for a group the
+/// parser closed earlier by its own rule.
+#[derive(Clone, Copy)]
+pub(crate) struct SkippedCloser {
+    /// Its index among the parser's tokens, which only the editor's edits
+    /// read (`editor_edits`), and among R's.
+    #[cfg(feature = "test-support")]
+    pub(crate) index: usize,
+    pub(crate) repaired: Option<usize>,
+    pub(crate) span: crate::span::Span,
+}
+
+/// A placement's end standing as the end of input while its content is
+/// read: the token at it reads as `EndOfInput` (`Parser::push_bound`).
+struct EditorBound {
+    /// The token's index when the bound was pushed, and the splits'
+    /// insertions then: the splits since stand before it and move it on.
+    index: usize,
+    inserted: usize,
+    /// The token the bound stands for, where this bound replaced it; `None`
+    /// where an enclosing bound or the input's end already stood there.
+    original: Option<Token>,
+    /// How many closers were open when the bound was pushed, by slot: the
+    /// closers expected inside the bound are those above them.
+    base: [usize; CLOSER_SLOTS],
+    /// For a code body's or a header's bound at a zero-width closer R
+    /// wrote, the group's closer: one the source writes inside the bound,
+    /// where no group inside expects it, ends the group there
+    /// (`Parser::push_group_bound`).
+    early_closer: Option<TokenKind>,
+}
+
+/// A class's groups as R placed them, R's indices: the openers of its
+/// header, instance side and class side, and its instance side's closer.
+/// The parser skips what stands before each, read where its cursor is
+/// before it (`Parser::class_body_ahead`).
+#[derive(Clone, Copy, Default)]
+struct ClassGroups {
+    header: Option<usize>,
+    side: Option<usize>,
+    class_side: Option<usize>,
+    side_end: Option<usize>,
+}
+
+/// A placement's index meaning none.
+const NOT_PLACED: usize = usize::MAX;
+
+/// The slots `EditorState::open_counts` keeps a count in: the three
+/// brackets, an interpolation's tail and a type annotation's `>`.
+const CLOSER_SLOTS: usize = 5;
+
+/// The slot of an expected closer.
+fn closer_slot(kind: TokenKind) -> Option<usize> {
+    match kind {
+        TokenKind::RightParenthesis => Some(0),
+        TokenKind::RightBracket => Some(1),
+        TokenKind::RightBrace => Some(2),
+        TokenKind::StringTail | TokenKind::StringMiddle => Some(3),
+        TokenKind::GreaterThan => Some(4),
+        _ => None,
+    }
+}
+
+/// Whether `kind` closes a group the editor's mode tracks: a bracket or
+/// an interpolation's middle or tail. A type's `>` is no such closer: it
+/// is an operator outside a type, and never skipped.
+pub(super) fn is_group_closer(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::RightParenthesis
+            | TokenKind::RightBracket
+            | TokenKind::RightBrace
+            | TokenKind::StringTail
+            | TokenKind::StringMiddle
+    )
 }
 
 /// Where a speculative parse started, so that [`Parser::restore`] undoes
@@ -154,6 +312,10 @@ pub(crate) struct Checkpoint {
     empty_class_sides: usize,
     joined_selectors: usize,
     splits: usize,
+    /// The editor's open closers, popped closers and skipped closers then.
+    open_closers: usize,
+    popped_closers: usize,
+    skipped_closers: usize,
 }
 
 /// A token the parser split -- a binary selector into a closing `>` and
@@ -163,7 +325,7 @@ pub(crate) struct Checkpoint {
 /// tokens after it are the split's. Every change to the tokens is one, so
 /// the splits are undone newest first and each index is exact.
 #[derive(Clone, Copy)]
-struct Split {
+pub(crate) struct Split {
     index: usize,
     original: Token,
     inserted: usize,
@@ -184,17 +346,576 @@ impl<'a> Parser<'a> {
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
             class_readings: std::collections::HashMap::new(),
+            mixin_word_depth: None,
             slot_section_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             splits: Vec::new(),
             plain_failures: Vec::new(),
             keeps_dropped_failure: false,
+            reads_without_relook: false,
+            stops_at_first_failure: false,
+            stopped_at: None,
+            lookaheads: 0,
             dialect: Dialect::Newspeak3,
             expression_rule: "syntax.compilation-unit",
             closer_rule: "syntax.code-body",
             #[cfg(test)]
             steps: 0,
+            split_inserted: 0,
+            editor: None,
+        }
+    }
+
+    /// The editor's mode over R's tokens: each group and member `placed`
+    /// names is read with its end as the end of input, a production
+    /// meeting a token its closer is not inserts or skips as "The parser's
+    /// local repair" says, no statement is looked at again and no budget is
+    /// spent. With no placements it reads a source as `parse` does, but
+    /// for the statements' re-look, which it never makes.
+    pub(crate) fn reading_repaired_stream(
+        mut self,
+        placed: &[repair::Placed],
+        classes: &[repair::PlacedClass],
+    ) -> Parser<'a> {
+        let count = self.tokens.len();
+        let mut group_end = vec![NOT_PLACED; count];
+        let mut group_kind = vec![None; count];
+        let mut member_end = vec![NOT_PLACED; count];
+        for placement in placed {
+            if placement.start >= count || placement.end >= count {
+                debug_assert!(false, "a placement lies in R's tokens");
+                continue;
+            }
+            match placement.kind {
+                repair::PlacedKind::Member => member_end[placement.start] = placement.end,
+                kind => {
+                    group_end[placement.start] = placement.end;
+                    group_kind[placement.start] = Some(kind);
+                }
+            }
+        }
+        // The module's class's groups: the first placement, a header or an
+        // instance side, every other inside or after them.
+        let first_after = |kind: repair::PlacedKind, after: usize| {
+            placed
+                .iter()
+                .find(|placement| placement.kind == kind && placement.start > after)
+        };
+        let (root_header, root_side) = match placed.first() {
+            Some(header) if header.kind == repair::PlacedKind::Header => (
+                Some(header),
+                first_after(repair::PlacedKind::InstanceSide, header.end),
+            ),
+            Some(side) if side.kind == repair::PlacedKind::InstanceSide => (None, Some(side)),
+            _ => (None, None),
+        };
+        let root_class_side = root_side
+            .and_then(|side| first_after(repair::PlacedKind::ClassSide, side.end))
+            .map(|side| side.start);
+        let root = ClassGroups {
+            header: root_header.map(|header| header.start),
+            side: root_side.map(|side| side.start),
+            class_side: root_class_side,
+            side_end: root_side.map(|side| side.end),
+        };
+        let nested = classes
+            .iter()
+            .map(|class| {
+                let groups = ClassGroups {
+                    header: class.header,
+                    side: class.side.map(|(start, _)| start),
+                    class_side: class.class_side,
+                    side_end: class.side.map(|(_, end)| end),
+                };
+                (class.class, groups)
+            })
+            .collect();
+        self.editor = Some(Box::new(EditorState {
+            group_end,
+            group_kind,
+            root,
+            nested,
+            classes: Vec::new(),
+            module_class_next: true,
+            member_end,
+            open_closers: Vec::new(),
+            open_counts: [0; CLOSER_SLOTS],
+            popped_closers: Vec::new(),
+            bounds: Vec::new(),
+            skipped_closers: Vec::new(),
+        }));
+        self
+    }
+
+    /// [`Parser::reading_repaired_stream`] over R's tokens and placements
+    /// of a side's members standing alone (`repair::RepairStart::Side`):
+    /// no placement is the module's class's, so that a nested class among
+    /// the members is read as the nested class it is.
+    pub(crate) fn reading_repaired_side(
+        self,
+        placed: &[repair::Placed],
+        classes: &[repair::PlacedClass],
+    ) -> Parser<'a> {
+        let mut parser = self.reading_repaired_stream(placed, classes);
+        if let Some(editor) = parser.editor.as_mut() {
+            editor.root = ClassGroups::default();
+            editor.module_class_next = false;
+        }
+        parser
+    }
+
+    /// Makes the read start at `depth` levels of the depth guard
+    /// (`r[syntax.nesting-limit]`), as a side of a class nested `depth`
+    /// classes deep is read in its module: a region of its members nests
+    /// no deeper than the module would let it.
+    pub(crate) fn at_depth(mut self, depth: u32) -> Parser<'a> {
+        self.depth = depth;
+        self
+    }
+
+    /// The steps the parse took, which a test holds to a bound; none
+    /// outside a test, which counts none.
+    pub(crate) fn steps(&self) -> usize {
+        #[cfg(test)]
+        let steps = self.steps;
+        #[cfg(not(test))]
+        let steps = 0;
+        steps
+    }
+
+    /// The closers skipped because no open group expects them.
+    pub(crate) fn skipped_closers(&self) -> &[SkippedCloser] {
+        self.editor
+            .as_ref()
+            .map_or(&[], |editor| editor.skipped_closers.as_slice())
+    }
+
+    /// The start of the innermost bound after `start` -- a recovering
+    /// re-parse's or the editor's --, `u32::MAX` where none stands: a
+    /// reading kept for a declaration depends on it.
+    pub(super) fn innermost_bound_after(&self, start: u32) -> u32 {
+        let editor_bounds = self.editor.iter().flat_map(|editor| {
+            editor
+                .bounds
+                .iter()
+                .filter_map(|bound| bound.original.map(|original| original.span.start))
+        });
+        self.bounds
+            .iter()
+            .map(|bound| bound.start)
+            .chain(editor_bounds)
+            .filter(|bound| *bound > start)
+            .min()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Whether the parser reads R's tokens for the editor.
+    pub(super) fn in_editor_mode(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// The index in R's tokens of the token at the cursor: every split
+    /// stands behind it.
+    fn repaired_index(&self) -> Option<usize> {
+        self.position.checked_sub(self.split_inserted)
+    }
+
+    /// In the editor's mode, the index of the closer of the placed group
+    /// whose opener stands at the cursor.
+    pub(super) fn placed_group_end(&self) -> Option<usize> {
+        let editor = self.editor.as_ref()?;
+        let index = self.repaired_index()?;
+        let end = *editor.group_end.get(index)?;
+        (end != NOT_PLACED && end > index).then(|| self.position + (end - index))
+    }
+
+    /// In the editor's mode, the kind of the placed group whose opener
+    /// stands at the cursor.
+    pub(super) fn placed_group_kind(&self) -> Option<repair::PlacedKind> {
+        let editor = self.editor.as_ref()?;
+        let index = self.repaired_index()?;
+        *editor.group_kind.get(index)?
+    }
+
+    /// The groups of the class declaration being read: the innermost
+    /// one entered, or the module's class before it is entered.
+    fn class_groups(&self) -> Option<ClassGroups> {
+        let editor = self.editor.as_ref()?;
+        Some(editor.classes.last().copied().unwrap_or(editor.root))
+    }
+
+    /// In the editor's mode, enters the class declaration whose access
+    /// modifier or `class` stands at the cursor: its groups as R placed
+    /// them, the module's class's for the first one a module reads.
+    /// Answers whether it entered one, for `leave_class_groups`.
+    pub(super) fn enter_class_groups(&mut self) -> bool {
+        let class = if self.at_kind(TokenKind::Class) {
+            self.repaired_index()
+        } else {
+            self.repaired_index().map(|index| index + 1)
+        };
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let groups = if editor.module_class_next {
+            editor.module_class_next = false;
+            editor.root
+        } else {
+            class
+                .and_then(|class| editor.nested.get(&class).copied())
+                .unwrap_or_default()
+        };
+        editor.classes.push(groups);
+        true
+    }
+
+    /// In the editor's mode, enters an object literal's class body, whose
+    /// groups R places none of.
+    pub(super) fn enter_no_class_groups(&mut self) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        editor.classes.push(ClassGroups::default());
+        true
+    }
+
+    /// Leaves the class declaration `enter_class_groups` entered.
+    pub(super) fn leave_class_groups(&mut self, entered: bool) {
+        if entered && let Some(editor) = self.editor.as_mut() {
+            editor.classes.pop();
+        }
+    }
+
+    /// In the editor's mode, where the first group of the class being
+    /// read -- its header, or its instance side where R placed no header
+    /// -- stands, while the cursor is before it: the parser's index.
+    pub(super) fn class_body_ahead(&self) -> Option<usize> {
+        let groups = self.class_groups()?;
+        self.ahead(groups.header.or(groups.side)?)
+    }
+
+    /// The kind of the token at `index`, the parser's, as written where
+    /// the innermost bound stands on it: a class's head asks whether its
+    /// header's opener follows, which its bound stands on.
+    pub(super) fn kind_beyond_bound(&self, index: usize) -> TokenKind {
+        let kind = self.kind_at(index);
+        if kind != TokenKind::EndOfInput {
+            return kind;
+        }
+        self.editor
+            .as_ref()
+            .and_then(|editor| editor.bounds.last())
+            .filter(|bound| bound.index + (self.split_inserted - bound.inserted) == index)
+            .and_then(|bound| bound.original)
+            .map_or(kind, |original| original.kind)
+    }
+
+    /// `class_body_ahead` for the instance side of the class being read.
+    pub(super) fn class_side_ahead(&self) -> Option<usize> {
+        self.ahead(self.class_groups()?.side?)
+    }
+
+    /// `class_body_ahead` for the class side of the class being read,
+    /// while the cursor is past its instance side's closer: a nested
+    /// class's class side stands before it.
+    pub(super) fn class_class_side_ahead(&self) -> Option<usize> {
+        let groups = self.class_groups()?;
+        let side_end = groups.side_end?;
+        if self.repaired_index()? <= side_end {
+            return None;
+        }
+        self.ahead(groups.class_side?)
+    }
+
+    /// Whether the cursor stands on the opener of the class side R placed
+    /// for the class being read.
+    pub(super) fn at_class_class_side(&self) -> bool {
+        let Some(groups) = self.class_groups() else {
+            return false;
+        };
+        let Some(index) = self.repaired_index() else {
+            return false;
+        };
+        groups.class_side == Some(index) && groups.side_end.is_some_and(|side_end| index > side_end)
+    }
+
+    /// The parser's index of R's token `repaired`, where it lies after the
+    /// cursor.
+    fn ahead(&self, repaired: usize) -> Option<usize> {
+        let index = self.repaired_index()?;
+        (repaired > index).then(|| self.position + (repaired - index))
+    }
+
+    /// Skips the tokens before `index`, the parser's, with one diagnostic
+    /// under `rule` where any is skipped.
+    pub(super) fn skip_to_index(&mut self, index: usize, message: &str, rule: &'static str) {
+        if self.position >= index || self.at_kind(TokenKind::EndOfInput) {
+            return;
+        }
+        let token = self.current();
+        self.push_refusal(token.span, message, rule);
+        while self.position < index && !self.at_kind(TokenKind::EndOfInput) {
+            self.bump();
+        }
+    }
+
+    /// In the editor's mode, the index of the token that ends the reach of
+    /// the placed member whose first token stands at the cursor.
+    pub(super) fn placed_member_end(&self) -> Option<usize> {
+        let editor = self.editor.as_ref()?;
+        let index = self.repaired_index()?;
+        let end = *editor.member_end.get(index)?;
+        (end != NOT_PLACED && end > index).then(|| self.position + (end - index))
+    }
+
+    /// Makes the token at `index` read as the end of input until
+    /// [`Parser::pop_bound`]: `bump` never passes it, so nothing read
+    /// inside reaches past it. A token an enclosing bound, or the input's
+    /// end, already stands at is left as it is.
+    pub(super) fn push_bound(&mut self, index: usize) {
+        let inserted = self.split_inserted;
+        let original = match self.tokens.get(index) {
+            Some(token) if token.kind != TokenKind::EndOfInput => Some(*token),
+            _ => None,
+        };
+        if original.is_some() {
+            self.tokens[index].kind = TokenKind::EndOfInput;
+        }
+        let Some(editor) = self.editor.as_mut() else {
+            debug_assert!(false, "a bound is the editor's");
+            return;
+        };
+        editor.bounds.push(EditorBound {
+            index,
+            inserted,
+            original,
+            base: editor.open_counts,
+            early_closer: None,
+        });
+    }
+
+    /// Pushes the bound of a placed code body or header whose opener was
+    /// just taken and its closer recorded open (`Parser::opened`), at the
+    /// placement's closer `index`. Where that closer is one R wrote, a
+    /// zero-width token, R placed it on the evidence of a member after it;
+    /// a closer of the group's kind the source writes before it, which no
+    /// group inside expects, is then one that only a group the parser
+    /// closed by its own rule -- a parenthesis at the end of its statement
+    /// -- left free, and it closes the group where it stands, as a plain
+    /// stack pairs it.
+    pub(super) fn push_group_bound(&mut self, index: usize) {
+        let synthetic = self.tokens.get(index).is_some_and(|token| {
+            token.kind != TokenKind::EndOfInput && token.span.start == token.span.end
+        });
+        self.push_bound(index);
+        if let Some(editor) = self.editor.as_mut()
+            && synthetic
+        {
+            let closer = editor.open_closers.last().copied();
+            if let Some(bound) = editor.bounds.last_mut() {
+                bound.early_closer = closer;
+            }
+        }
+    }
+
+    /// Lifts the innermost bound: its token reads as itself again.
+    pub(super) fn pop_bound(&mut self) {
+        let inserted = self.split_inserted;
+        let Some(bound) = self.editor.as_mut().and_then(|editor| editor.bounds.pop()) else {
+            debug_assert!(false, "a bound to lift");
+            return;
+        };
+        if let Some(original) = bound.original {
+            let index = bound.index + inserted.saturating_sub(bound.inserted);
+            debug_assert!(
+                self.tokens.get(index).is_some_and(
+                    |token| token.span == original.span && token.kind == TokenKind::EndOfInput
+                ),
+                "the bound stays at its token"
+            );
+            if let Some(token) = self.tokens.get(index).copied()
+                && token.span == original.span
+                && token.kind == TokenKind::EndOfInput
+            {
+                self.tokens[index] = original;
+            }
+        }
+    }
+
+    /// In the editor's mode, records that a group whose closer is
+    /// `closer` is open; a no-op outside it.
+    pub(super) fn opened(&mut self, closer: TokenKind) {
+        if let Some(editor) = self.editor.as_mut()
+            && let Some(slot) = closer_slot(closer)
+        {
+            editor.open_closers.push(closer);
+            editor.open_counts[slot] += 1;
+        }
+    }
+
+    /// In the editor's mode, records that the innermost open group closed;
+    /// a no-op outside it.
+    pub(super) fn closed(&mut self) {
+        if let Some(editor) = self.editor.as_mut()
+            && let Some(closer) = editor.open_closers.pop()
+        {
+            editor
+                .popped_closers
+                .push((editor.open_closers.len(), closer));
+            if let Some(slot) = closer_slot(closer) {
+                editor.open_counts[slot] -= 1;
+            }
+        }
+    }
+
+    /// In the editor's mode, whether an open group inside the innermost
+    /// bound expects `kind` as its closer.
+    pub(super) fn closer_expected(&self, kind: TokenKind) -> bool {
+        let (Some(editor), Some(slot)) = (self.editor.as_ref(), closer_slot(kind)) else {
+            return false;
+        };
+        let Some(bound) = editor.bounds.last() else {
+            return editor.open_counts[slot] > 0;
+        };
+        editor.open_counts[slot] > bound.base[slot] || bound.early_closer == Some(kind)
+    }
+
+    /// In the editor's mode, whether the cursor is at a closer no open
+    /// group inside the innermost bound expects.
+    pub(super) fn at_stray_closer(&self) -> bool {
+        self.in_editor_mode() && is_group_closer(self.peek()) && !self.closer_expected(self.peek())
+    }
+
+    /// Skips the stray closer at the cursor, with one diagnostic under
+    /// `rule`, recorded among the skipped closers.
+    ///
+    /// A zero-width closer is R's, written for a group the parser closed
+    /// earlier by its own rule -- a parenthesis at the end of its
+    /// statement --: R reported it where it wrote it, so it is passed
+    /// without a word.
+    pub(super) fn skip_stray_closer(&mut self, rule: &'static str) {
+        let token = self.current();
+        if token.span.start != token.span.end {
+            self.push_refusal(
+                token.span,
+                &format!("unexpected `{}`: it closes no open group", self.text(token)),
+                rule,
+            );
+        }
+        #[cfg(feature = "test-support")]
+        let index = self.position;
+        let repaired = self.repaired_index();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.skipped_closers.push(SkippedCloser {
+                #[cfg(feature = "test-support")]
+                index,
+                repaired,
+                span: token.span,
+            });
+        }
+        self.bump();
+    }
+
+    /// Inserts a zero-width `closer` before the cursor, at the end of the
+    /// token before it, and takes it: a split, so that `restore` undoes it.
+    fn insert_closer(&mut self, closer: TokenKind) -> Token {
+        let Some(previous_index) = self.position.checked_sub(1) else {
+            let current = self.current();
+            let token = Token {
+                kind: closer,
+                span: crate::span::Span::new(current.span.start, current.span.start),
+            };
+            self.split_current(token, &[current]);
+            return self.bump();
+        };
+        let previous = self.tokens[previous_index];
+        let end = previous.span.end;
+        let token = Token {
+            kind: closer,
+            span: crate::span::Span::new(end, end),
+        };
+        self.splits.push(Split {
+            index: previous_index,
+            original: previous,
+            inserted: 1,
+        });
+        self.split_inserted += 1;
+        self.tokens.split(previous_index, previous, &[token]);
+        self.bump()
+    }
+
+    /// In the editor's mode, takes `closer`, inserting it or skipping
+    /// stray closers first, as "The parser's local repair" says: the
+    /// closer itself is taken; at a bound, the end of input, a closer an
+    /// enclosing open group expects or, for a type's closer, a type's `>`,
+    /// a zero-width one is inserted, with the production's refusal
+    /// `message` and `rule`; a closer no open group expects is skipped and
+    /// the cursor looked at again; any other token is refused as the
+    /// production refuses it and skipped, balanced, up to a closer, a token
+    /// of `stops` or the end of input, and the cursor looked at again. The
+    /// production's refusal is given once, and not at all where
+    /// `reported` says the fault's token was refused already -- one
+    /// diagnostic for one fault, as `parse` gives it.
+    ///
+    /// Answers the closer the source writes there, or `None` where it
+    /// writes none -- a zero-width closer, R's or inserted here -- as
+    /// `Delimiters::close` says.
+    pub(super) fn repair_closer(
+        &mut self,
+        closer: TokenKind,
+        rule: &'static str,
+        message: &dyn Fn(&str) -> String,
+        stops: &[TokenKind],
+        reported: bool,
+    ) -> Option<Token> {
+        let token = self.repair_closer_token(closer, rule, message, stops, reported);
+        (token.span.start != token.span.end).then_some(token)
+    }
+
+    /// `repair_closer`'s closer, zero-width where the source writes none.
+    pub(super) fn repair_closer_token(
+        &mut self,
+        closer: TokenKind,
+        rule: &'static str,
+        message: &dyn Fn(&str) -> String,
+        stops: &[TokenKind],
+        mut reported: bool,
+    ) -> Token {
+        loop {
+            let token = self.current();
+            if token.kind == closer {
+                return self.bump();
+            }
+            let type_closer = matches!(
+                closer,
+                TokenKind::RightParenthesis | TokenKind::RightBracket | TokenKind::RightBrace
+            ) && self.closer_expected(TokenKind::GreaterThan)
+                && self.at_closing_angle();
+            if token.kind == TokenKind::EndOfInput
+                || (is_group_closer(token.kind) && self.closer_expected(token.kind))
+                || type_closer
+            {
+                if !reported {
+                    let found = self.found(token);
+                    self.push_refusal(token.span, &message(&found), rule);
+                }
+                return self.insert_closer(closer);
+            }
+            if is_group_closer(token.kind) {
+                self.skip_stray_closer(rule);
+                continue;
+            }
+            if !reported {
+                let found = self.found(token);
+                self.push_refusal(token.span, &message(&found), rule);
+                reported = true;
+            }
+            let before = self.position;
+            self.skip_balanced(stops);
+            if self.position == before || stops.contains(&self.peek()) {
+                return self.insert_closer(closer);
+            }
         }
     }
 
@@ -206,8 +927,84 @@ impl<'a> Parser<'a> {
         self
     }
 
-    /// The parser over a source written in `dialect`, for a code body
-    /// standing alone; a module's own language id decides its dialect.
+    /// Makes the parse read without rule 1's re-look and without member
+    /// starts inside a production, as the editor's mode reads
+    /// (`Parser::reads_without_relook`).
+    pub(crate) fn without_relook(mut self) -> Parser<'a> {
+        self.reads_without_relook = true;
+        self
+    }
+
+    /// Makes the read stop at its first derivation failure
+    /// (`Parser::stops_at_first_failure`). Whether the source is accepted
+    /// is its answer: where no derivation failure stops it, it read the
+    /// source to the end as a read that does not stop would. Every
+    /// speculation keeps or undoes a failure by whether one occurred since
+    /// its checkpoint, which is the same in both reads, and the
+    /// speculations that decide otherwise are lookaheads, in which no
+    /// failure stops the read; so where the stopping read keeps a failure
+    /// the read to the end keeps it too.
+    pub(crate) fn stopping_at_first_failure(mut self) -> Parser<'a> {
+        self.stops_at_first_failure = true;
+        self
+    }
+
+    /// A checkpoint for a lookahead, which [`Parser::end_lookahead`] or,
+    /// for a skip whose cursor stays where it went,
+    /// [`Parser::end_skipped`] closes: inside one no failure stops the
+    /// read (`Parser::lookaheads`).
+    pub(super) fn begin_lookahead(&mut self) -> Checkpoint {
+        self.lookaheads += 1;
+        self.checkpoint()
+    }
+
+    /// Restores a lookahead's checkpoint and closes it.
+    pub(super) fn end_lookahead(&mut self, checkpoint: Checkpoint) {
+        self.lookaheads -= 1;
+        self.restore(checkpoint);
+    }
+
+    /// Drops what a skip begun with [`Parser::begin_lookahead`] refused,
+    /// the cursor left where the skip went, and closes it.
+    pub(super) fn end_skipped(&mut self, checkpoint: Checkpoint) {
+        self.lookaheads -= 1;
+        self.drop_diagnostics_since(checkpoint);
+    }
+
+    /// Moves the cursor back to `position` after a failure, to skip what
+    /// the failure left from there -- unless the read stopped at it, whose
+    /// cursor stays at the end of input.
+    pub(super) fn rewind_after_failure(&mut self, position: usize) {
+        if self.stopped_at.is_none() {
+            self.position = position;
+        }
+    }
+
+    /// Stops the read at the diagnostic just pushed, if it should
+    /// (`Parser::stops_at_first_failure`).
+    #[cold]
+    #[inline(never)]
+    fn stop_if_first_failure(&mut self) {
+        if self.stops_at_first_failure
+            && self.stopped_at.is_none()
+            && self.lookaheads == 0
+            && let Some(index) = self.diagnostics.len().checked_sub(1)
+            && !is_condition(&self.diagnostics[index])
+        {
+            self.stopped_at = Some(index);
+            self.position = self.tokens.len() - 1;
+        }
+    }
+
+    /// Whether the parse never looks at a statement again: the editor's
+    /// mode or a read `without_relook`.
+    pub(super) fn reads_without_relook(&self) -> bool {
+        self.reads_without_relook || self.editor.is_some()
+    }
+
+    /// The parser over a source written in `dialect`: for a module the
+    /// dialect its lexer read it in, `lexer::dialect_of`'s, and for a code
+    /// body standing alone the dialect of the module it stands in.
     pub fn in_dialect(source: &'a str, tokens: Vec<Token>, dialect: Dialect) -> Parser<'a> {
         let mut parser = Parser::new(source, tokens);
         parser.dialect = dialect;
@@ -266,8 +1063,11 @@ impl<'a> Parser<'a> {
         token
     }
 
-    /// A step of the parse's work, which only the tests count (`steps`).
+    /// A step of the parse's work, which only the tests count (`steps`, and
+    /// `crate::work` for the steps no token fetch shows, a walk over the
+    /// free closers' table among them).
     fn count_step(&mut self) {
+        crate::work::count(1);
         #[cfg(test)]
         {
             self.steps += 1;
@@ -284,7 +1084,20 @@ impl<'a> Parser<'a> {
     }
 
     /// What a diagnostic says it found at `token`.
+    ///
+    /// In the editor's mode a bound is described by the token it stands
+    /// for, so that one token is never described two ways.
     fn found(&self, token: Token) -> String {
+        if token.kind == TokenKind::EndOfInput
+            && let Some(editor) = self.editor.as_ref()
+            && let Some(original) = editor.bounds.iter().rev().find_map(|bound| {
+                bound
+                    .original
+                    .filter(|original| original.span == token.span)
+            })
+        {
+            return format!("{:?}", original.kind);
+        }
         if token.kind == TokenKind::EndOfInput && self.bounds.contains(&token.span) {
             "the start of the next member".to_string()
         } else {
@@ -360,8 +1173,17 @@ impl<'a> Parser<'a> {
     /// [`RESERVED_WORD`], which [`Parser::first_derivation_failure_since`]
     /// passes over, so that a forbidden word is an error and never a reason
     /// to read the text another way (`r[syntax.reserved-word]`).
+    ///
+    /// NewspeakNext reserves `return` beside the six where a name stands,
+    /// never where a selector does (`r[lex.next.reserved-words]`), so that
+    /// `e return` and `method return { }` stay writable.
     fn refuse_reserved_word(&mut self, name: &str, span: crate::span::Span, role: &str) {
-        if RESERVED_WORDS.contains(&name) {
+        let reserved = if role == SELECTOR_ROLE {
+            reserved_words(Dialect::Newspeak3)
+        } else {
+            reserved_words(self.dialect)
+        };
+        if reserved.contains(&name) {
             self.push_refusal(
                 span,
                 &format!("`{name}` is a reserved word and cannot {role} (§4.1)"),
@@ -379,6 +1201,25 @@ impl<'a> Parser<'a> {
     pub(crate) fn first_derivation_failure_since(&self, checkpoint: Checkpoint) -> Option<u32> {
         self.first_derivation_failure_index(checkpoint)
             .map(|index| self.diagnostics[index].span.start)
+    }
+
+    /// Where the first derivation failure since `checkpoint` starts that
+    /// leaves the text broken for the editor's recovery: as
+    /// [`Parser::first_derivation_failure_since`], but past an object
+    /// literal's gap ([`OBJECT_LITERAL_GAP`]), after which the parser reads
+    /// the literal on whole, so that a complete object literal is no
+    /// reason to look for a member the statement swallowed -- its `object
+    /// {` reads as a method's head -- and the members after it stay
+    /// members.
+    pub(super) fn first_broken_place_since(&self, checkpoint: Checkpoint) -> Option<u32> {
+        self.diagnostics[checkpoint.diagnostics..]
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.severity == crate::diagnostic::Severity::Error
+                    && !is_condition(diagnostic)
+                    && diagnostic.rule != OBJECT_LITERAL_GAP
+            })
+            .map(|diagnostic| diagnostic.span.start)
     }
 
     /// The index in `diagnostics` of the first diagnostic since
@@ -486,28 +1327,34 @@ impl<'a> Parser<'a> {
     fn push_refusal(&mut self, span: crate::span::Span, message: &str, rule: &'static str) {
         self.diagnostics
             .push(Diagnostic::refusal(span, message.to_string(), rule));
+        if self.stops_at_first_failure {
+            self.stop_if_first_failure();
+        }
     }
 
     /// Whether the cursor is at a `>` that can close a type, a class's §6
-    /// type parameters or a pattern literal: the `>` token, or a binary
-    /// selector that begins with one (`r[syntax.closing-angle]`).
+    /// type parameters or a pattern literal: the `>` token, or in
+    /// Newspeak3 a binary selector that begins with one
+    /// (`r[syntax.closing-angle]`, `r[syntax.next.closing-angle]`).
     pub(super) fn at_closing_angle(&self) -> bool {
         self.at_kind(TokenKind::GreaterThan)
-            || (self.at_kind(TokenKind::BinarySelector)
+            || (self.dialect.splits_closing_angle()
+                && self.at_kind(TokenKind::BinarySelector)
                 && self.text(self.current()).starts_with('>'))
     }
 
     /// Consumes the `>` that closes a type, a class's §6 type parameters or
     /// a pattern literal, and answers its span; `None`, consuming nothing,
-    /// when no `>` stands at the cursor. A binary selector that begins
-    /// with `>` is split: its first character is the `>` consumed, and the
+    /// when no `>` stands at the cursor. In Newspeak3 a binary selector
+    /// that begins with `>` is split: its first character is the `>` consumed, and the
     /// rest of its characters are read by the lexical rules into the
     /// tokens that follow it, so that `| count <Integer>| … |` closes the
     /// slot section with the `|` and `<x: <y: 1>>` closes both patterns
     /// (`r[syntax.closing-angle]`; a closing `>` further out may split the
     /// rest again). The split is undone by [`Parser::restore`] when a
     /// speculative parse made it; [`Parser::take_bar`] splits a `||` the
-    /// same way.
+    /// same way. NewspeakNext splits nothing: its closing `>` is the token
+    /// `>` alone (`r[syntax.next.closing-angle]`).
     pub(super) fn take_closing_angle(&mut self) -> Option<crate::span::Span> {
         if self.at_kind(TokenKind::GreaterThan) {
             return Some(self.bump().span);
@@ -521,7 +1368,7 @@ impl<'a> Parser<'a> {
         let rest = &self.source[rest_start..original.span.end as usize];
         // The rest of a binary selector's characters are special characters
         // alone, which the lexer reads without any context.
-        let (lexed, _) = crate::lexer::Lexer::new(rest).run();
+        let (lexed, _) = crate::lexer::Lexer::new(rest, self.dialect).run();
         let rest_tokens: Vec<Token> = lexed
             .into_iter()
             .filter(|token| token.kind != TokenKind::EndOfInput)
@@ -552,6 +1399,7 @@ impl<'a> Parser<'a> {
             original: self.current(),
             inserted: rest.len(),
         });
+        self.split_inserted += rest.len();
         self.tokens.split(index, first, rest);
     }
 
@@ -563,25 +1411,30 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether two `|` stand at the cursor, as a simultaneous slot section
-    /// opens: `||`, or `|` and a `|` or `||` after it, whatever stands
-    /// between them (`r[syntax.vertical-bar]`).
+    /// opens: `||`, or in Newspeak3 `|` and a `|` or `||` after it,
+    /// whatever stands between them (`r[syntax.vertical-bar]`); in
+    /// NewspeakNext the token `||` alone (`r[syntax.next.vertical-bar]`).
     pub(super) fn at_two_bars(&self) -> bool {
         self.at_kind(TokenKind::DoubleBar)
-            || (self.at_kind(TokenKind::Bar)
+            || (self.dialect.splits_double_bar()
+                && self.at_kind(TokenKind::Bar)
                 && matches!(self.peek2(), TokenKind::Bar | TokenKind::DoubleBar))
     }
 
     /// Consumes the `|` the grammar expects at the cursor -- a block's
     /// parameters' end, a slot section's delimiter -- and answers it;
-    /// `None`, consuming nothing, when no bar stands there. A `||` is
-    /// split into its two `|`, the first consumed, as Bracha's grammar,
-    /// which has no `||` token, reads it (`r[syntax.vertical-bar]`); the
-    /// split is undone by [`Parser::restore`] when a speculative parse
-    /// made it, as [`Parser::take_closing_angle`]'s is.
+    /// `None`, consuming nothing, when no bar stands there. In Newspeak3 a
+    /// `||` is split into its two `|`, the first consumed, as Bracha's
+    /// grammar, which has no `||` token, reads it
+    /// (`r[syntax.vertical-bar]`); the split is undone by
+    /// [`Parser::restore`] when a speculative parse made it, as
+    /// [`Parser::take_closing_angle`]'s is. NewspeakNext splits nothing:
+    /// its delimiter `|` is the token `|` alone
+    /// (`r[syntax.next.vertical-bar]`).
     pub(super) fn take_bar(&mut self) -> Option<Token> {
         match self.peek() {
             TokenKind::Bar => Some(self.bump()),
-            TokenKind::DoubleBar => {
+            TokenKind::DoubleBar if self.dialect.splits_double_bar() => {
                 let start = self.current().span.start;
                 let bar = |offset: u32| Token {
                     kind: TokenKind::Bar,
@@ -595,12 +1448,46 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Parser::take_bar`], refusing the text under `rule` where no bar
-    /// stands, as [`Parser::expect`] refuses a missing token.
+    /// stands, as [`Parser::expect`] refuses a missing token. A NewspeakNext
+    /// `||` there is named as written, its bars to be written apart
+    /// (`r[syntax.next.vertical-bar]`).
     pub(super) fn expect_bar(&mut self, rule: &'static str) -> Option<Token> {
-        match self.take_bar() {
-            Some(bar) => Some(bar),
-            None => self.expect(TokenKind::Bar, rule),
+        if let Some(bar) = self.take_bar() {
+            return Some(bar);
         }
+        if self.at_kind(TokenKind::DoubleBar) {
+            self.push_refusal(
+                self.current().span,
+                "`||` stands where one `|` is expected: NewspeakNext reads `||` as one \
+                 token, never as two `|`",
+                rule,
+            );
+            return None;
+        }
+        self.expect(TokenKind::Bar, rule)
+    }
+
+    /// The `||` that closes a NewspeakNext simultaneous slot section,
+    /// refusing the text under `r[syntax.next.slot-section]` where none
+    /// stands; a `|` there is named as written, the section's bars to be
+    /// written together (`r[syntax.next.vertical-bar]`).
+    pub(super) fn expect_double_bar(&mut self) -> Option<Token> {
+        if let Some(bars) = self.eat_token(TokenKind::DoubleBar) {
+            return Some(bars);
+        }
+        let token = self.current();
+        let message = if token.kind == TokenKind::Bar {
+            "`|` stands where `||` ends a simultaneous slot section: NewspeakNext \
+             writes it as the one token `||`, never as two `|`"
+                .to_string()
+        } else {
+            format!(
+                "expected `||` to end the simultaneous slot section, found {}",
+                self.found(token)
+            )
+        };
+        self.push_refusal(token.span, &message, NEXT_SLOT_SECTION);
+        None
     }
 
     /// The index of the first token past the binary selector that begins
@@ -676,12 +1563,29 @@ impl<'a> Parser<'a> {
             empty_class_sides: self.exclusions.empty_class_sides.len(),
             joined_selectors: self.exclusions.joined_selectors.len(),
             splits: self.splits.len(),
+            open_closers: self
+                .editor
+                .as_ref()
+                .map_or(0, |editor| editor.open_closers.len()),
+            popped_closers: self
+                .editor
+                .as_ref()
+                .map_or(0, |editor| editor.popped_closers.len()),
+            skipped_closers: self
+                .editor
+                .as_ref()
+                .map_or(0, |editor| editor.skipped_closers.len()),
         }
     }
 
     /// Drop the diagnostics pushed since a [`Parser::checkpoint`], the
     /// cursor left where it is: what a skip read refuses nothing.
     pub(crate) fn drop_diagnostics_since(&mut self, checkpoint: Checkpoint) {
+        debug_assert!(
+            self.stopped_at
+                .is_none_or(|stopped_at| stopped_at < checkpoint.diagnostics),
+            "a skip whose refusals are dropped is a lookahead, in which no failure stops the read"
+        );
         self.diagnostics.truncate(checkpoint.diagnostics);
         while self
             .plain_failures
@@ -721,8 +1625,55 @@ impl<'a> Parser<'a> {
                 self.tokens[split.index].span.start, split.original.span.start,
                 "a split is undone where it was made"
             );
+            self.split_inserted -= split.inserted;
             self.tokens
                 .undo_split(split.index, split.original, split.inserted);
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            // The stack below the lowest index a speculation popped is
+            // unchanged; above it, up to the checkpoint's height, each
+            // index held what was first popped from it since.
+            let since = &editor.popped_closers[checkpoint.popped_closers..];
+            let lowest = since
+                .iter()
+                .map(|(index, _)| *index)
+                .min()
+                .unwrap_or(usize::MAX)
+                .min(checkpoint.open_closers)
+                .min(editor.open_closers.len());
+            let mut restored: Vec<Option<TokenKind>> = vec![None; checkpoint.open_closers - lowest];
+            for (index, closer) in since {
+                if let Some(slot) = index
+                    .checked_sub(lowest)
+                    .and_then(|offset| restored.get_mut(offset))
+                    && slot.is_none()
+                {
+                    *slot = Some(*closer);
+                }
+            }
+            while editor.open_closers.len() > lowest {
+                if let Some(slot) = editor.open_closers.pop().and_then(closer_slot) {
+                    editor.open_counts[slot] -= 1;
+                }
+            }
+            for closer in restored {
+                let closer = closer.expect("every index above the lowest was popped since");
+                editor.open_closers.push(closer);
+                if let Some(slot) = closer_slot(closer) {
+                    editor.open_counts[slot] += 1;
+                }
+            }
+            editor.popped_closers.truncate(checkpoint.popped_closers);
+            editor.skipped_closers.truncate(checkpoint.skipped_closers);
+        }
+        if let Some(stopped_at) = self.stopped_at {
+            if stopped_at >= checkpoint.diagnostics {
+                // The failure the read stopped at is undone: it reads on
+                // from the checkpoint, as the read to the end does.
+                self.stopped_at = None;
+            } else {
+                self.position = self.tokens.len() - 1;
+            }
         }
     }
 
@@ -745,9 +1696,38 @@ impl<'a> Parser<'a> {
         (self.tokens.into_vec(), self.diagnostics)
     }
 
+    /// `into_parts`, and the splits standing, oldest first, which
+    /// [`unsplit`] undoes to give the tokens the parser was given back:
+    /// every change the parser makes to its tokens is a split.
+    pub(crate) fn into_parts_and_splits(self) -> (Vec<Token>, Vec<Diagnostic>, Vec<Split>) {
+        (self.tokens.into_vec(), self.diagnostics, self.splits)
+    }
+
     // `parse_expression` and the full precedence ladder live in
     // `expression.rs`.
 }
+
+/// `tokens`, a parser's, with its `splits` undone, newest first: the
+/// tokens the parser was given (`Parser::into_parts_and_splits`).
+pub(crate) fn unsplit(tokens: Vec<Token>, splits: Vec<Split>) -> Vec<Token> {
+    if splits.is_empty() {
+        return tokens;
+    }
+    let mut tokens = Tokens::new(tokens);
+    for split in splits.into_iter().rev() {
+        tokens.undo_split(split.index, split.original, split.inserted);
+    }
+    tokens.into_vec()
+}
+
+/// The rule a NewspeakNext slot section is refused under where its
+/// productions stop deriving (`r[syntax.next.slot-section]`).
+pub(super) const NEXT_SLOT_SECTION: &str = "syntax.next.slot-section";
+
+/// The rule a NewspeakNext object literal is refused under where it
+/// begins, the parser reading it on whole for the editor
+/// (`r[syntax.gap.object-literal]`).
+pub(super) const OBJECT_LITERAL_GAP: &str = "syntax.gap.object-literal";
 
 /// §4.1's reserved words, which no program may use as an ordinary identifier.
 /// The rule a reserved word where a name stands is refused under, a side
@@ -793,7 +1773,33 @@ pub(crate) fn derivation_failures_first(
     diagnostics
 }
 
-pub(super) const RESERVED_WORDS: [&str; 6] = ["self", "super", "outer", "true", "false", "nil"];
+/// The words reserved where a name stands (`r[lex.reserved-words]`,
+/// `r[lex.next.reserved-words]`): Newspeak3's six, and in NewspeakNext
+/// `return` besides, which begins its return statement.
+pub(crate) fn reserved_words(dialect: Dialect) -> &'static [&'static str] {
+    match dialect {
+        Dialect::Newspeak3 => &["self", "super", "outer", "true", "false", "nil"],
+        Dialect::NewspeakNext => &["self", "super", "outer", "true", "false", "nil", "return"],
+    }
+}
+
+/// The role a reserved word refused as a selector names: NewspeakNext's
+/// `return` is reserved as a name alone.
+pub(super) const SELECTOR_ROLE: &str = "be a message selector";
+
+/// Whether the tokens from a position on, `kind_at` answering the kind at
+/// each offset from it, open a `toplevelClass`: a category, or `class` and
+/// the class's name, an access modifier before it included -- which makes
+/// a name before them the module's language id (`Parser::parse_module`,
+/// and the repair pass's module level, `repair::Heads::language_id_at`).
+pub(super) fn toplevel_class_starts(kind_at: impl Fn(usize) -> TokenKind) -> bool {
+    let class_offset = match kind_at(0) {
+        TokenKind::String => return true,
+        TokenKind::Public | TokenKind::Protected | TokenKind::Private => 1,
+        _ => 0,
+    };
+    kind_at(class_offset) == TokenKind::Class && is_name(kind_at(class_offset + 1))
+}
 
 /// Whether a token of this kind is an `id` (§4.2). §4.1 reserves only its six
 /// words, and the grammar is a PEG with no separate scanner, so `class`,
@@ -846,8 +1852,10 @@ mod tests {
     #[test]
     fn the_reserved_words_are_the_specifications() {
         let mut table = crate::spec_tables::lexical_table("reserved-words");
-        let mut reserved: Vec<String> =
-            RESERVED_WORDS.iter().map(|word| word.to_string()).collect();
+        let mut reserved: Vec<String> = reserved_words(Dialect::Newspeak3)
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
         table.sort_unstable();
         reserved.sort_unstable();
         assert_eq!(table, reserved);

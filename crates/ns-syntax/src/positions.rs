@@ -1,5 +1,7 @@
-//! A module with its layout erased, so two parses that say the same
-//! compare equal however they are laid out.
+//! Every position of a module, walked once: erased, so two parses that
+//! say the same compare equal however they are laid out; moved, so a
+//! module read from an older text stands where an edit put its nodes; and
+//! its comments removed, so that they can be attached afresh.
 
 use crate::ast::*;
 use crate::comment::CommentKind;
@@ -23,14 +25,212 @@ impl Module {
     /// their tokens (`attach.rs`), so dropping them moves no comment.
     pub fn without_positions(&self) -> Module {
         let mut module = self.clone();
-        erase(&mut module);
+        walk(&mut module, &mut Eraser);
         module
+    }
+
+    /// Every position past `from` moves by `delta`: each span's start and
+    /// end, a delimiter's, a selector's and an attached comment's, the two
+    /// ends of a span each on its own. A start moves where it is at or
+    /// after `from`, an end only where it is past `from`, and a span of no
+    /// width at `from` moves whole, as a start would: so a node that holds
+    /// `from` strictly inside it grows or shrinks by `delta`, and a node
+    /// that ends at `from` stays as it is. The incremental entry shifts
+    /// from the end of the region it read again, which may be empty -- an
+    /// insertion right after a member, or right after a side's opener --
+    /// and the member or the opener that ends there does not take in the
+    /// text inserted after it. A block comment's column, which counts
+    /// from its line's start, stays: the language server's incremental
+    /// entry moves a comment only where its line keeps what stands before
+    /// it, and attaches afresh the comments of the text it read again
+    /// (`crate::attach_read_members_comments`).
+    ///
+    /// An offset that `delta` would move below zero or past `u32::MAX` is
+    /// a caller's bug: a debug build panics, and a release build stops it
+    /// at the bound.
+    pub fn shift_offsets_from(&mut self, from: u32, delta: i64) {
+        self.shift_offsets(&[(from, delta)]);
+    }
+
+    /// Every position moved by several shifts at once, each `(from,
+    /// delta)` moving the positions from its `from` on, up to the next
+    /// shift's, by its `delta`, offsets of this module as it is: a start by
+    /// the last shift whose `from` it is at or after, an end by the last
+    /// whose `from` it is past, and a span of no width as its start, as
+    /// [`Module::shift_offsets_from`] moves them for one shift. The `from`s
+    /// rise strictly. One walk, however many shifts: the language server's
+    /// incremental entry moves a module read from an older text to every
+    /// place where the newer text's tokens stand further or nearer -- after
+    /// each region it read again, and after each run of whitespace or
+    /// comments that changed -- and a walk per place would make its work
+    /// grow with their number times the module's size.
+    ///
+    /// A member that ends before the first shift that moves anything is
+    /// not walked: every position of a member stands before the next
+    /// member's start, or before its side's closer for the last, members
+    /// standing in source order in every module the parser answers. So the
+    /// work grows with what stands after the first change, and the
+    /// incremental entry, which moves a module from its first change on,
+    /// pays nothing for the members before it.
+    pub fn shift_offsets(&mut self, shifts: &[(u32, i64)]) {
+        debug_assert!(
+            shifts.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "the shifts' offsets rise strictly"
+        );
+        if let Some(&(first_moving, _)) = shifts.iter().find(|&&(_, delta)| delta != 0) {
+            walk(
+                self,
+                &mut Shift {
+                    shifts,
+                    first_moving,
+                },
+            );
+        }
+    }
+
+    /// Every attached comment removed, at every node, so that
+    /// `crate::attach_comments_for_editor` attaches afresh.
+    pub fn clear_comments(&mut self) {
+        walk(self, &mut ClearComments);
+    }
+}
+
+/// What a walk over a module does at each position: at each span, at
+/// each node's comments, and at a class, a side and a code body before
+/// their parts are walked.
+trait Positions {
+    fn span(&mut self, span: &mut Span);
+    fn comments(&mut self, comments: &mut Vec<AttachedComment>);
+    fn class(&mut self, _class: &mut ClassDeclaration) {}
+    fn side(&mut self, _side: &mut ClassBody) {}
+    fn body(&mut self, _body: &mut CodeBody) {}
+    /// Whether a member every position of which stands before `bound` is
+    /// left out of the walk.
+    fn skips_member_before(&self, _bound: u32) -> bool {
+        false
     }
 }
 
 const NOWHERE: Span = Span { start: 0, end: 0 };
 
-/// A node whose positions are still to be erased.
+/// `Module::without_positions`'s walk.
+struct Eraser;
+
+impl Positions for Eraser {
+    fn span(&mut self, span: &mut Span) {
+        *span = NOWHERE;
+    }
+
+    fn comments(&mut self, comments: &mut Vec<AttachedComment>) {
+        erase_comments(comments);
+    }
+
+    fn class(&mut self, class: &mut ClassDeclaration) {
+        if class
+            .class_side
+            .as_ref()
+            .is_some_and(|side| side.members.is_empty() && side.comments.is_empty())
+        {
+            class.class_side = None;
+        }
+    }
+
+    fn side(&mut self, side: &mut ClassBody) {
+        if side.header_slots.is_empty() && !holds_a_comment(side.slot_delimiters, &side.comments) {
+            side.slot_delimiters = None;
+        }
+    }
+
+    fn body(&mut self, body: &mut CodeBody) {
+        if body.temporaries.is_empty()
+            && !holds_a_comment(body.temporaries_delimiters, &body.comments)
+        {
+            body.temporaries_delimiters = None;
+        }
+    }
+}
+
+/// `Module::shift_offsets`'s walk.
+struct Shift<'shifts> {
+    shifts: &'shifts [(u32, i64)],
+    /// The `from` of the first shift that moves anything: no position
+    /// before it moves.
+    first_moving: u32,
+}
+
+impl Shift<'_> {
+    /// The delta of the last shift whose `from` is at or before `offset`,
+    /// or strictly before it where `at_from` is false; 0 before the first.
+    fn delta_at(&self, offset: u32, at_from: bool) -> i64 {
+        let applying = self.shifts.partition_point(|&(from, _)| {
+            if at_from {
+                from <= offset
+            } else {
+                from < offset
+            }
+        });
+        applying
+            .checked_sub(1)
+            .map_or(0, |last| self.shifts[last].1)
+    }
+
+    fn offset(offset: &mut u32, delta: i64) {
+        let moved = i64::from(*offset) + delta;
+        debug_assert!(
+            u32::try_from(moved).is_ok(),
+            "an offset moves to {moved}, outside a span's range"
+        );
+        *offset = u32::try_from(moved.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX);
+    }
+}
+
+impl Positions for Shift<'_> {
+    fn skips_member_before(&self, bound: u32) -> bool {
+        // An end at `first_moving` stays and a start there moves: strictly
+        // before, so that a span of no width at the bound moves.
+        bound < self.first_moving
+    }
+
+    fn span(&mut self, span: &mut Span) {
+        let Span { start, end } = span;
+        let start_delta = self.delta_at(*start, true);
+        // A span of no width moves whole, as its start does.
+        let end_delta = if *start == *end {
+            start_delta
+        } else {
+            self.delta_at(*end, false)
+        };
+        Shift::offset(start, start_delta);
+        Shift::offset(end, end_delta);
+    }
+
+    fn comments(&mut self, comments: &mut Vec<AttachedComment>) {
+        for AttachedComment {
+            kind: _,
+            lines: _,
+            column: _,
+            anchor: _,
+            placement: _,
+            span,
+        } in comments
+        {
+            self.span(span);
+        }
+    }
+}
+
+/// `Module::clear_comments`'s walk.
+struct ClearComments;
+
+impl Positions for ClearComments {
+    fn span(&mut self, _span: &mut Span) {}
+
+    fn comments(&mut self, comments: &mut Vec<AttachedComment>) {
+        comments.clear();
+    }
+}
+
+/// A node whose positions are still to be walked.
 enum Pending<'tree> {
     Class(&'tree mut ClassDeclaration),
     Side(&'tree mut ClassBody),
@@ -45,8 +245,10 @@ enum Pending<'tree> {
 }
 
 /// One walk over the tree, from a stack rather than by recursion: a chain
-/// of messages nests as deep as the source is long.
-fn erase(module: &mut Module) {
+/// of messages nests as deep as the source is long. Each struct is
+/// destructured whole where a new field could hold a position, so that
+/// such a field fails to compile here.
+fn walk<V: Positions>(module: &mut Module, visitor: &mut V) {
     let Module {
         language_id,
         dialect: _,
@@ -55,54 +257,73 @@ fn erase(module: &mut Module) {
         comments,
         span,
     } = module;
-    *span = NOWHERE;
+    visitor.span(span);
     if let Some(identifier) = language_id {
-        identifier.span = NOWHERE;
+        walk_identifier(identifier, visitor);
     }
-    if let Some(category) = category {
-        category.span = NOWHERE;
+    if let Some(Category {
+        value: _,
+        text: _,
+        span,
+    }) = category
+    {
+        visitor.span(span);
     }
-    erase_comments(comments);
+    visitor.comments(comments);
     let mut pending = vec![Pending::Class(root_class)];
     while let Some(node) = pending.pop() {
         match node {
-            Pending::Class(class) => erase_class(class, &mut pending),
-            Pending::Side(side) => erase_side(side, &mut pending),
+            Pending::Class(class) => walk_class(class, visitor, &mut pending),
+            Pending::Side(side) => walk_side(side, visitor, &mut pending),
             Pending::Superclass(clause) => {
                 let SuperclassClause {
-                    prefix,
                     receiver,
                     receiver_type_arguments,
                     messages,
                     comments,
                     span,
                 } = clause;
-                if let Some(SuperclassPrefix::Outer(name)) = prefix {
-                    name.span = NOWHERE;
+                match receiver {
+                    SuperclassReceiver::Name { prefix, name } => {
+                        match prefix {
+                            Some(SuperclassPrefix::Outer(outer)) => walk_identifier(outer, visitor),
+                            Some(SuperclassPrefix::SelfPrefix | SuperclassPrefix::SuperPrefix)
+                            | None => {}
+                        }
+                        walk_identifier(name, visitor);
+                    }
+                    SuperclassReceiver::Parenthesized { expression, name } => {
+                        walk_identifier(name, visitor);
+                        pending.push(Pending::Expression(expression));
+                    }
                 }
-                receiver.span = NOWHERE;
-                erase_arguments(receiver_type_arguments);
-                erase_comments(comments);
-                *span = NOWHERE;
+                walk_arguments(receiver_type_arguments, visitor);
+                visitor.comments(comments);
+                visitor.span(span);
                 pending.extend(messages.iter_mut().map(Pending::Message));
             }
             Pending::Slot(slot) => {
                 let SlotDeclaration {
+                    access: _,
                     name,
                     type_annotation,
+                    mutability: _,
                     initializer,
+                    lazy: _,
+                    access_before_lazy: _,
+                    simultaneous: _,
                     comments,
                     span,
-                    ..
                 } = slot;
-                name.span = NOWHERE;
-                erase_annotation(type_annotation);
-                erase_comments(comments);
-                *span = NOWHERE;
+                walk_identifier(name, visitor);
+                walk_annotation(type_annotation, visitor);
+                visitor.comments(comments);
+                visitor.span(span);
                 pending.extend(initializer.as_mut().map(Pending::Expression));
             }
             Pending::Method(method) => {
                 let MethodDeclaration {
+                    access: _,
                     pattern,
                     return_type,
                     where_clause,
@@ -110,17 +331,17 @@ fn erase(module: &mut Module) {
                     body_delimiters,
                     comments,
                     span,
-                    ..
                 } = method;
-                erase_pattern(pattern);
-                erase_annotation(return_type);
-                erase_where_clause(where_clause);
-                erase_delimiters(body_delimiters);
-                erase_comments(comments);
-                *span = NOWHERE;
+                walk_pattern(pattern, visitor);
+                walk_annotation(return_type, visitor);
+                walk_where_clause(where_clause, visitor);
+                walk_optional_delimiters(body_delimiters, visitor);
+                visitor.comments(comments);
+                visitor.span(span);
                 pending.push(Pending::Body(body));
             }
             Pending::Body(body) => {
+                visitor.body(body);
                 let CodeBody {
                     temporaries,
                     temporaries_delimiters,
@@ -128,12 +349,9 @@ fn erase(module: &mut Module) {
                     comments,
                     span,
                 } = body;
-                if temporaries.is_empty() && !holds_a_comment(*temporaries_delimiters, comments) {
-                    *temporaries_delimiters = None;
-                }
-                erase_delimiters(temporaries_delimiters);
-                erase_comments(comments);
-                *span = NOWHERE;
+                walk_optional_delimiters(temporaries_delimiters, visitor);
+                visitor.comments(comments);
+                visitor.span(span);
                 pending.extend(temporaries.iter_mut().map(Pending::Slot));
                 pending.extend(statements.iter_mut().map(Pending::Statement));
             }
@@ -143,28 +361,29 @@ fn erase(module: &mut Module) {
                     comments,
                     span,
                 } = statement;
-                erase_comments(comments);
-                *span = NOWHERE;
+                visitor.comments(comments);
+                visitor.span(span);
                 let (StatementKind::Expression(expression) | StatementKind::Return(expression)) =
                     kind;
                 pending.push(Pending::Expression(expression));
             }
-            Pending::Expression(expression) => erase_expression(expression, &mut pending),
+            Pending::Expression(expression) => walk_expression(expression, visitor, &mut pending),
             Pending::Message(message) => {
                 let MessageSend {
+                    selector: _,
                     arguments,
+                    eventual: _,
                     type_arguments,
                     comments,
                     selector_spans,
                     span,
-                    ..
                 } = message;
-                erase_arguments(type_arguments);
-                erase_comments(comments);
+                walk_arguments(type_arguments, visitor);
+                visitor.comments(comments);
                 selector_spans
                     .iter_mut()
-                    .for_each(|selector_span| *selector_span = NOWHERE);
-                *span = NOWHERE;
+                    .for_each(|selector_span| visitor.span(selector_span));
+                visitor.span(span);
                 pending.extend(arguments.iter_mut().map(Pending::Expression));
             }
             Pending::Block(block) => {
@@ -175,18 +394,26 @@ fn erase(module: &mut Module) {
                     comments,
                     span,
                 } = block;
-                parameters.iter_mut().for_each(erase_parameter);
-                erase_delimiters(delimiters);
-                erase_comments(comments);
-                *span = NOWHERE;
+                parameters
+                    .iter_mut()
+                    .for_each(|parameter| walk_parameter(parameter, visitor));
+                walk_optional_delimiters(delimiters, visitor);
+                visitor.comments(comments);
+                visitor.span(span);
                 pending.push(Pending::Body(body));
             }
         }
     }
 }
 
-fn erase_class<'tree>(class: &'tree mut ClassDeclaration, pending: &mut Vec<Pending<'tree>>) {
+fn walk_class<'tree, V: Positions>(
+    class: &'tree mut ClassDeclaration,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
+    visitor.class(class);
     let ClassDeclaration {
+        access: _,
         name,
         type_parameters,
         factory,
@@ -198,30 +425,28 @@ fn erase_class<'tree>(class: &'tree mut ClassDeclaration, pending: &mut Vec<Pend
         class_side,
         comments,
         span,
-        ..
     } = class;
-    if class_side
-        .as_ref()
-        .is_some_and(|side| side.members.is_empty() && side.comments.is_empty())
-    {
-        *class_side = None;
-    }
-    name.span = NOWHERE;
-    erase_type_parameters(type_parameters);
+    walk_identifier(name, visitor);
+    walk_type_parameters(type_parameters, visitor);
     if let Some(pattern) = factory {
-        erase_pattern(pattern);
+        walk_pattern(pattern, visitor);
     }
-    erase_annotation(factory_return_type);
-    erase_where_clause(factory_where_clause);
-    erase_comments(comments);
-    *span = NOWHERE;
+    walk_annotation(factory_return_type, visitor);
+    walk_where_clause(factory_where_clause, visitor);
+    visitor.comments(comments);
+    visitor.span(span);
     pending.extend(superclass.as_mut().map(Pending::Superclass));
     pending.extend(mixin_applications.iter_mut().map(Pending::Superclass));
     pending.push(Pending::Side(instance_side));
     pending.extend(class_side.as_mut().map(Pending::Side));
 }
 
-fn erase_side<'tree>(side: &'tree mut ClassBody, pending: &mut Vec<Pending<'tree>>) {
+fn walk_side<'tree, V: Positions>(
+    side: &'tree mut ClassBody,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
+    visitor.side(side);
     let ClassBody {
         header_slots,
         initializer_expressions,
@@ -232,52 +457,76 @@ fn erase_side<'tree>(side: &'tree mut ClassBody, pending: &mut Vec<Pending<'tree
         comments,
         span,
     } = side;
-    if header_slots.is_empty() && !holds_a_comment(*slot_delimiters, comments) {
-        *slot_delimiters = None;
-    }
-    erase_delimiters(delimiters);
-    erase_delimiters(members_delimiters);
-    erase_delimiters(slot_delimiters);
-    erase_comments(comments);
-    *span = NOWHERE;
+    // Each member's bound, the start of what follows it, read before the
+    // walk moves the closer.
+    let closer = members_delimiters
+        .or(*delimiters)
+        .and_then(|delimiters| delimiters.close)
+        .map(|close| close.start);
+    let mut bounds: Vec<Option<u32>> = members
+        .iter()
+        .skip(1)
+        .map(|member| Some(member_start(member)))
+        .collect();
+    bounds.push(closer);
+    walk_optional_delimiters(delimiters, visitor);
+    walk_optional_delimiters(members_delimiters, visitor);
+    walk_optional_delimiters(slot_delimiters, visitor);
+    visitor.comments(comments);
+    visitor.span(span);
     pending.extend(header_slots.iter_mut().map(Pending::Slot));
     pending.extend(initializer_expressions.iter_mut().map(Pending::Statement));
-    pending.extend(members.iter_mut().map(|member| match member {
-        Member::Class(class) => Pending::Class(class),
-        Member::LazySlot(slot) => Pending::Slot(slot),
-        Member::Method(method) => Pending::Method(method),
-    }));
+    pending.extend(
+        members
+            .iter_mut()
+            .zip(bounds)
+            .filter(|(_, bound)| !bound.is_some_and(|bound| visitor.skips_member_before(bound)))
+            .map(|(member, _)| match member {
+                Member::Class(class) => Pending::Class(class),
+                Member::LazySlot(slot) => Pending::Slot(slot),
+                Member::Method(method) => Pending::Method(method),
+            }),
+    );
 }
 
-fn erase_expression<'tree>(expression: &'tree mut Expression, pending: &mut Vec<Pending<'tree>>) {
+/// Where a member's span starts, its first token's start.
+fn member_start(member: &Member) -> u32 {
+    match member {
+        Member::Class(class) => class.span.start,
+        Member::LazySlot(slot) => slot.span.start,
+        Member::Method(method) => method.span.start,
+    }
+}
+
+fn walk_expression<'tree, V: Positions>(
+    expression: &'tree mut Expression,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
     let Expression {
         kind,
         parentheses,
         type_arguments,
+        synthesized: _,
         comments,
         span,
-        ..
     } = expression;
-    for parenthesis in parentheses.iter_mut() {
-        parenthesis.delimiters.open = NOWHERE;
-        parenthesis.delimiters.close = parenthesis.delimiters.close.map(|_| NOWHERE);
+    for Parenthesis { delimiters } in parentheses.iter_mut() {
+        walk_delimiters(delimiters, visitor);
     }
-    erase_arguments(type_arguments);
-    erase_comments(comments);
-    *span = NOWHERE;
+    walk_arguments(type_arguments, visitor);
+    visitor.comments(comments);
+    visitor.span(span);
     match kind {
-        ExpressionKind::Identifier(identifier) => identifier.span = NOWHERE,
-        ExpressionKind::Literal(Literal::Pattern(pattern)) => {
-            erase_pattern_literal(pattern, pending)
-        }
-        ExpressionKind::Literal(literal) => erase_literal(literal),
+        ExpressionKind::Identifier(identifier) => walk_identifier(identifier, visitor),
+        ExpressionKind::Literal(literal) => walk_literal(literal, visitor, pending),
         ExpressionKind::Send(send) => {
             let Send {
                 receiver,
                 message,
                 span,
             } = &mut **send;
-            *span = NOWHERE;
+            visitor.span(span);
             pending.push(Pending::Expression(receiver));
             pending.push(Pending::Message(message));
         }
@@ -288,7 +537,7 @@ fn erase_expression<'tree>(expression: &'tree mut Expression, pending: &mut Vec<
                 rest,
                 span,
             } = &mut **cascade;
-            *span = NOWHERE;
+            visitor.span(span);
             pending.push(Pending::Expression(receiver));
             pending.push(Pending::Message(first));
             pending.extend(rest.iter_mut().map(Pending::Message));
@@ -298,209 +547,325 @@ fn erase_expression<'tree>(expression: &'tree mut Expression, pending: &mut Vec<
             value,
             span,
         } => {
-            target.span = NOWHERE;
-            *span = NOWHERE;
+            walk_identifier(target, visitor);
+            visitor.span(span);
             pending.push(Pending::Expression(value));
         }
         ExpressionKind::Block(block) => pending.push(Pending::Block(block)),
         ExpressionKind::DynamicArray { elements, span } => {
-            *span = NOWHERE;
+            visitor.span(span);
             pending.extend(elements.iter_mut().map(Pending::Expression));
+        }
+        ExpressionKind::Interpolation(interpolation) => {
+            let Interpolation { parts, span } = &mut **interpolation;
+            visitor.span(span);
+            for part in parts {
+                match part {
+                    InterpolationPart::Text {
+                        value: _,
+                        text: _,
+                        span,
+                    } => visitor.span(span),
+                    InterpolationPart::Expression(expression) => {
+                        pending.push(Pending::Expression(expression));
+                    }
+                }
+            }
+        }
+        ExpressionKind::ObjectLiteral(literal) => {
+            let ObjectLiteral {
+                superclass,
+                mixin_applications,
+                body,
+                class_side,
+                span,
+            } = &mut **literal;
+            visitor.span(span);
+            pending.extend(superclass.as_mut().map(Pending::Superclass));
+            pending.extend(mixin_applications.iter_mut().map(Pending::Superclass));
+            pending.push(Pending::Side(body));
+            pending.extend(class_side.as_mut().map(Pending::Side));
         }
     }
 }
 
-fn erase_literal(literal: &mut Literal) {
+fn walk_literal<'tree, V: Positions>(
+    literal: &'tree mut Literal,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
     match literal {
-        Literal::Integer { span, .. }
-        | Literal::Float { span, .. }
-        | Literal::String { span, .. }
-        | Literal::Symbol { span, .. }
-        | Literal::Boolean { span, .. }
-        | Literal::Nil { span } => *span = NOWHERE,
-        // A pattern's expressions are `erase_pattern_literal`'s.
-        Literal::Pattern(pattern) => pattern.span = NOWHERE,
+        Literal::Integer { text: _, span }
+        | Literal::Float { text: _, span }
+        | Literal::String {
+            value: _,
+            text: _,
+            span,
+        }
+        | Literal::Symbol {
+            value: _,
+            text: _,
+            span,
+        }
+        | Literal::Boolean { value: _, span }
+        | Literal::Nil { span } => visitor.span(span),
+        Literal::Pattern(pattern) => walk_pattern_literal(pattern, visitor, pending),
     }
 }
 
 /// A pattern literal's positions; its nesting is bounded by the parser's
 /// depth limit, so the recursion is too. Its tuples' expressions go to
 /// `pending`.
-fn erase_pattern_literal<'tree>(pattern: &'tree mut Pattern, pending: &mut Vec<Pending<'tree>>) {
+fn walk_pattern_literal<'tree, V: Positions>(
+    pattern: &'tree mut Pattern,
+    visitor: &mut V,
+    pending: &mut Vec<Pending<'tree>>,
+) {
     let Pattern {
         body,
         delimiters,
         comments,
         span,
     } = pattern;
-    *span = NOWHERE;
-    delimiters.open = NOWHERE;
-    delimiters.close = delimiters.close.map(|_| NOWHERE);
-    erase_comments(comments);
-    let literal =
-        |literal: &'tree mut PatternLiteral, pending: &mut Vec<Pending<'tree>>| match literal {
-            PatternLiteral::Integer { span, .. }
-            | PatternLiteral::Float { span, .. }
-            | PatternLiteral::String { span, .. }
-            | PatternLiteral::Symbol { span, .. } => *span = NOWHERE,
+    visitor.span(span);
+    walk_delimiters(delimiters, visitor);
+    visitor.comments(comments);
+    fn literal<'tree, V: Positions>(
+        literal: &'tree mut PatternLiteral,
+        visitor: &mut V,
+        pending: &mut Vec<Pending<'tree>>,
+    ) {
+        match literal {
+            PatternLiteral::Integer { text: _, span }
+            | PatternLiteral::Float { text: _, span }
+            | PatternLiteral::String {
+                value: _,
+                text: _,
+                span,
+            }
+            | PatternLiteral::Symbol {
+                value: _,
+                text: _,
+                span,
+            } => visitor.span(span),
             PatternLiteral::Tuple(tuple) => pending.push(Pending::Expression(tuple)),
-        };
+        }
+    }
     match body {
-        PatternBody::Wildcard(span) => *span = NOWHERE,
-        PatternBody::Literal(value) => literal(value, pending),
+        PatternBody::Wildcard(span) => visitor.span(span),
+        PatternBody::Literal(value) => literal(value, visitor, pending),
         PatternBody::Keywords(keywords) => {
-            for keyword in keywords {
-                keyword.keyword.span = NOWHERE;
-                match &mut keyword.value {
+            for PatternKeyword { keyword, value } in keywords {
+                walk_identifier(keyword, visitor);
+                match value {
                     None => {}
-                    Some(PatternValue::Wildcard(span)) => *span = NOWHERE,
-                    Some(PatternValue::Literal(value)) => literal(value, pending),
-                    Some(PatternValue::Binding(name)) => name.span = NOWHERE,
-                    Some(PatternValue::Nested(nested)) => erase_pattern_literal(nested, pending),
+                    Some(PatternValue::Wildcard(span)) => visitor.span(span),
+                    Some(PatternValue::Literal(value)) => literal(value, visitor, pending),
+                    Some(PatternValue::Binding(name)) => walk_identifier(name, visitor),
+                    Some(PatternValue::Nested(nested)) => {
+                        walk_pattern_literal(nested, visitor, pending)
+                    }
                 }
             }
         }
     }
 }
 
-fn erase_pattern(pattern: &mut MessagePattern) {
+fn walk_pattern<V: Positions>(pattern: &mut MessagePattern, visitor: &mut V) {
     match pattern {
         MessagePattern::Unary {
             selector,
             type_parameters,
         } => {
-            selector.span = NOWHERE;
-            erase_type_parameters(type_parameters);
+            walk_identifier(selector, visitor);
+            walk_type_parameters(type_parameters, visitor);
         }
         MessagePattern::Binary {
             selector,
             parameter,
         } => {
-            selector.span = NOWHERE;
-            erase_parameter(parameter);
+            walk_identifier(selector, visitor);
+            walk_parameter(parameter, visitor);
         }
         MessagePattern::Keyword {
             parts,
             type_arguments,
         } => {
-            erase_arguments(type_arguments);
-            for part in parts {
-                part.keyword.span = NOWHERE;
-                erase_parameter(&mut part.parameter);
+            walk_arguments(type_arguments, visitor);
+            for KeywordPart { keyword, parameter } in parts {
+                walk_identifier(keyword, visitor);
+                walk_parameter(parameter, visitor);
             }
         }
     }
 }
 
-fn erase_parameter(parameter: &mut Parameter) {
-    parameter.name.span = NOWHERE;
-    erase_annotation(&mut parameter.type_annotation);
+fn walk_identifier<V: Positions>(identifier: &mut Identifier, visitor: &mut V) {
+    let Identifier { name: _, span } = identifier;
+    visitor.span(span);
 }
 
-fn erase_annotation(annotation: &mut Option<TypeAnnotation>) {
-    if let Some(annotation) = annotation {
-        annotation.span = NOWHERE;
-        annotation.delimiters.open = NOWHERE;
-        annotation.delimiters.close = annotation.delimiters.close.map(|_| NOWHERE);
-        erase_type(&mut annotation.expression);
+fn walk_parameter<V: Positions>(parameter: &mut Parameter, visitor: &mut V) {
+    let Parameter {
+        name,
+        type_annotation,
+    } = parameter;
+    walk_identifier(name, visitor);
+    walk_annotation(type_annotation, visitor);
+}
+
+fn walk_annotation<V: Positions>(annotation: &mut Option<TypeAnnotation>, visitor: &mut V) {
+    if let Some(TypeAnnotation {
+        expression,
+        delimiters,
+        span,
+    }) = annotation
+    {
+        visitor.span(span);
+        walk_delimiters(delimiters, visitor);
+        walk_type(expression, visitor);
     }
 }
 
 /// A type expression's positions; its nesting is bounded by the parser's
 /// depth limit, so the recursion is too.
-fn erase_type(expression: &mut TypeExpression) {
-    expression.span = NOWHERE;
-    erase_comments(&mut expression.comments);
-    match &mut expression.kind {
-        TypeExpressionKind::Primary(primary) => erase_primary(primary),
+fn walk_type<V: Positions>(expression: &mut TypeExpression, visitor: &mut V) {
+    let TypeExpression {
+        kind,
+        comments,
+        span,
+    } = expression;
+    visitor.span(span);
+    visitor.comments(comments);
+    match kind {
+        TypeExpressionKind::Primary(primary) => walk_primary(primary, visitor),
         TypeExpressionKind::Term { factor, operators } => {
-            erase_type(factor);
-            operators.iter_mut().for_each(erase_primary);
+            walk_type(factor, visitor);
+            operators
+                .iter_mut()
+                .for_each(|operator| walk_primary(operator, visitor));
         }
-        TypeExpressionKind::Combined { operands, .. } => operands.iter_mut().for_each(erase_type),
+        TypeExpressionKind::Combined {
+            operands,
+            operators: _,
+        } => operands
+            .iter_mut()
+            .for_each(|operand| walk_type(operand, visitor)),
         TypeExpressionKind::Block {
-            parameters, result, ..
+            parameters,
+            colons_in_keywords: _,
+            result,
         } => {
-            parameters.iter_mut().for_each(erase_type);
+            parameters
+                .iter_mut()
+                .for_each(|parameter| walk_type(parameter, visitor));
             if let Some(result) = result {
-                erase_type(result);
+                walk_type(result, visitor);
             }
         }
-        TypeExpressionKind::Tuple(elements) => elements.iter_mut().for_each(erase_type),
-        TypeExpressionKind::Parenthesized(inner) => erase_type(inner),
+        TypeExpressionKind::Tuple(elements) => elements
+            .iter_mut()
+            .for_each(|element| walk_type(element, visitor)),
+        TypeExpressionKind::Parenthesized(inner) => walk_type(inner, visitor),
     }
 }
 
-fn erase_primary(primary: &mut TypePrimary) {
-    primary.name.span = NOWHERE;
-    erase_arguments(&mut primary.arguments);
+fn walk_primary<V: Positions>(primary: &mut TypePrimary, visitor: &mut V) {
+    let TypePrimary { name, arguments } = primary;
+    walk_identifier(name, visitor);
+    walk_arguments(arguments, visitor);
 }
 
-fn erase_arguments(arguments: &mut Option<TypeArguments>) {
-    if let Some(arguments) = arguments {
-        arguments.span = NOWHERE;
-        arguments.arguments.iter_mut().for_each(erase_type);
+fn walk_arguments<V: Positions>(arguments: &mut Option<TypeArguments>, visitor: &mut V) {
+    if let Some(TypeArguments { arguments, span }) = arguments {
+        visitor.span(span);
+        arguments
+            .iter_mut()
+            .for_each(|argument| walk_type(argument, visitor));
     }
 }
 
-fn erase_type_parameters(parameters: &mut Option<TypeParameters>) {
-    if let Some(parameters) = parameters {
-        parameters.span = NOWHERE;
-        for parameter in &mut parameters.parameters {
-            parameter.name.span = NOWHERE;
-            if let Some(bound) = &mut parameter.bound {
-                erase_type(bound);
+fn walk_type_parameters<V: Positions>(parameters: &mut Option<TypeParameters>, visitor: &mut V) {
+    if let Some(TypeParameters {
+        form: _,
+        parameters,
+        span,
+    }) = parameters
+    {
+        visitor.span(span);
+        for TypeParameter { name, bound } in parameters {
+            walk_identifier(name, visitor);
+            if let Some(bound) = bound {
+                walk_type(bound, visitor);
             }
         }
     }
 }
 
-fn erase_where_clause(clause: &mut Option<WhereClause>) {
-    if let Some(clause) = clause {
-        clause.span = NOWHERE;
-        for entry in &mut clause.entries {
-            entry.name.span = NOWHERE;
-            entry.span = NOWHERE;
-            if let Some(bound) = &mut entry.bound {
-                erase_type(bound);
+fn walk_where_clause<V: Positions>(clause: &mut Option<WhereClause>, visitor: &mut V) {
+    if let Some(WhereClause { entries, span }) = clause {
+        visitor.span(span);
+        for WhereEntry {
+            name,
+            bound,
+            setter_keyword: _,
+            inference,
+            span,
+        } in entries
+        {
+            walk_identifier(name, visitor);
+            visitor.span(span);
+            if let Some(bound) = bound {
+                walk_type(bound, visitor);
             }
-            erase_inference(&mut entry.inference);
+            walk_inference(inference, visitor);
         }
     }
 }
 
-fn erase_inference(inference: &mut InferenceExpression) {
+fn walk_inference<V: Positions>(inference: &mut InferenceExpression, visitor: &mut V) {
     match inference {
         InferenceExpression::Message {
+            selector: _,
             selector_spans,
             argument,
             span,
-            ..
         } => {
             selector_spans
                 .iter_mut()
-                .for_each(|selector_span| *selector_span = NOWHERE);
-            *span = NOWHERE;
-            erase_inference(argument);
+                .for_each(|selector_span| visitor.span(selector_span));
+            visitor.span(span);
+            walk_inference(argument, visitor);
         }
-        InferenceExpression::Argument { argument, span, .. } => {
-            *span = NOWHERE;
+        InferenceExpression::Argument {
+            index: _,
+            argument,
+            span,
+        } => {
+            visitor.span(span);
             if let Some(argument) = argument {
-                erase_inference(argument);
+                walk_inference(argument, visitor);
             }
         }
-        InferenceExpression::ReceiverType { span } => *span = NOWHERE,
+        InferenceExpression::ReceiverType { span } => visitor.span(span),
         InferenceExpression::ReturnType { argument, span } => {
-            *span = NOWHERE;
-            erase_inference(argument);
+            visitor.span(span);
+            walk_inference(argument, visitor);
         }
     }
 }
 
-fn erase_delimiters(delimiters: &mut Option<Delimiters>) {
+fn walk_delimiters<V: Positions>(delimiters: &mut Delimiters, visitor: &mut V) {
+    let Delimiters { open, close } = delimiters;
+    visitor.span(open);
+    if let Some(close) = close {
+        visitor.span(close);
+    }
+}
+
+fn walk_optional_delimiters<V: Positions>(delimiters: &mut Option<Delimiters>, visitor: &mut V) {
     if let Some(delimiters) = delimiters {
-        delimiters.open = NOWHERE;
-        delimiters.close = delimiters.close.map(|_| NOWHERE);
+        walk_delimiters(delimiters, visitor);
     }
 }
 
