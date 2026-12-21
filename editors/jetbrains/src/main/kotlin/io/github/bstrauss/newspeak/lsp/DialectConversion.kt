@@ -16,8 +16,19 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.fileEditor.impl.LoadTextUtil
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
+import com.intellij.openapi.progress.runBlockingCancellable
+import com.intellij.openapi.project.DumbService
+import com.intellij.openapi.project.IndexNotReadyException
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.vfs.ReadonlyStatusHandler
+import com.intellij.psi.search.FileTypeIndex
+import com.intellij.psi.search.GlobalSearchScope
+import kotlinx.coroutines.withTimeoutOrNull
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
@@ -60,7 +71,7 @@ class DialectConversion(private val project: Project) {
      */
     fun convert(document: Document, target: NewspeakDialect): Outcome {
         val stamp = document.modificationStamp
-        val answer = ask(document, target, sendText = false) ?: return Outcome.Unanswered
+        val answer = ask(document, target, text = null) ?: return Outcome.Unanswered
         val refusal = answer.refusals.orEmpty().firstOrNull()
         if (refusal != null) {
             val line = (refusal.range?.start?.line ?: 0) + 1
@@ -81,9 +92,9 @@ class DialectConversion(private val project: Project) {
         return if (applied || edits.isEmpty()) Outcome.Converted else Outcome.Unanswered
     }
 
-    private fun ask(document: Document, target: NewspeakDialect, sendText: Boolean): ConversionAnswer? {
+    private fun ask(document: Document, target: NewspeakDialect, text: String?): ConversionAnswer? {
         val fake = server
-        return if (fake != null) fake(document, target) else askServer(document, target, sendText)
+        return if (fake != null) fake(document, target) else askServer(document, target, text)
     }
 
     /**
@@ -91,30 +102,36 @@ class DialectConversion(private val project: Project) {
      * one after another, each from the text the platform holds of it -- its
      * document, read whether an editor shows it or not, and sent with the
      * command, since the server holds only the files open in editors. A
-     * file already in [target] is skipped; nothing is applied yet
-     * ([applyFiles]).
+     * file already in [target] is skipped, one without a document counted
+     * unreadable; once the server leaves a file unanswered, the files after
+     * it are not asked about, each counted unanswered, since a server that
+     * does not answer would cost every file its wait. Nothing is applied
+     * yet ([applyFiles]).
      */
     fun convertFiles(files: List<VirtualFile>, target: NewspeakDialect, indicator: ProgressIndicator?): FilesOutcome {
         val outcome = FilesOutcome()
+        var serverAnswers = true
         for ((index, file) in files.withIndex()) {
             indicator?.checkCanceled()
             indicator?.fraction = index.toDouble() / files.size
             indicator?.text2 = file.presentableUrl
-            val read = ReadAction.compute<Pair<Document, Long>?, RuntimeException> {
-                FileDocumentManager.getInstance().getDocument(file)?.let { document -> document to document.modificationStamp }
+            val read = ReadAction.compute<Triple<Document, Long, String>?, RuntimeException> {
+                FileDocumentManager.getInstance().getDocument(file)?.let { document ->
+                    Triple(document, document.modificationStamp, document.text)
+                }
             }
             if (read == null) {
-                outcome.unanswered += file
+                outcome.unreadable += file
                 continue
             }
-            val (document, stamp) = read
-            val text = ReadAction.compute<CharSequence, RuntimeException> { document.immutableCharSequence }
+            val (document, stamp, text) = read
             if (dialectOf(text) == target) {
                 outcome.skipped += file
                 continue
             }
-            val answer = ask(document, target, sendText = true)
+            val answer = if (serverAnswers) ask(document, target, text) else null
             if (answer == null) {
+                serverAnswers = false
                 outcome.unanswered += file
                 continue
             }
@@ -141,27 +158,41 @@ class DialectConversion(private val project: Project) {
     /**
      * Applies every conversion [outcome] holds as one command, undoable as
      * a whole from wherever the user stands (`withGlobalUndo`), on the event
-     * dispatch thread; a document changed since its text was asked about is
-     * left as it is, counted unanswered.
+     * dispatch thread. The files are made writable first, as the platform
+     * asks (`ReadonlyStatusHandler`, a version control's checkout among
+     * its ways); one that stays read-only is left as it is, counted not
+     * writable, so that the batch never stops part-way and its report
+     * still comes. A document changed since its text was asked about is
+     * left as it is too, counted changed.
      */
     fun applyFiles(outcome: FilesOutcome) {
         ApplicationManager.getApplication().assertIsDispatchThread()
+        if (outcome.pending.isEmpty()) return
+        val readOnly = ReadonlyStatusHandler.getInstance(project)
+            .ensureFilesWritable(outcome.pending.map { pending -> pending.file })
+            .readonlyFiles.toSet()
         WriteCommandAction.writeCommandAction(project)
             .withName(NewspeakBundle.message("convert.dialect.files.command"))
             .withGlobalUndo()
             .run<RuntimeException> {
                 for (pending in outcome.pending) {
-                    if (pending.document.modificationStamp != pending.stamp || !apply(pending.document, pending.edits)) {
-                        outcome.unanswered += pending.file
-                    } else {
-                        outcome.converted += pending.file
+                    when {
+                        pending.file in readOnly || !pending.document.isWritable -> outcome.notWritable += pending.file
+                        pending.document.modificationStamp != pending.stamp || !apply(pending.document, pending.edits) ->
+                            outcome.changed += pending.file
+                        else -> outcome.converted += pending.file
                     }
                 }
             }
     }
 
-    /** Null with no client yet -- one is started -- no answer in time, or one for another version than the client holds. */
-    private fun askServer(document: Document, target: NewspeakDialect, sendText: Boolean): ConversionAnswer? {
+    /**
+     * Null with no client yet -- one is started -- no answer in time, or one
+     * for another version than the client holds. With [text], the text a
+     * file's conversion sends, the wait is cancellable through the progress
+     * of the task that asks.
+     */
+    private fun askServer(document: Document, target: NewspeakDialect, text: String?): ConversionAnswer? {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return null
         val client = LspClientManager.getInstance(project)
             .getClients(NewspeakLspIntegrationProvider::class.java)
@@ -170,19 +201,29 @@ class DialectConversion(private val project: Project) {
             NewspeakLspIntegrationProvider.registered()?.startClient(project)
             return null
         }
-        val expectedVersion = if (sendText) null else client.getDocumentVersion(document)
         val uri = client.getDocumentIdentifier(file).uri
-        val arguments = if (sendText) {
-            listOf(uri, target.languageId, ReadAction.compute<String, RuntimeException> { document.text })
-        } else {
-            listOf(uri, target.languageId)
+        if (text != null) {
+            val parameters = ExecuteCommandParams(CONVERT_DIALECT, listOf(uri, target.languageId, text))
+            val result = try {
+                runBlockingCancellable {
+                    withTimeoutOrNull(REQUEST_TIMEOUT_MILLISECONDS.toLong()) {
+                        client.sendRequest { server -> server.workspaceService.executeCommand(parameters) }
+                    }
+                }
+            } catch (cancelled: ProcessCanceledException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            return answerOf(result)
         }
-        val parameters = ExecuteCommandParams(CONVERT_DIALECT, arguments)
+        val expectedVersion = client.getDocumentVersion(document)
+        val parameters = ExecuteCommandParams(CONVERT_DIALECT, listOf(uri, target.languageId))
         val result = client.sendRequestSync(REQUEST_TIMEOUT_MILLISECONDS) { server ->
             server.workspaceService.executeCommand(parameters)
         } ?: return null
         val answer = answerOf(result)
-        if (expectedVersion != null && answer.version != expectedVersion) return null
+        if (answer.version != expectedVersion) return null
         return answer
     }
 
@@ -197,6 +238,12 @@ class DialectConversion(private val project: Project) {
         val refused = mutableListOf<VirtualFile>()
         val refusals = mutableListOf<String>()
         val unanswered = mutableListOf<VirtualFile>()
+        val unreadable = mutableListOf<VirtualFile>()
+        val notWritable = mutableListOf<VirtualFile>()
+        val changed = mutableListOf<VirtualFile>()
+
+        /** The files left as they were for a reason other than being in the dialect already. */
+        val notConverted: Int get() = refused.size + unanswered.size + unreadable.size + notWritable.size + changed.size
     }
 
     /** The outcome of a conversion, which the action shows. */
@@ -275,7 +322,8 @@ class ConversionRefusal(
 /**
  * The "Newspeak" submenu, in the main menu's *Code*, the editor's context
  * menu and the project view's: hidden where none of its actions is
- * shown, so that it never stands empty beside another language's file.
+ * shown -- beside another language's file, and on a folder of a project
+ * that holds no Newspeak file.
  */
 class NewspeakActionGroup : DefaultActionGroup() {
     init {
@@ -298,15 +346,28 @@ abstract class ConvertDialectAction(private val target: NewspeakDialect) :
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
+        val project = event.project
         val editor = event.getData(CommonDataKeys.EDITOR)
-        event.presentation.isEnabledAndVisible = event.project != null && if (editor != null) {
+        event.presentation.isEnabledAndVisible = project != null && if (editor != null) {
             event.getData(CommonDataKeys.VIRTUAL_FILE)?.fileType == NewspeakFileType &&
                 dialectOf(editor.document.immutableCharSequence) != target
         } else {
-            // Only the selection itself is looked at: a folder's files are walked once the action runs.
-            event.getData(CommonDataKeys.VIRTUAL_FILE_ARRAY).orEmpty()
-                .any { file -> file.isDirectory || file.fileType == NewspeakFileType }
+            shownForSelection(project, event.getData(CommonDataKeys.VIRTUAL_FILE_ARRAY).orEmpty().toList())
         }
+    }
+
+    /**
+     * Only the selection itself is looked at, a folder's files being walked
+     * once the action runs: a `.ns` file, unless every selected one -- a
+     * handful at most, whose starts are read -- is in [target] already, or
+     * a folder of a project that holds a Newspeak file.
+     */
+    private fun shownForSelection(project: Project, selection: List<VirtualFile>): Boolean {
+        val files = selection.filter { file -> !file.isDirectory && isNewspeakFile(file) }
+        val folders = selection.any { file -> file.isDirectory }
+        if (files.isEmpty()) return folders && holdsNewspeakFiles(project)
+        if (folders || files.size > DIALECT_READ_LIMIT) return true
+        return files.any { file -> dialectOfFile(file) != target }
     }
 
     override fun actionPerformed(event: AnActionEvent) {
@@ -339,34 +400,70 @@ abstract class ConvertDialectAction(private val target: NewspeakDialect) :
             private var outcome: DialectConversion.FilesOutcome? = null
 
             override fun run(indicator: ProgressIndicator) {
-                val files = ReadAction.compute<List<VirtualFile>, RuntimeException> { newspeakFilesOf(selection) }
+                // A read action that a write action interrupts and restarts, so that walking a large folder stalls no typing.
+                val files = ReadAction.nonBlocking<List<VirtualFile>> { newspeakFilesOf(project, selection) }
+                    .wrapProgress(indicator)
+                    .executeSynchronously()
                 outcome = conversion.convertFiles(files, target, indicator)
             }
 
             override fun onSuccess() {
                 val done = outcome ?: return
                 conversion.applyFiles(done)
-                report(project, done)
+                report(project, done, target)
             }
         }.queue()
     }
+
+    private companion object {
+        /** How many selected files `update` reads the dialect of; past it the action is shown. */
+        const val DIALECT_READ_LIMIT = 20
+    }
+}
+
+/** Whether [file] is a Newspeak source, decided by its extension, so that no other file's content is sniffed. */
+private fun isNewspeakFile(file: VirtualFile): Boolean = file.extension == NewspeakFileType.defaultExtension
+
+/** Whether [project]'s content holds a Newspeak file; true while its index is not ready, which cannot say. */
+private fun holdsNewspeakFiles(project: Project): Boolean {
+    if (DumbService.isDumb(project)) return true
+    return try {
+        FileTypeIndex.containsFileOfType(NewspeakFileType, GlobalSearchScope.projectScope(project))
+    } catch (_: IndexNotReadyException) {
+        true
+    }
+}
+
+/** The dialect of [file]'s text: its document's where one is loaded, otherwise read from disk. */
+private fun dialectOfFile(file: VirtualFile): NewspeakDialect? {
+    val text = FileDocumentManager.getInstance().getCachedDocument(file)?.immutableCharSequence
+        ?: runCatching { LoadTextUtil.loadText(file) }.getOrNull()
+        ?: return null
+    return dialectOf(text)
 }
 
 /**
  * The `.ns` files [selection] names and those under its folders, each
- * once, in the order of their paths; ignored files and folders
- * (*Settings | Editor | File Types | Ignored*) are passed over.
+ * once, in the order of their paths. A file is a Newspeak source by its
+ * extension; ignored files and folders (*Settings | Editor | File Types |
+ * Ignored*), excluded ones and those of a library -- the "Newspeak Core
+ * Library", written by `ns-next`, among them -- are passed over, and no
+ * symbolic link is followed, so that the walk stays in the selection and
+ * reaches no file twice. The walk checks for cancellation at every file.
  */
-internal fun newspeakFilesOf(selection: List<VirtualFile>): List<VirtualFile> {
+internal fun newspeakFilesOf(project: Project, selection: List<VirtualFile>): List<VirtualFile> {
     val files = linkedSetOf<VirtualFile>()
     val ignored = FileTypeManager.getInstance()
+    val index = ProjectFileIndex.getInstance(project)
     for (selected in selection) {
         VfsUtilCore.visitChildrenRecursively(
             selected,
-            object : VirtualFileVisitor<Unit>() {
+            object : VirtualFileVisitor<Unit>(NO_FOLLOW_SYMLINKS) {
                 override fun visitFile(file: VirtualFile): Boolean {
+                    ProgressManager.checkCanceled()
                     if (file != selected && ignored.isFileIgnored(file)) return false
-                    if (!file.isDirectory && file.fileType == NewspeakFileType) files += file
+                    if (index.isExcluded(file) || index.isInLibrary(file)) return false
+                    if (!file.isDirectory && isNewspeakFile(file)) files += file
                     return true
                 }
             },
@@ -375,28 +472,45 @@ internal fun newspeakFilesOf(selection: List<VirtualFile>): List<VirtualFile> {
     return files.sortedBy { file -> file.path }
 }
 
+/** How many of a report's lines its notification shows; the rest are counted. */
+private const val REPORT_LINE_LIMIT = 20
+
 /**
  * One notification for a conversion of files: how many were converted,
  * then each refusal with its file, line, message and rule, and each file
- * the server gave no answer for; nothing where every file was already in
- * the dialect asked for.
+ * left as it was for another reason, at most [REPORT_LINE_LIMIT] lines
+ * and a count of the rest; where nothing was converted or left, that
+ * there was nothing to convert.
  */
-internal fun reportText(outcome: DialectConversion.FilesOutcome): Pair<String, String>? {
-    val notConverted = outcome.refused.size + outcome.unanswered.size
-    if (outcome.converted.isEmpty() && notConverted == 0) return null
+internal fun reportText(outcome: DialectConversion.FilesOutcome, target: NewspeakDialect): Pair<String, String> {
+    val notConverted = outcome.notConverted
+    if (outcome.converted.isEmpty() && notConverted == 0) {
+        return NewspeakBundle.message("convert.dialect.files.title.nothing") to
+            NewspeakBundle.message("convert.dialect.files.nothing", outcome.skipped.size, target.languageId)
+    }
     val title = if (notConverted == 0) {
         NewspeakBundle.message("convert.dialect.files.title.done", outcome.converted.size)
     } else {
         NewspeakBundle.message("convert.dialect.files.title.partly", outcome.converted.size, notConverted)
     }
+    fun each(key: String, files: List<VirtualFile>) = files.map { file -> NewspeakBundle.message(key, file.presentableUrl) }
     val lines = outcome.refusals +
-        outcome.unanswered.map { file -> NewspeakBundle.message("convert.dialect.files.unanswered", file.presentableUrl) }
-    return title to lines.joinToString("<br>") { line -> StringUtil.escapeXmlEntities(line) }
+        each("convert.dialect.files.unanswered", outcome.unanswered) +
+        each("convert.dialect.files.unreadable", outcome.unreadable) +
+        each("convert.dialect.files.not.writable", outcome.notWritable) +
+        each("convert.dialect.files.changed", outcome.changed)
+    val shown = lines.take(REPORT_LINE_LIMIT).map { line -> StringUtil.escapeXmlEntities(line) }
+    val more = if (lines.size > REPORT_LINE_LIMIT) {
+        listOf(NewspeakBundle.message("convert.dialect.files.more", lines.size - REPORT_LINE_LIMIT))
+    } else {
+        emptyList()
+    }
+    return title to (shown + more).joinToString("<br>")
 }
 
-private fun report(project: Project, outcome: DialectConversion.FilesOutcome) {
-    val (title, content) = reportText(outcome) ?: return
-    val type = if (outcome.refused.isEmpty() && outcome.unanswered.isEmpty()) NotificationType.INFORMATION else NotificationType.WARNING
+private fun report(project: Project, outcome: DialectConversion.FilesOutcome, target: NewspeakDialect) {
+    val (title, content) = reportText(outcome, target)
+    val type = if (outcome.notConverted == 0) NotificationType.INFORMATION else NotificationType.WARNING
     NotificationGroupManager.getInstance()
         .getNotificationGroup("Newspeak")
         .createNotification(title, content, type)

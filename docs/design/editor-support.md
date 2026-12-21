@@ -1571,7 +1571,10 @@ The plugin's "Convert to NewspeakNext" and "Convert to Newspeak3"
 (`lsp/DialectConversion.kt`) stand in a "Newspeak" submenu
 (`NewspeakActionGroup`), in the main menu's *Code*, where Kotlin's
 "Convert Java File to Kotlin File" stands, in the editor's context menu
-and in the project view's, hidden wherever neither action is shown. In
+and in the project view's, hidden wherever neither action is shown:
+beside another language's file, beside Newspeak files all in the dialect
+asked for (read for up to 20 selected files), and on a folder of a
+project whose index holds no Newspeak file. In
 an editor an action is shown for a Newspeak source written in the other
 dialect -- the plugin's lexer decides the dialect as `dialect_of` does --
 and sends the command for the open document off the event dispatch
@@ -1582,19 +1585,27 @@ compared again inside the command, so that nothing typed meanwhile is
 overwritten --, no answer in time, or no server yet applies nothing and
 says so, and a refusal is shown with its line, message and rule.
 
-Elsewhere -- the project view -- an action is shown where the selection
-holds a `.ns` file or a folder, and converts every selected `.ns` file
-and every `.ns` file under a selected folder, ignored files and folders
-passed over (`newspeakFilesOf`), in a background task with its progress.
-Each file's text is read from the platform's document of it, whether an
-editor shows it or not, and sent with the command, so that a file no
-editor shows needs no document opened in the server; a file already in
-the dialect asked for is skipped unsent. The answered edits are applied
-on the event dispatch thread as one command undoable as a whole from
-wherever the user stands (`withGlobalUndo`), a file changed since its
-text was read left as it is, a refused file too; one notification then
-says how many files were converted and lists each refusal with its file,
-line, message and rule and each file the server gave no answer for
+Elsewhere -- the project view -- an action converts every selected `.ns`
+file and every `.ns` file under a selected folder (`newspeakFilesOf`), in
+a background task with its progress. A file is a Newspeak source by its
+extension, so that no other file's content is sniffed; ignored, excluded
+and library files and folders -- the "Newspeak Core Library" among them
+-- are passed over, and no symbolic link is followed. The walk is a
+non-blocking read action, which a write action restarts, and checks for
+cancellation at every file. Each file's text is read from the platform's
+document of it, whether an editor shows it or not, and sent with the
+command, so that a file no editor shows needs no document opened in the
+server; the wait for each answer is cancellable, and once the server
+leaves a file unanswered the files after it are not asked about. A file
+already in the dialect asked for is skipped unsent. The answered edits
+are applied on the event dispatch thread as one command undoable as a
+whole from wherever the user stands (`withGlobalUndo`), the files made
+writable first (`ReadonlyStatusHandler`); a file that stays read-only, a
+file changed since its text was read and a refused file are left as they
+are, and the rest of the batch goes on. One notification then says how
+many files were converted, or that there was nothing to convert, and
+lists each refusal with its file, line, message and rule and each file
+left for another reason, at most 20 lines and a count of the rest
 (`reportText`). The plugin parses no Newspeak, so the conversion is the
 server's, as formatting is.
 
@@ -2112,9 +2123,13 @@ Components:
   where nothing does, so that the text is coloured as a string, the
   expression as code and the delimiters by the key "String interpolation"
   (*Editor | Color Scheme | Newspeak*), the keyword colour by default, as
-  Kotlin, JavaScript and Swift colour their template delimiters; the
-  color settings page's demo text is NewspeakNext for it, and for
-  `return`. A piece after a token's first cannot be restarted at, so its
+  Kotlin, JavaScript and Swift colour their template delimiters. The
+  color settings page's demo text is two modules, a Newspeak3 one with its
+  `^` and a NewspeakNext one with its `return` and an interpolated string,
+  every colour but the bad character's shown in one of them; a lexer
+  decides one dialect for its buffer, so the page's lexer
+  (`TwoModulesLexer`) lexes each module as a buffer of its own. A piece
+  after a token's first cannot be restarted at, so its
   state is never 0 or 1 -- the parsing lexer's own from 2 up inside an
   interpolation, `PIECE`, 2, outside every one -- and a start in a state
   from 2 up lexes the buffer from its start to the offset through the
@@ -2948,7 +2963,17 @@ The server's own tests are described under its section, above ("Testing").
   language's file); `NewspeakHoverSectionsTest`, the server's section table
   through the platform's converter, its classes kept and its cells'
   Markdown rendered;
-  `NewspeakColorSettingsPageTest` is plain JUnit,
+  `DialectConversionTest`, the editor's conversion (the edit applied and
+  undone as one, an answer for changed text, a refusal, no answer), and
+  `DialectConversionFilesTest`, the "Newspeak" submenu's placement and
+  when its actions show, and the project view's conversion (a folder's
+  files converted, refused or skipped, several files undone as one,
+  ignored and excluded folders passed over, cancellation, a read-only
+  file and a file changed meanwhile left as they are, a server that does
+  not answer asked once, and the report cut at 20 lines), beside
+  `protocol.rs`'s tests of `newspeak.convertDialect` in both forms, its
+  malformed arguments refused; `NewspeakColorSettingsPageTest` is plain
+  JUnit,
   over the colour settings page directly, with no platform test case needed
   either — like `ServerBinaryLocatorTest` and `NewspeakSemanticTokensTest`,
   which cover the binary lookup order and the semantic-token classification,

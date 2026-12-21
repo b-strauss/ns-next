@@ -1776,3 +1776,68 @@ fn convert_dialect_converts_a_text_sent_with_the_command() {
     );
     shut_down(&client, server_thread);
 }
+
+/// `workspace/executeCommand` sent with `arguments`, its outcome as the
+/// server answered it, an error included.
+#[track_caller]
+fn execute_command(
+    client: &Connection,
+    id: i32,
+    arguments: Value,
+) -> Result<Value, lsp_server::ResponseError> {
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(id),
+            "workspace/executeCommand".to_string(),
+            json!({ "command": "newspeak.convertDialect", "arguments": arguments }),
+        )))
+        .expect("send a request");
+    loop {
+        if let Message::Response(response) = receive_within(client, TIMEOUT) {
+            assert_eq!(response.id, RequestId::from(id));
+            return response.response_result;
+        }
+    }
+}
+
+/// The command's text form refuses a text that is no string and a fourth
+/// argument, and a text sent for an open document converts that text and
+/// leaves the open document as it was.
+// spec: syntax.next.conversion
+#[test]
+fn convert_dialect_with_a_text_refuses_malformed_arguments_and_keeps_the_open_document() {
+    let (client, server_thread) = initialized_server();
+    let invalid = lsp_server::ErrorCode::InvalidParams as i32;
+    let not_a_string = execute_command(&client, 2, json!([URI, "NewspeakNext", 42]));
+    assert_eq!(not_a_string.err().map(|error| error.code), Some(invalid));
+    let four = execute_command(
+        &client,
+        3,
+        json!([URI, "NewspeakNext", "class M = () ()", "more"]),
+    );
+    assert_eq!(four.err().map(|error| error.code), Some(invalid));
+
+    let open = "class Module = () ( run = ( ^1 ) )";
+    open_document(&client, URI, open);
+    let sent = "class Other = () ()";
+    let answer = execute_command(&client, 4, json!([URI, "NewspeakNext", sent]))
+        .unwrap_or_else(|error| panic!("an answer: {error:?}"));
+    let converted = ns_syntax::convert_source(sent, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    assert_eq!(answer["version"], json!(null));
+    assert_eq!(
+        answer["edit"]["changes"][URI][0]["newText"],
+        json!(converted)
+    );
+    // The open document is still the text it was opened with, at its version.
+    let open_converted = ns_syntax::convert_source(open, ns_syntax::ast::Dialect::NewspeakNext)
+        .expect("the module converts");
+    let unchanged = convert_request(&client, 5, URI, "NewspeakNext");
+    assert_eq!(unchanged["version"], json!(1));
+    assert_eq!(
+        unchanged["edit"]["changes"][URI][0]["newText"],
+        json!(open_converted)
+    );
+    shut_down(&client, server_thread);
+}

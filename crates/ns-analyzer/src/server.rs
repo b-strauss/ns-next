@@ -331,14 +331,13 @@ fn executed_command_of(documents: &HashMap<String, Document>, request: Request) 
 }
 
 /// A document's `text` converted into `dialect`: `{ "version", "edit",
-/// "refusals" }`, the open document's version it answers for, so that the
-/// plugin applies no edit to text the server has not heard of yet -- null
-/// for a text the client sent with the command, which the client checks
-/// itself --, the
-/// edit replacing its whole text -- none where it is already as the
-/// conversion writes it, or where something refuses -- and each refusal
-/// with its range, message and rule: the parser's, or the converter's of
-/// what has no form in `dialect`. Like formatting, it reads only text the
+/// "refusals" }`. The version is the open document's, so that the plugin
+/// applies no edit to text the server has not heard of yet, and null for a
+/// text the client sent with the command, which the client checks itself.
+/// The edit replaces the whole text, and is null where the text is already
+/// as the conversion writes it or something refuses. Each refusal has its
+/// range, message and rule: the parser's, or the converter's of what has
+/// no form in `dialect`. Like formatting, it reads only text the
 /// client holds, an open editor buffer or the text sent with the command,
 /// never a file on disk, and a panic in the converter or the printer
 /// answers `None` (`formatted_guarded`).
