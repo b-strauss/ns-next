@@ -1723,16 +1723,15 @@ const EDITOR_STEPS_PER_TOKEN: usize = 8;
 /// read, R's steps, the parser's over R's tokens and the read to the end,
 /// as `EDITOR_STEPS_PER_TOKEN` counts the editor's. Measured by
 /// `editor_work_per_token_stays_below_the_bound_on_every_damage` over the
-/// region of the module's instance side of each of its 130,160 texts: at
-/// most 7.50 on a shape and 8.00 on a deletion, `corpus/modules/CommitTest.ns`
+/// region of the module's instance side of each of its 131,216 texts: at
+/// most 7.50 on a shape and 8.22 on a deletion, `corpus/modules/CommitTest.ns`
 /// without the `.` that ends its one lazy slot -- 19 steps of the first
 /// read, which meets the failure at the region's last token and so reads
-/// all of it, 27 of R and 26 of the parser, over 8 tokens and the end of
+/// all of it, 29 of R and 26 of the parser, over 8 tokens and the end of
 /// input. Every pass is one the editor makes over a module too; a region
 /// is all member tokens, the costliest a pass reads, where a module also
 /// holds its head and header, so its ratio is the higher. The measured
-/// maximum is a power of two, which leaves no margin, so the bound is the
-/// next one.
+/// maximum is rounded up to a power of two for the bound.
 const REGION_STEPS_PER_TOKEN: usize = 16;
 
 /// The steps the editor's parse of `source` takes, as
