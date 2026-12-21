@@ -561,7 +561,8 @@ Rust 1.100.0, edition 2024, seven crates:
   `corpus`, `goldens`, the core library and `benchmarks`, in a release
   build only (a debug build refused with exit status 2 but under
   `NS_NEXT_BENCH_PARSE_DEBUG=1`), `--json` its figures for the nightly
-  run's summary (`commands/bench_parse.rs`; `frontend.md`,
+  run's summary, or with `--per-file` each file's medians (`--csv` for
+  comparing two trees) (`commands/bench_parse.rs`; `frontend.md`,
   "Benchmarks"); and `fmt`, the one command
   that writes, which rewrites `.ns` files in the formatter's layout
   (`--check` only lists the files that would change), converting each
@@ -582,7 +583,8 @@ Rust 1.100.0, edition 2024, seven crates:
   with their ranges, and its module's id and version as the loader gives
   them, by which the plugin watches methods (`editor-support.md`,
   "Method names"); its command `newspeak.convertDialect`
-  (`workspace/executeCommand`) an open document converted into a
+  (`workspace/executeCommand`) an open document, or a text the command
+  carries, converted into a
   dialect, the edit or the refusals (`editor-support.md`, "Converting
   between the dialects"); and `newspeak/expressionAt` (`expression_at.rs`) the
   expression the debugger's value hint evaluates at a position, a
@@ -844,7 +846,9 @@ rule's tests.
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
 module (`LexerComparisonTest`), the connection to `ns-next-analyzer` (Reformat
 Code included, through the server's formatting, and Convert to
-NewspeakNext and to Newspeak3, through its `newspeak.convertDialect`), a structure view of its
+NewspeakNext and to Newspeak3, through its `newspeak.convertDialect`, in a
+"Newspeak" submenu of the Code menu, the editor's and the project view's
+context menus, the last converting the selected files and folders), a structure view of its
 own over the server's document symbols, the shipped modules as the
 library "Newspeak Core Library", written by the `ns-next` it runs
 (`library/`), and the debugger (`debugger/`): a
