@@ -1,5 +1,6 @@
 import FormalModel.Grammar.Admissible
 import FormalModel.Grammar.Examples
+import FormalModel.Grammar.NextExamples
 
 /-!
 # The reference parser on the relation's examples

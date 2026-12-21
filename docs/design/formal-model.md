@@ -992,7 +992,8 @@ named by the declarations that state it in a `-- spec:` line, about
   production states one rule and takes no dialect: a NewspeakNext rule
   that differs is a `LexicalName` of its own, `lex.next.*`.
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
-  `GenerateProofs.lean`, `GenerateInterpolations.lean`): "The
+  `GenerateNumberSteps.lean`, `GenerateOwnSteps.lean`, `GenerateProofs.lean`,
+  `GenerateInterpolations.lean`): "The
   differential run", below.
 
 Every theorem the lexical model declares depends on Lean's standard
@@ -1540,17 +1541,18 @@ and a reserved word after `outer` and a where clause's malformed
 argument index break their conditions. Each theorem names the rules it
 shows in its `-- spec:` lines. A derivation is found by a search tactic
 and a refusal by inverting every derivation a hypothesis could be; the
-kernel checks what they prove. A derivation of a nonterminal is
-inverted through its own case analysis, `Derives.cases_<nonterminal>`,
-which the module declares for every nonterminal and whose cases are the
+kernel checks what they prove; both are `ExampleTactics.lean`'s, which
+`NextExamples.lean`, NewspeakNext's examples, shares. A derivation of a
+nonterminal is inverted through its own case analysis,
+`Derives.cases_<nonterminal>`, which `ExampleTactics.lean` declares for
+every nonterminal and whose cases are the
 nonterminal's alternatives alone, so that the alternatives of every
 other nonterminal are refuted once there and not again at each
-inversion. Each search and each inversion runs in a metavariable
-context of its own and states its proof as an auxiliary theorem, so
-that its partial proofs are dropped once it is found, and the theorems
-are elaborated one after another (`Elab.async` off), so that the
-largest refusals' peaks of memory never add up: the module builds in
-about 2.6 GB.
+inversion. Each search and each inversion is proved apart
+(`proveApart`, `ProveApart.lean`), a refusal for every dialect refuted
+one dialect at a time, and the theorems are elaborated one after
+another (`Elab.async` off), so that the largest refusals' peaks of
+memory never add up ("The project and its gate").
 
 ### The abstract syntax of a derivation tree
 
@@ -2701,7 +2703,8 @@ fuse, `a` before `:` never becomes a keyword and `-` before a radix
 number never becomes its sign. Such a sequence prints as a text `lex`
 reads back, in its dialect, into exactly its pieces
 (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
-itself before whatever its boundary allows, `GenerateSteps.lean`), so a
+itself before whatever its boundary allows, `GenerateSteps.lean`,
+`GenerateNumberSteps.lean` and `GenerateOwnSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
 text stand seven near misses, about which nothing is claimed: a
 character deleted, doubled or swapped at a boundary between two atoms, a
@@ -3229,6 +3232,36 @@ changed, so every module a pull request changes, and every module that
 imports one, is measured by its run, whatever Lake directory the CI
 restored.
 
+What a module holds is kept within the budget by its proofs. A tactic
+that computes a large proof leaves the partial proofs of every step in
+the metavariable context, which the theorem's information trees keep
+alive until the module ends, so that the module's memory grows with
+every such theorem; `prove_apart` (`ProveApart.lean`) runs a tactic in
+a metavariable context of its own without information trees and closes
+the goal by the proof as an auxiliary theorem, the kernel checking the
+same proof. The grammar's examples prove each search and each
+inversion apart, the lexical model's generated-text steps each atom of
+a group (`GenerateSteps.lean` and the two after it), and both
+elaborate one theorem after another (`Elab.async` off), so that the
+peaks of their largest theorems never add up. Writing a module's
+`.olean` at its end takes memory as the module's proofs grow, about
+1.2 GB for the grammar's examples' 175 MB, so that a module whose
+proofs are large is split where its theorems fall apart: the examples'
+tactics and case analyses (`ExampleTactics.lean`), Newspeak3's texts
+(`Examples.lean`) and NewspeakNext's (`NextExamples.lean`), and the
+catalogue's atoms (`GenerateSteps.lean`), the numbers, the largest
+groups (`GenerateNumberSteps.lean`), and each dialect's own
+(`GenerateOwnSteps.lean`). The abstract syntax's totality declares a lemma for each
+alternative (`AbstractTotal.lean`); and `separatorBetween_joins`
+(`GenerateProofs.lean`) evaluates the pairs of a dialect's catalogue as
+Booleans, one group of first atoms at a time, each an evaluation of
+its own, never as a decision over both memberships. Measured by the
+check from a clean library on the development machine on 2026-12-21:
+the generated-text steps 1.9, 2.3 and 1.3 GB, from 5.4 GB in one
+module; `GenerateProofs.lean` 1.5 GB, from 3.2 GB; the grammar's
+examples' three modules 1.3, 1.9 and 1.7 GB, from 15.3 GB in one;
+`AbstractTotal.lean` 1.8 GB, from 6.8 GB.
+
 Locally it is required for a commit touching the model or what it is
 held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
 syntax dump, the runtime's reader of number literals and the
@@ -3258,10 +3291,11 @@ seconds on 2026-12-14, the length of the chain of imports from
 `Characters.lean` through the lexical model's determinism and the
 reference parser's proofs to `Composition.lean`, each module of which
 waits for the one before; the longest modules off that chain, the
-lexical model's generated-text steps (`GenerateSteps.lean`), the
+lexical model's generated-text steps (`GenerateSteps.lean`, about
+three and a half minutes, elaborated one theorem at a time), the
 grammar's examples and the abstract syntax's totality
-(`AbstractTotal.lean`, about 55 seconds, most of it `Derives.fits`),
-finish while it runs. A change to one proof module rebuilds it and what
+(`AbstractTotal.lean`, about 55 seconds, most of it the alternatives'
+lemmas), finish while it runs or after it. A change to one proof module rebuilds it and what
 imports it in seconds, but for `AbstractTotal.lean`, and `check-axioms`
 takes seconds, reading the library's environment and compiling none of
 its modules to native code. A proof by induction over every alternative

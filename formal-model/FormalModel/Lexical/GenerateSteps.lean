@@ -1,20 +1,29 @@
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.Lexer
+import FormalModel.ProveApart
 
 /-!
 # Each generated atom reads as itself
 
 At an atom's start, followed by the end of the text or by any character
 its boundary allows, the lexer's longest candidate is the atom
-(`ReadsAsItself`, `catalogue_reads_as_itself`), and no string's head
+(`ReadsAsItself`), and no string's head
 stands there, so that no interpolation opens (`headAt`). It is computed for each
 atom of the catalogue (`Generate.lean`) by unfolding the lexer's
 scanners over the atom's concrete characters, the character after it
 left symbolic where the boundary's test decides every scanner that
 reaches it, and taken one first character of the catalogue at a time
-where it does not. `GenerateProofs.lean` builds the round trip of a
-whole sequence on it.
+where it does not. The numbers are `GenerateNumberSteps.lean`'s, and
+each dialect's own atoms and the whole catalogue
+(`catalogue_reads_as_itself`) `GenerateOwnSteps.lean`'s, on which
+`GenerateProofs.lean` builds the round trip of a whole sequence.
 -/
+
+-- Each group's theorem is elaborated after the one before it, never
+-- beside it: unfolding the scanners over a group's atoms peaks at about
+-- a gigabyte, which would otherwise add up over the groups elaborated
+-- at once.
+set_option Elab.async false
 
 namespace FormalModel.Lexical
 
@@ -255,7 +264,8 @@ symbol's further keywords one at a time, since `keywordsEnd` recurses by
 a measure `simp` does not unfold on its own. -/
 macro "reads_as_itself" : tactic => `(tactic| (
   refine ⟨fun position => ?_, ?_⟩
-  · try cases dialect
+  · -- the dialect whatever its name where the macro is used
+    try cases ‹Dialect›
     all_goals first
       | rfl
       | lexer_simp
@@ -298,20 +308,23 @@ macro "reads_before" : tactic => `(tactic| (
            | (exfalso; revert allowed; decide)
            | reads_as_itself)))
 
-/-- Each atom of `group` reads as itself at the end of the text. -/
-macro "group_reads_at_end" group:ident : tactic => `(tactic| (
+/-- Each atom of `group` reads as itself at the end of the text, each
+atom proved apart, so that the scanners' unfolding over it is dropped
+once it is proved. -/
+macro "group_reads_at_end" group:ident : tactic => `(tactic| prove_apart
   simp only [$group:ident, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true,
     and_true]
   and_intros
-  all_goals reads_as_itself))
+  all_goals prove_apart reads_as_itself)
 
 /-- Each atom of `group` reads as itself before every first character
-its boundary allows. -/
-macro "group_reads_before" group:ident : tactic => `(tactic| (
+its boundary allows, each atom proved apart, so that the scanners'
+unfolding over it is dropped once it is proved. -/
+macro "group_reads_before" group:ident : tactic => `(tactic| prove_apart
   simp only [$group:ident, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true,
     and_true]
   and_intros
-  all_goals reads_before))
+  all_goals prove_apart reads_before)
 
 /-- What every group of the catalogue is proved to do in `dialect`: each
 of its atoms reads as itself at the text's end and before every first character of
@@ -350,15 +363,6 @@ theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself dialect punctua
   ⟨by group_reads_at_end punctuationAtoms, by group_reads_before punctuationAtoms⟩
 
 -- The group's proof computes the lexer over each of its atoms and,
--- before each, over every first character its boundary allows, so its
--- work grows with the group: it needs between 500,000 and 600,000 heartbeats
--- (measured on 2026-12-14), the default being 200,000, so the limit
--- stands at about twice that.
-set_option maxHeartbeats 1200000 in
-theorem numberAtoms_read_as_themselves : GroupReadsAsItself dialect numberAtoms :=
-  ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
-
--- The group's proof computes the lexer over each of its atoms and,
 -- before each, over every first character its boundary allows, and in
 -- NewspeakNext the scan of a string's head besides, so its work grows
 -- with the group: it needs between
@@ -386,98 +390,5 @@ theorem GroupReadsAsItself.append {group other : List Atom}
   · rcases List.mem_append.mp member with inGroup | inOther
     · exact first.2 atom inGroup
     · exact second.2 atom inOther
-
-/-- Every atom of the catalogue reads as itself at the text's end and
-before every first character of the catalogue its boundary allows. -/
-theorem catalogue_reads_as_itself : GroupReadsAsItself dialect catalogue :=
-  wordAtoms_read_as_themselves.append keywordAtoms_read_as_themselves |>.append
-    selectorAtoms_read_as_themselves |>.append punctuationAtoms_read_as_themselves |>.append
-    numberAtoms_read_as_themselves |>.append stringAtoms_read_as_themselves |>.append
-    whitespaceAtoms_read_as_themselves |>.append commentAtoms_read_as_themselves
-
--- The group's proof computes the lexer over each of its atoms and,
--- before each, over every first character its boundary allows, so its
--- work grows with the group, as `numberAtoms_read_as_themselves`'s does.
-set_option maxHeartbeats 1200000 in
-/-- NewspeakNext's numbers read as themselves in NewspeakNext, the
-dialect whose texts hold them. -/
--- spec: lex.next.number.separator
--- spec: lex.next.number.prefix
-theorem nextNumberAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextNumberAtoms :=
-  ⟨by group_reads_at_end nextNumberAtoms, by group_reads_before nextNumberAtoms⟩
-
-/-- Newspeak3's own `||`, `<:` and strings read as themselves in
-Newspeak3. -/
--- spec: lex.binary-selector
--- spec: lex.punctuation
--- spec: lex.string.single-quoted
--- spec: lex.string.one-character
-theorem newspeak3Atoms_read_as_themselves : GroupReadsAsItself .newspeak3 newspeak3Atoms :=
-  ⟨by group_reads_at_end newspeak3Atoms, by group_reads_before newspeak3Atoms⟩
-
-/-- NewspeakNext's bars read as themselves in NewspeakNext, the bar read
-by maximal munch. -/
--- spec: lex.next.binary-selector
-theorem nextBarAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextBarAtoms :=
-  ⟨by group_reads_at_end nextBarAtoms, by group_reads_before nextBarAtoms⟩
-
--- The group's proof computes the lexer over each of its atoms and,
--- before each, over every first character its boundary allows, and the
--- scan of a string's head besides, so its work grows with the group:
--- it needs between
--- 200,000 and 250,000 heartbeats (measured on 2026-12-15), the default
--- being 200,000, so the limit stands at about twice that.
-set_option maxHeartbeats 500000 in
-/-- NewspeakNext's strings read as themselves in NewspeakNext, each
-escape read by its production. -/
--- spec: lex.next.string
--- spec: lex.next.string.escape
--- spec: lex.next.symbol.quoted
-theorem nextStringAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextStringAtoms :=
-  ⟨by group_reads_at_end nextStringAtoms, by group_reads_before nextStringAtoms⟩
-
-/-- NewspeakNext's multi-line strings read as themselves in
-NewspeakNext, each line's indentation removed by its closing line's. -/
--- spec: lex.next.string.multi-line
--- spec: lex.next.string.indentation
--- spec: lex.next.string.line-ending
--- spec: lex.next.string.continuation
-theorem nextMultiLineAtoms_read_as_themselves :
-    GroupReadsAsItself .newspeakNext nextMultiLineAtoms :=
-  ⟨by group_reads_at_end nextMultiLineAtoms, by group_reads_before nextMultiLineAtoms⟩
-
-/-- NewspeakNext's raw strings read as themselves in NewspeakNext, a
-`\` as itself and the string closed by its own delimiter. -/
--- spec: lex.next.string.raw
--- spec: lex.next.string.raw.multi-line
-theorem nextRawAtoms_read_as_themselves : GroupReadsAsItself .newspeakNext nextRawAtoms :=
-  ⟨by group_reads_at_end nextRawAtoms, by group_reads_before nextRawAtoms⟩
-
-/-- Every atom of `dialect`'s catalogue reads as itself in `dialect`. -/
-theorem catalogueOf_reads_as_itself : GroupReadsAsItself dialect (catalogueOf dialect) := by
-  cases dialect
-  · exact catalogue_reads_as_itself.append newspeak3Atoms_read_as_themselves
-  · exact ((((catalogue_reads_as_itself.append nextNumberAtoms_read_as_themselves).append
-      nextBarAtoms_read_as_themselves).append nextStringAtoms_read_as_themselves).append
-      nextMultiLineAtoms_read_as_themselves).append nextRawAtoms_read_as_themselves
-
-/-- Every atom of a dialect's catalogue has characters, the first one of
-`firstCharacters`. -/
-theorem catalogue_spellings_begin :
-    ∀ atom ∈ catalogueOf dialect, ∃ first rest, atom.spelling = first :: rest ∧
-      first ∈ firstCharacters := by
-  have checked : (catalogueOf dialect).all (fun atom => match atom.spelling with
-      | first :: _ => firstCharacters.contains first
-      | [] => false) = true := by
-    cases dialect <;> decide +kernel
-  intro atom member
-  have holds := List.all_eq_true.mp checked atom member
-  cases spelled : atom.spelling with
-  | nil =>
-    rw [spelled] at holds
-    cases holds
-  | cons first rest =>
-    rw [spelled] at holds
-    exact ⟨first, rest, rfl, by simpa using holds⟩
 
 end FormalModel.Lexical

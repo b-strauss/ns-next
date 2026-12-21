@@ -46,11 +46,13 @@ script counts every `lean` process.
 
 | Cause | Sign | Remedy |
 |---|---|---|
-| `cases` on `Derives` (about 350 constructors) or another wide inductive | Memory grows with every inversion | A case analysis per nonterminal, whose cases are its alternatives alone (`Derives.cases_<nonterminal>`, `Grammar/Examples.lean`), declared once and used by every inversion |
+| `cases` on `Derives` (about 350 constructors) or another wide inductive | Memory grows with every inversion | A case analysis per nonterminal, whose cases are its alternatives alone (`Derives.cases_<nonterminal>`, `Grammar/ExampleTactics.lean`), declared once and used by every inversion |
 | One proof that closes every alternative's case at once | A single declaration takes gigabytes and many heartbeats | A lemma per alternative, declared by a command and named by the case's tag (`Derives.alternativeFits_<alternative>`, `Grammar/AbstractTotal.lean`) |
-| Information trees and partial proofs of searches kept to the end of the module | Memory grows theorem after theorem and never falls | Run the search in a metavariable context of its own with information trees off, and close the goal with an auxiliary theorem (`mkAuxTheorem`; `proveApart` in `Grammar/Examples.lean`) |
+| Information trees and partial proofs of searches kept to the end of the module | Memory grows theorem after theorem and never falls | Run the search in a metavariable context of its own with information trees off, and close the goal with an auxiliary theorem: `prove_apart` (`FormalModel/ProveApart.lean`), around a search, an inversion or each atom of a group (`Grammar/ExampleTactics.lean`, `Lexical/GenerateSteps.lean`) |
 | Theorems elaborated side by side (`Elab.async`) | The largest declarations' peaks add up | `set_option Elab.async false` at the top of the module, with a comment saying why; it costs time, not correctness |
 | `decide` or `rfl` that evaluates a whole parser run in the kernel | A short example that takes a gigabyte | A smaller input that shows the same property, or a lemma about the step that decides it |
+| `decide +kernel` over `∀ x ∈ list, ∀ y ∈ list, …` | One theorem of a few lines takes gigabytes | State it as a `List.all` Boolean `= true`, evaluated one group of the outer list at a time, each its own `decide +kernel`, and read it back with `List.all_eq_true` (`separatorBetween_joins`, `Lexical/GenerateProofs.lean`) |
+| Writing the `.olean` of a module whose proofs are large | The gate's figure is a gigabyte above `measure.ps1`'s, the peak at the module's end | Split the module where its theorems fall apart (`Grammar/Examples.lean` and `NextExamples.lean`, `Lexical/GenerateSteps.lean` and `GenerateNumberSteps.lean`); `measure.ps1` writes no `.olean`, so read the gate's figure |
 
 `native_decide` is never a remedy: `lake exe check-axioms` refuses it.
 A raised `maxHeartbeats` hides the cost without lowering it. Raise it

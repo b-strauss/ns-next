@@ -76,6 +76,10 @@ the model is built, six of them the generated inputs, and
   model.
 - `FormalModel/Dialect.lean`, the dialects and the one a language id
   selects, which both layers import.
+- `FormalModel/ProveApart.lean`, `prove_apart`, which proves a goal in
+  a metavariable context of its own and closes it by an auxiliary
+  theorem, so that a large proof's steps are dropped once it is found;
+  the grammar's examples and the generated-text steps use it.
 - `FormalModel/Lexical/`, the lexical structure, every relation and
   function choosing among the productions taking the dialect: the
   character classes
@@ -99,7 +103,9 @@ the model is built, six of them the generated inputs, and
   separates atoms that may not touch, the random sequences drawn with
   Plausible, their near misses, and the reduced alphabet the exhaustive
   texts are spelled in (`Generate.lean`), each atom read as itself
-  before whatever may follow it (`GenerateSteps.lean`), and every
+  before whatever may follow it (`GenerateSteps.lean`, the numbers
+  `GenerateNumberSteps.lean`, each dialect's own atoms and the whole
+  catalogue `GenerateOwnSteps.lean`), and every
   arranged sequence read back as its pieces (`lex_print_arranged`,
   `GenerateProofs.lean`), and a NewspeakNext program's atoms with the
   interpolated strings' parts among them read back as their pieces
@@ -115,7 +121,8 @@ the model is built, six of them the generated inputs, and
     decides (`Derivation.lean`); the side conditions on a derived tree
     and a valid module, `Valid` (`Conditions.lean`); and the texts the
     book decides by its PEG points and its splits, each a named theorem
-    (`Examples.lean`);
+    (`Examples.lean`, NewspeakNext's `NextExamples.lean`), proved by the
+    search and the inversion of `ExampleTactics.lean`;
   - the book's PEG as data with labeled failures and its interpreter,
     `evaluate` (`Peg.lean`), memoized (`PegMemo.lean`); the book's
     table, `grammarTable` (`PegTable.lean`); its admissibility, a

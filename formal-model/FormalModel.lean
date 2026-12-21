@@ -1,4 +1,5 @@
 import FormalModel.Dialect
+import FormalModel.ProveApart
 import FormalModel.Lexical.Characters
 import FormalModel.Lexical.Positions
 import FormalModel.Lexical.Token
@@ -14,13 +15,17 @@ import FormalModel.Lexical.Projection
 import FormalModel.Lexical.TextDialect
 import FormalModel.Lexical.Generate
 import FormalModel.Lexical.GenerateSteps
+import FormalModel.Lexical.GenerateNumberSteps
+import FormalModel.Lexical.GenerateOwnSteps
 import FormalModel.Lexical.GenerateProofs
 import FormalModel.Lexical.GenerateInterpolations
 import FormalModel.Grammar.Alphabet
 import FormalModel.Grammar.Syntax
 import FormalModel.Grammar.Derivation
 import FormalModel.Grammar.Conditions
+import FormalModel.Grammar.ExampleTactics
 import FormalModel.Grammar.Examples
+import FormalModel.Grammar.NextExamples
 import FormalModel.Grammar.Peg
 import FormalModel.Grammar.PegMemo
 import FormalModel.Grammar.PegTable

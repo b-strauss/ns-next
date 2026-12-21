@@ -1,4 +1,4 @@
-import FormalModel.Lexical.GenerateSteps
+import FormalModel.Lexical.GenerateOwnSteps
 import FormalModel.Lexical.LexerProofs
 
 /-!
@@ -10,8 +10,9 @@ that a failed comparison of a generated text is never the generator's
 fault.
 
 Each atom of the catalogue reads as itself before whatever its boundary
-allows (`GenerateSteps.lean`). A sequence whose every two neighbours may
-touch (`chainJoinable`) then reads as itself by induction (`lex_print`),
+allows (`GenerateSteps.lean`, `GenerateOwnSteps.lean`). A sequence whose
+every two neighbours may touch (`chainJoinable`) then reads as itself by
+induction (`lex_print`),
 and `arrange` makes every sequence of the catalogue's atoms such a
 sequence (`arrange_joinable`).
 -/
@@ -166,12 +167,35 @@ theorem separatorBetween_catalogued (atom next : Atom) :
       rw [found] at member
       exact separators_catalogued separator (List.mem_of_find?_eq_some found) separating member
 
+-- Each group's evaluation is checked on its own, which costs the kernel
+-- more steps than one evaluation of every pair but holds far less: the
+-- theorem needs between 200,000 and 300,000 heartbeats (measured on
+-- 2026-12-21), the default being 200,000, so the limit stands at about
+-- twice that.
+set_option maxHeartbeats 500000 in
 /-- Between any two atoms of a dialect's catalogue, what
 `separatorBetween` puts lets each atom touch its neighbour. -/
 theorem separatorBetween_joins :
     ∀ atom ∈ catalogueOf dialect, ∀ next ∈ catalogueOf dialect,
       chainJoinable (atom :: separatorBetween atom next ++ [next]) = true := by
-  cases dialect <;> decide +kernel
+  -- the pairs checked as Booleans the kernel evaluates, never as a
+  -- decision procedure over both memberships, whose instances it would
+  -- unfold pair by pair, and one group of first atoms at a time, each
+  -- an evaluation of its own, so that no evaluation holds every pair
+  have checked : (catalogueOf dialect).all (fun atom => (catalogueOf dialect).all fun next =>
+      chainJoinable (atom :: separatorBetween atom next ++ [next])) = true := by
+    cases dialect
+    · show (wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++
+        stringAtoms ++ whitespaceAtoms ++ commentAtoms ++ newspeak3Atoms).all _ = true
+      simp only [List.all_append, Bool.and_eq_true]
+      and_intros <;> decide +kernel
+    · show (wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++
+        stringAtoms ++ whitespaceAtoms ++ commentAtoms ++ nextNumberAtoms ++ nextBarAtoms ++
+        nextStringAtoms ++ nextMultiLineAtoms ++ nextRawAtoms).all _ = true
+      simp only [List.all_append, Bool.and_eq_true]
+      and_intros <;> decide +kernel
+  intro atom member next nextMember
+  exact List.all_eq_true.mp (List.all_eq_true.mp checked atom member) next nextMember
 
 theorem chainJoinable_split (atom next : Atom) (separator rest : List Atom) :
     chainJoinable (atom :: separator ++ next :: rest) =
