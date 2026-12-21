@@ -19,6 +19,7 @@ pub mod span;
 #[cfg(test)]
 mod spec_tables;
 pub mod token;
+mod work;
 
 pub use ast::Module;
 pub use comment::{Comment, CommentKind};
@@ -197,6 +198,16 @@ pub fn parse_for_editor(source: &str) -> EditorParse {
             diagnostics: source_too_long(source.len()).into_iter().collect(),
         },
     }
+}
+
+/// [`parse_for_editor`]'s answer for `source` and the units of work its
+/// lexer, repair pass and parser did (`work.rs`): every byte read and
+/// every token fetched or peeked at, a re-read included, so that a test
+/// holds the parse to linear work without a clock.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn parse_for_editor_counting(source: &str) -> (EditorParse, u64) {
+    work::counted(|| parse_for_editor(source))
 }
 
 /// The lexer's answer for `source`, in the dialect it decides before the
@@ -812,6 +823,9 @@ fn repaired_read<Read>(
     read: impl FnOnce(&mut parser::Parser) -> Read,
 ) -> RepairedParse<Read> {
     let repaired = parser::repair::repair(source, tokens, dialect, start);
+    // R's walks over its own tables are work no token read shows.
+    #[cfg(feature = "test-support")]
+    work::count(repaired.steps);
     let parser = parser::Parser::in_dialect(source, repaired.tokens, dialect).at_depth(depth);
     let mut parser = match start {
         parser::repair::RepairStart::Module => {

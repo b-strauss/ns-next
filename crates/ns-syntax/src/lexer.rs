@@ -184,10 +184,12 @@ impl<'a> Lexer<'a> {
                 // The run counted in a local, not `self.position` stored at
                 // every byte: indentation is most of a source's whitespace.
                 Some(byte) if byte.is_ascii_whitespace() => {
-                    self.position += self.bytes[self.position..]
+                    let run = self.bytes[self.position..]
                         .iter()
                         .take_while(|byte| byte.is_ascii_whitespace())
                         .count();
+                    crate::work::count(run);
+                    self.position += run;
                 }
                 Some(b'(') if self.peek_at(1) == Some(b'*') => self.skip_block_comment(),
                 Some(b'/') if self.starts_line_comment(0) => self.skip_line_comment(),
@@ -263,7 +265,9 @@ impl<'a> Lexer<'a> {
                 // comment, rather than one byte at a time through the text.
                 (Some(_), _) => {
                     let rest = &self.bytes[self.position + 1..];
-                    self.position += 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
+                    let skipped = 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
+                    crate::work::count(skipped);
+                    self.position += skipped;
                 }
                 (None, _) => {
                     self.diagnostics.push(Diagnostic::refusal(
@@ -313,6 +317,7 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position = first_line_break(&self.bytes[start..])
             .map_or(self.bytes.len(), |length| start + length);
+        crate::work::count(self.position - start);
         let span = Span::from_offsets(start, self.position);
         if let Some(previous) = self.comments.last_mut()
             && previous.kind == CommentKind::Line
@@ -334,11 +339,16 @@ impl<'a> Lexer<'a> {
         });
     }
 
+    /// The byte at the cursor: every byte the lexer reads one at a time,
+    /// counted as a unit of the editor's work (`crate::work`), as are the
+    /// runs it reads at once.
     fn peek(&self) -> Option<u8> {
+        crate::work::count(1);
         self.bytes.get(self.position).copied()
     }
 
     fn peek_at(&self, offset: usize) -> Option<u8> {
+        crate::work::count(1);
         self.bytes.get(self.position + offset).copied()
     }
 
@@ -1224,8 +1234,12 @@ impl<'a> Lexer<'a> {
             }
         }
         match self.source[self.position..].find('"') {
-            Some(offset) => self.position += offset + 1,
+            Some(offset) => {
+                crate::work::count(offset + 1);
+                self.position += offset + 1;
+            }
             None => {
+                crate::work::count(self.source.len() - self.position);
                 self.position = self.source.len();
                 self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),

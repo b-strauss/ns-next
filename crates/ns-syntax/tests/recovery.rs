@@ -4062,33 +4062,54 @@ fn degenerate_sources_answer_a_module_and_invent_nothing() {
 /// members, and a run of valid methods and classes with factories before
 /// one refused member, whose brackets balance, so that the editor's first
 /// read, its speculations included, reads the whole run -- in both
-/// dialects: the editor's parse of four times the run takes less than
-/// eight times as long, each at a length whose parse takes at least 20 ms
-/// in the build it runs in, a debug build included.
+/// dialects: the editor's parse of four times the run does at most four
+/// times the work, and `WORK_CONSTANT` more. The work is counted, not
+/// timed (`ns_syntax::parse_for_editor_counting`): every byte the lexer
+/// reads and every token R and the parser fetch or peek at, so that a
+/// rescan or a backtrack over the run shows as work growing faster than
+/// the run, while a clock measured the allocator's page faults as much as
+/// the parse.
 // spec: syntax.method
 // spec: syntax.next.method
 // spec: syntax.nesting-limit
 #[test]
 fn the_editor_parse_is_linear_on_long_damaged_inputs() {
+    /// The units of a run: past the depth guard's 128 levels in every
+    /// shape that nests, so that each unit after the first few is read as
+    /// every other is, and short enough for a debug build.
+    const LENGTH: usize = 512;
+    /// What four times a run may take beyond four times its work. Past the
+    /// depth guard each shape's work is `a * length + b` exactly -- every
+    /// unit read as every other -- and its fixed part `b`, the text's head
+    /// and tail and the units read before the guard refuses, is done once
+    /// at either length: measured from 223 to 11,203 units, never
+    /// negative, in a debug build and without debug assertions. Four times
+    /// the short run counts `b` three times more than the long run does,
+    /// so the bound holds with nothing added, and anything that grows
+    /// faster than the run -- a rescan of one token in thousands included
+    /// -- breaks it.
+    const WORK_CONSTANT: u64 = 0;
     fn run(shape: usize, newspeak_next: bool, length: usize) -> String {
         text_of(shape, newspeak_next, length, "1 +")
     }
     fn text_of(shape: usize, newspeak_next: bool, length: usize, last: &str) -> String {
+        // The index is written in six digits, so that every unit is as
+        // long at either length and the lexer's work per unit the same.
         let unit = |index: usize| match (shape, newspeak_next) {
-            (0, false) => format!("m{index} = ( ^1\n"),
-            (0, true) => format!("method m{index} {{ return 1\n"),
+            (0, false) => format!("m{index:06} = ( ^1\n"),
+            (0, true) => format!("method m{index:06} {{ return 1\n"),
             (1, _) => "( [ ".to_string(),
-            (2, false) => format!("class B{index} = () (\n"),
-            (2, true) => format!("class B{index} {{}} {{\n"),
-            (3, false) => format!("m{index} = ( ^x ] )\n"),
-            (3, true) => format!("method m{index} {{ return x ) }}\n"),
+            (2, false) => format!("class B{index:06} = () (\n"),
+            (2, true) => format!("class B{index:06} {{}} {{\n"),
+            (3, false) => format!("m{index:06} = ( ^x ] )\n"),
+            (3, true) => format!("method m{index:06} {{ return x ) }}\n"),
             (4, false) => format!(
-                "m{index}: a <Integer> = ( ^a + 1 )\n\
-                 class C{index} x: y = Object new (\n| a = y. |\n) (\nn = ( ^a )\n)\n"
+                "m{index:06}: a <Integer> = ( ^a + 1 )\n\
+                 class C{index:06} x: y = Object new (\n| a = y. |\n) (\nn = ( ^a )\n)\n"
             ),
             (4, true) => format!(
-                "method m{index}: a <Integer> {{ return a + 1 }}\n\
-                 class C{index} x: y extends Object new {{\n| a = y. |\n}} {{\n\
+                "method m{index:06}: a <Integer> {{ return a + 1 }}\n\
+                 class C{index:06} x: y extends Object new {{\n| a = y. |\n}} {{\n\
                  method n {{ return a }}\n}}\n"
             ),
             _ => panic!("no shape {shape}"),
@@ -4118,46 +4139,30 @@ fn the_editor_parse_is_linear_on_long_damaged_inputs() {
         let damaged = run(4, newspeak_next, 2);
         assert!(ns_syntax::parse(&damaged).is_err(), "{damaged}");
     }
-    /// The fastest of three editor parses of `text`, so that a pause of
-    /// the machine's does not decide.
-    fn timed(text: &str) -> std::time::Duration {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                drop(ns_syntax::parse_for_editor(text));
-                start.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    }
     let measured = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(|| {
+            let work = |text: &str| ns_syntax::parse_for_editor_counting(text).1;
             let mut measured = Vec::new();
             for shape in 0..5 {
                 for newspeak_next in [false, true] {
-                    let mut length = 64;
-                    let mut short = timed(&run(shape, newspeak_next, length));
-                    while short < std::time::Duration::from_millis(20) {
-                        length *= 2;
-                        short = timed(&run(shape, newspeak_next, length));
-                    }
-                    let long = timed(&run(shape, newspeak_next, 4 * length));
-                    measured.push((shape, newspeak_next, length, short, long));
+                    let short = work(&run(shape, newspeak_next, LENGTH));
+                    let long = work(&run(shape, newspeak_next, 4 * LENGTH));
+                    measured.push((shape, newspeak_next, short, long));
                 }
             }
             measured
         })
-        .expect("spawn the timing thread")
+        .expect("spawn the counting thread")
         .join()
-        .expect("the timing thread ends");
-    for (shape, newspeak_next, length, short, long) in measured {
+        .expect("the counting thread ends");
+    for (shape, newspeak_next, short, long) in measured {
         println!(
-            "shape {shape}, NewspeakNext {newspeak_next}: {length} {short:?}, four times {long:?}"
+            "shape {shape}, NewspeakNext {newspeak_next}: {LENGTH} units {short}, four times {long}"
         );
         assert!(
-            long < short * 8,
-            "shape {shape}, NewspeakNext {newspeak_next}: {length} {short:?}, four times {long:?}"
+            long <= 4 * short + WORK_CONSTANT,
+            "shape {shape}, NewspeakNext {newspeak_next}: {LENGTH} units {short}, four times {long}"
         );
     }
 }

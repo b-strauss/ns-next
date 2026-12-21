@@ -1468,12 +1468,23 @@ nextest profile `release-checks` (`.config/nextest.toml`), which
 that changes the runtime and on every push to `master`; the default
 profile runs `editor_work_per_token_stays_below_the_bound`, the shapes
 and every sixteenth deletion. `recovery.rs`'s
-`the_editor_parse_is_linear_on_long_damaged_inputs` times runs of open
-methods, of groups and classes left open, of closers no group expects
-inside members, and of valid methods and classes with factories before
-one refused member, whose brackets balance, so that the first read and
-its speculations read the whole run, four times a run taking less than
-eight times as long, which catches work the counted steps do not see.
+`the_editor_parse_is_linear_on_long_damaged_inputs` counts the work of
+`parse_for_editor` over runs of open methods, of groups and classes left
+open, of closers no group expects inside members, and of valid methods
+and classes with factories before one refused member, whose brackets
+balance, so that the first read and its speculations read the whole run,
+four times a run doing at most four times the work, which catches work
+the counted steps do not see. The work is every byte the lexer reads and
+every token R and the parser fetch or peek at, a re-read after a
+backtrack included, and R's and the parser's steps over their tables
+(`work.rs`), counted only in a build with the feature `test-support`,
+through the hidden `parse_for_editor_counting`, and compiled to nothing
+in every other build. Past the depth guard each shape's work is exactly
+linear in the run with a fixed part that is never negative, so the bound
+needs no slack, and a rescan of one token in thousands breaks it. It is
+counted, not timed: a clock measured the allocator as much as the parse,
+the buffers of the long run alone above glibc's mmap threshold and so
+faulted in afresh at every run.
 `every_depth_128_shape_recovers_on_a_one_mebibyte_stack` holds promise 5's 1
 MiB, and the figures of rule 7 its comparison;
 `more_than_128_consecutive_unclosed_methods_keep_every_method` and

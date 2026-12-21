@@ -870,8 +870,10 @@ impl<'tokens> Heads<'tokens> {
         stop
     }
 
-    /// The kind of the token at `index`, the end of input past the last.
+    /// The kind of the token at `index`, the end of input past the last:
+    /// R's peek, counted as a unit of work (`crate::work`).
     pub(super) fn kind(&self, index: usize) -> TokenKind {
+        crate::work::count(1);
         self.tokens
             .get(index)
             .map_or(TokenKind::EndOfInput, |token| token.kind)
@@ -879,6 +881,7 @@ impl<'tokens> Heads<'tokens> {
 
     /// Whether the token at `index` is the identifier `word`.
     pub(super) fn is_word(&self, index: usize, word: &str) -> bool {
+        crate::work::count(1);
         self.tokens.get(index).is_some_and(|token| {
             token.kind == TokenKind::Identifier && token.span.text(self.source) == word
         })

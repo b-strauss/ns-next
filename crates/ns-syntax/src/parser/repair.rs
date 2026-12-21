@@ -105,7 +105,7 @@ pub(crate) struct Repaired {
     /// The work the pass did: each token read, pushed and popped, each
     /// position the free-closer scan passed and each token a head test
     /// walked.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) steps: usize,
     /// The first token of every head the pass found certain (rule 2),
     /// lifted or not.
@@ -599,6 +599,7 @@ impl Pass<'_> {
     }
 
     fn token(&self, index: usize) -> Token {
+        crate::work::count(1);
         self.heads.tokens[index]
     }
 
@@ -2283,7 +2284,7 @@ impl Pass<'_> {
             synthetic_of,
             placed,
             classes,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             steps: self.steps,
             #[cfg(test)]
             evidence,

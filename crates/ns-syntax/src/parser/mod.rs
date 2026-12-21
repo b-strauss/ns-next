@@ -1063,8 +1063,11 @@ impl<'a> Parser<'a> {
         token
     }
 
-    /// A step of the parse's work, which only the tests count (`steps`).
+    /// A step of the parse's work, which only the tests count (`steps`, and
+    /// `crate::work` for the steps no token fetch shows, a walk over the
+    /// free closers' table among them).
     fn count_step(&mut self) {
+        crate::work::count(1);
         #[cfg(test)]
         {
             self.steps += 1;
