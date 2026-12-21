@@ -15,9 +15,19 @@ lexer.
 A derivation is found by `derive_tree`, a depth-first search over the
 constructors of `Derives`, `DerivesItems` and `Matches`; a refusal by
 `refute_derivation`, which inverts every derivation a hypothesis could
-be. Both are tactics only: what they prove the kernel checks, and no
-theorem here depends on how they search.
+be, a derivation of a nonterminal through the nonterminal's own case
+analysis (`Derives.cases_<nonterminal>`, `declare_derivation_cases`).
+Both are tactics only: what they prove the kernel checks, and no
+theorem here depends on how they search. Each states its proof as an
+auxiliary theorem (`proveApart`), so that what a search or an inversion
+builds on the way is dropped once its proof is found.
 -/
+
+-- Each theorem is elaborated after the one before it, never beside it:
+-- a search's or an inversion's peak of memory, about a gigabyte for the
+-- largest texts, would otherwise add up over the theorems elaborated at
+-- once.
+set_option Elab.async false
 
 namespace FormalModel.Grammar.Examples
 
@@ -68,6 +78,115 @@ theorem Derives.of_found {dialect : Dialect} {nonterminal : Nonterminal}
 section Tactics
 
 open Lean Meta Elab Tactic
+
+/-- The name of a nonterminal's case analysis (`declare_derivation_cases`). -/
+def derivationCasesName (nonterminal : Name) : Name :=
+  .str ``Derives ("cases_" ++ nonterminal.getString!)
+
+/-- Declares `Derives.cases_<nonterminal>`: a derivation of the
+nonterminal is one of `alternatives`, its constructors, each case the
+alternative's fields with an equation between each other index of the
+derivation and the alternative's. The motive is a proposition. -/
+def declareDerivationCases (nonterminal : Name) (alternatives : Array Name) : MetaM Unit := do
+  -- the proof's assignments are dropped once it is declared
+  let savedContext ← getMCtx
+  let indexTypes ← forallTelescopeReducing (← getConstInfo ``Derives).type fun indices _ =>
+    indices.mapM fun index => inferType index
+  let otherIndices := #[(`dialect, indexTypes[0]!), (`input, indexTypes[2]!),
+    (`rest, indexTypes[3]!), (`tree, indexTypes[4]!)]
+  let type ← withLocalDecl `motive .implicit (mkSort .zero) fun motive =>
+    withLocalDeclsDND otherIndices fun others => do
+      let indices := #[others[0]!, mkConst nonterminal, others[1]!, others[2]!, others[3]!]
+      withLocalDeclD `derivation (mkAppN (mkConst ``Derives) indices) fun derivation => do
+        let mut caseDeclarations : Array (Name × Expr) := #[]
+        for alternative in alternatives do
+          let caseType ← forallTelescopeReducing (← getConstInfo alternative).type
+            fun fields conclusion => do
+              let mut body := motive
+              for index in [4, 3, 2, 0] do
+                body := mkForall `equal .default
+                  (← mkEq indices[index]! (conclusion.getArg! index)) body
+              mkForallFVars fields body
+          caseDeclarations := caseDeclarations.push
+            (.mkSimple ("case_" ++ alternative.getString!), caseType)
+        withLocalDeclsDND caseDeclarations fun cases =>
+          mkForallFVars (#[motive] ++ others ++ #[derivation] ++ cases) motive
+  let proof ← mkFreshExprMVar type
+  let (introduced, goal) ← proof.mvarId!.introNP (6 + alternatives.size)
+  for subgoal in ← goal.cases introduced[5]! do
+    subgoal.mvarId.withContext do
+      let some alternative := subgoal.ctorName | throwError "a case without its alternative"
+      let some case :=
+          (← getLCtx).findFromUserName? (.mkSimple ("case_" ++ alternative.getString!))
+        | throwError "no case for {alternative}"
+      let mut value := mkAppN case.toExpr subgoal.fields
+      for _ in [0:4] do
+        let .forallE _ equation _ _ ← whnf (← inferType value)
+          | throwError "no equation in the case for {alternative}"
+        let some (_, left, _) := equation.eq?
+          | throwError "no equation in the case for {alternative}"
+        value := mkApp value (← mkEqRefl left)
+      subgoal.mvarId.assign value
+  addDecl <| .thmDecl {
+    name := derivationCasesName nonterminal
+    levelParams := []
+    type
+    value := ← instantiateMVars proof }
+  setMCtx savedContext
+
+/-- Declares, for every nonterminal, `Derives.cases_<nonterminal>`, a
+derivation of the nonterminal as one of its alternatives. A refusal
+inverts a derivation through it, so that the alternatives of every other
+nonterminal, which a case analysis of `Derives` itself refutes again at
+each inversion, are refuted once, here. -/
+elab "declare_derivation_cases" : command => Command.liftTermElabM do
+  let derivations := (← getConstInfoInduct ``Derives).ctors.toArray
+  for nonterminal in (← getConstInfoInduct ``Nonterminal).ctors do
+    let alternatives ← derivations.filterM fun derivation => do
+      forallTelescopeReducing (← getConstInfo derivation).type fun _ conclusion =>
+        return (← whnfR (conclusion.getArg! 1)).constName? == some nonterminal
+    declareDerivationCases nonterminal alternatives
+
+/-- Inverts a hypothesis by case analysis: a derivation of a nonterminal
+through `Derives.cases_<nonterminal>`, whose cases are the nonterminal's
+alternatives alone, and anything else by `cases`. -/
+def invertHypothesis (goal : MVarId) (hypothesis : FVarId) : MetaM (List MVarId) :=
+  goal.withContext do
+    let hypothesisType ← whnfR (← instantiateMVars (← hypothesis.getType))
+    let target ← goal.getType
+    if hypothesisType.isAppOfArity ``Derives 5 && (← isProp target) then
+      if let some nonterminal := (← whnfR (hypothesisType.getArg! 1)).constName? then
+        let casesName := derivationCasesName nonterminal
+        if (← getEnv).contains casesName then
+          let elimination := mkAppN (mkConst casesName)
+            #[target, hypothesisType.getArg! 0, hypothesisType.getArg! 2,
+              hypothesisType.getArg! 3, hypothesisType.getArg! 4, mkFVar hypothesis]
+          return ← (← goal.apply elimination).mapM fun case => do
+            let (_, introduced) ← case.intros
+            introduced.tryClear hypothesis
+    return (← goal.cases hypothesis).toList.map (·.mvarId)
+
+/-- Proves `goal` by `tactic` in a metavariable context of its own,
+without information trees, and closes it by the proof as an auxiliary
+theorem: the context's assignments, the partial proofs of every step of
+a search or an inversion, which the theorem's information would keep
+alive until the module ends, are dropped once the proof is found. Any
+other goal is left as it was. -/
+def proveApart (goal : MVarId) (tactic : TacticM Unit) : TacticM Unit := do
+  let others := (← getGoals).filter (· != goal)
+  goal.withContext do
+    let type ← instantiateMVars (← goal.getType)
+    let saved ← saveState
+    let value ← withEnableInfoTree false do
+      let proof ← mkFreshExprSyntheticOpaqueMVar type
+      setGoals [proof.mvarId!]
+      tactic
+      unless (← getUnsolvedGoals).isEmpty do throwError "the proof left goals"
+      instantiateMVars proof
+    saved.restore
+    if value.hasMVar then throwError "the proof left metavariables"
+    goal.assign (← mkAuxTheorem type value)
+  setGoals others
 
 /-- The constructors to try for a goal, in order. -/
 def derivationSteps (goalType : Expr) : MetaM (List (TacticM Unit)) := do
@@ -144,9 +263,10 @@ def searchDerivation : Nat → TacticM Bool
 
 /-- Proves a goal `Derives dialect nonterminal input rest tree` by
 searching for its derivation: the tree the search finds must be `tree`. -/
-elab "derive_tree" : tactic => focus do
-  evalTactic (← `(tactic| apply Derives.of_found))
-  unless ← searchDerivation 100000 do throwError "no derivation found"
+elab "derive_tree" : tactic => do
+  proveApart (← getMainGoal) do
+    evalTactic (← `(tactic| apply Derives.of_found))
+    unless ← searchDerivation 100000 do throwError "no derivation found"
 
 /-- The priority of a hypothesis for inversion: equations first, then
 terminals, then items, then derivations; none for the others. -/
@@ -190,8 +310,7 @@ def invertOnce : TacticM Bool := do
     for (_, hypothesis, split) in sorted do
       let saved ← saveState
       try
-        let subgoals ← goal.cases hypothesis
-        replaceMainGoal (subgoals.map (·.mvarId)).toList
+        replaceMainGoal (← invertHypothesis goal hypothesis)
         return true
       catch _ =>
         saved.restore
@@ -243,9 +362,13 @@ def invertAll : Nat → TacticM Unit
 
 /-- Refutes the hypotheses `Derives …` of the goal by inverting every
 derivation they could be, closing what is left by evaluation. -/
-elab "refute_derivation" : tactic => invertAll 100000
+elab "refute_derivation" : tactic => do
+  for goal in ← getUnsolvedGoals do
+    proveApart goal (invertAll 100000)
 
 end Tactics
+
+declare_derivation_cases
 
 /-! ## The texts -/
 

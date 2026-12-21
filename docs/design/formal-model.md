@@ -1540,7 +1540,17 @@ and a reserved word after `outer` and a where clause's malformed
 argument index break their conditions. Each theorem names the rules it
 shows in its `-- spec:` lines. A derivation is found by a search tactic
 and a refusal by inverting every derivation a hypothesis could be; the
-kernel checks what they prove.
+kernel checks what they prove. A derivation of a nonterminal is
+inverted through its own case analysis, `Derives.cases_<nonterminal>`,
+which the module declares for every nonterminal and whose cases are the
+nonterminal's alternatives alone, so that the alternatives of every
+other nonterminal are refuted once there and not again at each
+inversion. Each search and each inversion runs in a metavariable
+context of its own and states its proof as an auxiliary theorem, so
+that its partial proofs are dropped once it is found, and the theorems
+are elaborated one after another (`Elab.async` off), so that the
+largest refusals' peaks of memory never add up: the module builds in
+about 2.6 GB.
 
 ### The abstract syntax of a derivation tree
 
@@ -1568,9 +1578,12 @@ match the alternative's items (`FragmentsMatch`): a terminal's leaf a
 token of the terminal's class, a nonterminal's node its shape, an
 optional part present or absent, a repetition's runs one after another,
 one alternative of a choice. Each alternative's case inverts that match
-over its concrete items and evaluates `readNode`, one closing tactic for
-all of them but the twelve that read a repetition or a cascade, which
-are lemmas of their own. So the alternative indices and the child
+over its concrete items and evaluates `readNode`: the twelve that read a
+repetition or a cascade are lemmas written out, and every other
+alternative's case is `Derives.alternativeFits_<alternative>`, a lemma
+the module declares for it and proves by one closing tactic, so that
+the induction only names it and no declaration closes every node's
+shape at once. So the alternative indices and the child
 shapes `readNode` matches are checked against every alternative of the
 relation: reordering an alternative or changing its items fails the
 proof rather than the differential run. The object literal's node is

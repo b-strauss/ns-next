@@ -1,3 +1,4 @@
+import Lean
 import FormalModel.Grammar.Abstract
 import FormalModel.Grammar.Conditions
 
@@ -21,10 +22,12 @@ the children of an alternative mean matches the alternative's items
 or absent, a repetition's fragments its runs one after another, each a
 match of its items, one alternative of a choice. Each alternative's
 case then inverts the match over its concrete items and evaluates
-`readNode`: one closing tactic for every alternative but the twelve
-that read a repetition or a cascade, each a lemma of its own
-(`fits_typeTerm` to `fits_genericKeywordMessage`). So the alternative
-indices `readNode` names and the child lists it matches are checked
+`readNode`: the twelve that read a repetition or a cascade are lemmas
+written out (`fits_typeTerm` to `fits_genericKeywordMessage`), and
+every other alternative's case is a lemma `declare_alternative_fits`
+declares and proves by one closing tactic
+(`Derives.alternativeFits_<alternative>`), so that no declaration closes
+every node's shape at once. So the alternative indices `readNode` names and the child lists it matches are checked
 against every alternative of the relation: a reordered alternative or
 a changed item list fails the proof. The object literal's node, which
 `readNode` refuses, is left free, since no other production names it
@@ -942,11 +945,80 @@ macro "close_node" : tactic => `(tactic| (invert_fragments
     | (constructor <;> first | rfl | simp_all)
     | (split <;> constructor)))
 
--- One induction over every constructor of `Derives`, each node's shape
--- closed by `close_node`'s inversion: it needs between 800,000 and
--- 1,200,000 heartbeats (measured on 2026-12-14), the default being
--- 200,000, so the limit stands at about twice that.
-set_option maxHeartbeats 2000000 in
+/-- The name of the lemma that an alternative's items read into its
+nonterminal's shape (`declare_alternative_fits`). -/
+def alternativeFitsName (constructor : Lean.Name) : Lean.Name :=
+  .str ``Derives ("alternativeFits_" ++ constructor.getString!)
+
+open Lean Meta Elab in
+/-- Declares, for every alternative of `Derives` but the ones named,
+`Derives.alternativeFits_<alternative>`: what the children of a node of
+the alternative mean, matching its items, reads into its nonterminal's
+shape, proved by `close_node`. Each is a theorem of its own, so that
+`Derives.fits` only names it and no declaration closes every node's
+shape at once. -/
+elab "declare_alternative_fits" special:ident* : command => do
+  let special := special.map (fun name => Name.str ``Derives name.getId.toString)
+  let constructors := (← getConstInfoInduct ``Derives).ctors.filter (!special.contains ·)
+  for constructor in constructors do
+    -- each lemma elaborated on its own, its heartbeats counted alone and
+    -- its information trees, which would keep every proof's partial
+    -- terms alive to the command's end, never built
+    Command.liftTermElabM <| withCurrHeartbeats <| withEnableInfoTree false do
+      let type ← forallTelescopeReducing (← getConstInfo constructor).type
+        fun fields conclusion => do
+          let tree := conclusion.getArg! 4
+          let nonterminal := tree.getArg! 0
+          let alternative := tree.getArg! 1
+          let mut items? : Option Expr := none
+          for field in fields do
+            let fieldType ← inferType field
+            if fieldType.isAppOf ``DerivesItems && fieldType.getArg! 4 == tree.getArg! 2 then
+              items? := some (fieldType.getArg! 1)
+          let some items := items? | throwError "{constructor} derives no items"
+          let used := fields.filter fun field =>
+            items.containsFVar field.fvarId! || nonterminal.containsFVar field.fvarId! ||
+              alternative.containsFVar field.fvarId!
+          withLocalDecl `reading .implicit (mkConst ``Dialect) fun reading =>
+          withLocalDeclD `fragments (mkApp (mkConst ``List [.zero]) (mkConst ``Fragment))
+            fun fragments =>
+          withLocalDeclD `matched (mkApp2 (mkConst ``FragmentsMatch) items fragments)
+            fun matched =>
+            mkForallFVars (#[reading] ++ used ++ #[fragments, matched])
+              (mkApp2 (mkConst ``Fits) nonterminal
+                (mkApp4 (mkConst ``buildNode) reading nonterminal alternative fragments))
+      let proof ← mkFreshExprMVar type
+      let (_, goal) ← proof.mvarId!.intros
+      let remaining ← Tactic.run goal (Tactic.evalTactic (← `(tactic| close_node)))
+      unless remaining.isEmpty do throwError "close_node left goals for {constructor}"
+      Term.synthesizeSyntheticMVarsNoPostponing
+      addDecl <| .thmDecl {
+        name := alternativeFitsName constructor
+        levelParams := []
+        type
+        value := ← instantiateMVars proof }
+
+-- The heartbeats count for each alternative's lemma alone; the
+-- parenthesized receiver of a superclass clause needs more than the
+-- default 200,000 (measured on 2026-12-21), so the limit stands at twice
+-- that.
+set_option maxHeartbeats 400000 in
+declare_alternative_fits typeTerm keywordTermTerm setterTermTerm expression
+    doubleBarSelector block blockNext mixinApplications keywordPatternPlain
+    genericKeywordPattern sendExpressionPrimary keywordMessagePlain
+    genericKeywordMessage implicitKeywordMessagePlain
+    implicitKeywordMessageGeneric messageKeyword messageGeneric
+    inheritanceListAndOrBodyExtends messageKeywordNext messageGenericNext
+    statementsNone interpolation
+
+open Lean Elab Tactic in
+/-- Closes the case of an alternative by its
+`Derives.alternativeFits_<alternative>`, the case's tag naming the
+alternative. -/
+elab "alternative_fits" : tactic => do
+  let tag ← getMainTag
+  evalTactic (← `(tactic| exact $(mkIdent (alternativeFitsName tag.eraseMacroScopes)):ident))
+
 /-- What a derived node means has its nonterminal's shape. -/
 theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     {input rest : List GrammarToken} {tree : DerivationTree}
@@ -1023,11 +1095,7 @@ theorem Derives.fits {dialect : Dialect} {nonterminal : Nonterminal}
     exact fits_of_build (fun _ _ => Fits.interpolation _) ‹_›
   all_goals
     refine fits_of_build ?_ (by assumption)
-    -- The children's match was used by `fits_of_build`; left in the
-    -- context, every round of the inversion would try to split it.
-    clear ‹FragmentsMatch _ _›
-    intro _ matched
-    close_node
+    alternative_fits
 
 /-! ## Every valid tree has an abstract syntax -/
 
