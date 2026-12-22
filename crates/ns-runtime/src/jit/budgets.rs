@@ -16,10 +16,13 @@
 //! `BudgetSlot::row_cleared`, where the row itself is cleared. The slot's
 //! fields are private and the heap's row writers take a `RowWrite`, which
 //! only this module makes, so that no other code writes either -- but for
-//! the clears, the heap's own: a row is cleared with its body's machine
-//! code (`Heap::forget_machine_entry`, `Heap::forget_optimization_budget`,
-//! `Heap::forget_machine_entries`) and with its code id
-//! (`heap/reclaim.rs`), and spent by nothing from there.
+//! the clears, the heap's own, after which nothing spends the row: with
+//! its body's machine code (`Heap::forget_machine_entry`,
+//! `Heap::forget_optimization_budget`) or every row at once
+//! (`Heap::forget_machine_entries`), each telling the slots of the bodies
+//! whose rows it clears, and with its code id (`heap/reclaim.rs`), which
+//! tells none: the body is dead, or `carry_over` arms the row of its new
+//! id with what the slot goes on saying.
 
 use std::cell::Cell;
 use std::rc::Rc;

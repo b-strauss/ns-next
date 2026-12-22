@@ -8073,14 +8073,19 @@ impl<'gc> Heap<'gc> {
         codes
     }
 
-    /// Clears every machine entry: the code zone they lie in was replaced
-    /// (`Interpreter::set_jit_zone_bytes`).
+    /// Clears every machine entry and every budget row: the code zone the
+    /// entries lie in was replaced (`Interpreter::set_jit_zone_bytes`), or
+    /// the JIT switched on or off (`Interpreter::set_jit_enabled`).
     pub(crate) fn forget_machine_entries(&mut self) {
         #[cfg(ns_jit)]
         {
             self.machine_entries.clear_all();
-            // Every row is armed afresh at its body's next spend.
+            // A body's next compile arms its row afresh; until then no slot
+            // may say that its row is armed.
             self.optimization_budgets.clear_all();
+            for entry in self.tables.codes.iter().flatten() {
+                entry.code.jit.budget.row_cleared();
+            }
         }
     }
 

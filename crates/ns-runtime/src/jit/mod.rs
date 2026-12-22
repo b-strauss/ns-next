@@ -13202,6 +13202,56 @@ mod tests {
             });
         }
 
+        /// A switch of the JIT and a replaced zone clear every budget row,
+        /// and end with it whatever the row was armed for: a slot that said
+        /// otherwise would have the next exit write a row no machine code
+        /// spends from.
+        // spec: vm.machine.switch-into-optimized-code
+        #[test]
+        fn clearing_every_row_ends_every_pending_switch() {
+            use crate::jit::budgets;
+
+            type Arming = fn(&mut crate::interpreter::Mutator<'_>, &Rc<CompiledCode>);
+            let armings: [(&str, Arming); 2] = [
+                ("a collection's", |mutator, code| {
+                    assert!(budgets::arm_switch_back(mutator, code));
+                }),
+                ("an install's", budgets::arm_for_install),
+            ];
+            type Clear = fn(&mut crate::Interpreter);
+            let clears: [(&str, Clear); 2] = [
+                ("the zone replaced", |interpreter| {
+                    interpreter.set_jit_zone_bytes(1 << 20);
+                }),
+                ("the JIT switched off", |interpreter| {
+                    interpreter.set_jit_enabled(false);
+                }),
+            ];
+            for (armed_by, arming) in armings {
+                for (cleared_by, clear) in clears {
+                    let mut interpreter = pinning_the_budget();
+                    let code = body_with_a_loop();
+                    interpreter.enter(|mutator| {
+                        enter_twice(&mut mutator.jit, &code);
+                        crate::jit::after_compile_trigger(mutator);
+                        budgets::arm_wait(mutator, &code, 1_000, 1_000);
+                        arming(mutator, &code);
+                        assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
+                    });
+                    clear(&mut interpreter);
+                    interpreter.enter(|mutator| {
+                        let row = |mutator: &crate::interpreter::Mutator<'_>| {
+                            mutator.heap.armed_optimization_budget(&code)
+                        };
+                        assert_eq!(row(mutator), None, "{armed_by}, {cleared_by}");
+                        assert_eq!(code.jit.budget.replaced_wait(), None);
+                        budgets::end_switch_arming(mutator, &code);
+                        assert_eq!(row(mutator), None, "{armed_by}, {cleared_by}");
+                    });
+                }
+            }
+        }
+
         /// A requested body's optimized code is installed beside its
         /// baseline code at the safepoint: a push and a compiled call
         /// enter the optimized code, a frame that goes on mid-body the
