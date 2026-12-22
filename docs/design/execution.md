@@ -14814,8 +14814,10 @@ as does the backward jump at whose poll a frame leaves baseline code for a
 safepoint (`vm::after_safepoint`). Every
 scope the copy laid out counts, not only the chain the exit stood in,
 since another inlined body's loop, run as a frame of its own after the
-exit, would switch back into the same copy. A body armed for nothing costs
-the exit one look at its slot.
+exit, would switch back into the same copy. The VM counts the armings made
+(`budgets::SwitchArmings`), and a copy keeps the number at which such an
+exit last looked at the slots of its bodies: the next one looks again only
+when an arming was made since, and compares two numbers otherwise.
 
 The budget is one per body and shared by its keys, so the arming keeps the
 wait it replaced beside the row (`SwitchArming::Collection`), and a second

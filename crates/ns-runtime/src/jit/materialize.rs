@@ -116,7 +116,8 @@ pub(crate) struct ThrownOut {
 /// trap, which failed whether a collection is due or not. Such an exit says
 /// nothing against the code, unlike any other, which going straight back
 /// in would only meet again: that one ends what is left of an earlier
-/// arming instead (`end_switch_armings`). Asked of what holds at this
+/// arming instead (`end_switch_armings`), and compares two numbers where
+/// none was made since the copy's last such exit. Asked of what holds at this
 /// very exit -- the kind the stub wrote into the block before anything
 /// else, and the request -- since no other step runs at every exit: a
 /// frame that exits with nothing above it is walked by none
@@ -127,14 +128,20 @@ fn note_thrown_out(
     inlined: Option<&InlinedAt>,
     offset: u32,
 ) {
-    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
-    let for_a_collection = kind == ExitKind::EdenFull as u64
-        || (kind != ExitKind::Trap as u64 && mutator.heap.safepoint_requested());
     if !installed.optimized {
         return;
     }
+    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    let for_a_collection = kind == ExitKind::EdenFull as u64
+        || (kind != ExitKind::Trap as u64 && mutator.heap.safepoint_requested());
     if !for_a_collection {
-        end_switch_armings(mutator, installed);
+        let made = mutator.jit.switch_armings.made();
+        if mutator.jit.bodies[installed.index as usize].armings_at_last_look == Some(made) {
+            #[cfg(debug_assertions)]
+            assert_none_armed(mutator, installed);
+        } else {
+            end_switch_armings(mutator, installed);
+        }
         return;
     }
     let scopes = match inlined {
@@ -161,18 +168,42 @@ fn note_thrown_out(
 /// the row at 0, which would send the frame this exit threw out straight
 /// back to where it left. Every scope of the copy counts, not only those
 /// the exit stood in: another inlined body's loop, run as a frame of its
-/// own from here, would switch back into the same copy.
+/// own from here, would switch back into the same copy. The copy keeps the
+/// number of armings made, so that its next such exit looks only after
+/// another.
+#[cold]
 fn end_switch_armings(mutator: &mut Mutator<'_>, installed: &Installed) {
+    #[cfg(test)]
+    {
+        mutator.jit.switch_armings.looks += 1;
+    }
     super::budgets::end_switch_arming(mutator, &installed.code);
-    let metadata = installed
-        .described
-        .and_then(|index| mutator.jit.live_body(index))
-        .and_then(|body| body.metadata.clone());
-    let Some(metadata) = metadata else {
-        return;
-    };
-    for scope in metadata.scopes.iter().flatten() {
+    let made = mutator.jit.switch_armings.made();
+    let body = &mut mutator.jit.bodies[installed.index as usize];
+    body.armings_at_last_look = Some(made);
+    let metadata = body.metadata.clone();
+    for scope in metadata
+        .iter()
+        .flat_map(|metadata| &metadata.scopes)
+        .flatten()
+    {
         super::budgets::end_switch_arming(mutator, &scope.code);
+    }
+}
+
+/// Checks that no body `end_switch_armings` would look at is armed, where
+/// no arming was made since the copy's last look: one missed would leave a
+/// row at 0 that sends a frame back to its trap.
+#[cfg(debug_assertions)]
+fn assert_none_armed(mutator: &Mutator<'_>, installed: &Installed) {
+    let metadata = &mutator.jit.bodies[installed.index as usize].metadata;
+    let scopes = metadata.iter().flat_map(|metadata| &metadata.scopes);
+    let bodies = scopes.flatten().map(|scope| &scope.code);
+    for code in bodies.chain([&installed.code]) {
+        assert!(
+            !code.jit.budget.is_armed_for_a_switch(),
+            "internal: a body was armed for a switch and the arming not counted"
+        );
     }
 }
 
@@ -535,6 +566,7 @@ pub(crate) fn machine_frame(
         feedback_base,
         reifies,
         optimized: _,
+        index: _,
         described: _,
         raw_words: _,
     } = installed;
@@ -1326,11 +1358,16 @@ fn leaf_frame_found(
     };
     // Inside an inlined scope the frame register stands at the scope's
     // register 0: the leaf runs in the scope's frame.
-    let inlined = match installed.described {
-        Some(index) => {
-            inlined_leaf_frame(mutator, index, code_address, register_base, program_counter)
-        }
-        None => None,
+    let inlined = if installed.described {
+        inlined_leaf_frame(
+            mutator,
+            installed.index,
+            code_address,
+            register_base,
+            program_counter,
+        )
+    } else {
+        None
     };
     #[cfg(test)]
     let in_a_scope = inlined.is_some();

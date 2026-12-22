@@ -52,6 +52,29 @@ pub(super) enum SwitchArming {
     Collection { wait: i64 },
 }
 
+/// How many armings for a switch were made in the whole VM, a collection's
+/// and installs' (`JitState::switch_armings`), never how many are pending:
+/// each optimized copy holds the number at the last exit that looked at
+/// the slots of its bodies and left none armed
+/// (`InstalledBody::armings_at_last_look`), and while the number stands
+/// there, none of them can be armed since. Never lowered, so that no way an
+/// arming ends -- its body's death among them -- has to be told of.
+#[derive(Default)]
+pub(crate) struct SwitchArmings {
+    made: u64,
+    /// How often an exit looked at the slots of the bodies its copy laid
+    /// out. For tests.
+    #[cfg(test)]
+    pub(super) looks: u64,
+}
+
+impl SwitchArmings {
+    /// The number of armings made so far.
+    pub(super) fn made(&self) -> u64 {
+        self.made
+    }
+}
+
 /// A budget row's last arming afresh: what it was armed with, and the
 /// plain budget then.
 #[derive(Clone, Copy, Default)]
@@ -82,9 +105,17 @@ impl BudgetSlot {
         self.arming.get()
     }
 
+    /// Records that the row is armed for the switch `armed_for`, counted in
+    /// `armings`. The one way a slot becomes armed: every other write ends
+    /// an arming or changes the wait kept beside one that was counted.
+    fn arm(&self, armed_for: SwitchArming, armings: &mut SwitchArmings) {
+        armings.made += 1;
+        self.armed_for_switch.set(armed_for);
+    }
+
     /// Whether a collection's exit or an install armed the row to run out
     /// at once.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(debug_assertions)]
     pub(super) fn is_armed_for_a_switch(&self) -> bool {
         self.armed_for_switch.get() != SwitchArming::None
     }
@@ -244,7 +275,7 @@ pub(super) fn arm_for_install(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
         return;
     }
     slot.arming.set(BudgetArming { armed: 0, plain });
-    slot.armed_for_switch.set(SwitchArming::Install);
+    slot.arm(SwitchArming::Install, &mut mutator.jit.switch_armings);
     write_row(mutator, code, 0);
 }
 
@@ -276,7 +307,10 @@ pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
             .armed_optimization_budget(code)
             .expect("internal: the row is armed"),
     };
-    slot.armed_for_switch.set(SwitchArming::Collection { wait });
+    slot.arm(
+        SwitchArming::Collection { wait },
+        &mut mutator.jit.switch_armings,
+    );
     write_row(mutator, code, 0);
     true
 }
@@ -284,7 +318,6 @@ pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
 /// Ends what the row of `code` was armed to run out at once for, a
 /// collection's arming or an install's: the row holds the wait that arming
 /// replaced again, the plain one for an install's, whose run-out arms it.
-/// For a body armed for nothing, one look at its slot.
 pub(super) fn end_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     let slot = &code.jit.budget;
     match slot.armed_for_switch.replace(SwitchArming::None) {

@@ -1600,6 +1600,14 @@ struct InstalledBody {
     /// Optimized code's interrupt points inside its inlined scopes; `None`
     /// for code that inlines nothing, baseline code among it.
     metadata: Option<Rc<OptimizedMetadata>>,
+    /// How many armings for a switch had been made
+    /// (`budgets::SwitchArmings`) when an exit last ended those of the
+    /// bodies optimized code runs, a copy or an optimized twin each for
+    /// itself: at the same number an exit need not look at them again.
+    /// `None` until the first such exit, and for baseline code. Kept in the
+    /// record, which a compaction moves whole and an install makes anew.
+    #[cfg(ns_jit)]
+    armings_at_last_look: Option<u64>,
     /// Optimized code's deepest chain of inlined scopes and one past the
     /// highest physical register they reach, which a push into it holds
     /// the depth limit and the stack's room to (`entered`); 0 for code
@@ -1824,6 +1832,11 @@ pub(crate) struct JitState {
     /// the innermost goes back in at its poll (`arm_for_switch_back`).
     #[cfg(ns_jit)]
     pub(crate) thrown_out: Vec<materialize::ThrownOut>,
+    /// How many armings for a switch were made, which `budgets` alone
+    /// counts and an exit compares with its copy's last look
+    /// (`materialize::note_thrown_out`).
+    #[cfg(ns_jit)]
+    pub(crate) switch_armings: budgets::SwitchArmings,
     /// The cut's walk over the compiled frames' return addresses, while
     /// the cut stub makes it (`cut`).
     #[cfg(ns_jit)]
@@ -2349,6 +2362,8 @@ impl JitState {
             raw_walk: materialize::RawWalk::default(),
             #[cfg(ns_jit)]
             thrown_out: Vec::new(),
+            #[cfg(ns_jit)]
+            switch_armings: budgets::SwitchArmings::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
@@ -3029,7 +3044,7 @@ impl JitState {
     }
 
     /// `inlined_at` for `address` in the code of the installed body at
-    /// `index` of `bodies` (`Installed::described`), found without a
+    /// `index` of `bodies` (`Installed::index`), found without a
     /// second search. Inline wherever it is called: a leaf's frame in an
     /// inlined scope finds its scope through it on every call, and the
     /// profile's counting leaves calling it too must not make it a call
@@ -3087,7 +3102,8 @@ impl JitState {
     fn code_running_at(&self, installed: Installed, address: usize) -> Rc<CompiledCode> {
         match installed
             .described
-            .and_then(|index| self.inlined_in(index, address))
+            .then(|| self.inlined_in(installed.index, address))
+            .flatten()
             .filter(InlinedAt::inlines)
         {
             Some(inlined) => Rc::clone(&inlined.scope(inlined.chain()[0].scope).code),
@@ -3653,6 +3669,8 @@ impl JitState {
             #[cfg(ns_jit)]
             thrown_out: Vec::new(),
             #[cfg(ns_jit)]
+            switch_armings: budgets::SwitchArmings::default(),
+            #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
             walked_optimized: false,
@@ -3732,13 +3750,15 @@ pub(crate) struct Installed {
     pub(crate) reifies: bool,
     /// Whether the code is the body's optimized code (`Tier::Optimized`).
     pub(crate) optimized: bool,
-    /// For optimized code that keeps the metadata of its points inside
-    /// inlined scopes or holding eliminated blocks
-    /// (`InstalledBody::metadata`), its index in `JitState::bodies`: the
-    /// only code a leaf's frame is looked up in the metadata for, found
-    /// with the body, so that every other leaf call pays nothing for it and
-    /// this one one probe of the metadata's table.
-    pub(crate) described: Option<u32>,
+    /// The body's index in `JitState::bodies`.
+    pub(crate) index: u32,
+    /// Whether the code is optimized code that keeps the metadata of its
+    /// points inside inlined scopes or holding eliminated blocks
+    /// (`InstalledBody::metadata`): the only code a leaf's frame is looked
+    /// up in the metadata for, found with the body, so that every other
+    /// leaf call pays nothing for it and this one one probe of the
+    /// metadata's table.
+    pub(crate) described: bool,
     /// The words of the code's raw area (`InstalledBody::raw_words`).
     pub(crate) raw_words: u16,
 }
@@ -3985,7 +4005,8 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         feedback_base: body.feedback_base,
         reifies: body.reifies,
         optimized: body.tier == Tier::Optimized,
-        described: body.metadata.is_some().then_some(index),
+        index,
+        described: body.metadata.is_some(),
         raw_words: body.raw_words,
     })
 }
@@ -5952,6 +5973,8 @@ fn install_body(
         rows: 0,
     });
     state.bodies.push(InstalledBody {
+        #[cfg(ns_jit)]
+        armings_at_last_look: None,
         code: Rc::downgrade(code),
         method: method.map(Rc::downgrade),
         feedback_base,

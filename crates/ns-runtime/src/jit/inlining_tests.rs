@@ -4107,6 +4107,91 @@ mod leftover_armings {
         assert!(subject.waits("inner:then:"));
     }
 
+    /// The looks at the slots of a copy's bodies that exits have made.
+    fn looks(subject: &mut Subject) -> u64 {
+        subject
+            .interpreter
+            .enter(|mutator| mutator.jit.switch_armings.looks)
+    }
+
+    /// Of two exits of one copy, the second ends what was armed since the
+    /// first looked, by a collection's exit or an install: `allocate:`
+    /// traps below `run:`'s copy, and in the next run the copy itself at
+    /// `ask:`.
+    /// A full collection in between, which carries the armings to the rows
+    /// of the bodies' ids after it, and a compaction of the code zone,
+    /// which moves the copy's record, hide nothing from it.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_second_exit_ends_what_was_armed_since_the_first() {
+        type Arming = fn(&mut crate::interpreter::Mutator<'_>, &Rc<crate::bytecode::CompiledCode>);
+        type Step = fn(&mut Interpreter);
+        let between: [(&str, Step); 3] = [
+            ("nothing", |_| {}),
+            ("a full collection", Interpreter::collect_now),
+            ("a compaction", Interpreter::compact_jit_zone),
+        ];
+        let armings: [(&str, Arming); 2] = [
+            ("a collection's", |mutator, code| {
+                budgets::arm_switch_back(mutator, code);
+            }),
+            ("an install's", budgets::arm_for_install),
+        ];
+        for ((armed, arm), (between, step)) in armings
+            .into_iter()
+            .flat_map(|arming| between.map(|step| (arming, step)))
+        {
+            let name = format!("{armed}, {between}");
+            let mut subject = Subject::warmed();
+            subject.set("fractional");
+            let (before, first, _) = subject.run(30);
+            let looked = looks(&mut subject);
+            subject.set("none");
+            subject.set("changing");
+            let codes = [subject.code("run:"), subject.code("inner:then:")];
+            subject.interpreter.enter(|mutator| {
+                for code in &codes {
+                    arm(mutator, code);
+                }
+            });
+            let armed = !subject.waits("run:") && !subject.waits("inner:then:");
+            step(&mut subject.interpreter);
+            let (_, second, _) = subject.run(31);
+            if polls::a_stress_mode_is_on() {
+                return;
+            }
+            assert!(looked > 0, "{name}");
+            assert!(armed, "{name}");
+            assert!(first.traps > before.traps, "{name}");
+            assert_eq!(second.traps - first.traps, 1, "{name}");
+            assert_eq!(second.budget_exits, first.budget_exits, "{name}");
+            assert!(subject.waits("run:"), "{name}");
+            assert!(subject.waits("inner:then:"), "{name}");
+        }
+    }
+
+    /// Of two exits of one copy with no arming between them, the second
+    /// looks at no slot.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_second_exit_with_no_arming_between_looks_at_nothing() {
+        let mut subject = Subject::warmed();
+        subject.set("fractional");
+        let (_, first, _) = subject.run(30);
+        let looked = looks(&mut subject);
+        subject.set("none");
+        subject.set("changing");
+        let (_, second, _) = subject.run(31);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(looked > 0);
+        assert_eq!(second.traps - first.traps, 1);
+        assert_eq!(second.optimized_bodies, first.optimized_bodies);
+        assert_eq!(second.switch_back_armings, first.switch_back_armings);
+        assert_eq!(looks(&mut subject), looked);
+    }
+
     /// A trap is no collection's exit though a collection is due: the tuple
     /// `making:` makes requests a scavenge, without an exit, and the trap
     /// follows in the same turn, before any poll. The loop of `Other`'s
