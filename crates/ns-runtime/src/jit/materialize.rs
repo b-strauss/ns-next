@@ -99,8 +99,6 @@ pub(crate) struct RawWalk {
     /// The header offsets of the activations of every scope the walk
     /// materialized, which `materialize_floats` clears of marks.
     scopes: Vec<u32>,
-    /// Whether the exit is a collection's (`note_thrown_out`).
-    for_a_collection: bool,
 }
 
 /// A frame of optimized code a collection's exit left: its header's word
@@ -116,14 +114,19 @@ pub(crate) struct ThrownOut {
 /// collection's: made with a safepoint requested, or by an allocation that
 /// found eden full, which requests one as it runs again. Such an exit says
 /// nothing against the code, unlike any other, which going straight back
-/// in would only meet again.
+/// in would only meet again. Asked of what holds at this very exit -- the
+/// kind the stub wrote into the block before anything else, and the
+/// request -- since no other step runs at every exit: a frame that exits
+/// with nothing above it is walked by none (`walk_exit`).
 fn note_thrown_out(
     mutator: &mut Mutator<'_>,
     installed: &Installed,
     inlined: Option<&InlinedAt>,
     offset: u32,
 ) {
-    if !installed.optimized || !mutator.jit.raw_walk.for_a_collection {
+    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    let for_a_collection = kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested();
+    if !installed.optimized || !for_a_collection {
         return;
     }
     let scopes = match inlined {
@@ -182,10 +185,7 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word
         };
         word
     };
-    let kind = kind_word & !(u64::MAX << super::macro_assembler::RAW_WORDS_SHIFT);
-    let for_a_collection = kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested();
     let walk = &mut mutator.jit.raw_walk;
-    walk.for_a_collection = for_a_collection;
     walk.frames.clear();
     walk.floats.clear();
     walk.innermost = (0..raw_words)

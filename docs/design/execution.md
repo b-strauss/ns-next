@@ -14767,7 +14767,8 @@ for a frame of another key counts against the plain wait it replaced
 install. A switch refused is no trap -- the speculation did not fail, the
 frame is only not one the copy was compiled for -- and the frame goes on
 in its baseline code, its budget armed again for a try a wait later
-(`rearm_for_switch`), traced as `osr-optimized-refused` with its reason
+(`rearm_for_switch`), or sooner where a collection's exit arms it (below),
+traced as `osr-optimized-refused` with its reason
 and counted in the profile as `optimized-switch-refused`
 ([developer-tool.md](developer-tool.md), "The events and their lines",
 "The profile"). `NS_NEXT_STRESS_SWITCH` arms the row at 0 again after
@@ -15287,7 +15288,7 @@ solves for every node after such a merge (below, and
    check could never pass. A frame switched into the copy at a loop's head, or
    going back in at a poll, holds the phi's value tagged in its frame
    word: the entry's facts gain "a `Float`", checked as every fact is,
-   a refusal retried a budget later, and the restore decodes it
+   a refusal tried again as any other is, and the restore decodes it
    (`metadata::entry_facts`, `poll_restores`). Built, in every optimizing
    compile (`optimizing::compile_planned`): every value's `Representation`, the conversions
    `Node::FloatToTagged` and `Node::TaggedToFloat` and the constant

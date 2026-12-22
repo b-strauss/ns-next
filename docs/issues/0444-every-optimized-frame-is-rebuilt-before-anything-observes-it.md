@@ -22,8 +22,18 @@ Measured on 2026-12-22 with the release build of 2026-12-14, a loop that
 calls an allocating method: over 126 scavenges the caller's loop went
 back into its optimized code 54 times where the loop's body holds
 nothing else, 116 times with 5 turns of an inner loop and 126 times with
-50, since it goes back only once a budget of 240,000 instructions has
-run out in baseline code. What that costs in time was not measured.
+50, since before the switch back after a collection it went back only
+once a budget of 240,000 instructions had run out in baseline code. What
+that cost in time was not measured.
+
+The switch back (`jit::arm_for_switch_back`) has such a loop go back in
+at its next backward jump but one. What remains is the exit itself: at
+every collection each optimized frame of the stretch is written out as
+the interpreter's and leaves its code, a loop runs one turn interpreted
+before it is back, and a frame that stands in no loop finishes in
+baseline code. The full exit at a call into a callee without machine
+code and the values bound to interpreter registers across a send are as
+above.
 
 ### Proposal
 

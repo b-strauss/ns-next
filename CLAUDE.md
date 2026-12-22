@@ -185,9 +185,11 @@ Rust 1.100.0, edition 2024, seven crates:
   the normal optimized copy at the poll of the loop's head, the poll's
   re-entry for a frame that never left the copy, once a check in Rust
   holds every fact the code past the poll assumes, read off the compile
-  (`metadata::entry_facts`), a refusal no trap but a retry a budget
-  later, the install arming the budget so that a frame in baseline code
-  exits to the interpreter at its next backward jump's spend, a reified
+  (`metadata::entry_facts`), a refusal no trap but a retry at the
+  budget's next run-out, the install arming the budget so that a frame in
+  baseline code exits to the interpreter at its next backward jump's
+  spend, and so a collection's exit for each optimized frame it throws
+  out, the wait it replaces kept (`jit::arm_for_switch_back`), a reified
   frame into the copy's optimized twin, an optimizing compile of its
   own from a tree taken at its first such switch, planned afresh, whose
   own returns divorce the frame, whose own `MakeClosure`s close over it

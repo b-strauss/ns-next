@@ -2688,7 +2688,7 @@ keeps the wait it replaced: its run-out, the frame switched or not, puts
 back what was left of it, less what was spent, and requests no
 optimization unless that wait ran out as well, so that no collection
 puts off the copy of another key. A refused frame goes on in
-baseline code, the copy kept, and tries again when its body's wait runs
+baseline code, the copy kept, and tries again when its body's budget runs
 out where its refusal may pass -- a value of another kind or constant,
 two words no longer one value, or no room -- but a
 frame reified among the activations a copy would inline, which none

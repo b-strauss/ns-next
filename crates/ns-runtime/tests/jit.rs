@@ -1546,6 +1546,179 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `run:` loops over `ask:`, which its copy inlines, and over `allocate:`,
+/// which is too large to be: at its 11th turn `allocate:` makes `arrays`
+/// arrays, and from its 31st on `ask:` is handed `other`, which `changing`
+/// makes of a class it was never handed before, so that the copy traps
+/// there.
+/// `run:`'s frame begins its stretch, since the host pushes it.
+#[cfg(debug_assertions)]
+const A_LOOP_THAT_COLLECTS_THEN_TRAPS: &str = indoc! {"
+    class Subject = Object new (
+      |
+        arrays ::= 100.
+        usual = Usual new.
+        other ::= Usual new.
+      |
+    ) (
+      class Usual = Object new () (
+        public weight = (
+          ^1
+        )
+      ) : ()
+      class Other = Object new () (
+        public weight = (
+          ^1
+        )
+      ) : ()
+      ask: value = (
+        ^value weight
+      )
+      allocate: count = (
+        |
+          index ::= 0.
+          sum ::= 0.
+          last
+        |
+        [index < count] whileTrue: [
+          last:: {index. index. index. index. index. index. index. index}.
+          sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+          sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+          sum:: sum - (last at: 7) - (last at: 8) + 1.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public collecting = (
+        arrays:: 2000.
+      )
+      public changing = (
+        other:: Other new.
+      )
+      public run: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        [turn < turns] whileTrue: [
+          total:: total + (self allocate: (turn = 10 ifTrue: [arrays] ifFalse: [0])).
+          total:: total + (self ask: (turn < 30 ifTrue: [usual] ifFalse: [other])).
+          turn:: turn + 1.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+/// What the JIT did, and how many scavenges ran, while `run:` of
+/// `A_LOOP_THAT_COLLECTS_THEN_TRAPS`, its copy made, ran 60 turns, after
+/// each of `settings` was sent.
+#[cfg(debug_assertions)]
+fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
+    let (mut interpreter, class) = load_spending_with(A_LOOP_THAT_COLLECTS_THEN_TRAPS, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..10 {
+        assert_eq!(
+            send_integer(&mut interpreter, &subject, "run:", 2_000),
+            2_100
+        );
+    }
+    for setting in settings {
+        expect_ok(
+            interpreter.send(&subject, Symbol::intern(setting), &[]),
+            setting,
+        );
+    }
+    interpreter.set_optimization_budget(PLAIN_BUDGET);
+    interpreter.set_scavenge_threshold(64 * 1024);
+    let made = if settings.contains(&"collecting") {
+        2_000
+    } else {
+        100
+    };
+    let scavenges = interpreter.collector_statistics().scavenges;
+    let before = interpreter.jit_statistics();
+    assert_eq!(
+        send_integer(&mut interpreter, &subject, "run:", 60),
+        60 + made
+    );
+    let done = since(interpreter.jit_statistics(), before);
+    let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+    (done, u64::try_from(scavenges).expect("a count"))
+}
+
+ns_runtime::for_each_lowering! {
+    /// Each exit decides for itself whether it is a collection's: a trap
+    /// in a frame that begins its stretch, which nothing walks, arms
+    /// nothing though the last exit before it was a collection's, so that
+    /// the frame does not go straight back to the site it trapped at and
+    /// have its copy retired for it.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_trap_after_a_collection_s_exit_arms_nothing(lowering) {
+        let (collected, scavenges) = run_after(lowering, &["collecting"]);
+        let (trapped, _) = run_after(lowering, &["collecting", "changing"]);
+        if pins_the_tiers(lowering) {
+            assert!(scavenges >= 1, "{scavenges} scavenges");
+            assert!(collected.switch_back_armings >= 1, "{collected:?}");
+            assert_eq!(collected.traps, 0, "{collected:?}");
+            assert_eq!(trapped.traps, 1, "{trapped:?}");
+            assert_eq!(
+                trapped.switch_back_armings, collected.switch_back_armings,
+                "{trapped:?}"
+            );
+            assert_eq!(trapped.made_not_entrant, 0, "{trapped:?}");
+        }
+    }
+}
+
+/// `run:` makes an `Array` of 100 elements a turn, in its own frame, which
+/// begins its stretch, since the host pushes it.
+#[cfg(debug_assertions)]
+const A_LOOP_MAKING_ARRAYS_ITSELF: &str = indoc! {"
+    class Subject = Object new () (
+      public run: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        [turn < turns] whileTrue: [
+          total:: total + (Array new: 100) size.
+          turn:: turn + 1.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An allocation that finds eden full leaves for a collection, though
+    /// no safepoint is requested yet, also where the frame begins its
+    /// stretch and nothing walks it: each such exit arms its loop's body.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn an_allocation_that_finds_eden_full_arms_its_loop(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_stress(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..10 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 200_000);
+        }
+        interpreter.set_optimization_budget(PLAIN_BUDGET);
+        interpreter.set_scavenge_threshold(64 * 1024);
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 200_000);
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert!(done.eden_full_exits >= 10, "{done:?}");
+            assert!(done.switch_back_armings >= 1, "{done:?}");
+        }
+    }
+}
+
 /// `run`, sent once, a loop of 100,000 turns adding `0.5` to a `Float`
 /// accumulator, which the copy keeps unboxed: `run` answers the sum
 /// as an integer, 50,000.
@@ -14979,6 +15152,9 @@ ns_runtime::for_each_lowering! {
         assert!(suspensions >= 1, "{suspensions} suspensions");
         assert!(done.poll_deoptimizations >= 1, "{done:?}");
         assert!(done.materialized_blocks >= 1, "{done:?}");
+        // The frame's exit armed nothing while it waited at its poll: it is
+        // armed for once it cannot go back in there.
+        assert!(done.switch_back_armings >= 1, "{done:?}");
     }
 }
 

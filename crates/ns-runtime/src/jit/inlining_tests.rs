@@ -3074,6 +3074,7 @@ mod polls {
             statistics: crate::jit::JitStatistics {
                 poll_reentries: after.poll_reentries - before.poll_reentries,
                 poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
+                switch_back_armings: after.switch_back_armings - before.switch_back_armings,
                 safepoint_exits: after.safepoint_exits - before.safepoint_exits,
                 materialized_blocks: after.materialized_blocks - before.materialized_blocks,
                 polls_without_an_entry: after.polls_without_an_entry
@@ -3555,6 +3556,42 @@ mod polls {
             "the poll's frame made its block: {:?}",
             recorder.blocks
         );
+    }
+
+    /// `install_the_copy_again` at the first poll alone.
+    fn install_the_copy_again_once(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        if mutator.jit.statistics.poll_deoptimizations == 0 {
+            install_the_copy_again(mutator, stopped);
+        }
+    }
+
+    /// Ends the optimize stress mode, whose rows run out at once anyway,
+    /// for the JIT's own budget, which no loop of the measured run spends.
+    fn spend_a_plain_budget(interpreter: &mut Interpreter) {
+        interpreter.set_optimize_stress(false);
+        interpreter.set_optimization_budget(240_000);
+    }
+
+    /// The one frame a collection's exit does not arm for, since it waits
+    /// at its poll, is armed for once it cannot go back in there, which is
+    /// the run's one arming.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_frame_its_poll_does_not_take_back_is_armed_for() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling_with(
+            (AN_ALLOCATING_INLINED_LOOP, 10100),
+            2_000,
+            Some(install_the_copy_again_once),
+            (|_| {}, spend_a_plain_budget),
+        );
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(statistics.poll_deoptimizations, 1, "{statistics:?}");
+        assert_eq!(statistics.switch_back_armings, 1, "{statistics:?}");
     }
 
     /// Makes the optimized code compiled from now on give no poll an entry.

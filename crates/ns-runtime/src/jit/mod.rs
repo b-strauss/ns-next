@@ -493,7 +493,8 @@ pub struct JitStatistics {
     pub optimized_twins: u64,
     /// Frames at a backward jump that did not enter an optimized copy
     /// they had, for a fact the frames did not hold: each goes on in
-    /// baseline code, and tries again a budget later.
+    /// baseline code, and tries again once its body's budget has run out
+    /// or a collection's exit has armed it (`arm_for_switch_back`).
     pub optimized_switch_refusals: u64,
     /// Bodies whose budget a collection's exit armed to run out at once,
     /// the wait it replaced kept, so that a frame the exit threw out of
@@ -6660,8 +6661,9 @@ fn reified_beyond_its_copy<'gc>(
 
 /// Arms `code`'s budget for the next try of a frame of it to switch into
 /// a copy (`switch_into_optimized`): the plain wait, never a stress mode's
-/// 0, so that a frame a copy's facts refuse tries again a budget later --
-/// but 0 under the switch stress mode, so that every backward jump of its
+/// 0, so that a frame a copy's facts refuse tries again a budget later, or
+/// sooner where a collection's exit arms it (`arm_for_switch_back`) -- but
+/// 0 under the switch stress mode, so that every backward jump of its
 /// baseline code tries.
 #[cfg(ns_jit)]
 fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
@@ -7590,6 +7592,29 @@ fn rearm_optimization_budget(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>,
     mutator.heap.arm_optimization_budget(budget.id, armed);
 }
 
+/// `rearm_optimization_budget` for a row a run-out parked, whose copy is
+/// not to come after all, or not yet: where a collection's exit threw a
+/// frame of the body out of another copy since -- the exit that parked the
+/// row among them -- the row stays armed for the switch back and the wait
+/// is what its run-out puts back (`SwitchArming::Collection`), or that
+/// frame would sit the whole wait out in baseline code. Answers what the
+/// row holds.
+#[cfg(ns_jit)]
+fn rearm_behind_switch_back(
+    mutator: &mut Mutator<'_>,
+    code: &Rc<CompiledCode>,
+    version: u8,
+) -> i64 {
+    let for_switch = code.jit.replaced_wait().is_some();
+    rearm_optimization_budget(mutator, code, version);
+    let wait = optimization_budget_after(mutator.jit.optimization_budget, version);
+    if !for_switch {
+        return wait;
+    }
+    arm_before(mutator, code, wait);
+    0
+}
+
 /// Compiles the optimized code of every body whose budget ran out since
 /// the last safepoint (`JitState::optimization_requests`) and installs it
 /// beside the body's baseline code (`docs/design/execution.md`, "The
@@ -7617,14 +7642,7 @@ pub(crate) fn optimize_requested(mutator: &mut Mutator<'_>) {
         if budget_left(&mutator.heap, &code) != Some(crate::heap::OPTIMIZATION_BUDGET_PARKED) {
             continue;
         }
-        let for_switch = code.jit.replaced_wait().is_some();
-        rearm_optimization_budget(mutator, &code, version);
-        // The exit that parked the row, or one since, threw a frame of the
-        // body out of a copy: the wait is armed behind the switch back.
-        if for_switch {
-            let wait = optimization_budget_after(mutator.jit.optimization_budget, version);
-            arm_before(mutator, &code, wait);
-        }
+        rearm_behind_switch_back(mutator, &code, version);
     }
 }
 
@@ -8078,7 +8096,7 @@ fn defer_optimization(
     if mutator.jit.compaction_requested {
         mutator.heap.request_safepoint();
     }
-    rearm_optimization_budget(mutator, code, code.jit.optimized_version(key));
+    rearm_behind_switch_back(mutator, code, code.jit.optimized_version(key));
     if mutator.jit.tracer.traces(TraceCategory::Optimize) {
         mutator.jit.tracer.record(Pending::about(
             TraceCategory::Optimize,
@@ -10522,7 +10540,7 @@ fn resumption_after_exit(
             // caller's copy that inlined it, asks for no compile: it goes
             // on interpreted to the backward jump, which switches it into
             // the copy where the copy's facts hold (`at_back_edge`), and
-            // its budget tries again a wait later.
+            // the next run-out of its budget tries again.
             // A frame no copy can take for good asks for the walk instead:
             // where its own pair has its copy and the walk goes nowhere,
             // nothing is due, and its budget waits the plain wait.
@@ -11373,12 +11391,9 @@ fn rearm_after_dropped_requests(
         if pending || !parked {
             continue;
         }
-        rearm_optimization_budget(mutator, &code, version);
+        let armed = rearm_behind_switch_back(mutator, &code, version);
         if let Some(carried) = carried.as_deref_mut() {
-            carried.insert(
-                Rc::as_ptr(&code) as usize,
-                optimization_budget_after(mutator.jit.optimization_budget, version),
-            );
+            carried.insert(Rc::as_ptr(&code) as usize, armed);
         }
     }
 }
@@ -13130,6 +13145,84 @@ mod tests {
                 assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
                 assert_eq!(crate::jit::budget_left(&mutator.heap, &code), Some(3_000));
                 assert!(mutator.jit.optimization_requests.is_empty());
+            });
+        }
+
+        /// Every arming that ends a parked budget -- after the compile of
+        /// another frame's body, for an optimization put off, for a
+        /// request dropped -- keeps the switch back a collection's exit
+        /// armed since the row was parked: the row stays at 0, and the
+        /// wait is what its run-out puts back. A row nothing armed for a
+        /// switch takes the wait itself. In a full collection, what is
+        /// carried to the body's new id is what the row holds.
+        // spec: vm.machine.switch-into-optimized-code
+        #[test]
+        fn arming_a_parked_budget_keeps_the_switch_back() {
+            let mut interpreter = pinning_the_budget();
+            interpreter.enter(|mutator| {
+                let code = body_with_a_loop();
+                enter_twice(&mut mutator.jit, &code);
+                crate::jit::after_compile_trigger(mutator);
+                let wait =
+                    crate::jit::optimization_budget_after(mutator.jit.optimization_budget, 1);
+                let pointer = Rc::as_ptr(&code) as usize;
+                type Arming = fn(&mut crate::interpreter::Mutator<'_>, &Rc<CompiledCode>) -> u8;
+                let armings: [(&str, Arming); 2] = [
+                    ("after another's compile", |mutator, code| {
+                        let parked = &mut mutator.jit.parked_for_recompilees;
+                        parked.push((Rc::downgrade(code), 1));
+                        crate::jit::optimize_requested(mutator);
+                        1
+                    }),
+                    ("put off", |mutator, code| {
+                        crate::jit::defer_optimization(
+                            mutator,
+                            code,
+                            None,
+                            crate::jit::Deferral::ZoneFull,
+                        );
+                        0
+                    }),
+                ];
+                let park = |mutator: &mut crate::interpreter::Mutator<'_>, for_switch: bool| {
+                    let budget = mutator.heap.optimization_budget_of(&code);
+                    code.jit.record_budget_arming(1_000, 1_000);
+                    mutator.heap.park_optimization_budget(budget.id);
+                    if for_switch {
+                        crate::jit::arm_body_for_switch_back(mutator, &code);
+                    }
+                };
+                for (name, arming) in armings {
+                    for for_switch in [true, false] {
+                        park(mutator, for_switch);
+                        let version = arming(mutator, &code);
+                        let wait = crate::jit::optimization_budget_after(
+                            mutator.jit.optimization_budget,
+                            version,
+                        );
+                        let row = mutator.heap.armed_optimization_budget(&code);
+                        let expected = if for_switch { 0 } else { wait };
+                        assert_eq!(row, Some(expected), "{name}, {for_switch}");
+                        assert_eq!(
+                            code.jit.replaced_wait(),
+                            for_switch.then_some(wait),
+                            "{name}, {for_switch}"
+                        );
+                    }
+                }
+                for for_switch in [true, false] {
+                    park(mutator, for_switch);
+                    let mut carried = crate::hash::IdentityMap::default();
+                    crate::jit::rearm_after_dropped_requests(
+                        mutator,
+                        vec![(Rc::clone(&code), 1)],
+                        Some(&mut carried),
+                    );
+                    let row = mutator.heap.armed_optimization_budget(&code);
+                    assert_eq!(row, Some(if for_switch { 0 } else { wait }));
+                    assert_eq!(code.jit.replaced_wait(), for_switch.then_some(wait));
+                    assert_eq!(carried.get(&pointer).copied(), row);
+                }
             });
         }
 
