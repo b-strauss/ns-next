@@ -440,6 +440,7 @@ name = "ns-memory"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ns-assembler",
  "windows-sys",
 ]
 

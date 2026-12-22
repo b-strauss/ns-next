@@ -15793,7 +15793,7 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for the first step of "The order of building it"
+**Not built** but for the first two steps of "The order of building it"
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions; every other
@@ -15858,9 +15858,10 @@ observer simple, and it costs:
      argue against. Such an interpreter stays possible on this stack.
    - "The native stack carries the return addresses" chose the thread's
      stack so that a leaf call needs no switch and Windows finds the
-     stack it expects. The first reason has weakened: a leaf call saves
-     and realigns the stack pointer already. The second stands, and is
-     why a trial on Windows comes first ("Conditions").
+     stack it expects. Neither argues against a stack of our own: a leaf
+     call with the switch costs what one costs that saves and realigns
+     the stack pointer, and Windows runs code on another stack
+     ("Conditions").
 
 4. **The receiver and the first arguments in machine registers** between
    compiled bodies, the rest on the stack, the result in a register as
@@ -15992,11 +15993,56 @@ What a program observes stays as it is but for decision 8.
 
 ### Conditions
 
-- **The trial on Windows comes first**: exceptions, the debugger and a
-  profiler with the stack pointer in a stack of our own, and the
-  hardware's protection of return addresses (CET), which V8 handles by a
-  way of its own (`deoptimizer/deoptimizer.cc:408`). If it fails,
-  decision 3 is open again.
+- **Windows accepts the stack of our own, so decision 3 stands**, if
+  every call into Rust or C runs on the thread's stack and the own stack
+  keeps room below its deepest frame (the next point). A trial on
+  Windows 11, build 22631, shows it
+  (`crates/ns-memory/tests/own_stack.rs`, on small code written for it;
+  ns-next's own machine code has not run so):
+  - **Calls into Rust**: a leaf that uses 4 MiB of the thread's stack
+    never touched before, a panic caught in a leaf, and a leaf that
+    enters the code again, eight deep, work. A panic that leaves its
+    leaf aborts as on the thread's stack.
+  - **Faults**: a read of address 0, in the code or in a leaf, ends the
+    process with the status it has on the thread's stack, at once. A
+    push past the stack's end ends it as an access violation, without
+    Rust's report of an overflow, since no room is left to run a handler
+    on. A vectored handler runs on the own stack and resumes the code.
+    The process's last handler, where a crash reporter sits, is not
+    reached from a fault in the code; on the thread's stack it is reached
+    only by luck, the code having no unwind data.
+  - **A debugger** stops the code at a breakpoint, reads its registers
+    and its stack, steps it and lets it go on. The trial's debugger is a
+    loop over Windows' debugging functions.
+  - **A sampling profiler** that suspends the thread and walks it by the
+    unwind data neither faults nor hangs. It sees the Rust frames of a
+    leaf up to the machine code, and nothing past it: what it sees on
+    the thread's stack too.
+  - **The thread's stack limits in its TEB need not name the own
+    stack.** Every test ran both ways, with the same outcome. Leaving
+    them alone is better: Windows documents no way to write them.
+  - **CET's shadow stack** is off in ns-next's processes, whose
+    executables are not marked for it. Turned on for a child process, it
+    accepts the switch, leaf calls, caught panics and nested entries, in
+    the strict mode too. A return address the code rewrote (decision 9)
+    is taken in the default mode, in which a mismatch is fatal only in
+    code marked compatible, and ends the process in the strict mode, on
+    either stack. V8 handles this by a way of its own
+    (`deoptimizer/deoptimizer.cc:408`).
+  - **Not tried**: an interactive debugger such as WinDbg; the kernel's
+    stack walk for a system-wide recording (ETW), which needs an
+    elevated one; Windows Error Reporting, which the trial's children
+    switch off; unwind data for the code, which could lead a walk from
+    one stack to the other; an asynchronous procedure call that arrives
+    while the code runs; and any Windows but this build.
+- **The own stack keeps room below its deepest frame.** Windows writes a
+  fault's record and the processor's state there and runs the handlers
+  on it: 2,624 bytes in the trial, more where a handler needs more or
+  the processor has wider registers. The entry's check counts this room.
+- **What reads the thread's stack today changes with the stack.**
+  `native_stack::machine_word` reads between the leaf call's stack
+  pointer in the entry block and the entry's frame, which then lie on
+  two stacks.
 - **Calls back from C are a fixed requirement.** The specification
   prescribes them (§8.5): C called by Newspeak may call Newspeak again,
   so the two stacks alternate to any depth.
@@ -16010,7 +16056,7 @@ No gain of the whole is measured. Each of these is measured in its step:
 
 | Question | Known today |
 |---|---|
-| The switch to the thread's stack at a leaf call | nothing |
+| The switch to the thread's stack at a leaf call | nothing to pay: 1.60 ns a call with it, 1.61 ns with today's save and realign, 1.64 ns where the TEB's limits are switched too (medians of ten rounds of 100,000,000 calls of an empty leaf, one release build, on performance cores; not measured inside a program) |
 | How many arguments travel in registers | four proposed; the gain expected small |
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
@@ -16031,7 +16077,7 @@ Each step has a plan of its own and is measured before the next.
 1. The immediate switch back into optimized code after a collection, a
    small step on today's frames. Built: "On-stack replacement into
    optimized code".
-2. The trial on Windows.
+2. The trial on Windows. Done: decision 3 stands ("Conditions").
 3. The one stack, and calls into callees without machine code that leave
    the caller standing.
 4. How long a variable keeps its object, in every tier.

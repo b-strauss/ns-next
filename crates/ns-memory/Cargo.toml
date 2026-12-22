@@ -20,7 +20,14 @@ libc = "0.2"
 [lints]
 workspace = true
 
-# The commit charge a test measures (`K32GetProcessMemoryInfo`,
-# `K32GetPerformanceInfo`): test code only.
+# `tests/own_stack.rs` writes the machine code it enters with it.
+[dev-dependencies]
+ns-assembler = { path = "../ns-assembler" }
+
+# Test code only: the commit charge a test measures
+# (`K32GetProcessMemoryInfo`, `K32GetPerformanceInfo`), and what
+# `tests/own_stack.rs` debugs, samples and faults with -- a thread's context
+# and its unwinding (`Win32_System_Kernel`) and the shadow stack's policy
+# (`Win32_System_SystemServices`).
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_SystemServices"] }
