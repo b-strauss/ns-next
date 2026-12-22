@@ -8109,9 +8109,15 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn armed_optimization_budget(&self, code: &Rc<CompiledCode>) -> Option<i64> {
         let id = self.tables.code_ids.get(&(Rc::as_ptr(code) as usize))?;
+        self.budget_of_armed_row(*id)
+    }
+
+    /// What the row of `id` holds, if it is armed.
+    #[cfg(ns_jit)]
+    pub(crate) fn budget_of_armed_row(&self, id: CodeId) -> Option<i64> {
         self.optimization_budgets
-            .is_armed(*id)
-            .then(|| self.optimization_budgets.budget(*id))
+            .is_armed(id)
+            .then(|| self.optimization_budgets.budget(id))
     }
 
     /// Clears the optimization budget row of `code`'s id, if it has one:

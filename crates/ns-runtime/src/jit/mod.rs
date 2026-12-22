@@ -6609,8 +6609,11 @@ fn held_out_of(heap: &Heap<'_>, activation: ActivationReference, copy: &Installe
 /// `held_out_of` for `activation` and the copy it has, if it has one.
 #[cfg(ns_jit)]
 fn is_held(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
-    copy_of_activation(&mutator.jit, &mutator.heap, activation)
-        .is_some_and(|(_, copy)| held_out_of(&mutator.heap, activation, copy))
+    // The mark first: hardly a frame has one, and the search for its copy
+    // reads the key and the body's rows.
+    mutator.heap.activation_trapped_in(activation).is_some()
+        && copy_of_activation(&mutator.jit, &mutator.heap, activation)
+            .is_some_and(|(_, copy)| held_out_of(&mutator.heap, activation, copy))
 }
 
 /// `is_held` for the frame whose register 0 is at `frame_address`, running
@@ -10589,6 +10592,19 @@ fn resumption_after_exit(
     // After the exit's own work, which says whether the innermost frame
     // waits to go back in at its poll, and may have armed or parked a
     // row whose wait an arming here has to keep.
+    if !mutator.jit.thrown_out.is_empty() {
+        send_back_after_a_collection(mutator);
+    }
+    resumption
+}
+
+/// Arms, for each frame of optimized code the collection's exit just taken
+/// threw out, the switch back into its copy (`arm_for_switch_back`), but
+/// for one that waits to go back in at its poll. Apart from the exit, since
+/// most are no collection's.
+#[cfg(ns_jit)]
+#[cold]
+fn send_back_after_a_collection(mutator: &mut Mutator<'_>) {
     for thrown_out in std::mem::take(&mut mutator.jit.thrown_out) {
         let physical = mutator.heap.machine_activation_at(thrown_out.offset);
         let goes_back_in =
@@ -10599,7 +10615,6 @@ fn resumption_after_exit(
             arm_for_switch_back(mutator, physical, &thrown_out.scopes);
         }
     }
-    resumption
 }
 
 /// Counts `exit` in the profile (`trace_events::profile`), at the site of

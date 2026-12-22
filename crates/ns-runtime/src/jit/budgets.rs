@@ -364,6 +364,15 @@ pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
         return;
     };
     let id = heap.activation_code_id(activation);
+    // A row armed for a switch holds no more than 0, so that one at or above
+    // `at_least`, or not armed at all, leaves nothing to raise beside it
+    // either: most fills find that, and ask the body nothing.
+    if heap
+        .budget_of_armed_row(id)
+        .is_none_or(|held| held >= at_least)
+    {
+        return;
+    }
     let code = heap.activation_code(activation);
     let slot = &code.jit.budget;
     if slot.raise_replaced_wait(at_least) {
