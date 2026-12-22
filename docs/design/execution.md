@@ -309,8 +309,9 @@ pub struct ActivationReference {
   register ceiling, `u16::MAX`, bounds it: `Interpreter::push` refuses a
   longer list of values with the too-large error the only body that
   declares more parameters, the raising one, would raise -- `counted` at
-  24, `retains_registers` at 25 and, in a debug build, the 31-bit
-  generation in bits 26-56, 57 bits inside a `SmallInteger`'s 61; the
+  24, `retains_registers` at 25, `compiled` at 26, `trapped` at 27 and,
+  in a debug build, the 30-bit generation in bits 28-57, below the two
+  bits of a block's call shift, 60 bits inside a `SmallInteger`'s 61; the
   kind tags are `heap/frames.rs`'s own numbering, never written to an
   image.
 - **The code is an id, not an `Rc`**: a return reads the caller's code from
@@ -14811,7 +14812,8 @@ holds for a frame that goes on in baseline code, as the callers do once
 they are returned to. The innermost goes on interpreted, and its next
 backward jump into machine code tries the switch whatever its row holds,
 as does the backward jump at whose poll a frame leaves baseline code for a
-safepoint (`vm::after_safepoint`). Every
+safepoint (`vm::after_safepoint`): what keeps a frame that trapped from
+going back in there is its mark (below). Every
 scope the copy laid out counts, not only the chain the exit stood in,
 since another inlined body's loop, run as a frame of its own after the
 exit, would switch back into the same copy. The VM counts the armings made
@@ -14834,7 +14836,8 @@ it rather than the row (`budgets::raise_running`). `--jit-statistics`
 counts the bodies armed (`switch_back_armings`).
 
 The row names no activation, so an entry of the body, or a backward jump
-of another activation of it, can take the run-out, and an exit that is no
+of another activation of it -- but of one a trap threw out (below) -- can
+take the run-out, and an exit that is no
 collection's can end the arming where it throws another activation out of
 a copy that has a scope for the body, a callee's that inlined the same
 loop, say: the frame thrown out first then waits the body's budget. An
@@ -14857,6 +14860,58 @@ body's machine code, whose frames go on interpreted and try the switch at
 every backward jump into machine code; and where a test hook sets every
 budget between runs. A full collection carries the row's 0 to the body's
 new id, the kept wait staying on the slot.
+
+**A frame a trap threw out stays out of the copy that trapped** until its
+body's budget has run out of its own wait
+(`r[vm.machine.switch-into-optimized-code]`). The speculation failed for this
+very frame, whose next pass over the site most likely fails it again, and
+a second trap at a site retires a copy that every other frame runs well.
+Three ways would lead it straight back without a budget: its own backward
+jump, interpreted; the safepoint at its own poll in baseline code; and the
+run-out of an arming made for another activation of its body. All of them
+end in one search (`switch_into_optimized`), which passes over a copy a
+frame is held out of as though the frame had none, so that the frame goes
+on in baseline code from that very jump; so do the search for a twin to
+compile (`twin_wanted`) and the exit's `switch_candidate`. No send, push,
+return or backward jump of machine code reads anything for it.
+
+The mark is a bit in the frame's flags word (`FrameFlags::trapped`) and a
+record beside the stack (`TrappedFrames`): the copy's installation, and
+how often the body's budget had run out of its own wait
+(`BudgetSlot::run_outs`), counted at the budget leaf. `held_out_of` holds
+the frame while both are what they were. So a run-out by any activation of
+the body ends the hold without looking for the frame, and a copy compiled
+in the place of the retired one, from feedback the trap has widened, takes
+the frame at once. A push writes the flags word whole, so that no later
+activation at the offset has the bit, and its pop has nothing to do; a
+compiled call's frame is never marked, and machine code and its leaves
+leave the flags of the frame the run loop entered at alone, so that none
+loses it. A suspension keeps the record in its row and the resumption
+writes it again (`Suspension::trapped_in`); a frame object, and so an
+image, holds none. A debug build holds the record to the activation's
+generation.
+
+Marked are the physical frame that trapped and the callers the exit threw
+out of the same copy, which a recursion has (`mark_trapped_frames`): their
+next pass over the site meets the same check. A scope the copy had inlined
+needs no mark, since the copy is entered through its caller's frame, whose
+mark keeps the scope's loop out of it too; at that loop's run-out the walk
+passes over the caller, which has its copy, and requests the scope's own.
+
+A marked frame in baseline code spends its budget as any other, so that it
+reaches the wait's end wherever it goes on looping, and `at_back_edge`
+puts an interpreted one into baseline code at its next backward jump. An
+arming it runs out is not that end (`budget_spent`). The leaf puts the
+kept wait back, less what was spent, and withholds the arming
+(`BudgetSlot::withhold`), since a row left at 0 would call the leaf at
+every turn; once the stretch ends, however it does, the arming is made
+again (`budgets::end_withholding`), and the activation it was made for
+finds it when it runs. Only a stretch entered at a backward jump knows
+that its frame is held (`JitState::in_a_held_stretch`). One entered by a
+return asks nothing, as every return does, and its frame leaves once at
+that run-out, to come back at its jump. An install's arming comes back as
+a collection's, which keeps a wait, so that frames that take it by turns
+still run the wait out.
 
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll

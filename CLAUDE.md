@@ -190,7 +190,9 @@ Rust 1.100.0, edition 2024, seven crates:
   budget's next run-out, the install arming the budget so that a frame in
   baseline code exits to the interpreter at its next backward jump's
   spend, and so a collection's exit for each optimized frame it throws
-  out, the wait it replaces kept (`jit::arm_for_switch_back`), a reified
+  out, the wait it replaces kept (`jit::arm_for_switch_back`), a frame a
+  trap threw out held out of the copy that trapped until its body's
+  budget has run out of its own wait (`jit::held_out_of`), a reified
   frame into the copy's optimized twin, an optimizing compile of its
   own from a tree taken at its first such switch, planned afresh, whose
   own returns divorce the frame, whose own `MakeClosure`s close over it

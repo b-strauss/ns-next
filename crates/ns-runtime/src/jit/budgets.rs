@@ -101,6 +101,15 @@ pub(crate) struct BudgetSlot {
     /// Whether the row was armed to run out at once for a switch into a
     /// copy, and by what.
     armed_for_switch: Cell<SwitchArming>,
+    /// Whether an arming for a switch was taken from the row while a frame
+    /// that may not switch runs the body's baseline code (`withhold`), to
+    /// be made again once it runs it no longer (`end_withholding`). Whatever
+    /// ends an arming ends one withheld, and a new arming stands for it.
+    withheld: Cell<bool>,
+    /// How often the body's budget ran out of its own wait, never of an
+    /// arming's 0: what a frame a trap threw out waits for
+    /// (`super::held_out_of`).
+    run_outs: Cell<u64>,
 }
 
 impl BudgetSlot {
@@ -115,13 +124,32 @@ impl BudgetSlot {
     fn arm(&self, armed_for: SwitchArming, armings: &mut SwitchArmings) {
         armings.made += 1;
         self.armed_for_switch.set(armed_for);
+        self.withheld.set(false);
     }
 
     /// Whether a collection's exit or an install armed the row to run out
-    /// at once.
+    /// at once, an arming withheld from the row included.
     #[cfg(debug_assertions)]
     pub(super) fn is_armed_for_a_switch(&self) -> bool {
-        self.armed_for_switch.get() != SwitchArming::None
+        self.armed_for_switch.get() != SwitchArming::None || self.withheld.get()
+    }
+
+    /// How often the body's budget ran out of its own wait.
+    pub(super) fn run_outs(&self) -> u64 {
+        self.run_outs.get()
+    }
+
+    /// Counts a run-out of the body's own wait.
+    pub(super) fn count_run_out(&self) {
+        self.run_outs.set(self.run_outs.get() + 1);
+    }
+
+    /// Keeps the arming the last run-out took for the frame it was made
+    /// for, once the frame that took it runs the body's baseline code no
+    /// longer (`end_withholding`): the taker may not switch, and the row
+    /// left at 0 would call the budget leaf at each of its backward jumps.
+    pub(super) fn withhold(&self) {
+        self.withheld.set(true);
     }
 
     /// The wait a collection's arming replaced, while a switch back is
@@ -168,6 +196,7 @@ impl BudgetSlot {
     /// it there, and the row's next arming is a new compile's.
     pub(crate) fn row_cleared(&self) {
         self.armed_for_switch.set(SwitchArming::None);
+        self.withheld.set(false);
     }
 }
 
@@ -319,11 +348,25 @@ pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
     true
 }
 
+/// Makes the arming withheld from the row of `code`, if one is
+/// (`BudgetSlot::withhold`), again: the frame that may not switch runs the
+/// body's baseline code no longer, and the next frame to spend the row may
+/// be the one the arming was made for. An install's comes back as a
+/// collection's, which keeps what is left of the wait, so that the frames
+/// that take it by turns run that wait out in the end.
+pub(super) fn end_withholding(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    if code.jit.budget.withheld.take() {
+        arm_switch_back(mutator, code);
+    }
+}
+
 /// Ends what the row of `code` was armed to run out at once for, a
-/// collection's arming or an install's: the row holds the wait that arming
-/// replaced again, the plain one for an install's, whose run-out arms it.
+/// collection's arming or an install's, withheld or not: the row holds the
+/// wait that arming replaced again, the plain one for an install's, whose
+/// run-out arms it.
 pub(super) fn end_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     let slot = &code.jit.budget;
+    slot.withheld.set(false);
     match slot.armed_for_switch.replace(SwitchArming::None) {
         SwitchArming::None => {}
         SwitchArming::Install => {
@@ -387,7 +430,7 @@ pub(super) fn rearm_all(mutator: &mut Mutator<'_>, budget: i64) {
                 armed: budget,
                 plain: budget,
             });
-            code.jit.budget.armed_for_switch.set(SwitchArming::None);
+            code.jit.budget.row_cleared();
         }
     }
 }

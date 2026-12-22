@@ -109,6 +109,14 @@ pub(crate) struct ThrownOut {
     pub(crate) scopes: Vec<Rc<CompiledCode>>,
 }
 
+/// A frame of optimized code a trap's exit left: its header's word offset,
+/// and the installation of the copy it ran, an optimized twin's its copy's
+/// (`jit::mark_trapped_frames`).
+pub(crate) struct TrappedOut {
+    pub(crate) offset: u32,
+    pub(crate) installation: u64,
+}
+
 /// Notes that the exit threw the frame at `offset`, which ran `installed`
 /// at the point `inlined`, out of its optimized code, where the exit is a
 /// collection's: made with a safepoint requested, or by an allocation that
@@ -132,6 +140,18 @@ fn note_thrown_out(
         return;
     }
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    if kind == ExitKind::Trap as u64 {
+        let body = &mutator.jit.bodies[installed.index as usize];
+        let copy = match body.twin_of_copy {
+            Some(copy) => &mutator.jit.bodies[copy as usize],
+            None => body,
+        };
+        let installation = copy.installation;
+        mutator.jit.trapped_out.push(TrappedOut {
+            offset,
+            installation,
+        });
+    }
     let for_a_collection = kind == ExitKind::EdenFull as u64
         || (kind != ExitKind::Trap as u64 && mutator.heap.safepoint_requested());
     if !for_a_collection {

@@ -4100,8 +4100,8 @@ mod leftover_armings {
         }
         assert!(after.traps > before.traps);
         assert_eq!(after.switch_back_armings, before.switch_back_armings);
-        // No row ran out: `allocate:`'s own frame, interpreted from its
-        // trap on, tries its copy without one.
+        // No row ran out: `allocate:`'s own frame goes on in baseline
+        // code, held out of its copy by its trap.
         assert_eq!(after.budget_exits, before.budget_exits);
         assert!(subject.waits("run:"));
         assert!(subject.waits("inner:then:"));
@@ -5265,4 +5265,540 @@ fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
             "the twin's polls decide"
         );
     });
+}
+
+/// A frame a trap threw out of an optimized copy stays out of that copy
+/// until its body's budget has run out of its own wait, by whichever way
+/// it would go back in (`jit::held_out_of`).
+#[cfg(debug_assertions)]
+mod trapped_frames {
+    use super::*;
+    use crate::interpreter::{Arguments, inline_cache::FeedbackBase};
+    use crate::{JitStatistics, Value};
+
+    /// Loops that hand `weight`'s send `odd` from their 31st turn on --
+    /// `own:odd:` to `until`, `blocks:odd:` from a turn its frame has its
+    /// optimized twin at, `scoped:odd:` in the loop of a body its copy
+    /// inlines, of `long` turns once -- and `usual` before, each compiled
+    /// for `usual` alone, so that the first `odd` traps and a second pass
+    /// over the site in the same copy retires it. `late:odd:` makes a block
+    /// at the turn `reifiedAt`. `loop:with:…` runs `call` at its 41st turn
+    /// and allocates past its loop, where a collection throws its frame out
+    /// with nothing of the loop left.
+    const LOOPS: &str = indoc! {"
+        class Subject = Object new (
+          |
+            usual = Usual new.
+            other = Other new.
+            until ::= 1000.
+            long ::= 3.
+            reifiedAt ::= -1.
+            first = First new.
+            second = Second new.
+            kept
+          |
+        ) (
+          class Usual = Object new () (
+            public weight = (
+              ^1
+            )
+          )
+          class Other = Object new () (
+            public weight = (
+              ^2 - 1
+            )
+          )
+          class NoCall = Object new () (
+            public go = (
+              ^0
+            )
+          )
+          class Call on: runner turns: turns with: call odd: odd then: count = Object new (
+            |
+              runner = runner.
+              turns = turns.
+              call = call.
+              odd = odd.
+              count = count.
+            |
+          ) (
+            public go = (
+              runner loop: turns with: call odd: odd then: count.
+              ^0
+            )
+          )
+          class First = Object new () (
+            allocate: count = (
+              |
+                index ::= 0.
+                sum ::= 0.
+                last
+              |
+              [index < count] whileTrue: [
+                last:: {index. index. index. index. index. index. index. index}.
+                sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+                sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+                sum:: sum - (last at: 7) - (last at: 8).
+                index:: index + 1.
+              ].
+              ^sum
+            )
+            public loop: turns with: call odd: odd then: count = (
+              |
+                total ::= 0.
+                turn ::= 0.
+              |
+              [turn < turns] whileTrue: [
+                total:: total + (self ask: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+                turn = 40 ifTrue: [total:: total + call go].
+                turn:: turn + 1.
+              ].
+              ^total + (self allocate: count)
+            )
+            ask: value = (
+              ^value weight
+            )
+          )
+          class Second = First new () ()
+          ask: value = (
+            ^value weight
+          )
+          own: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 30 ifTrue: [usual] ifFalse: [
+                turn < until ifTrue: [odd] ifFalse: [usual]]) weight.
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          polling: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (Array new: 200) size - 200.
+              total:: total + (self ask: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          inner: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + odd weight.
+              turn:: turn + 1.
+            ].
+            ^total - turns
+          )
+          scoped: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (self
+                inner: (turn = 30 ifTrue: [long] ifFalse: [3])
+                odd: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+              turn:: turn + 1.
+            ].
+            ^total + turn
+          )
+          blocks: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            kept:: [turn].
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 20000 ifTrue: [usual] ifFalse: [odd]) weight.
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          late: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 30 ifTrue: [usual] ifFalse: [odd]) weight.
+              turn = reifiedAt ifTrue: [kept:: [turn]].
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          public late: turns = (
+            ^self late: turns odd: usual
+          )
+          public lateOdd: turns = (
+            ^self late: turns odd: other
+          )
+          public longer = (
+            long:: 40000.
+          )
+          public reifying = (
+            reifiedAt:: 30.
+          )
+          public once = (
+            until:: 31.
+          )
+          public own: turns = (
+            ^self own: turns odd: usual
+          )
+          public ownOdd: turns = (
+            ^self own: turns odd: other
+          )
+          public polling: turns = (
+            ^self polling: turns odd: usual
+          )
+          public pollingOdd: turns = (
+            ^self polling: turns odd: other
+          )
+          public scoped: turns = (
+            ^self scoped: turns odd: usual
+          )
+          public scopedOdd: turns = (
+            ^self scoped: turns odd: other
+          )
+          public blocks: turns = (
+            ^self blocks: turns odd: usual
+          )
+          public blocksOdd: turns = (
+            ^self blocks: turns odd: other
+          )
+          nested: runner odd: odd then: count = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: count.
+              middle = Call on: first turns: 60 with: innermost odd: odd then: 0.
+            |
+            ^runner loop: 60 with: middle odd: usual then: 0
+          )
+          public loops: turns = (
+            first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0.
+            ^second loop: turns with: (Call on: first turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0
+          )
+          public loopOdd: turns = (
+            ^first
+              loop: turns
+              with: (Call on: first turns: 5 with: NoCall new odd: usual then: 2000)
+              odd: other
+              then: 0
+          )
+          public nestedSame: turns = (
+            ^self nested: first odd: other then: 2000
+          )
+          public nestedOther: turns = (
+            ^self nested: second odd: other then: 2000
+          )
+        ) : ()
+    "};
+
+    /// The JIT's own budget, which no loop below spends in its measured run.
+    const PLAIN_BUDGET: i64 = 240_000;
+
+    struct Subject {
+        interpreter: Interpreter,
+        instance: Root,
+    }
+
+    impl Subject {
+        /// One whose `selector` ran until its loop had its copy, compiled
+        /// for `usual` alone, the budgets armed at `budget` since and a
+        /// scavenge due every 64 KiB.
+        fn warmed(selector: &str, budget: i64) -> Subject {
+            let module = ns_syntax::parse(LOOPS).expect("parse");
+            let origin = SourceOrigin::File("test.ns".into());
+            let resolved = crate::resolve(module, LOOPS.into(), origin)
+                .unwrap_or_else(|_| panic!("the module resolves"));
+            let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+            interpreter.set_stress_caches(false);
+            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_jit_enabled(true);
+            interpreter.set_jit_stress(true);
+            interpreter.set_optimization_budget(5_000);
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let mut subject = Subject {
+                interpreter,
+                instance,
+            };
+            for _ in 0..10 {
+                subject.run(selector, 2_000);
+            }
+            subject.interpreter.set_optimization_budget(budget);
+            subject.interpreter.set_scavenge_threshold(64 * 1024);
+            subject
+        }
+
+        fn set(&mut self, name: &str) {
+            let answer = self
+                .interpreter
+                .send(&self.instance, Symbol::intern(name), &[]);
+            expect_ok(answer, name);
+        }
+
+        /// Sends `selector`, whose answer is its turns, and answers what
+        /// the JIT did meanwhile and how many scavenges ran.
+        fn run(&mut self, selector: &str, turns: i64) -> Done {
+            let scavenges = self.interpreter.collector_statistics().scavenges;
+            let before = self.interpreter.jit_statistics();
+            let argument = self.interpreter.stash(Value::small_integer(turns));
+            let answer =
+                self.interpreter
+                    .send(&self.instance, Symbol::intern(selector), &[argument]);
+            let answer = expect_ok(answer, selector);
+            let sum = self
+                .interpreter
+                .enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(sum, Some(turns), "{selector}");
+            Done {
+                before,
+                after: self.interpreter.jit_statistics(),
+                scavenges: self.interpreter.collector_statistics().scavenges - scavenges,
+            }
+        }
+    }
+
+    struct Done {
+        before: JitStatistics,
+        after: JitStatistics,
+        scavenges: usize,
+    }
+
+    impl Done {
+        /// The traps, the copies retired and the switches into one.
+        fn counts(&self) -> [u64; 3] {
+            [
+                self.after.traps - self.before.traps,
+                self.after.made_not_entrant - self.before.made_not_entrant,
+                self.after.optimized_switches - self.before.optimized_switches,
+            ]
+        }
+    }
+
+    /// A trap in the looping frame's own scope leaves it interpreted, whose
+    /// next backward jump would switch it without a budget.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_in_the_frame_s_own_scope_keeps_it_out() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        let done = subject.run("ownOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+    }
+
+    /// A trap in an inlined callee leaves the frame in baseline code, whose
+    /// own poll with a scavenge due would switch it once that is served.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_safepoint_at_its_own_poll_keeps_a_trapped_frame_out() {
+        let mut subject = Subject::warmed("polling:", PLAIN_BUDGET);
+        let before_the_trap = subject.run("polling:", 30);
+        let done = subject.run("pollingOdd:", 300);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(done.scavenges >= before_the_trap.scavenges + 2);
+        assert_eq!(done.counts()[..2], [1, 0]);
+    }
+
+    /// An arming a collection's exit made for another activation of the
+    /// body, which returned without taking it, sends no trapped frame back.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn another_activation_s_arming_keeps_a_trapped_frame_out() {
+        let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+        let done = subject.run("loopOdd:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(done.after.switch_back_armings > done.before.switch_back_armings);
+        assert!(
+            done.after.budget_exits > done.before.budget_exits,
+            "the frame took the arming"
+        );
+        assert_eq!(done.counts(), [1, 0, 0]);
+    }
+
+    /// The mark lasts until the body's own wait has run out: the frame then
+    /// switches into the copy it trapped in, whose site is handed `usual`
+    /// again.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_switches_once_its_budget_ran_out() {
+        let runs = [200, 40_000].map(|turns| {
+            let mut subject = Subject::warmed("own:", 100_000);
+            subject.set("once");
+            let done = subject.run("ownOdd:", turns);
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            (done.counts(), budget_exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(runs, [([1, 0, 0], 0), ([1, 0, 1], 1)]);
+    }
+
+    /// The loop of a scope the copy had inlined takes its caller's frame
+    /// no more back into the copy that trapped than the caller's own does.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_inlined_scope_s_loop_keeps_its_trapped_caller_out() {
+        let mut subject = Subject::warmed("scoped:", PLAIN_BUDGET);
+        let done = subject.run("scopedOdd:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+    }
+
+    /// While its caller is held out, the loop of a body the copy inlined is
+    /// no candidate for that copy: its run-out asks for a copy of its own.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_loop_below_a_trapped_caller_gets_a_copy_of_its_own() {
+        let mut subject = Subject::warmed("scoped:", 20_000);
+        subject.set("longer");
+        let done = subject.run("scopedOdd:", 32);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+        assert_eq!(
+            done.after.optimized_switches_folding, done.before.optimized_switches_folding,
+            "it switched into its own copy"
+        );
+        assert_eq!(
+            done.after.optimized_bodies,
+            done.before.optimized_bodies + 1
+        );
+    }
+
+    /// A frame reified in the turn it trapped in, on its way to its
+    /// backward jump, has no optimized twin compiled while it is held out.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_reified_since_has_no_twin_compiled() {
+        let mut subject = Subject::warmed("late:", PLAIN_BUDGET);
+        subject.set("reifying");
+        let done = subject.run("lateOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+        assert_eq!(done.after.optimized_twins, done.before.optimized_twins);
+    }
+
+    /// A reified frame that switched into its copy's optimized twin and
+    /// trapped there is held out of the twin as any other is of its copy.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_in_an_optimized_twin_keeps_its_frame_out() {
+        let mut subject = Subject::warmed("blocks:", 20_000);
+        subject.run("blocks:", 20_200);
+        let done = subject.run("blocksOdd:", 20_200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+        assert_eq!(
+            done.after.optimized_switches_into_twins,
+            done.before.optimized_switches_into_twins + 1
+        );
+    }
+
+    /// A caller a trap threw out with the frame that trapped is held out of
+    /// the copy where it ran the same one, and takes the arming the frame
+    /// that trapped left it where it ran another: here one of the same
+    /// body, for a receiver of another class.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_holds_back_the_callers_that_ran_the_same_copy() {
+        let runs = ["nestedSame:", "nestedOther:"].map(|selector| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run(selector, 60);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            (done.counts(), armings, budget_exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        // The arming sends each frame that spends it to the interpreter
+        // once, and not at every turn the frame that trapped goes on.
+        assert_eq!(runs, [([1, 0, 0], 1, 2), ([1, 0, 1], 1, 2)]);
+    }
+
+    /// A frame is held out of the very copy that trapped, for the run-outs
+    /// of its body's budget counted then: a copy compiled in that one's
+    /// place takes it at once.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn only_the_copy_that_trapped_holds_a_frame_out() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        let selector = Symbol::intern("own:odd:");
+        subject.interpreter.enter(|mutator| {
+            let receiver = mutator.fetch(&subject.instance);
+            let current_class = mutator.class_of(receiver);
+            let method = mutator
+                .heap
+                .class_application(current_class)
+                .and_then(|application| application.mixin.compiled_method(selector).cloned())
+                .expect("the method");
+            let code = std::rc::Rc::clone(&method.code);
+            let arguments = [Value::small_integer(1), Value::small_integer(1)];
+            let activation = mutator
+                .heap
+                .push_activation(
+                    crate::heap::ActivationHeader {
+                        receiver,
+                        current_class: Some(current_class),
+                        kind: crate::types::ActivationKind::Method(selector),
+                        method: Some(method),
+                        code: std::rc::Rc::clone(&code),
+                        feedback_base: FeedbackBase::NOT_ASSIGNED,
+                        then: crate::types::Continuation::Deliver,
+                        counted: true,
+                    },
+                    Arguments::Values(&arguments.as_slice()),
+                    0,
+                )
+                .expect("room");
+            let installation =
+                crate::jit::copy_of_activation(&mutator.jit, &mutator.heap, activation)
+                    .map(|(_, copy)| copy.installation);
+            let run_outs = code.jit.budget.run_outs();
+            let mut held = |installation: u64| {
+                let trapped_in = crate::heap::TrappedIn {
+                    installation,
+                    run_outs,
+                };
+                mutator
+                    .heap
+                    .set_activation_trapped_in(activation, Some(trapped_in));
+                crate::jit::is_held(mutator, activation)
+            };
+            if let Some(installation) = installation {
+                assert!(!held(installation + 1));
+                assert!(held(installation));
+                code.jit.budget.count_run_out();
+                assert!(!held(installation));
+            }
+            mutator.heap.pop_activation(activation);
+            assert!(polls::a_stress_mode_is_on() || installation.is_some());
+        });
+    }
 }

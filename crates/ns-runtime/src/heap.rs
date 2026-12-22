@@ -814,6 +814,38 @@ struct ActivationStack {
     /// Machine code reads and writes the count in place, so it lives
     /// there and nowhere else.
     machine_words: MachineWords,
+    /// What each frame whose flags say `trapped` was thrown out of.
+    trapped: TrappedFrames,
+}
+
+/// The optimized copy a trap threw a frame out of, and when: what decides
+/// how long the frame stays out of that copy (`jit::held_out_of`). Names
+/// no object, frame or body, so that nothing has to rewrite it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrappedIn {
+    /// The copy's installation (`jit::InstalledBody`), which no other copy
+    /// has, one compiled in its place included.
+    pub(crate) installation: u64,
+    /// How often the budget of the frame's body had run out of its own
+    /// wait (`jit::budgets::BudgetSlot::run_outs`).
+    pub(crate) run_outs: u64,
+}
+
+/// The `TrappedIn` of every frame on the stack whose flags say `trapped`,
+/// by its offset, ascending. No pop removes one, since a pop asks nothing
+/// for the mark: a record is read only for a frame whose flags hold the
+/// bit, which a pushed frame's never do, and the next record at its offset
+/// or below replaces it, so that the table is never longer than the stack
+/// was deep.
+#[derive(Default)]
+struct TrappedFrames(Vec<TrappedFrame>);
+
+struct TrappedFrame {
+    offset: u32,
+    trapped_in: TrappedIn,
+    /// The marked activation's generation, which the frame read must have.
+    #[cfg(debug_assertions)]
+    generation: u32,
 }
 
 /// Hands every word of `words` to `tracer`: words of the activation
@@ -828,11 +860,12 @@ fn trace_words<T: crate::trace::Tracer>(words: &mut [u64], tracer: &mut T) {
     }
 }
 
-/// The bits of a debug build's generation counter: inside 31, so that a
+/// The bits of a debug build's generation counter, as many as a flags word
+/// has for one (`frames::GENERATION_SHIFT`), so that a
 /// generation reads back as the `u32` a handle holds whatever the counter
 /// has wrapped through.
 #[cfg(debug_assertions)]
-const GENERATION_MASK: u32 = 0x7FFF_FFFF;
+const GENERATION_MASK: u32 = 0x3FFF_FFFF;
 
 // The compiler leaves the header's words out of the register numbering by
 // this many numbers, so the two must agree.
@@ -1762,7 +1795,51 @@ impl ActivationStack {
             innermost: NO_FRAME,
             live: 0,
             machine_words: machine_words.clone(),
+            trapped: TrappedFrames::default(),
         }
+    }
+
+    /// What the frame at `offset` was thrown out of by a trap, `None` for a
+    /// frame no trap threw out, or none whose mark stands.
+    fn trapped_in(&self, offset: u32) -> Option<TrappedIn> {
+        let flags = self.flags(offset);
+        if !flags.trapped {
+            return None;
+        }
+        let frames = &self.trapped.0;
+        let Ok(index) = frames.binary_search_by_key(&offset, |frame| frame.offset) else {
+            unreachable!("internal: a frame marked as trapped has its record");
+        };
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            frames[index].generation, flags.generation,
+            "internal: a trapped frame's record is another activation's"
+        );
+        Some(frames[index].trapped_in)
+    }
+
+    /// Records that a trap threw the frame at `offset` out of `trapped_in`,
+    /// or that nothing holds it any more. Every record at the offset or
+    /// above it goes: the frames above, if any, are the scopes the same
+    /// exit laid out, which are marked after it if at all.
+    fn set_trapped_in(&mut self, offset: u32, trapped_in: Option<TrappedIn>) {
+        let flags = FrameFlags {
+            trapped: trapped_in.is_some(),
+            ..self.flags(offset)
+        };
+        self.set_header_word(offset, frame_header::FLAGS, flags.word());
+        let Some(trapped_in) = trapped_in else {
+            return;
+        };
+        let frames = &mut self.trapped.0;
+        let kept = frames.partition_point(|frame| frame.offset < offset);
+        frames.truncate(kept);
+        frames.push(TrappedFrame {
+            offset,
+            trapped_in,
+            #[cfg(debug_assertions)]
+            generation: flags.generation,
+        });
     }
 
     /// The generation the next frame pushed takes: one past the last,
@@ -1772,7 +1849,7 @@ impl ActivationStack {
     #[cfg(debug_assertions)]
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "the word holds a generation, masked to 31 bits"
+        reason = "the word holds a generation, masked to 30 bits"
     )]
     fn peek_next_generation(&self) -> u32 {
         let last = self.machine_words.get(MachineWord::NextGeneration) as u32;
@@ -1959,6 +2036,9 @@ struct Suspension<'gc> {
     entered_level: ApplicationIndex,
     /// See `FrameFlags::retains_registers`.
     retains_registers: bool,
+    /// See `FrameFlags::trapped`: the frame resumed is as much the one the
+    /// trap threw out as the frame suspended was.
+    trapped_in: Option<TrappedIn>,
 }
 
 /// The heap's side table of suspended activations, a row per frame,
@@ -1977,6 +2057,7 @@ impl crate::trace::Trace for Suspension<'_> {
             counted: _,           // not a handle
             entered_level: _,     // not a handle
             retains_registers: _, // not a handle
+            trapped_in: _,        // not a handle
         } = self;
         tracer.frame(frame);
         then.trace(tracer);
@@ -9867,6 +9948,7 @@ impl<'gc> Heap<'gc> {
                 counted: flags.counted,
                 entered_level: ApplicationIndex::from_raw(frames::number_as_u32(entered_level)),
                 retains_registers: flags.retains_registers,
+                trapped_in: self.stack.trapped_in(offset),
             });
             let sender = match sender {
                 Some(sender) => self.store(Value::object(self.frame_object(sender))),
@@ -10044,6 +10126,9 @@ impl<'gc> Heap<'gc> {
         self.stack.live += 1;
         #[cfg(debug_assertions)]
         self.stack.advance_generation();
+        if suspension.trapped_in.is_some() {
+            self.stack.set_trapped_in(offset, suspension.trapped_in);
+        }
         self.activation_handle(offset)
     }
 
@@ -11744,7 +11829,7 @@ impl<'gc> Heap<'gc> {
             ..FrameFlags::new(kind_tag::METHOD, argument_count, true, false)
         };
         let Ok(mask) = i32::try_from(GENERATION_MASK) else {
-            unreachable!("internal: a generation fits 31 bits");
+            unreachable!("internal: a generation fits 30 bits");
         };
         let Ok(flags_register) = u16::try_from(frame_header::FLAGS) else {
             unreachable!("internal: the header's words are numbered from 0 to 12");
@@ -12250,6 +12335,29 @@ impl<'gc> Heap<'gc> {
         };
         self.stack
             .set_header_word(activation.offset, frame_header::FLAGS, flags.word());
+    }
+
+    /// What `activation` was thrown out of by a trap, while the mark stands
+    /// (`FrameFlags::trapped`).
+    #[cfg(ns_jit)]
+    pub(crate) fn activation_trapped_in(
+        &self,
+        activation: ActivationReference,
+    ) -> Option<TrappedIn> {
+        self.check_activation(activation);
+        self.stack.trapped_in(activation.offset)
+    }
+
+    /// Marks `activation` as thrown out of `trapped_in` by a trap, or ends
+    /// its mark.
+    #[cfg(ns_jit)]
+    pub(crate) fn set_activation_trapped_in(
+        &mut self,
+        activation: ActivationReference,
+        trapped_in: Option<TrappedIn>,
+    ) {
+        self.check_activation(activation);
+        self.stack.set_trapped_in(activation.offset, trapped_in);
     }
 
     /// Makes the frames an exit materialized the stack's: `innermost` the
@@ -22704,6 +22812,50 @@ mod tests {
         let resumed = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
         heap.pop_activation(resumed);
         let resumed = heap.resume_activation(bottom_frame, FeedbackBase::NOT_ASSIGNED);
+        heap.pop_activation(resumed);
+    }
+
+    /// The mark of a frame a trap threw out goes with the activation: its
+    /// pop ends it for whatever is pushed at its offset next, and its
+    /// suspension takes it along and brings it back, a mark of the frame
+    /// below untouched.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_s_mark_goes_with_its_activation() {
+        fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
+            heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+                .expect("the stack holds the frame")
+        }
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Trapped");
+        let [first, second] = [1, 2].map(|installation| TrappedIn {
+            installation,
+            run_outs: 7,
+        });
+        let below = push(&mut heap, class);
+        assert_eq!(heap.activation_trapped_in(below), None);
+        heap.set_activation_trapped_in(below, Some(first));
+        let popped = push(&mut heap, class);
+        heap.set_activation_trapped_in(popped, Some(second));
+        let offset = popped.offset;
+        heap.pop_activation(popped);
+        let top = push(&mut heap, class);
+        assert_eq!(top.offset, offset);
+        assert_eq!(heap.activation_trapped_in(top), None);
+        assert_eq!(heap.activation_trapped_in(below), Some(first));
+
+        heap.set_activation_trapped_in(top, Some(second));
+        let (below_frame, top_frame) = (heap.reify(below), heap.reify(top));
+        heap.retain_registers(top);
+        heap.suspend_activations(0);
+        let resumed = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
+        assert_eq!(heap.activation_trapped_in(resumed), Some(second));
+        heap.pop_activation(resumed);
+        let resumed = heap.resume_activation(below_frame, FeedbackBase::NOT_ASSIGNED);
+        assert_eq!(heap.activation_trapped_in(resumed), Some(first));
+        heap.set_activation_trapped_in(resumed, None);
+        assert_eq!(heap.activation_trapped_in(resumed), None);
         heap.pop_activation(resumed);
     }
 

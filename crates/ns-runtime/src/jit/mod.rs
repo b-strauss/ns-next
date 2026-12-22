@@ -1832,6 +1832,10 @@ pub(crate) struct JitState {
     /// the innermost goes back in at its poll (`arm_for_switch_back`).
     #[cfg(ns_jit)]
     pub(crate) thrown_out: Vec<materialize::ThrownOut>,
+    /// The frames of optimized code a trap's exit left, outermost first,
+    /// while the exit is taken: noted by its walk (`mark_trapped_frames`).
+    #[cfg(ns_jit)]
+    pub(crate) trapped_out: Vec<materialize::TrappedOut>,
     /// How many armings for a switch were made, which `budgets` alone
     /// counts and an exit compares with its copy's last look
     /// (`materialize::note_thrown_out`).
@@ -2038,6 +2042,15 @@ pub(crate) struct JitState {
     /// arming had replaced (`SwitchArming::Collection`), below zero where
     /// it ran out too: read and cleared as `switch_exit` is.
     replaced_wait: Option<i64>,
+    /// Whether the budget leaf's last run-out was an arming's, taken by a
+    /// frame that may not switch and made again: its exit has nothing to
+    /// decide. Read and cleared as `switch_exit` is.
+    kept_arming: bool,
+    /// Whether the run loop entered the stretch machine code runs at a
+    /// backward jump of a frame that may not switch into its copy
+    /// (`held_out_of`): an arming that frame takes is withheld until the
+    /// stretch ends (`at_back_edge`).
+    in_a_held_stretch: bool,
     /// Whether a frame may switch into an optimized copy at a loop's head
     /// at all (`set_optimized_switch`): off, a frame of a pair with its
     /// copy installed goes on in its baseline code, as a frame of a
@@ -2363,6 +2376,8 @@ impl JitState {
             #[cfg(ns_jit)]
             thrown_out: Vec::new(),
             #[cfg(ns_jit)]
+            trapped_out: Vec::new(),
+            #[cfg(ns_jit)]
             switch_armings: budgets::SwitchArmings::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
@@ -2417,6 +2432,8 @@ impl JitState {
             switch_stress: stress_switch_from_env(),
             switch_exit: false,
             replaced_wait: None,
+            kept_arming: false,
+            in_a_held_stretch: false,
             switch_enabled: true,
             run_floor: 0,
             #[cfg(ns_jit)]
@@ -3669,6 +3686,8 @@ impl JitState {
             #[cfg(ns_jit)]
             thrown_out: Vec::new(),
             #[cfg(ns_jit)]
+            trapped_out: Vec::new(),
+            #[cfg(ns_jit)]
             switch_armings: budgets::SwitchArmings::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
@@ -3719,6 +3738,8 @@ impl JitState {
             switch_stress: false,
             switch_exit: false,
             replaced_wait: None,
+            kept_arming: false,
+            in_a_held_stretch: false,
             switch_enabled: true,
             run_floor: 0,
             #[cfg(ns_jit)]
@@ -6357,7 +6378,10 @@ fn point_budget_word(
 /// and at the body's entry, or for a frame nothing can take, it puts the
 /// wait the arming replaced back, less what was spent. Only where that
 /// wait ran out as well is it the run-out it would have been without the
-/// arming.
+/// arming. A frame a trap threw out of its copy (`held_out_of`), which may
+/// not switch, takes no arming at a backward jump, a collection's or an
+/// install's: the wait goes on, and the arming is made again for the
+/// activation it was meant for.
 ///
 /// Under the optimize stress mode, whose budgets are armed at 0 so that
 /// each body's first spend requests that body's optimization
@@ -6406,6 +6430,39 @@ pub(crate) fn budget_spent(
         recorded,
         left,
     } = budgets::run_out(mutator, &code);
+    // What an arming's run-out left of the body's own wait; an install's
+    // stands for the plain one.
+    let (kept_wait, kept_arming) = match armed_for {
+        SwitchArming::None => (None, recorded),
+        SwitchArming::Collection { wait } => (Some(wait_after(wait, left)), recorded),
+        SwitchArming::Install => {
+            let plain = mutator.jit.optimization_budget;
+            let arming = budgets::BudgetArming {
+                armed: plain,
+                plain,
+            };
+            (Some(plain.saturating_add(left)), arming)
+        }
+    };
+    if let Some(wait) = kept_wait.filter(|wait| *wait >= 0) {
+        // An arming another activation was meant to take: it says nothing
+        // of the wait the frame a trap threw out is held to.
+        if spend == Spend::BackJump && entry_frame_is_held(mutator, frame_address) {
+            budgets::put_back(mutator, &code, kept_arming, wait);
+            if mutator.jit.in_a_held_stretch {
+                code.jit.budget.withhold();
+                return false;
+            }
+            // The run loop entered this stretch at a return, which asks
+            // nothing for the mark: the frame leaves once for its backward
+            // jump, which begins a stretch that withholds the arming.
+            budgets::arm_switch_back(mutator, &code);
+            mutator.jit.kept_arming = true;
+            return true;
+        }
+    } else {
+        code.jit.budget.count_run_out();
+    }
     let customized = code.kind == crate::bytecode::CodeKind::Method
         && mutator
             .jit
@@ -6423,8 +6480,7 @@ pub(crate) fn budget_spent(
         None
     };
     let due = optimization_due(mutator, &code, frame);
-    if let SwitchArming::Collection { wait } = armed_for {
-        let carried = wait_after(wait, left);
+    if let (SwitchArming::Collection { .. }, Some(carried)) = (armed_for, kept_wait) {
         let may_switch = match due {
             Due::Not => false,
             Due::Optimize => true,
@@ -6445,17 +6501,12 @@ pub(crate) fn budget_spent(
     // The run-out an install armed, by a frame of another key: the spend
     // counted against the plain wait, which an install armed before, so
     // that the frame asks for its copy only where that wait ran out too.
-    if armed_for == SwitchArming::Install && due == Due::Optimize {
-        let plain = mutator.jit.optimization_budget;
-        let carried = plain.saturating_add(left);
-        if carried >= 0 {
-            let recorded = budgets::BudgetArming {
-                armed: plain,
-                plain,
-            };
-            budgets::put_back(mutator, &code, recorded, carried);
-            return false;
-        }
+    if armed_for == SwitchArming::Install
+        && due == Due::Optimize
+        && let Some(carried) = kept_wait.filter(|wait| *wait >= 0)
+    {
+        budgets::put_back(mutator, &code, kept_arming, carried);
+        return false;
     }
     match due {
         // The frame leaves for the interpreter, whose next backward jump
@@ -6557,6 +6608,73 @@ fn optimization_due<'gc>(
         Due::Switch
     } else {
         Due::Optimize
+    }
+}
+
+/// Whether `activation` may not switch into `copy`, the copy of its body:
+/// a trap threw it out of that very copy, whose speculation would most
+/// likely fail for it again and retire the copy, and its body's budget has
+/// not run out of its own wait since. A copy compiled in its place, with
+/// the feedback the trap widened, holds nothing back.
+#[cfg(ns_jit)]
+fn held_out_of(heap: &Heap<'_>, activation: ActivationReference, copy: &InstalledBody) -> bool {
+    heap.activation_trapped_in(activation)
+        .is_some_and(|trapped_in| {
+            let slot = &heap.activation_code(activation).jit.budget;
+            trapped_in.installation == copy.installation && trapped_in.run_outs == slot.run_outs()
+        })
+}
+
+/// `held_out_of` for `activation` and the copy it has, if it has one.
+#[cfg(ns_jit)]
+fn is_held(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
+    copy_of_activation(&mutator.jit, &mutator.heap, activation)
+        .is_some_and(|(_, copy)| held_out_of(&mutator.heap, activation, copy))
+}
+
+/// `is_held` for the frame whose register 0 is at `frame_address`, running
+/// machine code: only the frame the run loop entered the stretch at can be
+/// marked, since a frame a compiled call entered was never thrown out.
+#[cfg(ns_jit)]
+fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
+    mutator.heap.top_activation().is_some_and(|entry| {
+        let base = Heap::register_base_index(mutator.heap.activation_register_base(entry));
+        mutator.heap.machine_register_base_index(frame_address) == Some(base)
+            && is_held(mutator, entry)
+    })
+}
+
+/// Marks the frames the trap's exit just taken threw out of the copy that
+/// trapped, the innermost's: it, and every caller that ran the same copy,
+/// whose next pass over the site would meet what this one met. A caller
+/// that ran another copy is left unmarked, since nothing that copy
+/// speculated on failed, and so is a scope the copy had inlined: the copy
+/// is its caller's, whose mark keeps the scope's loop out of it too, and
+/// the scope's own copy did not trap. Called once the trap is counted: a
+/// copy it retired holds no frame back.
+#[cfg(ns_jit)]
+fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
+    let trapped_out = std::mem::take(&mut mutator.jit.trapped_out);
+    let Some(installation) = trapped_out.last().map(|frame| frame.installation) else {
+        unreachable!("internal: a trap leaves a frame of optimized code");
+    };
+    for frame in trapped_out {
+        if frame.installation != installation {
+            continue;
+        }
+        let activation = mutator.heap.machine_activation_at(frame.offset);
+        let stands = copy_of_activation(&mutator.jit, &mutator.heap, activation)
+            .is_some_and(|(_, copy)| copy.installation == installation);
+        if stands {
+            let code = mutator.heap.activation_code(activation);
+            let trapped_in = crate::heap::TrappedIn {
+                installation,
+                run_outs: code.jit.budget.run_outs(),
+            };
+            mutator
+                .heap
+                .set_activation_trapped_in(activation, Some(trapped_in));
+        }
     }
 }
 
@@ -6728,7 +6846,9 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         }
         let reified = heap.activation_reified(activation).is_some();
         let stands = copy_of_activation(&mutator.jit, heap, activation).is_some_and(|(_, copy)| {
-            if !has_standing_poll(copy, code_id, target, chain.len()) {
+            if !has_standing_poll(copy, code_id, target, chain.len())
+                || held_out_of(heap, activation, copy)
+            {
                 return false;
             }
             // A reified frame takes the copy's twin, whose own polls and
@@ -9008,7 +9128,10 @@ fn record_osr_refusal(
 /// of the loop's head where the copy's facts hold
 /// (`switch_into_optimized`): the copy's frame, the caller's or its own,
 /// is answered with where it goes on, `floor` the run's base, below which
-/// no frame is the run's to switch.
+/// no frame is the run's to switch. A frame a trap threw out of its copy
+/// is not switched (`held_out_of`); it goes on in baseline code, where it
+/// spends the budget it waits for, and an arming it takes from the row
+/// meanwhile is made again once this stretch of machine code ends.
 #[cold]
 #[inline(never)]
 pub(crate) fn at_back_edge(
@@ -9057,10 +9180,16 @@ pub(crate) fn at_back_edge(
             PendingKind::OsrEntered { loop_head: target },
         ));
     }
-    Some((
-        activation,
-        run_machine_code(mutator, activation, register_base, entry),
-    ))
+    #[cfg(ns_jit)]
+    {
+        mutator.jit.in_a_held_stretch = is_held(mutator, activation);
+    }
+    let resumption = run_machine_code(mutator, activation, register_base, entry);
+    #[cfg(ns_jit)]
+    if std::mem::take(&mut mutator.jit.in_a_held_stretch) {
+        budgets::end_withholding(mutator, code);
+    }
+    Some((activation, resumption))
 }
 
 /// How many frames up the stack from a frame at a backward jump the
@@ -9130,7 +9259,8 @@ fn standing_polls(
 /// with a poll at that head standing for the frames between. A reified
 /// frame takes only the twin, and ends the search, since every longer
 /// chain holds it among the scopes inlined, which optimized code keeps no
-/// reified word for.
+/// reified word for. A frame held out of the copy (`held_out_of`) would
+/// not enter the twin, so none is compiled for it.
 #[cfg(ns_jit)]
 fn twin_wanted(
     mutator: &Mutator<'_>,
@@ -9150,6 +9280,7 @@ fn twin_wanted(
             let (index, copy) = copy_of_activation(&mutator.jit, heap, activation)?;
             return (copy.optimized_twin.is_none()
                 && copy.twin_compile.is_some()
+                && !held_out_of(heap, activation, copy)
                 && has_standing_poll(copy, code_id, target, length))
             .then_some(index);
         }
@@ -9282,7 +9413,11 @@ fn switch_into_optimized(
             break;
         }
         let reified = heap.activation_reified(physical).is_some();
-        let copy = copy_of_activation(&mutator.jit, heap, physical).map(|(_, copy)| copy);
+        // A copy a trap threw the frame out of is none it tries, and no
+        // refusal: the frame looks for another as though it had none.
+        let copy = copy_of_activation(&mutator.jit, heap, physical)
+            .map(|(_, copy)| copy)
+            .filter(|copy| !held_out_of(heap, physical, copy));
         // A reified frame's copy without a twin -- refused, or no room for
         // it -- refuses the frame as it refused every reified frame
         // before twins.
@@ -10347,6 +10482,7 @@ fn resumption_after_exit(
         } => {
             debug_assert!(optimized, "internal: only optimized code traps");
             count_trap(mutator, innermost, physical, (site, program_counter));
+            mark_trapped_frames(mutator);
             Resumption::Interpreted {
                 activation: innermost,
                 program_counter,
@@ -10427,11 +10563,15 @@ fn resumption_after_exit(
             // nothing is due, and its budget waits the plain wait.
             let asked = std::mem::take(&mut mutator.jit.switch_exit);
             let replaced = mutator.jit.replaced_wait.take();
+            let kept_arming = std::mem::take(&mut mutator.jit.kept_arming);
             let code = mutator.heap.activation_code(innermost);
             // Where a collection armed the row, the run-out says nothing
             // of how often the body ran: the wait goes on where it stood,
             // the frame switched or not.
-            if let Some(wait) = replaced.filter(|wait| *wait >= 0) {
+            if kept_arming {
+                // The arming stands, and the frame goes on interpreted to
+                // its backward jump (`budget_spent`).
+            } else if let Some(wait) = replaced.filter(|wait| *wait >= 0) {
                 let recorded = code.jit.budget.arming();
                 budgets::put_back(mutator, &code, recorded, wait);
             } else if switch_candidate(mutator, innermost, program_counter) {
