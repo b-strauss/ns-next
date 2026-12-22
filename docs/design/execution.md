@@ -16308,7 +16308,9 @@ splitting;
 [issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
 calls into callees without machine code;
 [issue 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
-the work as a whole.
+the work as a whole;
+[issue 445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md),
+machine code under an enforced shadow stack.
 
 ## The baseline JIT's foundation
 
