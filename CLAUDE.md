@@ -1340,10 +1340,15 @@ Larger work goes in this order: the design, its decisions put to the user
 one at a time (`making-design-decisions`); the user's approval of the
 design; the question whether it is to be built now; if so, a written plan
 (`superpowers:writing-plans`); the user's approval of the plan; then its
-implementation (`superpowers:subagent-driven-development`). A "yes" to
-a decision is that decision and no order to build. Before the plan is
-approved there is no branch and no change to code or tests. A small,
-self-contained change the user asks for directly needs no plan.
+implementation (`superpowers:subagent-driven-development`). Before the
+plan is approved there is no branch and no change to code or tests. A
+small, self-contained change the user asks for directly needs no plan.
+
+A "yes" answers the question that was asked and nothing else: a yes to a
+decision is no order to build, and a yes to a merge is no order to start
+the next piece of work. What was only announced beside the question is
+not approved by it. The next piece of work, its plan and the
+investigation for it included, starts on the user's word.
 
 A design is built by one plan. It is split into several only where a
 result can still overturn a decision the later steps rest on, never
