@@ -22,15 +22,18 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode, SetThreadContext,
     SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER, WaitForDebugEvent,
 };
-use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::SystemServices::{
+    DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD, PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DEBUG_ONLY_THIS_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetCurrentThreadStackLimits, GetExitCodeProcess, GetProcessMitigationPolicy,
     InitializeProcThreadAttributeList, OpenThread, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROCESS_INFORMATION, ProcessUserShadowStackPolicy, ResumeThread, STARTUPINFOEXW, SuspendThread,
-    THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE, PROCESS_INFORMATION, ProcessUserShadowStackPolicy,
+    ResumeThread, STARTUPINFOEXW, SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::*;
@@ -152,8 +155,10 @@ unsafe extern "system" fn last_filter(_: *const EXCEPTION_POINTERS) -> i32 {
 /// end (`push`). Answers only if nothing faulted.
 fn fault(case: &str) {
     fn leaf(_: &mut (), _: [u64; 3]) -> u64 {
-        // SAFETY: none: the read faults and ends the process, which is a
-        // child started for that.
+        // SAFETY: the load reads no memory of the program's: Windows never
+        // maps address 0, so it faults, and the thread does not go on after
+        // it, since no handler here resumes it. The process is a child
+        // started to end this way.
         unsafe { std::arch::asm!("mov rax, [rax]", inout("rax") 0u64 => _) };
         0
     }
@@ -369,7 +374,9 @@ pub struct ShadowStack {
     strict: bool,
 }
 
-pub fn shadow_stack() -> ShadowStack {
+/// `None` on a Windows that knows no such policy, before 10 version 2004,
+/// and so has no shadow stack.
+pub fn shadow_stack() -> Option<ShadowStack> {
     // SAFETY: plain data, for which all-zero is a valid value.
     let mut policy: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY = unsafe { zeroed() };
     // SAFETY: the call writes the structure it is given, whose size it is
@@ -382,14 +389,11 @@ pub fn shadow_stack() -> ShadowStack {
             size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
         )
     };
-    // A Windows before 10 version 2004 knows no such policy and has no
-    // shadow stack.
-    let flags = if answered == 0 {
-        0
-    } else {
-        // SAFETY: every bit pattern is a valid `Flags`.
-        unsafe { policy.Anonymous.Flags }
-    };
+    if answered == 0 {
+        return None;
+    }
+    // SAFETY: every bit pattern is a valid `Flags`.
+    let flags = unsafe { policy.Anonymous.Flags };
     let mut pointer = 0u64;
     // SAFETY: `rdsspq rax` answers the shadow stack's pointer and does
     // nothing, `rax` staying 0, where there is none.
@@ -400,11 +404,11 @@ pub fn shadow_stack() -> ShadowStack {
             options(nomem, nostack, preserves_flags)
         );
     }
-    ShadowStack {
+    Some(ShadowStack {
         enabled: flags & 1 != 0,
         in_force: pointer != 0,
         strict: flags & (1 << 4) != 0,
-    }
+    })
 }
 
 /// `test` run again as `case` in a child whose exploit mitigation policy is
@@ -489,6 +493,10 @@ fn run_child_with_policy(test: &str, case: &str, policy: u64) -> i32 {
 /// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
 const SHADOW_STACK_ALWAYS_ON: u64 = 1 << 28;
 const SHADOW_STACK_STRICT: u64 = 3 << 28;
+/// `PROCESS_CREATION_MITIGATION_POLICY2_CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF`:
+/// the process may mark its own code compatible, which otherwise only
+/// another process may do for it.
+const MARKING_ITS_OWN_CODE: u64 = 2 << 48;
 
 /// The exit codes of a child of the shadow stack's test that ran to its
 /// end, by whether its policy was in force.
@@ -498,13 +506,13 @@ const ENDED_WITH_STRICT: i32 = 42;
 
 /// One child of the shadow stack's test: `<kind> <stack>`.
 fn run_under_the_shadow_stack(case: &str) {
-    let (kind, stack) = case.split_once(' ').expect("a case of two parts");
+    let (kind, stack) = case.rsplit_once(' ').expect("a case of two parts");
     let stack = Stack::named(stack);
     match kind {
         "calls" => {
-            code_on_its_own_stack_calls_rust_on_the_thread_s();
-            a_panic_caught_inside_a_leaf_goes_on();
-            a_leaf_enters_code_again();
+            call_a_leaf(stack);
+            catch_a_panic(stack);
+            enter_again(stack);
         }
         "again" => {
             resume_after_a_fault(stack, Resumption::Again);
@@ -512,8 +520,65 @@ fn run_under_the_shadow_stack(case: &str) {
         "elsewhere" => {
             resume_after_a_fault(stack, Resumption::Elsewhere);
         }
+        "marked calls" => {
+            let own = OwnStack::new();
+            let program = code_calling_a_leaf(stack);
+            mark_compatible(&program);
+            let mut caught = 0;
+            program.enter(&own.block(), &mut caught, &[panicking_and_catching]);
+            assert_eq!(caught, 1);
+        }
+        "marked rewritten" => {
+            let own = OwnStack::new();
+            let program = code_rewriting_a_return_address(stack);
+            mark_compatible(&program);
+            assert_eq!(program.enter(&own.block(), &mut (), &[]), REWRITTEN);
+        }
         _ => assert_eq!(rewrite_a_return_address(stack), REWRITTEN),
     }
+}
+
+type MarkCompatible = unsafe extern "system" fn(
+    HANDLE,
+    u16,
+    *mut PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE,
+) -> windows_sys::core::BOOL;
+
+/// `SetProcessDynamicEnforcedCetCompatibleRanges`, which came to Windows 10
+/// version 2004 with an update
+/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicenforcedcetcompatibleranges):
+/// looked up, since an import would keep the whole test binary from
+/// starting where it is missing.
+fn marking_function() -> Option<MarkCompatible> {
+    // SAFETY: both names end with a zero, kernel32.dll is loaded in every
+    // process and never unloaded, and the function has the type its page
+    // gives.
+    unsafe {
+        let library = GetModuleHandleW(windows_sys::core::w!("kernel32.dll"));
+        let function = GetProcAddress(
+            library,
+            windows_sys::core::s!("SetProcessDynamicEnforcedCetCompatibleRanges"),
+        )?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            MarkCompatible,
+        >(function))
+    }
+}
+
+/// Marks the program's zone as code compatible with the shadow stack.
+fn mark_compatible(program: &Program) {
+    let mark = marking_function().expect("the parent asked for it");
+    let zone = program.writer.zone();
+    let mut range = PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE {
+        BaseAddress: zone.executable_address(CodeOffset(0)),
+        Size: program.writer.committed(),
+        Flags: DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD,
+    };
+    // SAFETY: the call reads and writes the one range it is given, whose
+    // addresses are the zone's own.
+    let marked = unsafe { mark(GetCurrentProcess(), 1, &mut range) };
+    assert!(marked != 0, "{}", std::io::Error::last_os_error());
 }
 
 /// The hardware's shadow stack (CET) holds a copy of every return address
@@ -521,7 +586,7 @@ fn run_under_the_shadow_stack(case: &str) {
 #[test]
 fn the_shadow_stack_accepts_the_own_stack() {
     if let Some(case) = child_case() {
-        let policy = shadow_stack();
+        let policy = shadow_stack().expect("the parent asked for a policy it knows");
         run_under_the_shadow_stack(&case);
         std::process::exit(match (policy.in_force, policy.strict) {
             (false, _) => ENDED_WITHOUT,
@@ -529,11 +594,15 @@ fn the_shadow_stack_accepts_the_own_stack() {
             (true, true) => ENDED_WITH_STRICT,
         });
     }
+    if shadow_stack().is_none() {
+        println!("skipped: this Windows knows no policy of the shadow stack");
+        return;
+    }
     for (policy, ended_with) in [
         (SHADOW_STACK_ALWAYS_ON, ENDED_WITH),
         (SHADOW_STACK_STRICT, ENDED_WITH_STRICT),
     ] {
-        let ended = |kind: &str, stack: Stack| {
+        let ended = |kind: &str, stack: &Stack, policy: u64| {
             let case = format!("{kind} {stack:?}");
             let code = run_child_with_policy(
                 "windows::the_shadow_stack_accepts_the_own_stack",
@@ -543,25 +612,41 @@ fn the_shadow_stack_accepts_the_own_stack() {
             println!("policy {policy:#x}, {case}: {code:#x}");
             code
         };
-        // A processor or a Windows without it runs every child without.
-        let in_force = ended("calls", Stack::Thread) != ENDED_WITHOUT;
+        let calls: Vec<i32> = Stack::ALL
+            .iter()
+            .map(|stack| ended("calls", stack, policy))
+            .collect();
+        // A processor without it runs every child without.
+        let in_force = calls[0] != ENDED_WITHOUT;
         let ran = if in_force { ended_with } else { ENDED_WITHOUT };
-        let elsewhere = ended("elsewhere", Stack::Thread);
+        let fatal = if in_force {
+            STATUS_STACK_BUFFER_OVERRUN
+        } else {
+            ran
+        };
+        assert!(calls.iter().all(|code| *code == ran), "{calls:x?}");
         for stack in Stack::ALL {
-            assert_eq!(ended("calls", *stack), ran, "{stack:?}");
-            assert_eq!(ended("again", *stack), ran, "{stack:?}");
-            // The code is not marked compatible with the shadow stack
-            // (`SetProcessDynamicEnforcedCetCompatibleRanges`), so only the
-            // strict mode ends the process for a rewritten address.
-            let rewritten = if in_force && policy == SHADOW_STACK_STRICT {
-                STATUS_STACK_BUFFER_OVERRUN
+            assert_eq!(ended("again", stack, policy), ran, "{stack:?}");
+            // Windows checks the address a handler sends the thread to, in
+            // either mode.
+            assert_eq!(ended("elsewhere", stack, policy), fatal, "{stack:?}");
+            // The default mode ends the process for a rewritten address in
+            // code marked compatible only.
+            let rewritten = if policy == SHADOW_STACK_STRICT {
+                fatal
             } else {
                 ran
             };
-            assert_eq!(ended("rewritten", *stack), rewritten, "{stack:?}");
-            // A handler that sends the thread to another address is refused
-            // or not whatever the stack.
-            assert_eq!(ended("elsewhere", *stack), elsewhere, "{stack:?}");
+            assert_eq!(ended("rewritten", stack, policy), rewritten, "{stack:?}");
+            if marking_function().is_some() {
+                let marking = policy | MARKING_ITS_OWN_CODE;
+                assert_eq!(ended("marked calls", stack, marking), ran, "{stack:?}");
+                assert_eq!(
+                    ended("marked rewritten", stack, marking),
+                    fatal,
+                    "{stack:?}"
+                );
+            }
         }
     }
 }
@@ -749,10 +834,12 @@ const WALK_MARGIN: u64 = 128 << 10;
 /// How one sample was found.
 #[derive(Default, Debug)]
 struct Samples {
-    /// Stopped in the zone's code, on the own stack.
+    /// Stopped in the zone's code.
     in_code: usize,
-    /// Stopped in Rust on the thread's stack.
+    /// Stopped in Rust, on the thread's stack.
     in_leaf: usize,
+    /// Stopped with the stack pointer in the own stack.
+    on_own_stack: usize,
     /// Of those in Rust, the walks that came to the zone's code.
     reached_code: usize,
     /// The walks that went on past the code to a function that has unwind
@@ -761,23 +848,48 @@ struct Samples {
     deepest: usize,
 }
 
+/// How far a sampler walks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walker {
+    /// Takes the innermost function alone for a leaf function, ends at any
+    /// other without unwind data, and reads only within the thread's two
+    /// stacks, which it knows.
+    Knowing,
+    /// Knows nothing of the stacks and takes every function without unwind
+    /// data for a leaf function; ends at the return address 0, which a
+    /// thread's outermost frame has.
+    ToZero,
+    /// The same without an end but the bound on its frames.
+    Bounded,
+}
+
 /// Walks a suspended thread as a sampling profiler does: by the functions'
-/// unwind data, an innermost function without any taken for a leaf function
-/// whose return address is on top of the stack
+/// unwind data, a function without any taken for a leaf function whose
+/// return address is on top of the stack
 /// (https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64,
-/// "Unwind procedure"), and ends at any other function without. It reads
-/// only within the thread's two stacks.
-fn walk(context: &mut Context, stacks: &[Range<u64>; 2], code: &Range<u64>, seen: &mut Samples) {
+/// "Unwind procedure"), as far as `walker` goes. A walker other than
+/// `Knowing` may read where nothing is mapped: it runs in a child.
+fn walk(
+    walker: Walker,
+    context: &mut Context,
+    stacks: &[Range<u64>; 2],
+    code: &Range<u64>,
+    seen: &mut Samples,
+) {
     const FRAMES: usize = 64;
     let readable = |address: u64, margin: u64| {
-        stacks
-            .iter()
-            .any(|stack| stack.start <= address && address + margin <= stack.end)
+        walker != Walker::Knowing
+            || stacks
+                .iter()
+                .any(|stack| stack.start <= address && address + margin <= stack.end)
     };
     let mut came_to_code = false;
     for frame in 0..FRAMES {
         seen.deepest = seen.deepest.max(frame);
         let address = context.0.Rip;
+        if walker == Walker::ToZero && address == 0 {
+            return;
+        }
         let mut image = 0;
         // SAFETY: the call reads the tables of the loaded images; the
         // suspended thread holds no lock of theirs, as neither its code nor
@@ -791,11 +903,13 @@ fn walk(context: &mut Context, stacks: &[Range<u64>; 2], code: &Range<u64>, seen
             came_to_code = false;
         }
         if entry.is_null() {
-            if frame > 0 || !readable(context.0.Rsp, 8) {
+            if (walker == Walker::Knowing && frame > 0) || !readable(context.0.Rsp, 8) {
                 return;
             }
-            // SAFETY: the word lies within one of the two stacks, both
-            // mapped, and the thread that writes them is suspended.
+            // SAFETY: for `Knowing` the word lies within one of the two
+            // stacks, both mapped, and the thread that writes them is
+            // suspended. For the others it may not: the volatile read then
+            // answers what lies there or faults, which ends the child.
             context.0.Rip = unsafe {
                 std::ptr::with_exposed_provenance::<u64>(
                     usize::try_from(context.0.Rsp).expect("64 bits"),
@@ -824,7 +938,8 @@ fn walk(context: &mut Context, stacks: &[Range<u64>; 2], code: &Range<u64>, seen
         let (mut handler_data, mut establisher) = (std::ptr::null_mut(), 0);
         // SAFETY: the entry is the function's at `address`, the context is
         // this walk's own copy, and what the unwind reads lies within the
-        // stacks (the checks above).
+        // stacks (the checks above) or, for a walker without them, is read
+        // or faults in a child as above.
         unsafe {
             RtlVirtualUnwind(
                 UNW_FLAG_NHANDLER,
@@ -872,9 +987,18 @@ fn code_alternating(stack: Stack) -> Program {
     code.finish()
 }
 
-#[test]
-fn a_sampler_walks_a_thread_on_its_own_stack() {
-    const SAMPLES: usize = 1_000;
+const SAMPLES: usize = 1_000;
+/// How long a sampler goes on for `SAMPLES` samples: on a busy machine the
+/// sampled thread may run too seldom for them all.
+const SAMPLING_TIME: Duration = Duration::from_secs(5);
+/// How long it goes on until it has met the thread everywhere it runs.
+const MEETING_TIME: Duration = Duration::from_secs(20);
+/// How long it waits for the sampled thread to run once.
+const SAMPLE_TIME: Duration = Duration::from_secs(10);
+
+/// Samples a thread that alternates between `stack` and its leaf, and
+/// checks that its code computed right.
+fn sample(stack: Stack, walker: Walker) {
     /// Runs `body` below `PADDING` bytes of the thread's stack.
     #[inline(never)]
     fn below_padding<T>(body: impl FnOnce() -> T) -> T {
@@ -888,73 +1012,158 @@ fn a_sampler_walks_a_thread_on_its_own_stack() {
         CALLS.store(sampled.calls, Ordering::Relaxed);
         u64::from(!STOP.load(Ordering::Relaxed))
     }
-    for stack in Stack::ALL {
-        STOP.store(false, Ordering::Relaxed);
-        CALLS.store(0, Ordering::Relaxed);
-        let (addresses, given) = std::sync::mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .stack_size(1 << 20)
-            .spawn(move || {
-                below_padding(|| {
-                    let own = OwnStack::new();
-                    let program = code_alternating(*stack);
-                    addresses
-                        .send((
-                            [own.low()..own.high(), thread_stack()],
-                            code_range(&program),
-                        ))
-                        .expect("the sampler waits");
-                    let block = own.block();
-                    let mut sampled = Sampled { calls: 0 };
-                    let wrong = program.enter(&block, &mut sampled, &[leaf]);
-                    (wrong, block.get(word::EXTRA), sampled.calls)
-                })
+    STOP.store(false, Ordering::Relaxed);
+    CALLS.store(0, Ordering::Relaxed);
+    let (addresses, given) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            below_padding(|| {
+                let own = OwnStack::new();
+                let program = code_alternating(stack);
+                addresses
+                    .send((
+                        [own.low()..own.high(), thread_stack()],
+                        code_range(&program),
+                    ))
+                    .expect("the sampler waits");
+                let block = own.block();
+                let mut sampled = Sampled { calls: 0 };
+                let wrong = program.enter(&block, &mut sampled, &[leaf]);
+                (wrong, block.get(word::EXTRA), sampled.calls)
             })
-            .expect("a thread");
-        let (stacks, code) = given.recv().expect("the thread starts");
-        let mut seen = Samples::default();
-        let started = Instant::now();
-        let mut taken = 0;
-        // 1,000 samples, and as many more as it takes to meet the thread on
-        // both its stacks.
-        while taken < SAMPLES || seen.in_code == 0 || seen.in_leaf == 0 {
-            // A thread suspended again before it ran would answer the same
-            // sample: it goes on to its next leaf call first, and then for
-            // a while that differs from sample to sample.
-            let calls = CALLS.load(Ordering::Relaxed);
-            while CALLS.load(Ordering::Relaxed) == calls {
-                assert!(started.elapsed() < CHILD_TIME, "{stack:?}: {seen:?}");
-                std::thread::yield_now();
-            }
-            for _ in 0..taken % 61 {
-                std::hint::spin_loop();
-            }
-            let mut context = Context::to_read();
-            // SAFETY: the handle is the running thread's, which only this
-            // one suspends. Until it is resumed nothing here allocates or
-            // takes a lock the thread could hold: its code and its leaf
-            // take none. The context asks for the thread's registers, whose
-            // answer also waits for the suspension to be complete.
-            unsafe {
-                assert!(SuspendThread(thread.as_raw_handle()) != u32::MAX);
-                let read = GetThreadContext(thread.as_raw_handle(), &mut context.0);
-                if read != 0 {
-                    if code.contains(&context.0.Rip) {
-                        seen.in_code += 1;
-                    } else {
-                        seen.in_leaf += 1;
-                    }
-                    walk(&mut context, &stacks, &code, &mut seen);
-                }
-                assert!(ResumeThread(thread.as_raw_handle()) != u32::MAX);
-                assert!(read != 0);
-            }
-            taken += 1;
+        })
+        .expect("a thread");
+    let (stacks, code) = given.recv().expect("the thread starts");
+    if walker != Walker::Knowing {
+        end_at_a_fault_of_the_walk(&stacks);
+    }
+    let mut seen = Samples::default();
+    let started = Instant::now();
+    let mut taken = 0;
+    // As many as it takes to meet the thread in its code, in its leaf and
+    // on its own stack, where it has one, even on a machine so busy that
+    // this takes longer.
+    let met = |seen: &Samples| {
+        seen.in_code > 0
+            && seen.reached_code > 0
+            && (stack == Stack::Thread || seen.on_own_stack > 0)
+    };
+    while (taken < SAMPLES && started.elapsed() < SAMPLING_TIME)
+        || (!met(&seen) && started.elapsed() < MEETING_TIME)
+    {
+        // A thread suspended again before it ran would answer the same
+        // sample: it goes on to its next leaf call first, and then for
+        // a while that differs from sample to sample.
+        let calls = CALLS.load(Ordering::Relaxed);
+        let waiting = Instant::now();
+        while CALLS.load(Ordering::Relaxed) == calls {
+            assert!(waiting.elapsed() < SAMPLE_TIME, "{stack:?}: {seen:?}");
+            std::thread::yield_now();
         }
-        STOP.store(true, Ordering::Relaxed);
-        let (wrong, rounds, calls) = thread.join().expect("the sampled thread ends");
-        println!("{stack:?}: {taken} samples, {seen:?}, {calls} calls");
-        assert!(seen.reached_code > 0, "{stack:?}: from Rust to the code");
-        assert_eq!((wrong, rounds), (0, calls), "{stack:?}");
+        for _ in 0..taken % 61 {
+            std::hint::spin_loop();
+        }
+        let mut context = Context::to_read();
+        // SAFETY: the handle is the running thread's, which only this
+        // one suspends. Until it is resumed nothing here allocates or
+        // takes a lock the thread could hold: its code and its leaf
+        // take none. The context asks for the thread's registers, whose
+        // answer also waits for the suspension to be complete.
+        unsafe {
+            assert!(SuspendThread(thread.as_raw_handle()) != u32::MAX);
+            let read = GetThreadContext(thread.as_raw_handle(), &mut context.0);
+            if read != 0 {
+                if code.contains(&context.0.Rip) {
+                    seen.in_code += 1;
+                } else {
+                    seen.in_leaf += 1;
+                }
+                seen.on_own_stack += usize::from(stacks[0].contains(&context.0.Rsp));
+                walk(walker, &mut context, &stacks, &code, &mut seen);
+            }
+            assert!(ResumeThread(thread.as_raw_handle()) != u32::MAX);
+            assert!(read != 0);
+        }
+        taken += 1;
+    }
+    STOP.store(true, Ordering::Relaxed);
+    let (wrong, rounds, calls) = thread.join().expect("the sampled thread ends");
+    println!("{stack:?}, {walker:?}: {taken} samples, {seen:?}, {calls} calls");
+    assert_eq!((wrong, rounds), (0, calls), "{stack:?}");
+    assert!(met(&seen), "{stack:?}: {seen:?}");
+    assert!(stack != Stack::Thread || seen.on_own_stack == 0);
+}
+
+#[test]
+fn a_sampler_walks_a_thread_on_its_own_stack() {
+    for stack in Stack::ALL {
+        sample(*stack, Walker::Knowing);
+    }
+}
+
+/// The ends of the own and of the thread's stack, for `end_the_child`.
+static STACK_ENDS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// The exit code of a child whose walk read where nothing is mapped.
+const WALK_FAULTED: i32 = 78;
+
+/// Has a fault of the walk end this child as `WALK_FAULTED`.
+fn end_at_a_fault_of_the_walk(stacks: &[Range<u64>; 2]) {
+    for (end, stack) in STACK_ENDS.iter().zip(stacks) {
+        end.store(stack.end, Ordering::Relaxed);
+    }
+    // SAFETY: the handler is a function of the type asked for.
+    unsafe { AddVectoredExceptionHandler(1, Some(end_the_child)) };
+}
+
+/// Says where the walk read, and ends the process.
+unsafe extern "system" fn end_the_child(exception: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: Windows hands a handler a valid pointer to the record.
+    let record = unsafe { &*(*exception).ExceptionRecord };
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+        return 0;
+    }
+    let read = record.ExceptionInformation[1] as u64;
+    let past = |end: &AtomicU64| read.wrapping_sub(end.load(Ordering::Relaxed)).cast_signed();
+    let [own, thread] = &STACK_ENDS;
+    eprintln!(
+        "the walk faulted {} bytes past the own stack's end, {} past the thread's",
+        past(own),
+        past(thread)
+    );
+    std::process::exit(WALK_FAULTED)
+}
+
+/// A walk by the documented rule alone runs over words that are no return
+/// addresses and ends at the first 0, on either stack. One that does not
+/// end there runs past the outermost frame of whichever stack it is on:
+/// whether it faults is the chance of what lies behind.
+#[test]
+fn a_sampler_that_knows_no_stack_of_ours() {
+    if let Some(case) = child_case() {
+        let (walker, stack) = case.split_once(' ').expect("a case of two parts");
+        let walker = match walker {
+            "ToZero" => Walker::ToZero,
+            _ => Walker::Bounded,
+        };
+        sample(Stack::named(stack), walker);
+        return;
+    }
+    for stack in Stack::ALL {
+        let ended = |walker: Walker| {
+            run_child(
+                "windows::a_sampler_that_knows_no_stack_of_ours",
+                &format!("{walker:?} {stack:?}"),
+            )
+        };
+        let (status, errors) = ended(Walker::ToZero);
+        assert!(status.success(), "{stack:?}: {status}, {errors}");
+        let (status, errors) = ended(Walker::Bounded);
+        println!("{stack:?}, without an end: {status}, {errors}");
+        assert!(
+            status.success() || status.code() == Some(WALK_FAULTED),
+            "{stack:?}: {status}, {errors}"
+        );
     }
 }

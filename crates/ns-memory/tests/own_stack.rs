@@ -441,8 +441,8 @@ struct Seen {
     lowest_usable: u64,
 }
 
-#[test]
-fn code_on_its_own_stack_calls_rust_on_the_thread_s() {
+/// Calls a leaf from code on `stack` and checks where each of them ran.
+fn call_a_leaf(stack: Stack) {
     fn leaf(seen: &mut Seen, arguments: [u64; 3]) -> u64 {
         let local = 0u8;
         seen.arguments = arguments;
@@ -450,30 +450,39 @@ fn code_on_its_own_stack_calls_rust_on_the_thread_s() {
         seen.lowest_usable = lowest_usable_address().expect("known") as u64;
         0
     }
-    for stack in Stack::OWN {
-        let own = OwnStack::new();
-        let program = code_calling_a_leaf(*stack);
-        let mut seen = Seen::default();
-        let block = own.block();
-        let marker = 0u8;
-        assert_eq!(program.enter(&block, &mut seen, &[leaf]), PUSHED_WORD);
-        assert_eq!(seen.arguments[0], PUSHED_WORD, "{stack:?}");
-        assert!(own.contains(seen.arguments[2]), "the code's stack pointer");
-        assert_eq!(seen.arguments[2], block.get(word::OWN_STACK_POINTER));
-        assert!(
-            seen.lowest_usable <= seen.local && seen.local < address_of(&marker),
-            "{stack:?}: the leaf's frame lies below this one on the thread's stack"
+    let own = OwnStack::new();
+    let program = code_calling_a_leaf(stack);
+    let mut seen = Seen::default();
+    let block = own.block();
+    let marker = 0u8;
+    assert_eq!(program.enter(&block, &mut seen, &[leaf]), PUSHED_WORD);
+    assert_eq!(seen.arguments[0], PUSHED_WORD, "{stack:?}");
+    assert_eq!(
+        own.contains(seen.arguments[2]),
+        stack != Stack::Thread,
+        "{stack:?}: the code's stack pointer"
+    );
+    assert_eq!(seen.arguments[2], block.get(word::OWN_STACK_POINTER));
+    assert!(
+        seen.lowest_usable <= seen.local && seen.local < address_of(&marker),
+        "{stack:?}: the leaf's frame lies below this one on the thread's stack"
+    );
+    #[cfg(windows)]
+    {
+        let limits = windows::thread_stack();
+        assert!(limits.contains(&seen.local), "{stack:?}");
+        assert_eq!(
+            windows::stack_limits_in_the_teb().end,
+            limits.end,
+            "{stack:?}: the entry put the thread's limits back"
         );
-        #[cfg(windows)]
-        {
-            let limits = windows::thread_stack();
-            assert!(limits.contains(&seen.local), "{stack:?}");
-            assert_eq!(
-                windows::stack_limits_in_the_teb().end,
-                limits.end,
-                "{stack:?}: the entry put the thread's limits back"
-            );
-        }
+    }
+}
+
+#[test]
+fn code_on_its_own_stack_calls_rust_on_the_thread_s() {
+    for stack in Stack::OWN {
+        call_a_leaf(*stack);
     }
 }
 
@@ -517,14 +526,19 @@ fn panicking_and_catching(caught: &mut u64, _: [u64; 3]) -> u64 {
     0
 }
 
+/// Calls a leaf that catches its panic from code on `stack`.
+fn catch_a_panic(stack: Stack) {
+    let own = OwnStack::new();
+    let mut caught = 0;
+    let answer =
+        code_calling_a_leaf(stack).enter(&own.block(), &mut caught, &[panicking_and_catching]);
+    assert_eq!((answer, caught), (PUSHED_WORD, 1), "{stack:?}");
+}
+
 #[test]
 fn a_panic_caught_inside_a_leaf_goes_on() {
     for stack in Stack::OWN {
-        let own = OwnStack::new();
-        let mut caught = 0;
-        let answer =
-            code_calling_a_leaf(*stack).enter(&own.block(), &mut caught, &[panicking_and_catching]);
-        assert_eq!((answer, caught), (PUSHED_WORD, 1), "{stack:?}");
+        catch_a_panic(*stack);
     }
 }
 
@@ -600,29 +614,34 @@ impl Nested {
     }
 }
 
+/// Enters code on `stack` from its leaves, `Nested::DEPTH` deep.
+fn enter_again(stack: Stack) {
+    let mut nested = Nested::new(stack);
+    nested.enter_from(nested.own.high() - OwnStack::ABOVE_TOP as u64);
+    let expected: Vec<u64> = (0..Nested::DEPTH as u64)
+        .rev()
+        .map(|depth| PUSHED_WORD + depth)
+        .collect();
+    assert_eq!(nested.answers, expected, "{stack:?}");
+    assert!(
+        nested
+            .stack_pointers
+            .is_sorted_by(|outer, inner| outer > inner),
+        "{stack:?}: each entry's frames lie below the one before"
+    );
+    assert!(
+        nested
+            .stack_pointers
+            .iter()
+            .all(|address| nested.own.contains(*address) == (stack != Stack::Thread)),
+        "{stack:?}"
+    );
+}
+
 #[test]
 fn a_leaf_enters_code_again() {
     for stack in Stack::OWN {
-        let mut nested = Nested::new(*stack);
-        nested.enter_from(nested.own.high() - OwnStack::ABOVE_TOP as u64);
-        let expected: Vec<u64> = (0..Nested::DEPTH as u64)
-            .rev()
-            .map(|depth| PUSHED_WORD + depth)
-            .collect();
-        assert_eq!(nested.answers, expected, "{stack:?}");
-        assert!(
-            nested
-                .stack_pointers
-                .is_sorted_by(|outer, inner| outer > inner),
-            "{stack:?}: each entry's frames lie below the one before"
-        );
-        assert!(
-            nested
-                .stack_pointers
-                .iter()
-                .all(|address| nested.own.contains(*address)),
-            "{stack:?}"
-        );
+        enter_again(*stack);
     }
 }
 

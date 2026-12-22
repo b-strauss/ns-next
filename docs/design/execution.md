@@ -15859,9 +15859,9 @@ observer simple, and it costs:
    - "The native stack carries the return addresses" chose the thread's
      stack so that a leaf call needs no switch and Windows finds the
      stack it expects. Neither argues against a stack of our own: a leaf
-     call with the switch costs what one costs that saves and realigns
-     the stack pointer, and Windows runs code on another stack
-     ("Conditions").
+     call with the switch costs, in a loop of empty ones, what one costs
+     that saves and realigns the stack pointer, and Windows runs code on
+     another stack ("Conditions").
 
 4. **The receiver and the first arguments in machine registers** between
    compiled bodies, the rest on the stack, the result in a register as
@@ -16004,10 +16004,12 @@ What a program observes stays as it is but for decision 8.
     enters the code again, eight deep, work. A panic that leaves its
     leaf aborts as on the thread's stack.
   - **Faults**: a read of address 0, in the code or in a leaf, ends the
-    process with the status it has on the thread's stack, at once. A
-    push past the stack's end ends it as an access violation, without
-    Rust's report of an overflow, since no room is left to run a handler
-    on. A vectored handler runs on the own stack and resumes the code.
+    process with the status it has on the thread's stack. A push past
+    the stack's end ends it as an access violation, without Rust's
+    report of an overflow, since no room is left to run a handler on. A
+    vectored handler runs on the own stack and resumes the code, at the
+    same instruction or at another; at another only without CET's shadow
+    stack (below).
     The process's last handler, where a crash reporter sits, is not
     reached from a fault in the code; on the thread's stack it is reached
     only by luck, the code having no unwind data.
@@ -16015,19 +16017,39 @@ What a program observes stays as it is but for decision 8.
     and its stack, steps it and lets it go on. The trial's debugger is a
     loop over Windows' debugging functions.
   - **A sampling profiler** that suspends the thread and walks it by the
-    unwind data neither faults nor hangs. It sees the Rust frames of a
-    leaf up to the machine code, and nothing past it: what it sees on
-    the thread's stack too.
+    unwind data, tried with three walkers of the trial's own, with the
+    same outcome on either stack:
+    - One that knows both stacks, reads only within them and ends at the
+      second function without unwind data never faults. It sees the Rust
+      frames of a leaf up to the machine code, and nothing past it.
+    - One that knows no stack of ours and takes every function without
+      unwind data for a leaf function, as Windows documents it, ending
+      at a return address of 0, never faults either. Past the machine
+      code it takes the stack's words for return addresses, up to the
+      first 0. The own stack therefore keeps zero words above its
+      outermost frame.
+    - The same without that end, bounded to 64 frames, runs past the
+      outermost frame. It faulted in some runs, on the thread's stack as
+      well, each time at the end of the thread's stack.
   - **The thread's stack limits in its TEB need not name the own
     stack.** Every test ran both ways, with the same outcome. Leaving
     them alone is better: Windows documents no way to write them.
   - **CET's shadow stack** is off in ns-next's processes, whose
     executables are not marked for it. Turned on for a child process, it
     accepts the switch, leaf calls, caught panics and nested entries, in
-    the strict mode too. A return address the code rewrote (decision 9)
-    is taken in the default mode, in which a mismatch is fatal only in
+    the strict mode too, and a handler that runs the faulting
+    instruction again. A handler that resumes the code at another
+    address ends the process, in both modes and on either stack
+    (`STATUS_STACK_BUFFER_OVERRUN`).
+  - **A rewritten return address** (decision 9) is taken under the
+    shadow stack's default mode, in which a mismatch is fatal only in
     code marked compatible, and ends the process in the strict mode, on
-    either stack. V8 handles this by a way of its own
+    either stack. So an executable linked with `/CETCOMPAT`, or a code
+    zone registered as compatible, would make decision 9's rewritten
+    addresses fatal in the default mode too; the trial shows it for the
+    registered zone
+    (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
+    V8 handles this by a way of its own
     (`deoptimizer/deoptimizer.cc:408`).
   - **Not tried**: an interactive debugger such as WinDbg; the kernel's
     stack walk for a system-wide recording (ETW), which needs an
@@ -16039,6 +16061,13 @@ What a program observes stays as it is but for decision 8.
   fault's record and the processor's state there and runs the handlers
   on it: 2,624 bytes in the trial, more where a handler needs more or
   the processor has wider registers. The entry's check counts this room.
+- **An entry checks the room of both stacks.** The code's frames take
+  the own stack's and its leaf calls the thread's, so neither check
+  stands for the other.
+- **Each nested entry has an entry block of its own.** Both stack
+  pointers are kept in words of the block, so a call back from C that
+  used the running entry's block would overwrite the ones that entry
+  returns by.
 - **What reads the thread's stack today changes with the stack.**
   `native_stack::machine_word` reads between the leaf call's stack
   pointer in the entry block and the entry's frame, which then lie on
@@ -16056,7 +16085,7 @@ No gain of the whole is measured. Each of these is measured in its step:
 
 | Question | Known today |
 |---|---|
-| The switch to the thread's stack at a leaf call | nothing to pay: 1.60 ns a call with it, 1.61 ns with today's save and realign, 1.64 ns where the TEB's limits are switched too (medians of ten rounds of 100,000,000 calls of an empty leaf, one release build, on performance cores; not measured inside a program) |
+| The switch to the thread's stack at a leaf call | no difference measurable in a loop of empty leaf calls; one load instead of two arithmetic instructions: 1.60 ns a call with it, 1.61 ns with today's save and realign, 1.64 ns where the TEB's limits are switched too (medians of ten rounds of 100,000,000 calls of an empty leaf, one release build, on performance cores; not measured inside a program) |
 | How many arguments travel in registers | four proposed; the gain expected small |
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
