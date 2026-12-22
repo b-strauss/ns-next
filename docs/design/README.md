@@ -721,7 +721,8 @@ Windows about ten of a job's thirteen minutes.
 
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
-runs.
+runs; [issue 446](../issues/0446-the-collect-stress-run-takes-far-longer-than-in-november.md),
+the collect stress run grew past its limit on Linux.
 
 ### The tests a gate leaves out
 
