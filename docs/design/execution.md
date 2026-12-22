@@ -15642,9 +15642,10 @@ no stress mode switches into optimized code at the first back jump.
 
 Eleven, each its own plan, branch, end-of-batch gates and measurement
 before the next -- the ten designed on 2026-11-04 and 2026-11-05, and
-the eleventh decided on 2026-12-08, after the fifth, the next of them to
-be built, once the grammar's formal model is ([OPEN-WORK](../OPEN-WORK.md),
-"Next"):
+the eleventh decided on 2026-12-08, after the fifth. Before the next of
+them, the frames optimized code runs on change ("Standing optimized
+frames" below; [OPEN-WORK](../OPEN-WORK.md), "Next"), which gives the
+fourth and the eleventh their form:
 
 1. **The foundation, without speculation**, built ("The optimizing
    tier's foundation" above): the graph, linear scan, the emitters, the
@@ -15705,6 +15706,270 @@ be built, once the grammar's formal model is ([OPEN-WORK](../OPEN-WORK.md),
 
 Open: [issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md),
 the optimizing tier has no range analysis.
+
+## Standing optimized frames
+
+**Not built** ([issue
+444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
+Designed with the user on 2026-12-22 in ten decisions; every other
+section of this document describes what is built. Optimized frames
+stand while the collector, the unwinder and the debugger look at them,
+hold their values where the register allocator puts them, and lie with
+every other tier's frames on one stack of ns-next's own. Citations of Cog are to
+`prior-art/opensmalltalk-vm/src/spur64.cog/`, of its optimizing
+compiler, Oil, to `spur64.oil/` beside it, of V8 to `prior-art/v8/src/`,
+of HotSpot to `prior-art/jdk/src/hotspot/`, of Strongtalk to
+`prior-art/strongtalk/vm/`, of Eastasia to
+`prior-art/eastasia/crates/eastasia-core/src/`.
+
+### Why the frames change
+
+Today machine code has exited before anything observes a frame
+(`r[vm.machine.observers-after-exit]`), and an optimized frame is the
+interpreter's word for word at every interrupt point
+(`r[vm.machine.optimized-frame-is-interpreters]`). That keeps every
+observer simple, and it costs:
+
+- a collection, and a call into a callee without machine code
+  ([issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md)),
+  is a full exit, after which the frames go on in slower code until they
+  find a way back;
+- a value has a place across a send only if an interpreter register is
+  bound to it, so splitting
+  ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md))
+  and escape analysis
+  ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md))
+  have nowhere to put the values they make;
+- every dirty binding is written back before every interrupt point, a
+  dead one included.
+
+### The ten decisions
+
+1. **Optimized frames survive a collection.** The collector reads and
+   rewrites the values of a standing frame, and the frame goes on in its
+   optimized code. HotSpot, V8, Strongtalk, Cog and Eastasia all do so.
+
+2. **A small fixed header and free slots.** The header holds only what
+   every frame needs; everything else lies in slots the allocator
+   assigns. For each call the compile records a **description**: where
+   each live value is, which slots hold tagged words, and for each
+   inlined scope the body, the program counter and the place of each
+   register the interpreter would read. The interpreter's frame is
+   rebuilt from it when a frame has to go on interpreted. Rejected: the
+   interpreter's layout with extra traced slots, which keeps the
+   write-backs and ties values to registers. A value may still lie where
+   the interpreter would keep it, where that pays.
+
+3. **One stack of our own, growing downwards**, for the frames of every
+   tier and their return addresses, the processor's stack pointer in it.
+   A call into Rust or C switches to the thread's stack. The caller's
+   frame stands at every call, into a callee without machine code too.
+   Cog runs its frames so (`cogitX64SysV.c:8893`).
+   - The thread's stack, HotSpot's and V8's choice, would need an
+     interpreter in machine code first
+     ([issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md))
+     and would bind a stack to a thread, which actors
+     ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md))
+     argue against. Such an interpreter stays possible on this stack.
+   - "The native stack carries the return addresses" chose the thread's
+     stack so that a leaf call needs no switch and Windows finds the
+     stack it expects. The first reason has weakened: a leaf call saves
+     and realigns the stack pointer already. The second stands, and is
+     why a trial on Windows comes first ("Conditions").
+
+4. **The receiver and the first arguments in machine registers** between
+   compiled bodies, the rest on the stack, the result in a register as
+   today. Baseline code stores them into its frame at its entry; the
+   interpreter's side converts by argument count.
+
+5. **A known callee is called directly.** Where a compile knows the
+   receiver's class -- `self`, `super`, past a type check -- the call
+   checks nothing again and its instruction holds the callee's address.
+   Each body lists the calls that name it, and they are rewritten when
+   it is compiled again, freed or moved. The caller records what it
+   relied on as it does for an inlined callee
+   (`r[vm.machine.stale-copies-freed]`). HotSpot
+   (`share/opto/doCall.cpp:407`) and Strongtalk
+   (`code/compiledIC.hpp:122`) leave the check out in the same case. The
+   alternative, the address loaded from a table as V8 does
+   (`codegen/x64/macro-assembler-x64.cc:3878`), is measured against it
+   while building, and taken if the direct call gains nothing
+   ([issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md)).
+
+6. **A second entry for raw floats**, for a caller that holds a raw
+   `Float64` and knows the callee. It is the last step, and is built
+   only if a count shows that floats often cross calls that are not
+   inlined. Decisions 4 and 5 leave room for it.
+
+7. **An escaping block of an inlined method names an object** that names
+   the physical frame and the inlined scope. It is made only when a
+   block escapes, shared by every block of that activation, and marked
+   ended when the scope ends. The enclosing method stays inlined and
+   optimized, and a `^` with no unwind block on its way goes straight to
+   the scope's continuation. This is
+   [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md).
+   Rejected: a serial number in every frame, as Eastasia has
+   (`jit.rs:3666`), which every frame would pay for and which has to be
+   searched for on the stack; and no object at all, since
+   `enclosingActivation` answers the same object every time, after the
+   method's end too.
+
+8. **A variable keeps its object alive until its last read**, by one
+   rule that the bytecode fixes and every tier follows, so that what a
+   `WeakArray` or an `Ephemeron` shows does not depend on the JIT.
+   - Under `--debug` every variable is kept to the method's end, as
+     HotSpot keeps them when a debugger may read them
+     (`share/ci/ciMethod.cpp:384`).
+   - The arguments of an activation `retry` runs again are kept.
+   - A mirror on an activation
+     ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
+     would show a variable past its last read as not available.
+   - Today a named variable lives to its method's end, so this changes
+     what a program can observe.
+
+9. **Invalid code is left at the return, and all code moves.** A
+   standing frame whose code became invalid gets its return address
+   rewritten to an exit, and is rebuilt only when something returns into
+   it; the code and its descriptions stay until no frame needs them.
+   HotSpot (`share/runtime/frame.cpp:352`) and V8
+   (`deoptimizer/deoptimizer.cc:413`) do the same. A compaction of the
+   code zone moves every body and adjusts the return addresses of
+   standing frames, as Cog does (`cointerp.c:25573`). Rejected: never
+   moving code, which breaks the zone into gaps, and leaving code with
+   standing frames in place, V8's pinned pages
+   (`heap/mark-compact.cc:6090`), which leaves gaps around long loops.
+
+10. **`on:do:`, `ensure:` and `ifCurtailed:` are inlined.** The
+    description at each call names the active handlers and unwind
+    blocks; the frame holds whether a handler is disabled and whether an
+    unwind block has run. The handler still runs on top of the
+    signalling frames, which stand, and `resume:` goes on in them. After
+    `return:` the method goes on in optimized code behind the inlined
+    `on:do:`. Where that has no form -- `retry` among the cases -- the
+    frame is rebuilt and goes on interpreted. A variable of the method
+    that a handler or an unwind block writes lies in memory. A `^`
+    through an `on:do:` then needs no exit, part of
+    [issue 17](../issues/0017-the-cut-exits-at-every-unwind-marker-and.md).
+
+### How the parts work together
+
+- **One walk, five readers.** The collector, the unwinder, the handler
+  search, the debugger and the compaction walk the one stack from frame
+  to frame. A return address leads to the body and the call's
+  description; an interpreted frame describes itself by its program
+  counter, as today.
+- **A raw float keeps its identity.** A `Float64` that was tagged once
+  keeps that word as its shadow (`r[vm.machine.float-shadow]`), in a
+  slot the description names as tagged; its raw value lies in a slot the
+  collector skips.
+- **Rebuilding needs room.** An interpreted frame is larger than the
+  optimized one it replaces, so a frame is rebuilt only when it is on
+  top, which leaving at the return guarantees, and the entry's stack
+  check covers the rebuilt size.
+- **The depth limit counts activations**, inlined ones included, as
+  today (`r[runtime.depth-limit]`).
+- **A frame the debugger wrote goes on interpreted**
+  (`r[vm.machine.written-frame-goes-on-interpreted]`), through the same
+  exit as invalid code.
+- **Images** hold no machine code and are written when nothing runs, so
+  the format does not change. An image of a running program
+  ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md))
+  would write each inlined scope as an ordinary frame first, a variable
+  past its last read as `nil`.
+
+### What it changes in the book
+
+These rules are rewritten in the commits that make them untrue:
+
+- `r[vm.machine.observers-after-exit]`,
+  `r[vm.machine.optimized-frame-is-interpreters]`,
+  `r[vm.machine.exit-writes-every-scope]`,
+  `r[vm.machine.raw-area]` and `r[vm.machine.float-shadow]` (decisions 1
+  and 2);
+- `r[vm.machine.no-return-address-at-safepoint]`,
+  `r[vm.heap.no-native-frame-below-safepoint]`,
+  `r[vm.machine.entry-returns-to-its-caller]`,
+  `r[vm.machine.exited-frame-returns-through-loop]` and
+  `r[vm.machine.return-address-slot]` (decision 3);
+- `r[vm.activation.closure-home-derived]` and
+  `r[vm.machine.reify-only-in-twin]` (decision 7);
+- `r[vm.activation.dead-registers-nilled]` and
+  `r[vm.activation.debugger-reads-no-dead-register]`, with a new rule
+  beside `r[runtime.memory.weak]` that says how long a variable keeps
+  its object (decision 8);
+- `r[vm.machine.zone-compacted-at-safepoint]`,
+  `r[vm.machine.compaction-remaps-every-holder]` and
+  `r[vm.machine.stale-copies-freed]` (decision 9);
+- `r[vm.activation.unwind-marker-from-code]` and
+  `r[vm.machine.cut-pops-as-returns-pop]` (decision 10).
+
+What a program observes stays as it is but for decision 8.
+
+### Conditions
+
+- **The trial on Windows comes first**: exceptions, the debugger and a
+  profiler with the stack pointer in a stack of our own, and the
+  hardware's protection of return addresses (CET), which V8 handles by a
+  way of its own (`deoptimizer/deoptimizer.cc:408`). If it fails,
+  decision 3 is open again.
+- **Calls back from C are a fixed requirement.** The specification
+  prescribes them (§8.5): C called by Newspeak may call Newspeak again,
+  so the two stacks alternate to any depth.
+- **A stress mode moves the code at every safepoint** while frames
+  stand, and freed bytes are filled with stops, so that a return address
+  the walk missed fails at once.
+
+### What is measured, and what is not
+
+No gain of the whole is measured. Each of these is measured in its step:
+
+| Question | Known today |
+|---|---|
+| The switch to the thread's stack at a leaf call | nothing |
+| How many arguments travel in registers | four proposed; the gain expected small |
+| A direct call against a table (decision 5) | not separable so far, issue 10 |
+| How often floats cross calls that are not inlined | nothing |
+| Inlining methods whose blocks escape | the inlining corpus eliminates 6 blocks with today's rule, 18 without |
+| Dropping variables after their last read | nothing |
+| How often the code zone fills | nothing |
+| How often protected blocks stand in hot code | nothing |
+
+Open in the design, and settled in the plan: the header's words, the
+size of the object an escaping block names -- today ten fixed fields and
+every register --, and the layout of the interpreter's frame on a stack
+that grows downwards.
+
+### The order of building it
+
+Each step has a plan of its own and is measured before the next.
+
+1. The immediate switch back into optimized code after a collection, a
+   small step on today's frames.
+2. The trial on Windows.
+3. The one stack, and calls into callees without machine code that leave
+   the caller standing.
+4. How long a variable keeps its object, in every tier.
+5. Descriptions, free slots, frames that survive a collection, the exit
+   at the return, and the compaction under standing frames.
+6. Arguments in registers, then direct calls.
+7. Escaping blocks of inlined methods, then inlined `on:do:` and
+   `ensure:`.
+8. The second entry for raw floats, if the count asks for it.
+
+Splitting comes after step 5, which gives its values a place.
+
+Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
+escaping blocks of inlined methods;
+[issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md),
+a direct call against the cell;
+[issue 17](../issues/0017-the-cut-exits-at-every-unwind-marker-and.md),
+the cut's exits at unwind markers;
+[issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+splitting;
+[issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
+calls into callees without machine code;
+[issue 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
+the work as a whole.
 
 ## The baseline JIT's foundation
 

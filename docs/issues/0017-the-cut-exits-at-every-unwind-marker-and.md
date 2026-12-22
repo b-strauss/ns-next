@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-01
 origin: "What road step 8's stages left to the ones after them, noted in their reviews and measurements, 2026-10-27 to 2026-11-01"
+related: [444]
 ---
 
 ### What is slow or unexplained
@@ -25,6 +26,12 @@ Pop an `on:do:` activation, and an `ensure:` or `ifCurtailed:` whose block has
 run, in the cut. Whether a `^` from a block several calls deep below its home is
 worth a walk in machine code that hands the frames over at once is to be
 measured with the stage.
+
+Decided with the user on 2026-12-22
+([execution.md](../design/execution.md), "Standing optimized frames",
+decision 10): `on:do:`, `ensure:` and `ifCurtailed:` are inlined, and a
+`^` through an inlined `on:do:` needs no exit. The walk's leaf call per
+frame is not part of it.
 
 ### Where
 

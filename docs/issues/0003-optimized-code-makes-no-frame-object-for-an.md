@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-05
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\"); its frames of inlined scopes decided again with the user 2026-11-07; the plan's rule measured with the third stage, 2026-11-08"
-related: [47]
+related: [47, 444]
 ---
 
 ### Motivation
@@ -85,6 +85,13 @@ Verification (from "Verification"): `NS_NEXT_STRESS_INLINED_FRAMES`, every read
 of an inlined frame object taking an exit and every non-local return into an
 inlined home taken in turn by its continuation and by the unwinder, with
 stage 4.
+
+Decided again with the user on 2026-12-22
+([execution.md](../design/execution.md), "Standing optimized frames",
+decision 7): the object names the physical frame and the inlined scope,
+is made only when a block escapes, is shared by every block of that
+activation and is marked ended when the scope ends. Frames stand by
+then, so a read of the object needs no exit. Its size is open.
 
 ### Prior art
 

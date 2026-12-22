@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-03
 origin: "Decided with the user on 2026-12-03 as a topic of its own; the exit-budget rule (i) implemented once and reverted; Havlak's counts from the profile's findings, 2026-12-05."
+related: [444]
 ---
 
 ### What is slow or unexplained
@@ -65,6 +66,13 @@ Each keeps the compiled caller's return address in a frame on the stack the
 interpreter also runs on; ns-next keeps return addresses on the thread stack and
 allows none at a safepoint, which is what makes its call into an interpreted
 callee an exit.
+
+Decided with the user on 2026-12-22
+([execution.md](../design/execution.md), "Standing optimized frames",
+decision 3): one stack of ns-next's own, growing downwards, holds the
+frames and the return addresses of every tier, so that the caller's
+frame stands at a call into a callee without machine code. A trial on
+Windows comes first.
 
 ### Where
 
