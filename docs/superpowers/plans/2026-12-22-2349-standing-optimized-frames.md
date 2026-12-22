@@ -4,23 +4,23 @@
 
 **Goal:** Optimized frames stand while the collector, the unwinder and the debugger look at them and while a callee runs interpreted, hold their values in free slots, and lie with every other tier's frames on one stack of ns-next's own; arguments travel in registers, known callees are called directly, and methods whose blocks escape and `on:do:` and `ensure:` are inlined.
 
-**Architecture:** Four parts, each measured and mergeable on its own. Part A builds what needs no new stack: the rule for a variable's lifetime, one cursor every reader walks frames by, a description at every point of optimized code, and templates that take operands instead of register numbers. Part B turns the activation stack round and moves the return addresses and, on x64, the stack pointer onto it. Part C lets frames stand. Part D passes arguments in registers, calls directly and inlines escaping blocks and handlers.
+**Architecture:** Four parts on one branch, each measured before the next. Part A builds what needs no new stack: the rule for a variable's lifetime, one cursor every reader walks frames by, a description at every point of optimized code, and templates that take operands instead of register numbers. Part B turns the activation stack round and moves the return addresses and, on x64, the stack pointer onto it. Part C lets frames stand. Part D passes arguments in registers, calls directly and inlines escaping blocks and handlers.
 
 **Tech Stack:** Rust 1.100.0, edition 2024; `ns-runtime` (`heap/`, `interpreter/`, `jit/`), `ns-memory`, `ns-assembler`; no new external dependency.
 
 **Spec:** `docs/design/execution.md`, "Standing optimized frames": its ten decisions, "How the parts work together", "What it changes in the book", "Conditions" and steps 3 to 7 of "The order of building it". Issues 3, 10, 17, 82 and 444. Step 8, the second entry for raw floats, is not part of this plan; Task 36 makes the count it waits for.
 
-**Working notes:** five investigation reports hold the functions and line numbers of every place a task touches, as of commit `8aea1792`. They lie on the development machine only, in `.temp/frame-evidence/plan-1` to `plan-5`, beside `decisions.md`; `.temp/frame-evidence/` is kept until the last part is merged. A brief names the sections its task needs. Where a report and the design disagree, the design holds.
+**Working notes:** five investigation reports hold the functions and line numbers of every place a task touches, as of commit `8aea1792`. They lie on the development machine only, in `.temp/frame-evidence/plan-1` to `plan-5`, beside `decisions.md`; `.temp/frame-evidence/` is kept until the branch is merged. A brief names the sections its task needs. Where a report and the design disagree, the design holds.
 
 ## Global Constraints
 
-- One branch a part, created before its first commit: `feature/frames-groundwork` (A), `feature/one-stack` (B), `feature/standing-frames` (C), `feature/frames-calls-and-blocks` (D). Nothing is pushed, no pull request opened and nothing merged without the user's word.
+- One branch for the whole plan, `feature/standing-frames`, created before its first commit, and one pull request, merged after Task 36 (decided with the user on 2026-12-22). Nothing is pushed, no pull request opened and nothing merged without the user's word.
 - Before every commit that changes more than Markdown: `cargo xtask gates commit`; `cargo xtask gates memory` too where `crates/ns-memory` changes. The stress modes a task names run as `cargo xtask gates stress --only "stress <MODE>"`. `cargo xtask gates codegen` where a task says so.
 - No interim mechanism: nothing is built that a later task takes away, but for what a task names as unused until its successor.
 - What a program prints changes in Task 5 alone, as the rule there says. No other golden changes.
 - A rule of the book changes in the commit that makes it untrue, and a new test names its rule in a `// spec:` line.
 - `unsafe` only in `ns-memory`. No file under `jit/` but `macro_assembler.rs` names an architecture's registers.
-- Both architectures change in the same commit. AArch64 runs only in the CI's macOS job, so a part is finished only once its pull request's checks have passed there.
+- Both architectures change in the same commit. AArch64 runs only in the CI's macOS job, which a pull request starts. So at the end of Tasks 2, 12, 17, 26 and 35 the controller asks the user whether to push the branch to a draft pull request, and what its checks find is fixed before the next task.
 - Every change holds under both lowerings, with `NS_NEXT_NO_JIT=1` and in a build without `cfg(ns_jit)`.
 - Names written out, English, comments say why (`CLAUDE.md`, "Conventions"). Documents describe the current state.
 - Timings from release builds only, by the `measuring-performance` skill. A slowdown the builds separate is diagnosed and fixed before the part is finished.
@@ -222,7 +222,7 @@ For each of the three:
 
 ### Task 12: Part A measured
 
-- [ ] **Step 1: Verify:** `cargo xtask gates benchmarks`. **Step 2: Time** every Are We Fast Yet program and the micro sources against `master`, three builds a side, by the `measuring-performance` skill; count scavenges and survivors for the effect of Task 5. **Step 3:** Diagnose and fix a slowdown. **Step 4: Write** the results into "What is measured, and what is not"; bring step 4's text of the order up to date; `docs/PROGRESS.md`. **Step 5:** the final review of the branch, then the `finishing-a-batch` skill.
+- [ ] **Step 1: Verify:** `cargo xtask gates benchmarks`. **Step 2: Time** every Are We Fast Yet program and the micro sources against `master`, three builds a side, by the `measuring-performance` skill; count scavenges and survivors for the effect of Task 5. **Step 3:** Diagnose and fix a slowdown. **Step 4: Write** the results into "What is measured, and what is not"; bring step 4's text of the order up to date; `docs/PROGRESS.md`. **Step 5:** a review of the whole part, its findings fixed, before the next part begins; the ledger says where the work stands.
 
 ---
 
@@ -305,7 +305,7 @@ The mechanism:
 
 ### Task 17: Part B measured
 
-- [ ] As Task 12, against Part A's head, with a microbenchmark of calls between small compiled methods, a deep recursion and the store-to-load collision check of `memory.md`. The stack pointer's two moves a call are the cost to look for, the shorter prologue the gain. Then the final review and `finishing-a-batch`. The part is finished only once the macOS job has passed.
+- [ ] As Task 12, against Part A's head, with a microbenchmark of calls between small compiled methods, a deep recursion and the store-to-load collision check of `memory.md`. The stack pointer's two moves a call are the cost to look for, the shorter prologue the gain. Then the review of the part. This part is the one the macOS job matters most for: it moves AArch64's return addresses.
 
 ---
 
@@ -440,7 +440,7 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
 
 ### Task 26: Part C measured
 
-- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Then the final review and `finishing-a-batch`.
+- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Then the review of the part.
 
 ---
 
@@ -525,7 +525,7 @@ One commit: search, unwinder and plan must agree on scopes.
 
 ### Task 35: Part D measured
 
-- [ ] As Task 12, against Part C's head, and all four parts against `6019d03b`. How often protected blocks stand in hot code is counted over the benchmarks and the corpus.
+- [ ] As Task 12, against Part C's head, and the whole branch against `master` where it began. How often protected blocks stand in hot code is counted over the benchmarks and the corpus.
 
 ### Task 36: What is left, and the documents
 
@@ -534,4 +534,4 @@ One commit: search, unwinder and plan must agree on scopes.
 - [ ] **Step 1: Count** for step 8: over the Are We Fast Yet programs, how many calls that are not inlined pass or answer a `Float` the caller or callee holds raw. The count and a recommendation go to the user, who decides whether step 8 is built; if not, it becomes an issue.
 - [ ] **Step 2: Rewrite the design section** as a description of what is built, each rejected option and reason that still holds kept, "Not built" and the order of building gone; merge it with the sections it replaced. `CLAUDE.md`'s paragraphs on the optimizing JIT, the exits, the twin and machine code's invariants say what holds now.
 - [ ] **Step 3: Close** issue 444 with its resolution and rationale; "Next" names splitting (issue 75).
-- [ ] **Step 4:** `cargo xtask spec`, `cargo xtask issues --check`; the final review of the branch; `finishing-a-batch`.
+- [ ] **Step 4:** `cargo xtask spec`, `cargo xtask issues --check`; the final review of the whole branch; `finishing-a-batch`.
