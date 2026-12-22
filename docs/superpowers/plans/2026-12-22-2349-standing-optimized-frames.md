@@ -14,13 +14,13 @@
 
 ## Global Constraints
 
-- One branch for the whole plan, `feature/standing-frames`, created before its first commit, and one pull request, merged after Task 36 (decided with the user on 2026-12-22). Nothing is pushed, no pull request opened and nothing merged without the user's word.
+- One branch for the whole plan, `feature/standing-frames`, created before its first commit, and one pull request, merged after Task 36 (decided with the user on 2026-12-22). The user has allowed pushing this branch and opening its pull request where the plan needs the checks (2026-12-22). Merging it, and pushing anything else, waits for the user's word.
 - Before every commit that changes more than Markdown: `cargo xtask gates commit`; `cargo xtask gates memory` too where `crates/ns-memory` changes. The stress modes a task names run as `cargo xtask gates stress --only "stress <MODE>"`. `cargo xtask gates codegen` where a task says so.
 - No interim mechanism: nothing is built that a later task takes away, but for what a task names as unused until its successor.
 - What a program prints changes in Task 5 alone, as the rule there says. No other golden changes.
 - A rule of the book changes in the commit that makes it untrue, and a new test names its rule in a `// spec:` line.
 - `unsafe` only in `ns-memory`. No file under `jit/` but `macro_assembler.rs` names an architecture's registers.
-- Both architectures change in the same commit. AArch64 runs only in the CI's macOS job, which a pull request starts. So at the end of Tasks 2, 12, 17, 26 and 35 the controller asks the user whether to push the branch to a draft pull request, and what its checks find is fixed before the next task.
+- Both architectures change in the same commit. AArch64 runs only in the CI's macOS job, which a pull request starts. So at the end of Tasks 2, 12, 17, 26 and 35 the controller pushes the branch to its draft pull request, opened after Task 2, and what the checks find is fixed before the next task. Subagents never push.
 - Every change holds under both lowerings, with `NS_NEXT_NO_JIT=1` and in a build without `cfg(ns_jit)`.
 - Names written out, English, comments say why (`CLAUDE.md`, "Conventions"). Documents describe the current state.
 - Timings from release builds only, by the `measuring-performance` skill. A slowdown the builds separate is diagnosed and fixed before the part is finished.
