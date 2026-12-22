@@ -922,6 +922,9 @@ do not run on without end: what the findings show decides, never their
 count, and findings that are one cause in new shapes get the cause fixed
 instead of the next case. A finding older than the branch in
 something it does not work on goes to the user, who says where it belongs.
+A finding that shares its cause with one the branch made, or lies in the
+mechanism the branch works on, is the branch's own, however old it is: it
+is fixed there without asking, and the ruling is recorded.
 
 ## Invariants that are easy to break
 
