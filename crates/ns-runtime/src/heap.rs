@@ -8080,8 +8080,8 @@ impl<'gc> Heap<'gc> {
         #[cfg(ns_jit)]
         {
             self.machine_entries.clear_all();
-            // A body's next compile arms its row afresh; until then no slot
-            // may say that its row is armed.
+            // A body's next spend or compile arms its row afresh; until
+            // then no slot may say that its row is armed.
             self.optimization_budgets.clear_all();
             for entry in self.tables.codes.iter().flatten() {
                 entry.code.jit.budget.row_cleared();

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
-    DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT,
-    EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW, HANDLE, STATUS_STACK_BUFFER_OVERRUN,
-    WAIT_OBJECT_0,
+    DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, ERROR_ACCESS_DENIED, EXCEPTION_ACCESS_VIOLATION,
+    EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW, HANDLE,
+    STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_BUFFER_OVERRUN, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, CONTEXT_FULL_AMD64, CREATE_PROCESS_DEBUG_EVENT,
@@ -323,7 +323,7 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
     };
     RESUMED.store(address, Ordering::Relaxed);
     if matches!(resumption, Resumption::ElsewhereNamed) {
-        name_as_a_continuation_target(address);
+        name_as_a_continuation_target(address).expect("the policy lets it");
     }
     let mut own = OwnStack::new();
     let committed = OwnStack::UNCOMMITTED..own.reservation.size();
@@ -380,6 +380,9 @@ pub struct ShadowStack {
     /// The processor does it: a policy may ask in vain.
     in_force: bool,
     strict: bool,
+    /// Only another process may mark this one's code compatible or name
+    /// addresses in it.
+    set_from_outside_only: bool,
 }
 
 /// `None` on a Windows that knows no such policy, before 10 version 2004,
@@ -416,6 +419,7 @@ pub fn shadow_stack() -> Option<ShadowStack> {
         enabled: flags & 1 != 0,
         in_force: pointer != 0,
         strict: flags & (1 << 4) != 0,
+        set_from_outside_only: flags & (1 << 8) != 0,
     })
 }
 
@@ -503,8 +507,7 @@ const SHADOW_STACK_ALWAYS_ON: u64 = 1 << 28;
 const SHADOW_STACK_STRICT: u64 = 3 << 28;
 /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF`:
 /// the process may mark its own code compatible and name addresses a
-/// handler may resume at, which otherwise only another process may do for
-/// it.
+/// handler may resume at, whatever the default is.
 const SETTING_ITS_OWN_CODE: u64 = 2 << 48;
 
 /// The exit codes of a child of the shadow stack's test that ran to its
@@ -512,6 +515,9 @@ const SETTING_ITS_OWN_CODE: u64 = 2 << 48;
 const ENDED_WITHOUT: i32 = 40;
 const ENDED_WITH: i32 = 41;
 const ENDED_WITH_STRICT: i32 = 42;
+/// Those of the child that names an address without a policy that lets it.
+const NAMING_REFUSED: i32 = 43;
+const NAMING_GRANTED: i32 = 44;
 
 /// One child of the shadow stack's test: `<kind> <stack>`.
 fn run_under_the_shadow_stack(case: &str) {
@@ -531,6 +537,27 @@ fn run_under_the_shadow_stack(case: &str) {
         }
         "elsewhere named" => {
             resume_after_a_fault(stack, Resumption::ElsewhereNamed);
+        }
+        "naming by default" => {
+            let program = code_calling_a_leaf(stack);
+            let start = program.writer.zone().executable_address(CodeOffset(0));
+            let named = name_as_a_continuation_target(start as u64);
+            let outside_only = shadow_stack().expect("asked for").set_from_outside_only;
+            match named {
+                Ok(()) => assert!(!outside_only, "granted against the policy"),
+                Err(error) => {
+                    assert_eq!(
+                        error.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED.cast_signed())
+                    );
+                    assert!(outside_only, "refused against the policy");
+                }
+            }
+            std::process::exit(if outside_only {
+                NAMING_REFUSED
+            } else {
+                NAMING_GRANTED
+            });
         }
         "marked calls" => {
             let own = OwnStack::new();
@@ -594,7 +621,7 @@ fn naming_function() -> Option<NameTargets> {
 }
 
 /// Names `address` as one at which a handler may resume a thread.
-fn name_as_a_continuation_target(address: u64) {
+fn name_as_a_continuation_target(address: u64) -> std::io::Result<()> {
     let name = naming_function().expect("the parent asked for it");
     let mut target = PROCESS_DYNAMIC_EH_CONTINUATION_TARGET {
         TargetAddress: usize::try_from(address).expect("64 bits"),
@@ -602,7 +629,10 @@ fn name_as_a_continuation_target(address: u64) {
     };
     // SAFETY: the call reads and writes the one target it is given.
     let named = unsafe { name(GetCurrentProcess(), 1, &mut target) };
-    assert!(named != 0, "{}", std::io::Error::last_os_error());
+    if named == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Marks the program's zone as code compatible with the shadow stack.
@@ -664,6 +694,18 @@ fn the_shadow_stack_accepts_the_own_stack() {
             ran
         };
         assert!(calls.iter().all(|code| *code == ran), "{calls:x?}");
+        if in_force && naming_function().is_some() {
+            // Windows' pages give no default, so another build's may
+            // differ: the child holds the answer to its policy's flag, and
+            // the line above says which it met.
+            let answer = ended("naming by default", &Stack::Thread, policy);
+            assert!(
+                [NAMING_REFUSED, NAMING_GRANTED].contains(&answer),
+                "{answer:#x}"
+            );
+        } else {
+            println!("skipped: naming an address by default");
+        }
         for stack in Stack::ALL {
             assert_eq!(ended("again", stack, policy), ran, "{stack:?}");
             // Windows checks the address a handler sends the thread to, in
@@ -1223,7 +1265,8 @@ fn end_at_a_fault_of_the_walk(stacks: &[Range<u64>; 2]) {
 unsafe extern "system" fn end_the_child(exception: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: Windows hands a handler a valid pointer to the record.
     let record = unsafe { &*(*exception).ExceptionRecord };
-    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION {
+    // A guard page is what lies behind where another thread's stack does.
+    if ![EXCEPTION_ACCESS_VIOLATION, STATUS_GUARD_PAGE_VIOLATION].contains(&record.ExceptionCode) {
         return 0;
     }
     let read = record.ExceptionInformation[1] as u64;

@@ -10165,9 +10165,10 @@ which stays open.
   before. The exit arms the body's budget to run out at once and keeps
   the wait it replaced; a trap and every other exit arm nothing and end
   the armings they find. `jit/budgets.rs` is the one writer of the
-  budgets but for the heap's clears, each of which tells the slot. How
-  often the switch is taken, before and now, is counted in issue 444;
-  the rule is `r[vm.machine.switch-into-optimized-code]`.
+  budgets but for the heap's clears, which tell the slot, all but the
+  clear of a code id a full collection reclaims. How often the
+  switch is taken, before and now, is counted in issue 444; the rule is
+  `r[vm.machine.switch-into-optimized-code]`.
 - **The trial on Windows** (execution.md, "Conditions";
   `crates/ns-memory/tests/own_stack.rs`): Windows runs machine code on a
   stack of our own -- leaf calls, panics, faults and their handlers, a

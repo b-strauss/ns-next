@@ -16002,7 +16002,9 @@ What a program observes stays as it is but for decision 8.
   keeps room below its deepest frame (the next point). A trial on
   Windows 11, build 22631, shows it
   (`crates/ns-memory/tests/own_stack.rs`, on small code written for it;
-  ns-next's own machine code has not run so):
+  ns-next's own machine code has not run so). The counts of runs and
+  what is marked "by hand" below were run by hand on this build and are
+  in no test:
   - **Calls into Rust**: a leaf that uses 4 MiB of the thread's stack
     never touched before, a panic caught in a leaf, and a leaf that
     enters the code again, eight deep, work. A panic that leaves its
@@ -16032,17 +16034,18 @@ What a program observes stays as it is but for decision 8.
       at a return address of 0. Past the machine code it takes the
       stack's words for return addresses. Begun on the own stack, it
       cannot fault where no word there is an address and zero words lie
-      above the outermost frame. All 240 runs that ended well had this
-      set-up, with 256 KiB of zeros above the code's frames on the
-      thread's stack; it also ended well with those bytes left unwritten,
-      with stale frames in them and without them (120 runs each).
+      above the outermost frame. With no such address pushed, 240 runs
+      over the three set-ups of the stack, with 256 KiB of zeros above
+      the code's frames on the thread's stack, ended well; so did, by
+      hand, 120 runs each with those bytes left unwritten, with stale
+      frames in them and without them.
     - An address of a Rust function with a frame of 4 KiB, pushed on the
       own stack, leads the same walker over the zero words and past the
       stack's end. So the zero words are necessary for such a walk and
       not sufficient. It did not fault there, in 320 runs, by the chance
       of what was mapped behind. On the thread's stack the same address
-      had it fault past the stack's end in all 40 runs with nothing above
-      the code but the thread's own first frames.
+      had it fault past the stack's end in all 40 runs, by hand, with
+      nothing above the code but the thread's own first frames.
     - One without an end but its bound runs past the outermost frame of
       either stack. It faulted in about one run in seven, on the
       thread's stack as well, each time at the end of the thread's
@@ -16060,9 +16063,11 @@ What a program observes stays as it is but for decision 8.
     (`STATUS_STACK_BUFFER_OVERRUN`), unless the address was named with
     `SetProcessDynamicEHContinuationTargets`
     (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicehcontinuationtargets),
-    which lifts this in both modes. By default only another process may
-    call it; the trial's child was started with a policy that lets it
-    call it itself.
+    which lifts this in both modes. A process may be barred from calling
+    it for itself (`CetDynamicApisOutOfProcOnly`). Microsoft's pages give
+    no default for that; on this build the trial's child is barred unless
+    its creator's policy lets it. The test prints what it meets, since
+    another build may differ.
   - **A rewritten return address** (decision 9) is taken under the
     shadow stack's default mode and ends the process in the strict mode,
     on either stack. In the default mode a mismatch is fatal only in
@@ -16070,13 +16075,13 @@ What a program observes stays as it is but for decision 8.
     dynamic code registered with
     `SetProcessDynamicEnforcedCetCompatibleRanges`
     (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
-    The trial shows both sides: linked with `/CETCOMPAT` and started
-    without a policy, its executable runs with the shadow stack in the
-    default mode, and a rewritten address in the zone, which is not
-    registered, is still taken; in a registered zone it ends the
-    process. The marked executable also has a handler that resumes
-    elsewhere end the process. V8 handles rewritten addresses by a way
-    of its own (`deoptimizer/deoptimizer.cc:408`).
+    The trial shows both sides. By hand, linked with `/CETCOMPAT` and
+    started without a policy, its executable runs with the shadow stack
+    in the default mode, and a rewritten address in the zone, which is
+    not registered, is still taken; a handler that resumes elsewhere ends
+    the process there too. In a registered zone, which the test has, a
+    rewritten address ends the process. V8 handles rewritten addresses by
+    a way of its own (`deoptimizer/deoptimizer.cc:408`).
   - **Not tried**: an interactive debugger such as WinDbg; the kernel's
     stack walk for a system-wide recording (ETW), which needs an
     elevated one; Windows Error Reporting, which the trial's children
@@ -16161,23 +16166,33 @@ which the collector reads such a frame, and the exit at the return by
 which it leaves its code, come with step 5. A collection inside the
 callee then meets a frame that is not yet the interpreter's -- scopes
 without their headers, raw floats, blocks not made -- and whose return
-address leads into optimized code. Three options:
+address leads into optimized code. It meets every optimized frame of
+the stretch so, not only the callee's direct caller: where optimized A
+calls compiled B and B calls C, which has no machine code, A stands too.
+Today's exit writes out all of them. Three options:
 
 - **Finish the frame in place** at the safepoint, which today's layout
   allows, and have the code after the call test a word and leave for
-  the baseline code. No return address is rewritten. It costs the test
-  after every such call, collection or not, and the write-out of the
-  frame at a collection, after which the frame goes on in baseline code
-  as today; step 5 takes both out again.
+  the baseline code. No return address is rewritten, so A learns of it
+  only once B's plain `ret` is back in its code. It costs the test after
+  every call optimized code makes into another body and does not inline,
+  whatever that body has or has not, collection or not; and the
+  write-out of every optimized frame of the stretch at a collection,
+  after which each goes on in baseline code as today. Step 5 takes both
+  out again.
 - **Move the exit at the return** (decision 9) into step 3. Calls pay no
-  test. It costs a rewritten return address already here, with what
-  CET's shadow stack asks of it ("Conditions"), and a larger step 3; the
-  frame is still finished in place until step 5 describes it.
+  test. It costs a rewritten return address for each optimized frame of
+  the stretch already here, with what CET's shadow stack asks of it
+  ("Conditions"), and a larger step 3; the frames are still
+  finished in place until step 5 describes them.
 - **Let only baseline callers stand** in step 3; optimized callers exit
   as today until step 5. Nothing is built that step 5 takes out. It
-  costs the gain of step 3 for optimized callers, whose calls into
-  callees without machine code stay full exits until then, and two
-  kinds of callers meanwhile.
+  costs the gain of step 3 until then for optimized callers, whose
+  calls into callees without machine code stay full exits, and for every
+  baseline caller with an optimized frame further out in the stretch: B
+  cannot stand while A has to exit, since B returns into A's code.
+  A call then leaves its callers standing only where the whole stretch
+  is baseline code, and there are two kinds of calls meanwhile.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;
