@@ -7993,11 +7993,15 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn raise_running_optimization_budget(&mut self, at_least: i64) {
         if let Some(activation) = self.top_activation() {
             let id = self.activation_code_id(activation);
+            let code = self.activation_code(activation);
+            // A row a collection armed for a switch keeps its wait beside
+            // it, which is the one to raise.
+            if code.jit.raise_replaced_wait(at_least) {
+                return;
+            }
             let raised = self.optimization_budgets.raise(id, at_least);
             if raised > 0 {
-                self.activation_code(activation)
-                    .jit
-                    .record_budget_raise(raised);
+                code.jit.record_budget_raise(raised);
             }
         }
     }

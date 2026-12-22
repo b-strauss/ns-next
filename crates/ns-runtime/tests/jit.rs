@@ -191,6 +191,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_twins: after.optimized_twins - before.optimized_twins,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
+        switch_back_armings: after.switch_back_armings - before.switch_back_armings,
     }
 }
 
@@ -1170,6 +1171,377 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
             assert!(statistics.optimized_switches >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `allocate:` makes `count` arrays in a loop of its own and is too large
+/// to be inlined, so that a scavenge due meanwhile is met at its poll, its
+/// senders stopped at their sends below it -- every eighth turn or so,
+/// since a frame that left for the switch back runs one turn interpreted
+/// first, up to the backward jump that switches it. `run:` loops over it
+/// in its own frame, `through:` in that of `loop:`, which its copy
+/// inlines, and `keeping:` in a frame married by a block it made and
+/// keeps: its first 3,000 turns allocate nothing, which is where its
+/// budget runs out and it switches into its copy's twin.
+#[cfg(debug_assertions)]
+const A_LOOP_OVER_AN_ALLOCATING_LOOP: &str = indoc! {"
+    class Subject = Object new (
+      |
+        arrays ::= 100.
+        rounds ::= 2.
+        kept
+      |
+    ) (
+      public none = (
+        arrays:: 0.
+        rounds:: 400.
+      )
+      public many = (
+        arrays:: 100.
+        rounds:: 2.
+      )
+      allocate: count = (
+        |
+          index ::= 0.
+          sum ::= 0.
+          last
+        |
+        [index < count] whileTrue: [
+          last:: {index. index. index. index. index. index. index. index}.
+          sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+          sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+          sum:: sum - (last at: 7) - (last at: 8) + 1.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      loop: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        [turn < turns] whileTrue: [
+          total:: total + (self allocate: arrays).
+          turn:: turn + 1.
+        ].
+        ^total
+      )
+      public run: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        [turn < turns] whileTrue: [
+          total:: total + (self allocate: arrays).
+          turn:: turn + 1.
+        ].
+        ^total
+      )
+      public through: turns = (
+        |
+          total ::= 0.
+          round ::= 0.
+        |
+        [round < rounds] whileTrue: [
+          total:: total + (self loop: turns).
+          round:: round + 1.
+        ].
+        ^total
+      )
+      public keeping: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        kept:: [total].
+        [turn < (3000 + turns)] whileTrue: [
+          total:: total + (self allocate: (turn < 3000 ifTrue: [0] ifFalse: [arrays])).
+          turn:: turn + 1.
+        ].
+        ^kept value
+      )
+    ) : ()
+"};
+
+/// Sends `selector` with `turns` to a `Subject` of
+/// `A_LOOP_OVER_AN_ALLOCATING_LOOP` whose bodies have their copies, from
+/// sends of it with `warming_turns` that make no arrays, every
+/// budget then armed at `budget` and a scavenge due every 64 KiB: answers
+/// what the JIT did and how many scavenges ran, the answer held to the
+/// interpreter's.
+#[cfg(debug_assertions)]
+fn run_over_collections(
+    lowering: Lowering,
+    selector: &str,
+    (warming_turns, turns): (i64, i64),
+    budget: i64,
+) -> (JitStatistics, u64) {
+    let interpreted = {
+        let (mut interpreter, class) = load_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
+        interpreter.set_jit_enabled(false);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        send_integer(&mut interpreter, &subject, selector, turns)
+    };
+    let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    // `allocate:` gets its copy from its own loop, then its senders from
+    // turns that make nothing -- `through:` one that inlines `loop:`, since
+    // short loops spend their budget with a share of `through:`'s own.
+    send_integer(&mut interpreter, &subject, selector, 20);
+    class_answered(&mut interpreter, &subject, "none");
+    for _ in 0..10 {
+        send_integer(&mut interpreter, &subject, selector, warming_turns);
+    }
+    class_answered(&mut interpreter, &subject, "many");
+    interpreter.set_optimization_budget(budget);
+    interpreter.set_scavenge_threshold(64 * 1024);
+    let scavenges = interpreter.collector_statistics().scavenges;
+    let before = interpreter.jit_statistics();
+    assert_eq!(
+        send_integer(&mut interpreter, &subject, selector, turns),
+        interpreted
+    );
+    let done = since(interpreter.jit_statistics(), before);
+    let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+    (done, u64::try_from(scavenges).expect("a count"))
+}
+
+/// The JIT's own budget, which no loop below spends in its measured run.
+#[cfg(debug_assertions)]
+const PLAIN_BUDGET: i64 = 240_000;
+
+ns_runtime::for_each_lowering! {
+    /// A frame whose callee met a scavenge at its own poll is thrown out
+    /// of its copy with it, and switches back at its next backward jump,
+    /// at every scavenge, rather than once its budget has run out.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_caller_s_loop_goes_back_after_its_callee_s_collection(lowering) {
+        let (statistics, scavenges) = run_over_collections(lowering, "run:", (2_000, 500), PLAIN_BUDGET);
+        if pins_the_tiers(lowering) {
+            assert!(scavenges >= 20, "{scavenges} scavenges");
+            assert!(
+                statistics.optimized_switches >= scavenges - 2,
+                "{scavenges} scavenges, {statistics:?}"
+            );
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The same for a loop its caller's copy inlined: its frame, which has
+    /// no copy of its own to ask for, switches back into the caller's.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn an_inlined_loop_goes_back_after_its_callee_s_collection(lowering) {
+        let (statistics, scavenges) = run_over_collections(lowering, "through:", (5, 250), PLAIN_BUDGET);
+        if pins_the_tiers(lowering) {
+            assert!(scavenges >= 20, "{scavenges} scavenges");
+            assert!(
+                statistics.optimized_switches_folding >= scavenges - 2,
+                "{scavenges} scavenges, {statistics:?}"
+            );
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The same for a reified frame, which switches back into its copy's
+    /// optimized twin.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_reified_caller_goes_back_into_the_twin(lowering) {
+        let (statistics, scavenges) = run_over_collections(lowering, "keeping:", (2_000, 500), 20_000);
+        if pins_the_tiers(lowering) {
+            assert!(scavenges >= 20, "{scavenges} scavenges");
+            assert!(
+                statistics.optimized_switches_into_twins >= scavenges - 2,
+                "{scavenges} scavenges, {statistics:?}"
+            );
+        }
+    }
+}
+
+/// `work:`, inherited by `First` and `Second`, loops 20 times over
+/// `allocate:`, the module's, which is too large to be inlined and makes
+/// as many arrays as it is told to.
+#[cfg(debug_assertions)]
+const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
+    class Subject = Object new () (
+      class Base = Object new () (
+        public work: count = (
+          |
+            total ::= 0.
+            turn ::= 0.
+          |
+          [turn < 20] whileTrue: [
+            total:: total + (allocate: count).
+            turn:: turn + 1.
+          ].
+          ^total
+        )
+      ) : ()
+      class First = Base new () () : ()
+      class Second = Base new () () : ()
+      allocate: count = (
+        |
+          index ::= 0.
+          sum ::= 0.
+          last
+        |
+        [index < count] whileTrue: [
+          last:: {index. index. index. index. index. index. index. index}.
+          sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+          sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+          sum:: sum - (last at: 7) - (last at: 8) + 1.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public first = (
+        ^First new
+      )
+      public second = (
+        ^Second new
+      )
+    ) : ()
+"};
+
+/// How many turns -- `work:` sent to a `First`, making `count` arrays a
+/// turn of its loop, then to a `Second`, making none -- it takes until
+/// `work:`'s copy for `Second` is installed, the one for `First` there
+/// from the start, `None` past 1,000 turns, and how many bodies a
+/// collection's exit armed meanwhile.
+#[cfg(debug_assertions)]
+fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
+    let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let first = class_answered(&mut interpreter, &subject, "first");
+    let second = class_answered(&mut interpreter, &subject, "second");
+    // `allocate:` gets its copy from its own loop, then `work:` the one for
+    // `First` from turns that make nothing.
+    send_integer(&mut interpreter, &first, "work:", 50);
+    for _ in 0..1_000 {
+        send_integer(&mut interpreter, &first, "work:", 0);
+    }
+    interpreter.set_optimization_budget(20_000);
+    interpreter.set_scavenge_threshold(64 * 1024);
+    let before = interpreter.jit_statistics();
+    let turns = (1..=1_000).find(|_| {
+        assert_eq!(
+            send_integer(&mut interpreter, &first, "work:", count),
+            20 * count
+        );
+        assert_eq!(send_integer(&mut interpreter, &second, "work:", 0), 0);
+        since(interpreter.jit_statistics(), before).optimized_bodies > 0
+    });
+    (
+        turns,
+        since(interpreter.jit_statistics(), before).switch_back_armings,
+    )
+}
+
+ns_runtime::for_each_lowering! {
+    /// The budget is one per body, and a collection that arms it for a
+    /// frame of `First` keeps what frames of `Second` had spent of it:
+    /// `Second`'s copy comes as soon as it would without a scavenge,
+    /// though one arms the budget between any two of its frames, none of
+    /// which spends the whole of it.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_collection_s_arming_keeps_another_class_s_wait(lowering) {
+        let (undisturbed, _) = turns_to_the_second_copy(lowering, 0);
+        let (turns, armings) = turns_to_the_second_copy(lowering, 50);
+        if pins_the_tiers(lowering) {
+            let undisturbed = undisturbed.expect("a copy without a scavenge");
+            let turns = turns.expect("a copy across scavenges");
+            assert!(undisturbed >= 5, "{undisturbed} turns");
+            assert!(armings >= turns - 1, "{armings} armings in {turns} turns");
+            assert!(turns <= 2 * undisturbed, "{turns} turns, {undisturbed} undisturbed");
+        }
+    }
+}
+
+/// `run:` loops over `ask:`, whose send the `Answerer` that `exiting` sets
+/// does not understand and answers through its `doesNotUnderstand:`:
+/// machine code leaves there, at every call. The `Understanding` that
+/// `staying` sets understands it, so that `run:` gets its copy.
+#[cfg(debug_assertions)]
+const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        answerer ::= Understanding new.
+      |
+    ) (
+      class Understanding = Object new () (
+        public unknown = (
+          ^1
+        )
+      ) : ()
+      class Answerer = Object new () (
+        public doesNotUnderstand: message = (
+          ^1
+        )
+      ) : ()
+      ask: value = (
+        ^value + answerer unknown
+      )
+      public staying = (
+        answerer:: Understanding new.
+      )
+      public exiting = (
+        answerer:: Answerer new.
+      )
+      public run: turns = (
+        |
+          total ::= 0.
+          turn ::= 0.
+        |
+        [turn < turns] whileTrue: [
+          total:: (self ask: total).
+          turn:: turn + 1.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An exit with no safepoint requested arms nothing: it throws the
+    /// caller out of its copy as a collection's does, but at every call,
+    /// where going back at once would only be thrown out again.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.switch-into-optimized-code
+    fn an_exit_that_is_no_collection_s_arms_nothing(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_EXITING_CALLEE, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_stress(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // Both receivers seen before the copy is made, so that neither traps.
+        for setting in ["exiting", "staying"] {
+            expect_ok(interpreter.send(&subject, Symbol::intern(setting), &[]), setting);
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 4), 4);
+        }
+        for _ in 0..100 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 100);
+        }
+        expect_ok(interpreter.send(&subject, Symbol::intern("exiting"), &[]), "exiting");
+        interpreter.set_optimization_budget(PLAIN_BUDGET);
+        let scavenges = interpreter.collector_statistics().scavenges;
+        let before = interpreter.jit_statistics();
+        for _ in 0..10 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 40), 40);
+        }
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_eq!(interpreter.collector_statistics().scavenges, scavenges);
+            assert!(done.optimized_frames_materialized > 0, "{done:?}");
+            assert_eq!(done.switch_back_armings, 0, "{done:?}");
         }
     }
 }

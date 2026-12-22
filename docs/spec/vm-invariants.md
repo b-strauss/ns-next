@@ -2677,10 +2677,20 @@ takes no such frame; a poll at a loop's head describes the looping
 scope at the head's own instruction, its first included -- which
 neither lowering makes a loop's head, but a body an image carries may --
 since a backward jump to a scope's first instruction stands past the
-inlined scope's entry, which a poll describes at the sender's send. A refused frame goes on in
-baseline code, the copy kept, and tries again a budget later where its
-refusal may pass -- a value of another kind or constant, two words no
-longer one value, or no room -- but a
+inlined scope's entry, which a poll describes at the sender's send. A
+frame of optimized code that a collection's exit threw out -- one made
+with a safepoint requested, or by an allocation that found eden full --
+tries at its next backward jump in baseline code, if the copy has a poll
+that takes frames at a loop of its body; any other frame going on in
+baseline code tries once its body's budget has run out, which the
+install of a copy has it do at once. The collection's arming
+keeps the wait it replaced: its run-out, the frame switched or not, puts
+back what was left of it, less what was spent, and requests no
+optimization unless that wait ran out as well, so that no collection
+puts off the copy of another key. A refused frame goes on in
+baseline code, the copy kept, and tries again when its body's wait runs
+out where its refusal may pass -- a value of another kind or constant,
+two words no longer one value, or no room -- but a
 frame reified among the activations a copy would inline, which none
 takes while it lives, is not sent to try, nor a reified frame its own
 copy can never take -- the copy's twin refused for good, or no poll of

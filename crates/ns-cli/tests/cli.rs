@@ -478,7 +478,8 @@ fn jit_statistics_print_one_line_to_stderr() {
          # inlined frames materialized, # budget exits \
          (# recompilees above), # poll re-entries, \
          # poll deoptimizations, # polls without an entry, \
-         # optimized switches (# into twins, # folding scopes, # refused)"
+         # optimized switches (# into twins, # folding scopes, # refused), \
+         # switch-back armings"
     );
 }
 

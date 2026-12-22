@@ -14774,6 +14774,38 @@ and counted in the profile as `optimized-switch-refused`
 every run-out of a body with a copy, so that a frame tries the switch at
 every backward jump it takes in baseline code.
 
+**A collection's exit arms the row too** (`arm_for_switch_back`). Every
+optimized frame of the stretch leaves its code before the collector runs,
+the callers of the frame that met the request among them, and only the
+innermost can go back in at its poll. The others go on in baseline code
+though nothing their copies speculated on failed, and would stay there for
+a whole budget. So where an exit is made with a safepoint requested, or by
+an allocation that found eden full (`ExitKind::EdenFull`), the walk notes
+each optimized frame it leaves with the bodies of its scopes
+(`materialize::note_thrown_out`), and once the exit is taken the row of
+each such body is armed at 0, unless the frame waits to go back in at its
+poll (`StoppedAtPoll`) -- one that then cannot is armed for after the
+safepoint. A body is armed only if the copy, or for a reified frame its
+twin, has a poll that takes frames at a loop of that very scope: no switch
+could answer another's run-out. The frame leaves at its next backward jump
+and, as after an install, runs one turn interpreted, up to the jump that
+switches it. An exit for any other reason arms nothing: it may come back
+at every turn, and going straight back in would only meet it again.
+
+The budget is one per body and shared by its keys, so the arming keeps the
+wait it replaced beside the row (`SwitchArming::Collection`), and a second
+arming before the first is spent keeps the first's. Forgetting it would let
+frequent collections of one class's frames put off another class's copy for
+ever. Whatever becomes of the frame, the run-out puts the wait back less
+what was spent. At a backward jump it leaves for the exit first, also for a
+pair without a copy, since a caller's copy may hold the loop; at a body's
+entry, for a refused pair and for a reified frame its copy can never take
+nothing exits. Only a wait that ran out as well is an ordinary run-out,
+which may request an optimization. Meanwhile what reads a budget as how
+often a body ran reads the kept wait (`budget_left`), a cache fill raises
+it rather than the row, and any other arming of the row ends it.
+`--jit-statistics` counts the bodies armed (`switch_back_armings`).
+
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll
 depends on the machine registers the entry restores from frame words,
@@ -15709,7 +15741,8 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** ([issue
+**Not built** but for the first step of "The order of building it"
+([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions; every other
 section of this document describes what is built. Optimized frames
@@ -15944,7 +15977,8 @@ that grows downwards.
 Each step has a plan of its own and is measured before the next.
 
 1. The immediate switch back into optimized code after a collection, a
-   small step on today's frames.
+   small step on today's frames. Built: "On-stack replacement into
+   optimized code".
 2. The trial on Windows.
 3. The one stack, and calls into callees without machine code that leave
    the caller standing.

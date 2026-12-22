@@ -99,6 +99,48 @@ pub(crate) struct RawWalk {
     /// The header offsets of the activations of every scope the walk
     /// materialized, which `materialize_floats` clears of marks.
     scopes: Vec<u32>,
+    /// Whether the exit is a collection's (`note_thrown_out`).
+    for_a_collection: bool,
+}
+
+/// A frame of optimized code a collection's exit left: its header's word
+/// offset, and the body of each scope it stood for, its own first
+/// (`jit::arm_for_switch_back`).
+pub(crate) struct ThrownOut {
+    pub(crate) offset: u32,
+    pub(crate) scopes: Vec<Rc<CompiledCode>>,
+}
+
+/// Notes that the exit threw the frame at `offset`, which ran `installed`
+/// at the point `inlined`, out of its optimized code, where the exit is a
+/// collection's: made with a safepoint requested, or by an allocation that
+/// found eden full, which requests one as it runs again. Such an exit says
+/// nothing against the code, unlike any other, which going straight back
+/// in would only meet again.
+fn note_thrown_out(
+    mutator: &mut Mutator<'_>,
+    installed: &Installed,
+    inlined: Option<&InlinedAt>,
+    offset: u32,
+) {
+    if !installed.optimized || !mutator.jit.raw_walk.for_a_collection {
+        return;
+    }
+    let scopes = match inlined {
+        Some(inlined) => inlined
+            .chain()
+            .iter()
+            .rev()
+            .map(
+                |stopped| match &inlined.metadata.scopes[stopped.scope.0 as usize] {
+                    Some(scope) => Rc::clone(&scope.code),
+                    None => Rc::clone(&installed.code),
+                },
+            )
+            .collect(),
+        None => vec![Rc::clone(&installed.code)],
+    };
+    mutator.jit.thrown_out.push(ThrownOut { offset, scopes });
 }
 
 /// A `Float64` a raw slot holds for a register of a scope's activation:
@@ -140,7 +182,10 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word
         };
         word
     };
+    let kind = kind_word & !(u64::MAX << super::macro_assembler::RAW_WORDS_SHIFT);
+    let for_a_collection = kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested();
     let walk = &mut mutator.jit.raw_walk;
+    walk.for_a_collection = for_a_collection;
     walk.frames.clear();
     walk.floats.clear();
     walk.innermost = (0..raw_words)
@@ -737,6 +782,12 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         }
     };
     walk.last_physical_offset = Some(Heap::activation_offset(physical));
+    note_thrown_out(
+        mutator,
+        &installed,
+        inlined.as_ref(),
+        Heap::activation_offset(physical),
+    );
     record_raw_floats(
         mutator,
         (inlined.as_ref(), installed.optimized),
@@ -831,6 +882,7 @@ pub(crate) fn materialize_innermost(
         let physical = mutator.heap.write_machine_frame(&frame);
         walk.top = walk.top.max(frame.window_end());
         walk.added += 1;
+        note_thrown_out(mutator, &installed, inlined.as_ref(), offset);
         record_innermost_floats(
             mutator,
             (inlined.as_ref(), installed.optimized),
@@ -894,7 +946,14 @@ pub(crate) fn materialize_at_entry(
     }
     let address = mutator.jit.block.get(BlockWord::ExitCodeAddress.index());
     let installed = mutator.jit.body_of(return_address_of(address))?;
-    let Some(inlined) = inlined_at(mutator, &installed, address) else {
+    let inlined = inlined_at(mutator, &installed, address);
+    note_thrown_out(
+        mutator,
+        &installed,
+        inlined.as_ref(),
+        Heap::activation_offset(entry),
+    );
+    let Some(inlined) = inlined else {
         // An exit of optimized code at a point of its own scope that no
         // site describes: no register is boxed, but a mark may lie in a
         // register no description names (`Heap::clear_shadow_marks`).
