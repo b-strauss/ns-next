@@ -128,7 +128,11 @@ Create a todo for each item.
    deleted: everything under `.temp/comparison-reports/`.
 8. **The pull request.** Work reaches `master` only through a pull request,
    so offer it, in one question: push the branch and open the pull request
-   against `master`. On the user's word, push with a bare `git push -u
+   against `master`. Send that question as a push notification too, before
+   the message that asks it (`PushNotification`, deferred: load it with
+   `ToolSearch`; German, one line under 200 characters, the question
+   first), since the user has often walked away by the end of a batch. On
+   the user's word, push with a bare `git push -u
    origin <branch>` (never piped), open the pull request with the GitHub
    MCP tools (`mcp__plugin_github_github__create_pull_request`; its body
    what the batch built, the decisions taken, the gates run and their
@@ -157,6 +161,8 @@ Create a todo for each item.
 - **Ending at the last local commit.** A batch that is finished but never
   pushed and opened as a pull request has not reached `master`; offer it
   (step 8) rather than wait to be asked.
+- **Asking for the pull request in the terminal only.** The batch then
+  waits unseen; the question goes out as a push notification too.
 - **Parking an in-topic finding in an issue to save a fix round.** A small
   gap the branch made in its own topic is fixed on the branch; issues are
   for future topics and unrelated ones.
