@@ -30,7 +30,7 @@ The switch back (`jit::arm_for_switch_back`) has such a loop go back in
 at its next backward jump but one. Counted on 2026-12-22 with another
 program of that shape, the warm-up and one run of `ns-next bench
 --iterations 1 --jit-statistics`, commit `6019d03b` before the switch
-back and `a87782db` with it, one release build each:
+back and `269ec0ce` with it:
 
 | The caller's loop | Scavenges | Switches before | Switches now | Armings |
 |---|---|---|---|---|
@@ -43,13 +43,12 @@ The switches count those after an install too; none was refused. In the
 last form the frame meets the next collection in the turn it runs
 interpreted, so that it is back for every other one only.
 
-In time this moved little. By an interim measurement -- those two
-builds, functions aligned to 64 bytes, on the performance cores, the
-median of 15 iterations in rounds alternating between the builds, two
-rounds from each of eight paths -- the four forms ran 0.4%, 1.8% and 0.8%
-faster and level. NBody, Havlak, CD, Mandelbrot and DeltaBlue, three
-rounds from one path, stayed within 1% either way. One build a side
-separates no such difference from the code's layout.
+In time this moved little: by three builds a side and eight path lengths,
+the first three forms run 0.5%, 1.8% and 0.7% faster and the last is
+level. NBody, Havlak, CD and Mandelbrot did not move; DeltaBlue runs 2.5%
+faster in its first runs and 0.8% slower once warm
+([execution.md](../design/execution.md), "On-stack replacement into
+optimized code").
 
 What remains is the exit itself: at every collection each optimized
 frame of the stretch is written out as the interpreter's and leaves its

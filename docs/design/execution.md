@@ -14932,6 +14932,56 @@ of the stretch each come after an exit; one the cut carries inside the
 stretch ends at the entry frame at the latest, whose return is the one
 above. No other return or exit tests anything for it.
 
+**What the switch back moved, measured 2026-12-22, `269ec0ce` against
+`6019d03b`**, the tree before it, whose frames a collection or a trap threw
+out waited for their body's budget. By the `measuring-performance` skill's
+protocol: three pinned release builds a side, rounds rotating over the six
+binaries on the performance cores (the mask `0xC03C03`), and whatever stood
+apart, with some of the noisier rest, again from eight path lengths, two
+rounds each. The cells are those second numbers: a side's medians per build
+pooled by geometric mean, in milliseconds, with the lowest and the highest
+build.
+
+| Program | before | builds | with it | builds | change |
+|---|---|---|---|---|---|
+| a loop calling an allocating method | 55.27 | 55.24–55.32 | 55.02 | 54.99–55.04 | -0.5% |
+| the same, 5 turns of an inner loop | 59.17 | 59.06–59.35 | 58.10 | 58.06–58.14 | -1.8% |
+| the same, 50 turns of an inner loop | 97.45 | 97.41–97.51 | 96.81 | 96.75–96.90 | -0.7% |
+| a collection at nearly every turn | 52.99 | 52.97–53.02 | 52.95 | 52.91–53.01 | level |
+| the same, with an inner loop | 54.93 | 54.78–55.03 | 54.32 | 54.29–54.35 | -1.1% |
+| a loop that trapped, its next run | 0.496 | 0.494–0.498 | 0.199 | 0.196–0.201 | -59.9% |
+| a trap in an inlined callee, the next run | 1.486 | 1.480–1.490 | 1.121 | 1.114–1.126 | -24.6% |
+| a trap in a loop that allocates, the next run | 67.37 | 67.26–67.45 | 66.93 | 66.90–66.94 | -0.7% |
+| DeltaBlue, 3 runs after the warm-up | 36.80 | 36.72–36.85 | 35.89 | 35.76–35.97 | -2.5% |
+| DeltaBlue, 60 runs | 34.10 | 33.99–34.21 | 34.38 | 34.29–34.47 | +0.8% |
+
+The first eight are programs written for the mechanism. The other fifteen
+Are We Fast Yet and Ton80 programs and the nine micro sources did not move
+beyond what the builds' layout moves them, nor, once warm, did CD, Havlak,
+Mandelbrot, NBody, Richards, RichardsTon80, List, Queens, Sieve and Towers
+(9 runs for CD, Mandelbrot and NBody, 40 for Havlak and Richards, 100 for the
+rest, chosen from where each one's time per run goes level). Three programs
+that do nothing but exit, 12,000 times a run, stayed within 0.5% and are not
+separated.
+
+**DeltaBlue is 0.8% slower once warm, and stays so**: the time per run is
+level on both sides from the eleventh run on and 0.3 to 0.45 ms apart up to
+the hundredth (one build a side). Its first runs are faster. Proved is what
+differs in one method: `Planner>>incrementalAdd:` is compiled in the first run
+with three type-case arms, traps, is retired in the second and comes back in
+the eleventh with one arm, where the tree before compiles it once, in the
+fourth run, with four. Its budget is counted right and no arming brings that
+first compile forward: its second run-out comes some 500 instructions, 0.2% of
+a wait, before a cache fill that would have raised the row, and at that moment
+the search for the body to recompile ends at the method itself. Not proved is
+what shifts those instructions, since the first run's events differ before the
+method's own do, nor how much of the 0.8% is this method's: other copies end
+with other arms too.
+
+Not covered: Json, Bounce, Permute, Storage, DeltaBlueTon80 and the micro
+sources once warm, any processor but the development machine's x64, and
+AArch64.
+
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll
 depends on the machine registers the entry restores from frame words,
