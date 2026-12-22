@@ -3225,6 +3225,11 @@ fn apply_continuation<'gc>(
         // An expression the debugger evaluated answered: out of line, as
         // only a debugged program's evaluation returns this way.
         Continuation::Evaluated => return evaluated(mutator, value, handoff),
+        // A frame that withheld another's arming returned from its machine
+        // code: out of line, since hardly one ever does.
+        Continuation::ArmingWithheld(withheld) => {
+            return arming_withheld(mutator, *withheld, counted, value, floor, handoff);
+        }
         then => match mutator.resume(then, value) {
             // Forgotten rather than dropped, as `deliver` forgets a value's
             // step. Only a superclass clause's class is a value here, handed
@@ -3278,6 +3283,25 @@ fn return_to_suspended<'gc>(
     let ReturnToSuspended { sender, then } = suspended;
     breakpoint::returning_to_suspended(mutator);
     mutator.resume_frame(sender);
+    apply_continuation(mutator, then, counted, value, floor, handoff)
+}
+
+/// The popped activation returned from a stretch of machine code it
+/// withheld an arming in: the arming is made again, for the activation it
+/// was made for, which may be the very caller that goes on now, and the
+/// popped frame's own continuation is applied as any is.
+#[cold]
+#[inline(never)]
+fn arming_withheld<'gc>(
+    mutator: &mut Mutator<'gc>,
+    withheld: ArmingWithheld<'gc>,
+    counted: bool,
+    value: Value<'gc>,
+    floor: usize,
+    handoff: &mut Handoff,
+) -> Transfer {
+    let ArmingWithheld { code, then } = withheld;
+    crate::jit::returned_withholding(mutator, &code);
     apply_continuation(mutator, then, counted, value, floor, handoff)
 }
 

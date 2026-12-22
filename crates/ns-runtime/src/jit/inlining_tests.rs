@@ -5073,12 +5073,16 @@ mod trapped_frames {
     /// at the turn `reifiedAt`. `loop:with:…` runs `call` at its 41st turn
     /// and allocates past its loop, where a collection throws its frame out
     /// with nothing of the loop left; `Second`'s `allocate:` is a loop small
-    /// enough to be inlined, which runs its own budget out there.
+    /// enough to be inlined, which runs its own budget out there. The
+    /// `weight` of `exiting` ends at `doesNotUnderstand:`, an exit each time,
+    /// and a `Leaving`'s last leaves the loop by a non-local return from the
+    /// frame that called it.
     const LOOPS: &str = indoc! {"
         class Subject = Object new (
           |
             usual = Usual new.
             other = Other new.
+            exiting = Exiting on: Ghost new.
             until ::= 1000.
             long ::= 3.
             reifiedAt ::= -1.
@@ -5095,6 +5099,32 @@ mod trapped_frames {
           class Other = Object new () (
             public weight = (
               ^2 - 1
+            )
+          )
+          class Ghost = Object new () (
+            public doesNotUnderstand: message = (
+              ^1
+            )
+          )
+          class Exiting on: ghost = Object new (
+            |
+              ghost = ghost.
+            |
+          ) (
+            public weight = (
+              ^ghost missing
+            )
+          )
+          class Leaving after: visits with: leave = Object new (
+            |
+              visits ::= visits.
+              leave = leave.
+            |
+          ) (
+            public weight = (
+              visits:: visits - 1.
+              visits = 0 ifTrue: [leave value].
+              ^1
             )
           )
           class NoCall = Object new () (
@@ -5308,6 +5338,41 @@ mod trapped_frames {
           public nestedOther: turns = (
             ^self nested: second odd: other then: 2000
           )
+          public theFirst = (
+            ^first
+          )
+          class LeavingCall on: runner turns: turns with: call = Object new (
+            |
+              runner = runner.
+              turns = turns.
+              call = call.
+            |
+          ) (
+            public go = (
+              runner loop: turns with: call odd: (Leaving after: 21 with: [^0]) then: 0.
+              ^0
+            )
+          )
+          public loopsLeaving: turns = (
+            first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0.
+            ^second loop: turns with: (LeavingCall on: first turns: 5 with: NoCall new)
+              odd: usual then: 0
+          )
+          public nestedLeaving: turns = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: 2000.
+              middle = LeavingCall on: first turns: turns with: innermost.
+            |
+            ^(second loop: 60 with: middle odd: usual then: 0) - 60 + turns
+          )
+          public nestedExiting: turns = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: 2000.
+              middle = Call on: first turns: turns with: innermost odd: exiting then: 0.
+            |
+            ^(second loop: 60 with: middle odd: usual then: 0) - 60 + turns
+          )
         ) : ()
     "};
 
@@ -5376,6 +5441,28 @@ mod trapped_frames {
                 scavenges: self.interpreter.collector_statistics().scavenges - scavenges,
             }
         }
+
+        /// The wait kept beside the arming the row of `loop:with:odd:then:`
+        /// stands at, `None` where it is armed for no switch back.
+        fn wait_beside_the_first_s_arming(&mut self) -> Option<i64> {
+            let first = self
+                .interpreter
+                .send(&self.instance, Symbol::intern("theFirst"), &[]);
+            let first = expect_ok(first, "theFirst");
+            self.interpreter.enter(|mutator| {
+                let class = mutator.class_of(mutator.fetch(&first));
+                let selector = Symbol::intern("loop:with:odd:then:");
+                mutator
+                    .heap
+                    .class_application(class)
+                    .and_then(|application| application.mixin.compiled_method(selector).cloned())
+                    .expect("the method")
+                    .code
+                    .jit
+                    .budget
+                    .replaced_wait()
+            })
+        }
     }
 
     struct Done {
@@ -5428,17 +5515,25 @@ mod trapped_frames {
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn another_activation_s_arming_keeps_a_trapped_frame_out() {
-        let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
-        let done = subject.run("loopOdd:", 60);
+        let runs = [60, 100].map(|turns| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run("loopOdd:", turns);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            let counts = (done.counts(), armings, budget_exits);
+            (counts, subject.wait_beside_the_first_s_arming())
+        });
         if polls::a_stress_mode_is_on() {
             return;
         }
-        assert!(done.after.switch_back_armings > done.before.switch_back_armings);
+        let [(short, short_wait), (long, long_wait)] = runs;
+        assert_eq!([short, long], [([1, 0, 0], 1, 0); 2]);
+        // The arming stands behind the frame, which took it: its turns are
+        // spent from the wait beside it.
         assert!(
-            done.after.budget_exits > done.before.budget_exits,
-            "the frame took the arming"
+            long_wait.expect("armed") < short_wait.expect("armed"),
+            "{long_wait:?}, {short_wait:?}"
         );
-        assert_eq!(done.counts(), [1, 0, 0]);
     }
 
     /// The mark lasts until the body's own wait has run out: the frame then
@@ -5545,9 +5640,53 @@ mod trapped_frames {
         if polls::a_stress_mode_is_on() {
             return;
         }
-        // The arming sends each frame that spends it to the interpreter
-        // once, and not at every turn the frame that trapped goes on.
-        assert_eq!(runs, [([1, 0, 0], 1, 2), ([1, 0, 1], 1, 2)]);
+        // The arming sends no held frame to the interpreter, only the
+        // caller that may switch on it.
+        assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 1], 1, 1)]);
+    }
+
+    /// An arming a held frame withholds stands again where the frame leaves
+    /// by an unwind past it.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_unwind_past_a_held_frame_leaves_the_arming_it_withheld() {
+        let mut subject = Subject::warmed("loopsLeaving:", PLAIN_BUDGET);
+        // Leaves at its 51st turn, past the 41st, where the arming is made.
+        let done = subject.run("nestedLeaving:", 1_000);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+        let budget_exits = done.after.budget_exits - done.before.budget_exits;
+        assert_eq!((done.counts(), armings, budget_exits), ([1, 0, 1], 1, 1));
+    }
+
+    /// A held frame whose callee exits at every turn is entered at a return
+    /// each time, where nothing asks whether it is held. An arming made for
+    /// another activation meanwhile takes it out of its machine code at no
+    /// turn, however many follow, and stands once it has returned: the
+    /// caller it was made for switches back.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn another_s_arming_costs_a_held_frame_no_exit_at_any_turn() {
+        let runs = [60, 1_000].map(|turns| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run("nestedExiting:", turns);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            let exits = done.after.exits - done.before.exits;
+            (turns, done.counts(), armings, budget_exits, exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        for (turns, counts, armings, budget_exits, exits) in runs {
+            assert!(exits >= turns.unsigned_abs() - 31, "{exits} exits");
+            assert_eq!(counts, [1, 0, 1], "{turns} turns");
+            assert_eq!(armings, 1, "{turns} turns");
+            // The caller's own.
+            assert_eq!(budget_exits, 1, "{turns} turns");
+        }
     }
 
     /// An install's arming, made for the copy of another receiver class

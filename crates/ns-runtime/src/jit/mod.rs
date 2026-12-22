@@ -1819,11 +1819,14 @@ pub(crate) struct JitState {
     /// `Float64`s their raw slots hold (`materialize::walk_exit`).
     #[cfg(ns_jit)]
     pub(crate) raw_walk: materialize::RawWalk,
-    /// The frames of optimized code a collection's exit left, while the
-    /// exit is taken: noted by its walk, and read once it is known whether
-    /// the innermost goes back in at its poll (`arm_for_switch_back`).
+    /// What the exit that ends the stretch of machine code has left to do
+    /// (`settle_after_exit`): the arming its entry frame withheld, noted by
+    /// the budget leaf, and the frames of optimized code a collection's
+    /// exit left, noted by its walk and read once it is known whether the
+    /// innermost goes back in at its poll (`arm_for_switch_back`). Empty
+    /// between two stretches.
     #[cfg(ns_jit)]
-    pub(crate) thrown_out: Vec<materialize::ThrownOut>,
+    pub(crate) owed_after_exit: Vec<materialize::OwedAfterExit>,
     /// The frames of optimized code a trap's exit left, outermost first,
     /// while the exit is taken: noted by its walk (`mark_trapped_frames`).
     #[cfg(ns_jit)]
@@ -2029,15 +2032,6 @@ pub(crate) struct JitState {
     /// arming had replaced (`SwitchArming::Collection`), below zero where
     /// it ran out too: read and cleared as `switch_exit` is.
     replaced_wait: Option<i64>,
-    /// Whether the budget leaf's last run-out was an arming's, taken by a
-    /// frame that may not switch and made again: its exit has nothing to
-    /// decide. Read and cleared as `switch_exit` is.
-    kept_arming: bool,
-    /// Whether the run loop entered the stretch machine code runs at a
-    /// backward jump of a frame that may not switch into its copy
-    /// (`held_out_of`): an arming that frame takes is withheld until the
-    /// stretch ends (`at_back_edge`).
-    in_a_held_stretch: bool,
     /// Whether a frame may switch into an optimized copy at a loop's head
     /// at all (`set_optimized_switch`): off, a frame of a pair with its
     /// copy installed goes on in its baseline code, as a frame of a
@@ -2361,7 +2355,7 @@ impl JitState {
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
             #[cfg(ns_jit)]
-            thrown_out: Vec::new(),
+            owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
             #[cfg(ns_jit)]
@@ -2417,8 +2411,6 @@ impl JitState {
             switch_stress: stress_switch_from_env(),
             switch_exit: false,
             replaced_wait: None,
-            kept_arming: false,
-            in_a_held_stretch: false,
             switch_enabled: true,
             run_floor: 0,
             #[cfg(ns_jit)]
@@ -3669,7 +3661,7 @@ impl JitState {
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
             #[cfg(ns_jit)]
-            thrown_out: Vec::new(),
+            owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
             #[cfg(ns_jit)]
@@ -3721,8 +3713,6 @@ impl JitState {
             switch_stress: false,
             switch_exit: false,
             replaced_wait: None,
-            kept_arming: false,
-            in_a_held_stretch: false,
             switch_enabled: true,
             run_floor: 0,
             #[cfg(ns_jit)]
@@ -6430,16 +6420,8 @@ pub(crate) fn budget_spent(
         // of the wait the frame a trap threw out is held to.
         if spend == Spend::BackJump && entry_frame_is_held(mutator, frame_address) {
             budgets::put_back(mutator, &code, kept_arming, wait);
-            if mutator.jit.in_a_held_stretch {
-                code.jit.budget.withhold();
-                return false;
-            }
-            // The run loop entered this stretch at a return, which asks
-            // nothing for the mark: the frame leaves once for its backward
-            // jump, which begins a stretch that withholds the arming.
-            budgets::arm_switch_back(mutator, &code);
-            mutator.jit.kept_arming = true;
-            return true;
+            withhold_until_the_stretch_ends(mutator, &code);
+            return false;
         }
     } else {
         code.jit.budget.count_run_out();
@@ -6628,6 +6610,56 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
     })
 }
 
+/// Withholds the arming of `code`'s budget the stretch's entry frame just
+/// took, which may not switch, until the stretch of machine code ends,
+/// whichever way: an exit settles what is owed after it
+/// (`settle_after_exit`), and a return of the entry frame, which leaves by
+/// no exit, applies its continuation (`returned_withholding`). Both tests
+/// are made there anyway, so that no other return or exit pays for a frame
+/// that is held, and none has to be known as held when it is entered: a
+/// cut inside the stretch ends at the entry frame at the latest, and
+/// whatever unwinds past it, collects, moves the code or frees it comes
+/// after an exit.
+#[cfg(ns_jit)]
+#[cold]
+fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCode) {
+    code.jit.budget.withhold();
+    // Nothing else is noted before an exit: this stretch withheld one
+    // before.
+    if !mutator.jit.owed_after_exit.is_empty() {
+        return;
+    }
+    let Some(entry) = mutator.heap.top_activation() else {
+        unreachable!("internal: machine code runs above an activation");
+    };
+    mutator.heap.withhold_arming_until_return(entry);
+    let owed = materialize::OwedAfterExit::Arming {
+        offset: Heap::activation_offset(entry),
+    };
+    mutator.jit.owed_after_exit.push(owed);
+}
+
+/// Makes the arming of `code`'s budget again that a frame withheld which
+/// returned from its machine code: the stretch ended, and no exit settles
+/// what it owed (`withhold_until_the_stretch_ends`).
+#[cfg(ns_jit)]
+pub(crate) fn returned_withholding(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    debug_assert!(
+        matches!(
+            mutator.jit.owed_after_exit.as_slice(),
+            [materialize::OwedAfterExit::Arming { .. }]
+        ),
+        "internal: a stretch without an exit owes the arming it withheld alone"
+    );
+    mutator.jit.owed_after_exit.clear();
+    budgets::end_withholding(mutator, code);
+}
+
+#[cfg(not(ns_jit))]
+pub(crate) fn returned_withholding(_mutator: &mut Mutator<'_>, _code: &Rc<CompiledCode>) {
+    unreachable!("internal: no frame withholds an arming without a JIT")
+}
+
 /// Marks the frames the trap's exit just taken threw out of the copy that
 /// trapped, the innermost's: it, and every caller that ran the same copy,
 /// whose next pass over the site would meet what this one met. A caller
@@ -6642,9 +6674,9 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
 /// What is left of an arming of a marked frame's body ends with the mark: a
 /// frame enters its copy at the interpreter's backward jump and by a push
 /// without spending the row, which stays at 0 behind it. The frame may not
-/// switch on it, and could only take it again and again: kept for another
-/// (`budgets::end_withholding`), the arming would send a frame whose callee
-/// exits at every turn to the interpreter at every other one.
+/// switch on it, and could only take it again and again: withheld and made
+/// again for another (`withhold_until_the_stretch_ends`), it would have a
+/// frame whose callee exits at every turn call the budget leaf at each.
 #[cfg(ns_jit)]
 fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
     let trapped_out = std::mem::take(&mut mutator.jit.trapped_out);
@@ -9128,7 +9160,8 @@ fn record_osr_refusal(
 /// no frame is the run's to switch. A frame a trap threw out of its copy
 /// is not switched (`held_out_of`); it goes on in baseline code, where it
 /// spends the budget it waits for, and an arming it takes from the row
-/// meanwhile is made again once this stretch of machine code ends.
+/// meanwhile is withheld until its stretch of machine code ends
+/// (`withhold_until_the_stretch_ends`).
 #[cold]
 #[inline(never)]
 pub(crate) fn at_back_edge(
@@ -9177,15 +9210,7 @@ pub(crate) fn at_back_edge(
             PendingKind::OsrEntered { loop_head: target },
         ));
     }
-    #[cfg(ns_jit)]
-    {
-        mutator.jit.in_a_held_stretch = is_held(mutator, activation);
-    }
     let resumption = run_machine_code(mutator, activation, register_base, entry);
-    #[cfg(ns_jit)]
-    if std::mem::take(&mut mutator.jit.in_a_held_stretch) {
-        budgets::end_withholding(mutator, code);
-    }
     Some((activation, resumption))
 }
 
@@ -10560,15 +10585,11 @@ fn resumption_after_exit(
             // nothing is due, and its budget waits the plain wait.
             let asked = std::mem::take(&mut mutator.jit.switch_exit);
             let replaced = mutator.jit.replaced_wait.take();
-            let kept_arming = std::mem::take(&mut mutator.jit.kept_arming);
             let code = mutator.heap.activation_code(innermost);
             // Where a collection armed the row, the run-out says nothing
             // of how often the body ran: the wait goes on where it stood,
             // the frame switched or not.
-            if kept_arming {
-                // The arming stands, and the frame goes on interpreted to
-                // its backward jump (`budget_spent`).
-            } else if let Some(wait) = replaced.filter(|wait| *wait >= 0) {
+            if let Some(wait) = replaced.filter(|wait| *wait >= 0) {
                 let recorded = code.jit.budget.arming();
                 budgets::put_back(mutator, &code, recorded, wait);
             } else if switch_candidate(mutator, innermost, program_counter) {
@@ -10592,20 +10613,30 @@ fn resumption_after_exit(
     // After the exit's own work, which says whether the innermost frame
     // waits to go back in at its poll, and may have armed or parked a
     // row whose wait an arming here has to keep.
-    if !mutator.jit.thrown_out.is_empty() {
-        send_back_after_a_collection(mutator);
+    if !mutator.jit.owed_after_exit.is_empty() {
+        settle_after_exit(mutator);
     }
     resumption
 }
 
-/// Arms, for each frame of optimized code the collection's exit just taken
-/// threw out, the switch back into its copy (`arm_for_switch_back`), but
-/// for one that waits to go back in at its poll. Apart from the exit, since
-/// most are no collection's.
+/// Does what the exit just taken owes. Arms, for each frame of optimized
+/// code a collection's exit threw out, the switch back into its copy
+/// (`arm_for_switch_back`), but for one that waits to go back in at its
+/// poll. Then makes the arming the stretch's entry frame withheld again,
+/// unless one made or ended meanwhile stands for it. Apart from the exit,
+/// since most owe nothing.
 #[cfg(ns_jit)]
 #[cold]
-fn send_back_after_a_collection(mutator: &mut Mutator<'_>) {
-    for thrown_out in std::mem::take(&mut mutator.jit.thrown_out) {
+fn settle_after_exit(mutator: &mut Mutator<'_>) {
+    let mut withheld_by = None;
+    for owed in std::mem::take(&mut mutator.jit.owed_after_exit) {
+        let thrown_out = match owed {
+            materialize::OwedAfterExit::SwitchBack(thrown_out) => thrown_out,
+            materialize::OwedAfterExit::Arming { offset } => {
+                withheld_by = Some(offset);
+                continue;
+            }
+        };
         let physical = mutator.heap.machine_activation_at(thrown_out.offset);
         let goes_back_in =
             mutator.jit.stopped_at_poll.as_ref().is_some_and(|stopped| {
@@ -10614,6 +10645,11 @@ fn send_back_after_a_collection(mutator: &mut Mutator<'_>) {
         if !goes_back_in {
             arm_for_switch_back(mutator, physical, &thrown_out.scopes);
         }
+    }
+    if let Some(offset) = withheld_by {
+        let entry = mutator.heap.machine_activation_at(offset);
+        let code = mutator.heap.end_withholding_continuation(entry);
+        budgets::end_withholding(mutator, &code);
     }
 }
 
@@ -13353,8 +13389,8 @@ mod tests {
 
         /// A switch of the JIT and a replaced zone clear every budget row,
         /// and end with it whatever the row was armed for: a slot that said
-        /// otherwise leave a run-out to the arming of a row no machine code
-        /// spends from.
+        /// otherwise would leave a run-out to the arming of a row no machine
+        /// code spends from.
         // spec: vm.machine.switch-into-optimized-code
         #[test]
         fn clearing_every_row_ends_every_pending_switch() {

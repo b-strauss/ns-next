@@ -10224,7 +10224,11 @@ impl<'gc> Heap<'gc> {
     ) -> Option<FrameReference<'gc>> {
         self.check_activation(activation);
         let row = self.stack.continuation(activation.offset);
-        match self.continuations.get(row) {
+        let then = match self.continuations.get(row) {
+            Continuation::ArmingWithheld(withheld) => &withheld.then,
+            then => then,
+        };
+        match then {
             Continuation::ReturnToSuspended(suspended) => Some(suspended.sender),
             _ => None,
         }
@@ -10831,17 +10835,71 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// Has `activation`, which runs machine code, make the arming of its
+    /// body's budget it took again when it returns, before its own
+    /// continuation is applied (`Continuation::ArmingWithheld`).
+    #[cfg(ns_jit)]
+    pub(crate) fn withhold_arming_until_return(&mut self, activation: ActivationReference) {
+        let code = self.activation_code(activation);
+        let then = self.take_activation_continuation(activation);
+        let withheld = Continuation::ArmingWithheld(Box::new(ArmingWithheld { code, then }));
+        let row = self.continuations.store(withheld);
+        self.stack.set_continuation(activation.offset, row);
+    }
+
+    /// Gives `activation` its own continuation back, an exit having ended
+    /// the stretch of machine code it withheld an arming in, and answers
+    /// the body the arming is of.
+    ///
+    /// # Panics
+    ///
+    /// If `activation` withholds none.
+    #[cfg(ns_jit)]
+    pub(crate) fn end_withholding_continuation(
+        &mut self,
+        activation: ActivationReference,
+    ) -> Rc<CompiledCode> {
+        let Continuation::ArmingWithheld(withheld) = self.take_activation_continuation(activation)
+        else {
+            unreachable!("internal: the exit was told of a frame that withholds an arming");
+        };
+        let ArmingWithheld { code, then } = *withheld;
+        let row = self.continuations.store(then);
+        self.stack.set_continuation(activation.offset, row);
+        code
+    }
+
+    /// Takes the continuation of `activation`, its row freed and its word
+    /// left naming it, for the caller to write.
+    #[cfg(ns_jit)]
+    fn take_activation_continuation(
+        &mut self,
+        activation: ActivationReference,
+    ) -> Continuation<'gc> {
+        self.check_activation(activation);
+        match self.stack.continuation(activation.offset) {
+            None => Continuation::Deliver,
+            Some(row) => self.continuations.take(row),
+        }
+    }
+
     /// The continuation `activation` applies to its value when it returns,
     /// looked through a return to a suspended sender
     /// (`Continuation::ReturnToSuspended`), which wraps it once the
-    /// activation is resumed: what the activation was pushed to do, whether
-    /// its sender is on the stack or suspended.
+    /// activation is resumed, and through a withheld arming
+    /// (`Continuation::ArmingWithheld`), which wraps either while machine
+    /// code runs: what the activation was pushed to do, whether its sender
+    /// is on the stack or suspended.
     fn activation_own_continuation(&self, activation: ActivationReference) -> &Continuation<'gc> {
         self.check_activation(activation);
         let row = self.stack.continuation(activation.offset);
-        match self.continuations.get(row) {
-            Continuation::ReturnToSuspended(suspended) => &suspended.then,
-            own => own,
+        let mut own = self.continuations.get(row);
+        loop {
+            own = match own {
+                Continuation::ReturnToSuspended(suspended) => &suspended.then,
+                Continuation::ArmingWithheld(withheld) => &withheld.then,
+                own => return own,
+            };
         }
     }
 
@@ -22823,6 +22881,47 @@ mod tests {
         heap.pop_activation(resumed);
         let resumed = heap.resume_activation(bottom_frame, FeedbackBase::NOT_ASSIGNED);
         heap.pop_activation(resumed);
+    }
+
+    /// A frame that withholds an arming while its machine code runs keeps
+    /// what it does with its value: an exit gives it back, a return finds it
+    /// inside, and a reader meanwhile looks through.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_withheld_arming_wraps_the_activation_s_own_continuation() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Withholding");
+        let delivers = heap
+            .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+            .expect("the stack holds the frame");
+        let evaluates = heap
+            .push_activation(
+                ActivationHeader {
+                    then: Continuation::Evaluated,
+                    ..suspendable_header(class, 0, 1)
+                },
+                Arguments::NONE,
+                1,
+            )
+            .expect("the stack holds the frame");
+
+        for (activation, is_base) in [(delivers, false), (evaluates, true)] {
+            let code = heap.activation_code(activation);
+            heap.withhold_arming_until_return(activation);
+            assert_eq!(heap.activation_is_evaluation_base(activation), is_base);
+            let withheld = heap.end_withholding_continuation(activation);
+            assert!(Rc::ptr_eq(&withheld, &code));
+        }
+        assert_eq!(heap.continuation_count(), 1, "the one of its own");
+
+        heap.withhold_arming_until_return(evaluates);
+        let Continuation::ArmingWithheld(withheld) = heap.pop_activation(evaluates).then else {
+            panic!("the return finds the arming")
+        };
+        assert!(matches!(withheld.then, Continuation::Evaluated));
+        let popped = heap.pop_activation(delivers);
+        assert!(matches!(popped.then, Continuation::Deliver));
     }
 
     /// The mark of a frame a trap threw out goes with the activation: its

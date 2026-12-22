@@ -931,7 +931,8 @@ check").
   enclosing object and declaring class, an `Unwind`'s target frame and the value or error it carries,
   a `VmErrorSignalled` error's receiver, and a `Future` forcing's future and
   that of every forcing chained behind it, and a `ReturnToSuspended`'s
-  suspended sender with the continuation it wraps
+  suspended sender with the continuation it wraps, as an
+  `ArmingWithheld` wraps one while machine code runs
   ([execution.md](execution.md), "Representation"). It is a root of
   marking, of every move and of the scavenge, as the stack is.
 - The side table of suspended activations (`Heap`'s `suspensions`): each

@@ -66,6 +66,7 @@ impl Trace for Continuation<'_> {
                 tracer.value(&mut error.subject);
             }
             Continuation::ReturnToSuspended(suspended) => suspended.trace(tracer),
+            Continuation::ArmingWithheld(withheld) => withheld.then.trace(tracer),
         }
     }
 }

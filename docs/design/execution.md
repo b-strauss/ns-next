@@ -845,7 +845,9 @@ activations from its callers'.
   below). An activation whose sender is suspended carries
   `Continuation::ReturnToSuspended`, `finish`'s second arm, cold and out of
   line: it resumes the sender and then applies the continuation it wraps
-  ("Suspending and resuming" above).
+  ("Suspending and resuming" above). `Continuation::ArmingWithheld` wraps
+  one the same way, for a frame that returns from machine code it withheld
+  an arming in ("On-stack replacement into optimized code").
 - **A signal** — a Newspeak error, a non-local return, or an exception's
   `return:`, `retry` or termination — goes to `vm::unwind`, which hands it
   to the one unwinder, `interpreter::unwind`, and carries out what it
@@ -14845,11 +14847,11 @@ alone. A pending one ends at the row's run-out -- but at one by a frame a trap
 threw out, which leaves it pending (below) --, and otherwise only where a
 caller says so: at a trap that marks a frame of the body (below); where a
 copy of the body is freed and none is left that runs it, its own or one that
-inlined it (`rearm_after_a_free`); where the row is cleared with the body's machine
-code, whose frames go on interpreted and try the switch at every backward jump
-into machine code; and where a test hook sets every budget between runs. A
-full collection carries the row's 0 to the body's new id, the kept wait
-staying on the slot.
+inlined it (`rearm_after_a_free`); where the row is cleared with the body's
+machine code, whose frames go on interpreted and try the switch at every
+backward jump into machine code; and where a test hook sets every budget
+between runs. A full collection carries the row's 0 to the body's new id,
+the kept wait staying on the slot.
 
 **A frame a trap threw out stays out of the copy that trapped** until its
 body's budget has run out of its own wait
@@ -14893,9 +14895,9 @@ the mark would hold it for good.
 
 What is left of an arming of a marked frame's body ends with the mark
 (`budgets::end_switch_arming`), the row back at the wait it replaced. Kept
-for another activation, as one the frame takes later is, it would send the
-frame to the interpreter once for every other turn whose callee exits, for
-nothing: such a frame enters machine code at a return each time (below).
+for another activation, as one the frame takes later is, it would have a
+frame whose callee exits at every turn call the budget leaf at each, for
+nothing: each of its stretches ends at that exit (below).
 
 A marked frame in baseline code spends its budget as any other, so that it
 reaches the wait's end wherever it goes on looping, and `at_back_edge`
@@ -14903,14 +14905,29 @@ puts an interpreted one into baseline code at its next backward jump. An
 arming it runs out is not that end (`budget_spent`). The leaf puts the
 kept wait back, less what was spent, and withholds the arming
 (`BudgetSlot::withhold`), since a row left at 0 would call the leaf at
-every turn; once the stretch ends, however it does, the arming is made
-again (`budgets::end_withholding`), and the activation it was made for
-finds it when it runs. Only a stretch entered at a backward jump knows
-that its frame is held (`JitState::in_a_held_stretch`). One entered by a
-return asks nothing, as every return does, and its frame leaves once at
-that run-out, to come back at its jump. An install's arming comes back as
-a collection's, which keeps a wait, so that frames that take it by turns
-still run the wait out.
+every turn, and the code goes on; once the stretch of machine code ends,
+however it does, the arming is made again (`budgets::end_withholding`),
+and the activation it was made for finds it when it runs. An install's
+arming comes back as a collection's, which keeps a wait, so that frames
+that take it by turns still run the wait out.
+
+The run loop enters most stretches at a return, and asks there for no
+mark; only the leaf finds that the entry frame is held, and only then is
+there anything to do at the stretch's end. So the leaf leaves word where
+both ends look already (`withhold_until_the_stretch_ends`). Every exit
+asks once whether a collection's exit owes a frame its way back, and the
+withheld arming is one more entry of that list (`JitState::owed_after_exit`,
+`settle_after_exit`). A return of the entry frame leaves by no exit, but
+its pop reads the frame's continuation word, as every pop does: the leaf
+wraps the frame's continuation in `Continuation::ArmingWithheld`, which
+`vm::finish` applies by making the arming again and then what it wraps. An
+exit takes the wrapper off, so that it lives only while one stretch runs,
+and no unwind, suspension, collection or image meets one; a leaf that asks
+for the continuation meanwhile looks through it. An unwind past the frame,
+a safepoint with what it collects, moves or frees, and a non-local return
+out of the stretch each come after an exit; one the cut carries inside the
+stretch ends at the entry frame at the latest, whose return is the one
+above. No other return or exit tests anything for it.
 
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll

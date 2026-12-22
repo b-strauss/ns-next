@@ -109,6 +109,18 @@ pub(crate) struct ThrownOut {
     pub(crate) scopes: Vec<Rc<CompiledCode>>,
 }
 
+/// What an exit has to do once its own work is done, noted while machine
+/// code runs and while the exit walks its frames
+/// (`jit::settle_after_exit`): one list, so that an exit asks once whether
+/// there is anything.
+pub(crate) enum OwedAfterExit {
+    /// A frame a collection's exit threw out is to go back into its copy.
+    SwitchBack(ThrownOut),
+    /// The frame at this offset, the stretch's entry, withheld an arming
+    /// until the stretch ends (`jit::budget_spent`).
+    Arming { offset: u32 },
+}
+
 /// A frame of optimized code a trap's exit left: its header's word offset,
 /// and the installation of the copy it ran, an optimized twin's its copy's
 /// (`jit::mark_trapped_frames`).
@@ -123,13 +135,16 @@ pub(crate) struct TrappedOut {
 /// allocation that found eden full, which requests one as it runs again,
 /// and never a trap, which failed whether a collection is due or not. A
 /// collection's says nothing against the code, so that the frame is sent
-/// back at once; any other, which going straight back in would only meet
-/// again, sends it nowhere, and ends no arming made before it: one is
-/// spent by a single run-out, so that what is left of it sends a frame
-/// back once at most. Asked of what holds at this very exit -- the kind
-/// the stub wrote into the block before anything else, and the request --
-/// since no other step runs at every exit: a frame that exits with nothing
-/// above it is walked by none (`walk_exit`).
+/// back at once. Any other sends it nowhere. After a trap, going straight
+/// back in would only meet the trap again, so that its marking also ends
+/// what is left of an arming of the marked frame's body
+/// (`jit::mark_trapped_frames`); after an exit that says nothing against
+/// the code either, a callee's budget exit for one, an arming made before
+/// it stands: it is spent by a single run-out, so that what is left of it
+/// sends a frame back once at most. Asked of what holds at this very exit
+/// -- the kind the stub wrote into the block before anything else, and the
+/// request -- since no other step runs at every exit: a frame that exits
+/// with nothing above it is walked by none (`walk_exit`).
 #[inline]
 fn note_thrown_out(
     mutator: &mut Mutator<'_>,
@@ -185,7 +200,9 @@ fn note_out_for_a_collection(
             .collect(),
         None => vec![Rc::clone(&installed.code)],
     };
-    mutator.jit.thrown_out.push(ThrownOut { offset, scopes });
+    let thrown_out = ThrownOut { offset, scopes };
+    let owed = OwedAfterExit::SwitchBack(thrown_out);
+    mutator.jit.owed_after_exit.push(owed);
 }
 
 /// A `Float64` a raw slot holds for a register of a scope's activation:

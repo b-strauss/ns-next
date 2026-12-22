@@ -287,8 +287,9 @@ naming a young object, recorded as each is filled) and the weak tables
 (forwarded, not marked); marking,
 forwarding and the scavenge reach the mutator's roots through one
 enumeration. A continuation's row is freed only by the pop of its
-activation or moved into a suspension's row and back, and a suspended
-chain nothing else names stays alive while its rows remain.
+activation or moved into a suspension's row and back, or into a wrapper
+its activation names instead and back, and a suspended chain nothing else
+names stays alive while its rows remain.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2709,26 +2710,27 @@ activation runs it out: until then it is as if the frame had no such copy,
 while another copy, one installed in that one's place included, takes it as
 it takes any frame. A body past the last budget row has no wait, and none of
 its frames is held out. The run-out of an arming is not that of the wait:
-such a frame that takes one at a backward jump does not switch on it, and
-the arming stands again whenever the frame does not run the body's baseline
-code, the wait beside it less what the frame spent, unless what ends any
-arming ended it. That a frame is held out is its activation's alone: it goes
-with it into a suspension and back, ends at its pop, holds for no activation
-pushed at its offset later, and is written into no image. A refused frame
-goes on in baseline code, the copy kept, and tries again when its body's
-budget runs out where its refusal may pass -- a value of another kind or
-constant, two words no longer one value, or no room -- but a frame reified
-among the activations a copy would inline, which none takes while it lives,
-is not sent to try, nor a reified frame its own copy can never take -- the
-copy's twin refused for good, or no poll of its own scope taking frames in
-the twin, or in the copy while no twin is compiled --, nor a frame at its
-body's entry, which stands at no loop's head, nor a frame whose facts the
-poll fails for a reason that lasts as long as the frames live -- another
-scope chain, receiver class or feedback base, a reified frame, an eliminated
-block or no poll: such a frame asks for the recompile walk instead, and
-where the walk ends at the frame itself its budget waits the plain wait; the
-activations the copy inlined are taken out of the stack's bookkeeping as a
-poll's re-entry takes them.
+such a frame that takes one at a backward jump neither switches on it nor
+leaves its code for it, and the arming stands again whenever the frame does
+not run the body's baseline code -- whichever way that stretch of machine
+code ended, by an exit or by the frame's return --, the wait beside it less
+what the frame spent, unless what ends any arming ended it. That a frame is
+held out is its activation's alone: it goes with it into a suspension and
+back, ends at its pop, holds for no activation pushed at its offset later,
+and is written into no image. A refused frame goes on in baseline code, the
+copy kept, and tries again when its body's budget runs out where its refusal
+may pass -- a value of another kind or constant, two words no longer one
+value, or no room -- but a frame reified among the activations a copy would
+inline, which none takes while it lives, is not sent to try, nor a reified
+frame its own copy can never take -- the copy's twin refused for good, or no
+poll of its own scope taking frames in the twin, or in the copy while no
+twin is compiled --, nor a frame at its body's entry, which stands at no
+loop's head, nor a frame whose facts the poll fails for a reason that lasts
+as long as the frames live -- another scope chain, receiver class or
+feedback base, a reified frame, an eliminated block or no poll: such a frame
+asks for the recompile walk instead, and where the walk ends at the frame
+itself its budget waits the plain wait; the activations the copy inlined are
+taken out of the stack's bookkeeping as a poll's re-entry takes them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
