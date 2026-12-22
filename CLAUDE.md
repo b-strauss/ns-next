@@ -1386,7 +1386,9 @@ This table is the one place that says which gate runs when;
 group runs; several groups run in one call, one after another, and the
 first that fails stops it, and `--only <step>` runs one step of them --
 its label, `lint`, `suite` or `stress <mode>`, one stress run alone on
-every thread, its output shown and run past a failure -- after the
+every thread, its output shown and run past a failure, `stress COLLECT 1/2`
+and `2/2` half of COLLECT's suite each, as the nightly run's jobs run it
+-- after the
 shipped-code step, as the CI workflows run every group step by step,
 each step a step of the job's log, and the stress group a run a job;
 `--archive <file>` runs a group's nextest steps and `run-corpus` from a

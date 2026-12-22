@@ -562,7 +562,9 @@ NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every bod
 # cores, one to six a suite: at 18 each they would be 324 test processes,
 # and 288 already stalled tests that wait on a process they start past
 # their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
-# (`--only "stress <MODE>"` runs one alone, on every thread, its output shown), in the nextest profile `stress`
+# (`--only "stress <MODE>"` runs one alone, on every thread, its output shown,
+# and `--only "stress COLLECT 1/2"` or `2/2` half of COLLECT's suite, by
+# nextest's hash partition), in the nextest profile `stress`
 # (`.config/nextest.toml`) without `ns-syntax`, `ns-assembler` and
 # `ns-memory`, which cannot reach the runtime, the tests that ended a measured
 # run alone started first, narrowed by a profile generated from it: every mode
@@ -690,7 +692,10 @@ once, and a broken build reached `master`.
 - **Every night that `master` changed, and by hand**
   (`.github/workflows/stress.yml`): `stress` under both lowerings on
   Linux, macOS and Windows, an archive each, each platform's runs
-  waiting only for its own archive; and `release-checks` on macOS, where
+  waiting only for its own archive, COLLECT in two jobs a platform, each
+  half its suite by nextest's hash partition, `run-corpus` under it in
+  the first, since whole it outgrew its job's timeout (decided with the
+  user on 2026-12-22); and `release-checks` on macOS, where
   the size tests pin the types of Apple's JIT. What the reference
   lowering checks under stress is found a night later than at the pull
   request, which is the price of the pull request's time.
@@ -722,7 +727,8 @@ Windows about ten of a job's thirteen minutes.
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
 runs; [issue 446](../issues/0446-the-collect-stress-run-takes-far-longer-than-in-november.md),
-the collect stress run grew past its limit on Linux.
+the collect stress run grew past its job's limit on Linux, and the split
+into two jobs does not say why.
 
 ### The tests a gate leaves out
 

@@ -110,21 +110,62 @@ fn stress_suite_runs() -> Vec<(String, String)> {
     runs
 }
 
-/// The nextest arguments of the stress group's run named `mode`, with the
-/// generated config at `config`: the profile `stress` without every test
-/// the list of unreached tests names, or under WIDE, which changes what
-/// the compiler builds, without those of them that compile nothing
+/// The stress runs that can also run in parts, each with the number of its
+/// parts: the nightly workflow runs each part as a job of its own, since
+/// COLLECT whole outgrew a job's time limit.
+const STRESS_RUNS_IN_PARTS: &[(&str, u32)] = &[("COLLECT", 2)];
+
+/// The names the stress run `mode` runs under: whole, then, for a run in
+/// parts, each part as `<mode> <part>/<parts>`.
+fn stress_run_and_parts(mode: &str) -> Vec<String> {
+    let mut names = vec![mode.to_string()];
+    for (_, parts) in STRESS_RUNS_IN_PARTS.iter().filter(|(run, _)| *run == mode) {
+        names.extend((1..=*parts).map(|part| format!("{mode} {part}/{parts}")));
+    }
+    names
+}
+
+/// The mode a stress run's `name` runs, and which part of its suite,
+/// `<part>/<parts>`, where it does not run it whole.
+fn mode_and_part(name: &str) -> (&str, Option<&str>) {
+    name.split_once(' ')
+        .map_or((name, None), |(mode, part)| (mode, Some(part)))
+}
+
+/// The stress runs `names` names, in their order, each with the variable it
+/// sets: a part of a run that of its mode.
+fn stress_runs_named(names: &[String]) -> Vec<(String, String)> {
+    let runs = stress_suite_runs();
+    names
+        .iter()
+        .filter_map(|name| {
+            let (mode, _) = mode_and_part(name);
+            runs.iter()
+                .find(|(run, _)| run == mode)
+                .map(|(_, variable)| (name.clone(), variable.clone()))
+        })
+        .collect()
+}
+
+/// The nextest arguments of the stress group's run `name`, a mode or a part
+/// of one, with the generated config at `config`: the profile `stress`
+/// without every test the list of unreached tests names, or under WIDE,
+/// which changes what the compiler builds, without those of them that
+/// compile nothing
 /// (`unreached.rs`). `ns-cli`'s `debug_metadata` is left out too but under
 /// WIDE: it boots an interpreter, so the record does not list it, but runs
 /// no program -- only the boot every other test runs -- and only WIDE
 /// changes what it compiles. Under `Lowerings::OptimizedOnly` the
-/// reference-lowered halves are left out too (`REFERENCE_HALVES`).
+/// reference-lowered halves are left out too (`REFERENCE_HALVES`). A part
+/// takes its share of the tests by nextest's hash of their names, so that
+/// the parts divide the suite without a list of which test is whose.
 fn stress_suite_arguments(
-    mode: &str,
+    name: &str,
     config: &Path,
     threads: usize,
     lowerings: Lowerings,
 ) -> Vec<String> {
+    let (mode, part) = mode_and_part(name);
     let profile = if mode == "WIDE" {
         unreached::WIDE_PROFILE
     } else {
@@ -154,6 +195,10 @@ fn stress_suite_arguments(
     }
     let threads = threads.to_string();
     arguments.extend(["--test-threads", &threads]);
+    let partition = part.map(|part| format!("hash:{part}"));
+    if let Some(partition) = &partition {
+        arguments.extend(["--partition", partition]);
+    }
     arguments
         .iter()
         .map(|argument| argument.to_string())
@@ -1283,13 +1328,19 @@ fn place_shipped_code(parts: &mut Vec<Part>) {
 
 /// The labels a part runs under, each the name `--only` takes for it: the
 /// stress runs all together as `stress suites`, and each alone as
-/// `stress <mode>`.
+/// `stress <mode>`, a run in parts also each part as
+/// `stress <mode> <part>/<parts>`.
 fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
         Part::RecordedSuite => vec!["suite".to_string()],
         Part::StressSuites(modes, _) => std::iter::once("stress suites".to_string())
-            .chain(modes.iter().map(|mode| format!("stress {mode}")))
+            .chain(
+                modes
+                    .iter()
+                    .flat_map(|mode| stress_run_and_parts(mode))
+                    .map(|name| format!("stress {name}")),
+            )
             .collect(),
         Part::ShippedCode => vec!["shipped code".to_string()],
         Part::Codegen => vec!["codegen".to_string()],
@@ -1330,9 +1381,10 @@ fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
                 (!kept.is_empty()).then_some(Part::Steps(kept))
             }
             Part::StressSuites(modes, lowerings) if label != "stress suites" => modes
-                .into_iter()
-                .find(|mode| format!("stress {mode}") == label)
-                .map(|mode| Part::StressSuites(vec![mode], lowerings)),
+                .iter()
+                .flat_map(|mode| stress_run_and_parts(mode))
+                .find(|name| format!("stress {name}") == label)
+                .map(|name| Part::StressSuites(vec![name], lowerings)),
             other => part_labels(&other)
                 .iter()
                 .any(|known| known == label)
@@ -1647,10 +1699,7 @@ fn run_stress_suites(
     from_an_archive: bool,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
-    let runs: Vec<(String, String)> = stress_suite_runs()
-        .into_iter()
-        .filter(|(name, _)| modes.contains(name))
-        .collect();
+    let runs = stress_runs_named(modes);
     let names: Vec<&str> = runs.iter().map(|(name, _)| name.as_str()).collect();
     let config = unreached::write_generated_config(root)?;
     let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
@@ -1833,6 +1882,60 @@ mod tests {
         let kept = only(parts.clone(), "stress suites").expect("every stress run");
         assert_eq!(kept.len(), 2);
         assert!(only(parts, "stress UNKNOWN").is_err());
+    }
+
+    /// Half a stress run is the whole run's arguments with nextest's
+    /// partition after them, under the whole run's variable, so that the
+    /// two halves together are the run the group does whole.
+    #[test]
+    fn half_a_stress_run_partitions_the_suite() {
+        let mut parts = group("stress").expect("a group");
+        place_shipped_code(&mut parts);
+        let config = Path::new("generated.toml");
+        let whole = stress_suite_arguments("COLLECT", config, 3, Lowerings::Both);
+        assert!(!whole.contains(&"--partition".to_string()));
+        assert!(only(parts.clone(), "stress COLLECT").is_ok());
+        for part in ["1/2", "2/2"] {
+            let run = format!("COLLECT {part}");
+            let kept = only(parts.clone(), &format!("stress {run}")).expect("half a run");
+            assert_eq!(
+                kept,
+                [
+                    Part::ShippedCode,
+                    Part::StressSuites(vec![run.clone()], Lowerings::Both)
+                ]
+            );
+            let mut expected = whole.clone();
+            expected.extend(["--partition".to_string(), format!("hash:{part}")]);
+            assert_eq!(
+                stress_suite_arguments(&run, config, 3, Lowerings::Both),
+                expected
+            );
+            assert_eq!(
+                stress_runs_named(std::slice::from_ref(&run)),
+                [(run, "NS_NEXT_STRESS_COLLECT".to_string())]
+            );
+        }
+    }
+
+    /// A part a run does not have would test a share of the suite that
+    /// nothing completes, so it is no label.
+    #[test]
+    fn an_unknown_part_is_refused() {
+        let mut parts = group("stress").expect("a group");
+        place_shipped_code(&mut parts);
+        for label in [
+            "stress COLLECT 0/2",
+            "stress COLLECT 3/2",
+            "stress COLLECT 1/3",
+            "stress MOVES 1/2",
+        ] {
+            let refusal = only(parts.clone(), label).expect_err(label);
+            assert!(
+                refusal.starts_with(&format!("no step `{label}`")),
+                "{refusal}"
+            );
+        }
     }
 
     #[test]
@@ -2278,20 +2381,47 @@ mod tests {
 
     /// Every matrix of stress runs -- the nightly workflow's one per
     /// platform, the pull request's one -- runs every one of the group's
-    /// runs, and nothing else, one a job.
+    /// runs, and nothing else, one a job: the pull request's each run
+    /// whole, the nightly ones COLLECT in all of its parts and not whole.
+    /// The corpus under COLLECT, which no part's name reaches by itself,
+    /// is named by each nightly job.
     #[test]
     fn the_stress_workflows_run_every_stress_run() {
         let runs: Vec<String> = stress_suite_runs()
             .into_iter()
             .map(|(mode, _)| mode)
             .collect();
+        let in_parts: Vec<String> = runs
+            .iter()
+            .flat_map(|run| match run.as_str() {
+                "COLLECT" => vec!["COLLECT 1/2".to_string(), "COLLECT 2/2".to_string()],
+                _ => vec![run.clone()],
+            })
+            .collect();
         let nightly = stress_matrices("stress.yml");
         assert_eq!(nightly.len(), 3, "Linux, macOS and Windows");
-        let pull_request = stress_matrices("tests.yml");
-        assert_eq!(pull_request.len(), 1, "Linux");
-        for matrix in nightly.iter().chain(&pull_request) {
-            assert_eq!(matrix, &runs);
+        for matrix in &nightly {
+            assert_eq!(matrix, &in_parts);
         }
+        let pull_request = stress_matrices("tests.yml");
+        assert_eq!(pull_request, std::slice::from_ref(&runs), "Linux");
+        let parts = group("stress").expect("a group");
+        for run in nightly.iter().chain(&pull_request).flatten() {
+            assert!(
+                only(parts.clone(), &format!("stress {run}")).is_ok(),
+                "{run}"
+            );
+        }
+        let workflow =
+            std::fs::read_to_string(repository_root().join(".github/workflows/stress.yml"))
+                .expect("the workflow");
+        assert_eq!(
+            workflow
+                .matches("matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT'")
+                .count(),
+            nightly.len(),
+            "each nightly job runs the corpus under COLLECT in its first part"
+        );
     }
 
     #[test]

@@ -8,12 +8,15 @@
 # a night later (decided with the user on 2026-11-30). Each platform
 # builds the suites once into an archive (`archive.yml`) and runs each
 # stress mode, and the run without the JIT, from it, a job each: the
-# suite under the mode, then run-corpus under it. The release checks run
-# here on macOS too, where a size a type takes under AArch64's JIT shows.
+# suite under the mode, then run-corpus under it. COLLECT, whose job
+# outgrew its timeout (issue 446), is two jobs a platform, each half the
+# suite, run-corpus under it in the first. The release checks run here on
+# macOS too, where a size a type takes under AArch64's JIT shows.
 #
-# Each timeout is about three times the longest job measured on PR #14
-# (2026-11-30): COLLECT under both lowerings, 34 minutes on Windows
-# (`docs/design/README.md`, "The gates in the CI", has the lengths).
+# The timeout of 100 minutes was set at about three times the longest job
+# measured on PR #14 (2026-11-30), COLLECT whole under both lowerings, 34
+# minutes on Windows (`docs/design/README.md`, "The gates in the CI", has
+# the lengths).
 
 name: Stress
 
@@ -105,8 +108,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT,
+        # a run of STRESS_RUNS_IN_PARTS in each of its parts.
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: ubuntu-latest
     timeout-minutes: 100
     defaults:
@@ -117,9 +121,9 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   stress-macos:
     name: ${{ matrix.run }} (macos-latest)
@@ -127,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: macos-latest
     timeout-minutes: 100
     defaults:
@@ -138,9 +142,9 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   stress-windows:
     name: ${{ matrix.run }} (windows-latest)
@@ -148,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: windows-latest
     timeout-minutes: 100
     defaults:
@@ -159,9 +163,9 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   # The suite without debug assertions on AArch64, where the size tests
   # pin the types of Apple's JIT; the pull request runs them on x64.
