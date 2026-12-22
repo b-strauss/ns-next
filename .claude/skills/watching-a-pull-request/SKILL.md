@@ -10,10 +10,10 @@ description: Use when an ns-next pull request has just been opened or pushed to,
 A pull request is watched from the moment it is opened until its CI has
 passed and nothing is left to act on, without the user asking for it. The
 watch is a recurring `CronCreate` job whose prompt reads the pull request
-through the GitHub MCP tools. A cron job hands its prompt to this session,
-where the MCP tools are available. A `Monitor` or a background shell loop
-runs in a shell, where they are not, so it falls back to `curl` against
-the API.
+through the `gh` CLI, never a `Monitor`, which ends after 30 minutes, nor
+a script of its own. Every GitHub operation goes through `gh`, which also
+is how Claude Code links the session to its pull request (all decided
+with the user 2026-12-23).
 
 A failed check is fixed at once, without asking: the user decided
 (2026-11-26) that a CI failure on an open pull request stops the watch,
@@ -23,38 +23,43 @@ merge -- still waits for the user's word.
 
 ## Setting it up
 
-Right after `mcp__plugin_github_github__create_pull_request` answers, or
-after a push to the pull request's branch. A pull request whose branch's
-reviews are clean is ready for review, not a draft, while its checks run
-(`finishing-a-batch`, step 8):
+Right after `gh pr create` answers, or after a push to the pull request's
+branch. A pull request whose branch's reviews are clean is ready for
+review, not a draft, while its checks run (`finishing-a-batch`, step 8):
 
-1. Create the job: `CronCreate` (deferred, as `CronDelete`,
-   `PushNotification` and the GitHub MCP tools are: load them with
-   `ToolSearch`, `select:CronCreate,CronDelete,PushNotification`) with
-   `cron: "*/3 * * * *"`, every three minutes, `recurring: true` and this prompt,
-   with the pull request's number:
+1. Start the watch: `CronCreate` (deferred, as `CronDelete` and
+   `PushNotification` are: load them with `ToolSearch`,
+   `select:CronCreate,CronDelete,PushNotification`) with `cron: "*/3 * * *
+   *"`, `recurring: true` and this prompt, with the pull request's number
+   and what comes after the checks, if the session goes on then:
 
-   > Check PR #<number> of b-strauss/ns-next with the GitHub MCP tools
-   > (pull_request_read: get_check_runs, get_comments,
-   > get_review_comments, get). Report to the user in German only what
-   > changed since the last check: a CI job finished (with its
-   > conclusion), a new comment or review, a merge conflict, or the PR
-   > merged or closed. Send a PushNotification (German, one line under
-   > 200 characters, what to act on first) only for a failed check, a new
-   > comment or review, a conflict, the PR merged or closed, and once
-   > every check has passed -- never for one check passing while others
-   > still run. If nothing changed, say nothing and send nothing. If a
-   > check failed:
-   > delete this cron job (CronDelete) at once, push the failure, and
-   > follow the skill watching-a-pull-request, "When a check fails". When
-   > every check run has completed successfully and there is no open
-   > comment to act on, delete this cron job, tell the user the CI result
-   > and push it -- before anything else, a merge the user already
-   > allowed included; if you then merge, push the merge too. Never
-   > merge, and never act on a review comment, without the user's word.
+   > Look at PR #<number> with these two commands:
+   > `gh pr checks <number> --json name,bucket --jq '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket) \(.name)"'`
+   > (what has not passed) and
+   > `gh pr view <number> --json state,mergeable,comments,reviews --jq '"\(.state) \(.mergeable) \(.comments | length) comments \(.reviews | length) reviews"'`.
+   > Compare with the last look in this conversation and act on what
+   > changed as the table in the skill watching-a-pull-request says. If
+   > nothing changed, say nothing and send nothing. Once a check failed,
+   > none is left, or the pull request is merged or closed, delete this
+   > cron job (CronDelete) first. Never merge, and never act on a review
+   > comment, without the user's word.
 
 2. Tell the user that the watch runs, what it reports, and that it ends on
    its own.
+3. Act on what changed:
+
+   | Change | Do |
+   |---|---|
+   | A check is gone from the list: it passed | Say it in German, several in one sentence; no push notification |
+   | A `fail` or a `cancel` | "When a check fails" |
+   | A new comment or review, `CONFLICTING` | Read it (`gh pr view <number> --comments`, `gh api`), report it and push it; wait for the user's word |
+   | The list is empty: every check passed | Tell the user the result and push it, before anything else, a merge the user already allowed included |
+   | `MERGED`, `CLOSED` | Report it and push it |
+   | A command fails, look after look | Look why (`gh auth status`) and report it |
+
+A push notification is German, one line under 200 characters, what to act
+on first. Never merge, and never act on a review comment, without the
+user's word.
 
 ## When the user has already allowed the merge
 
@@ -66,11 +71,14 @@ they allowed the merge: the push is how they learn it happened.
 
 ## When a check fails
 
-1. **Stop the watch:** `CronDelete` the job, so that no tick runs while
-   the fix is under way.
-2. **Read the log:** `mcp__github-actions__get_job_logs` for the failed
-   job; a check run's `id` is the job's id. Find the first real error, not
-   the step that reported it.
+1. **Stop the watch:** `CronDelete` the job, so that nothing is reported
+   while the fix is under way. Push the failure.
+2. **Read the log:** `gh run view --job <id> --log-failed`, the id from the
+   check's link (`gh pr checks <number> --json name,bucket,link`); while
+   other jobs of the run go on, `gh api
+   repos/{owner}/{repo}/actions/jobs/<id>/logs`. Write it to a file in the
+   scratchpad and search it. Find the first real error, not the step that
+   reported it.
 3. **Fix it on the pull request's branch**, by the repository's rules:
    `superpowers:systematic-debugging` for anything not obvious; the
    gates `CLAUDE.md`'s table names for what the fix changes, the commit
@@ -79,8 +87,7 @@ they allowed the merge: the push is how they learn it happened.
    platform shows (macOS on Apple silicon, Linux) and the local machine
    cannot reproduce is fixed from the log and the code; say so.
 4. **Push** it: `git push`, a bare command, never piped.
-5. **Start the watch again** with a new `CronCreate` job, the same
-   prompt, and tell the user and push what failed, what the fix was and
+5. **Start the watch again**, and tell the user and push what failed, what the fix was and
    that the watch runs again.
 
 If the failure is not the branch's -- an outage of GitHub's runners, a
@@ -103,13 +110,13 @@ one push, the question it leads to is another, unless one line says both.
 
 | Situation | Do |
 |---|---|
-| A pull request was just opened | Create the cron job at once |
-| A fix was pushed to an open pull request whose job is gone | Create it again |
+| A pull request was just opened | Start the watch at once |
+| Something was pushed to an open pull request whose job is gone | Start it again |
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
 | A check failed for an infrastructure reason | Report and push; no code change |
 | A review comment or a conflict | Report and push; wait for the user's word |
 | A question only the user can decide | Push the question, then ask it; wait for the user's word |
-| Every check passed and the user already allowed the merge | Push "all green", merge, push "merged" |
+| Every check passed and the user already allowed the merge | Push "all green", `gh pr merge <number> --merge`, push "merged" |
 | The user wants the watch to cover conflicts and review comments until the merge, for days | Point them at `/steward`, which only the user can start |
 | The session is about to end | Say that the job dies with the session |
 
@@ -122,15 +129,11 @@ one push, the question it leads to is another, unless one line says both.
 - **Asking before fixing a failed check.** The user's standing decision is
   to fix, commit and push it; asking costs the round trip the watch exists
   to save.
-- **Keeping the job running while fixing.** Its ticks would report the
-  same failure again, or the new run before the fix is pushed.
-- **Polling with `curl` in a `Monitor`.** It reaches only the public API,
-  without the MCP tools' logs and review threads, and it stops when the
-  monitor expires.
-- **Using `gh`.** It is not installed on this machine; every GitHub
-  operation goes through the MCP tools.
-- **Reporting every tick, or pushing every green check.** A tick that
-  changed nothing says nothing. A check that passed while others still
+- **Starting the watch again before the fix is pushed.** It would report
+  the same failure again.
+- **Reading the whole state of every check into the conversation.**
+  `--json` and `--jq` keep every `gh` answer to what is asked.
+- **Pushing every green check.** A check that passed while others still
   run is said, not pushed: the user's phone (`PushNotification`, through
   the Claude app when Remote Control is connected) gets only what to act
   on -- a failure, a comment, a conflict, a question to decide, the merge --

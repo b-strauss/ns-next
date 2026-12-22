@@ -133,17 +133,16 @@ Create a todo for each item.
    `ToolSearch`; German, one line under 200 characters, the question
    first), since the user has often walked away by the end of a batch. On
    the user's word, push with a bare `git push -u
-   origin <branch>` (never piped), open the pull request with the GitHub
-   MCP tools (`mcp__plugin_github_github__create_pull_request`; its body
-   what the batch built, the decisions taken, the gates run and their
-   results, a section "Closes" and a section "Opens" listing the issues
+   origin <branch>` (never piped), open the pull request with
+   `gh pr create --body-file <file>` (its body what the batch built, the
+   decisions taken, the gates run and their results, a section "Closes" and a section "Opens" listing the issues
    the batch closed and filed, each as a link to its file on the branch,
    `https://github.com/b-strauss/ns-next/blob/<branch>/docs/issues/<file>`,
    with its title -- or "none" -- and the attribution lines), and start
    watching it at once with the skill `watching-a-pull-request`. A pull
    request is a draft only while findings of the branch's reviews are
    still open; once the last review and its re-reviews are clean, it is
-   marked ready for review (`update_pull_request`, `draft: false`) with
+   marked ready for review (`gh pr ready`) with
    the push of their fixes, not after its checks pass (decided with the
    user 2026-12-06). The merge, a merge commit, waits for the user's word
    as well.
