@@ -63,7 +63,14 @@ principles that decide between options are in `docs/design/README.md`,
    costs, and say which reason fell. Where the reasons still hold, say so in
    one line, so that the user sees the assumption was checked, not inherited.
 4. **The cost of each option**: the hot-path cost, the memory, and what it
-   forecloses later (the JIT, edit-and-continue, images). Compare by the
+   does to the work that is planned. Collect that work before the options
+   are laid out, from `docs/OPEN-WORK.md`, `docs/ROADMAP.md` and the open
+   issues -- an image of a running program, an interpreter in machine code,
+   actors, calls back from C, edit-and-continue, splitting among them --
+   and say for each option which of it it prepares, which it hinders and
+   what of the option would be thrown away again. Planned work is no given
+   either: where it speaks against the performance goals, ask whether it
+   should stay as planned, and put that to the user. Compare by the
    finished system, not by the next step's gain. Judge the reach of each
    option by the programs that will exist, not by the tests, corpus and
    benchmarks: an option that fixes only the shape a finding showed, or
@@ -71,6 +78,14 @@ principles that decide between options are in `docs/design/README.md`,
    fix (`solving-at-the-cause`).
 5. **One recommendation**, stated once, with the reasoning above behind it,
    and only once the evidence table has no open cell.
+
+   Every question put to the user carries a section of its own on the
+   performance of the finished system -- hot code in the optimizing tier,
+   with everything planned built: what each option costs there, what of it
+   is measured and what only derived. It stands in the first version of the
+   question, never only as a clause of the recommendation. What an option
+   costs in today's code may stand beside it, marked as such, and decides
+   nothing.
 
 ## The evidence table
 
