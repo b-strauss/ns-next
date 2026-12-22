@@ -14795,8 +14795,8 @@ to the jump that switches it. An exit for any other reason arms nothing: it
 may come back at every turn, and going straight back in would only meet it
 again. A trap is such an exit also with a safepoint requested, between the
 allocation that asked for it and the next poll: its speculation failed
-whether a collection is due or not. The callers it throws out wait a budget
-with it.
+whether a collection is due or not. It arms nothing for the
+callers it throws out either.
 
 For the same reason such an exit ends the armings it finds, an install's
 among them (`materialize::end_switch_armings`): after an exit that is no
