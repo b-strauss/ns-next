@@ -10162,12 +10162,19 @@ which stays open.
   optimized frame a collection's exit throws out goes back into its copy
   at its next backward jump but one, where it waited a whole budget
   before. The exit arms the body's budget to run out at once and keeps
-  the wait it replaced; a trap and every other exit arm nothing and end
-  the armings they find. `jit/budgets.rs` is the one writer of the
-  budgets but for the heap's clears, which tell the slot, all but the
-  clear of a code id a full collection reclaims. How often the
-  switch is taken, before and now, is counted in issue 444; the rule is
-  `r[vm.machine.switch-into-optimized-code]`.
+  the wait it replaced; every other exit arms nothing. `jit/budgets.rs`
+  is the one writer of the budgets but for the heap's clears, which tell
+  the slot, all but the clear of a code id a full collection reclaims.
+  How often the switch is taken, before and now, is counted in issue 444;
+  the rule is `r[vm.machine.switch-into-optimized-code]`.
+- **A frame a trap threw out stays out of the copy that trapped**
+  (`jit::held_out_of`) until its body's budget has run out of its own
+  wait, where it went straight back, trapped again and had a good copy
+  retired.
+- **Measured** against the tree before it (execution.md, "What the switch
+  back moved"): loops that allocate up to 1.8% faster, a loop that trapped
+  59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
+  and 0.8% slower once warm, every other benchmark program level.
 - **The trial on Windows** (execution.md, "Conditions";
   `crates/ns-memory/tests/own_stack.rs`): Windows runs machine code on a
   stack of our own -- leaf calls, panics, faults and their handlers, a
