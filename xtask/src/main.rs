@@ -116,7 +116,8 @@ fn stress_suite_runs() -> Vec<(String, String)> {
 const STRESS_RUNS_IN_PARTS: &[(&str, u32)] = &[("COLLECT", 2)];
 
 /// The names the stress run `mode` runs under: whole, then, for a run in
-/// parts, each part as `<mode> <part>/<parts>`.
+/// parts, each part as `<mode> <part>/<parts>`. A part's name, which a
+/// narrowed group holds, runs under itself alone.
 fn stress_run_and_parts(mode: &str) -> Vec<String> {
     let mut names = vec![mode.to_string()];
     for (_, parts) in STRESS_RUNS_IN_PARTS.iter().filter(|(run, _)| *run == mode) {
@@ -619,10 +620,11 @@ enum Part {
     /// record checked against the list of unreached tests
     /// (`unreached.rs`).
     RecordedSuite,
-    /// The suite under the stress modes named, and without the JIT if
-    /// `NO_JIT` is among them, at once (`stress_suite_runs`): each ends in
-    /// a long tail of a few depth-limit tests that leaves most cores idle,
-    /// and the tails overlap. One of them alone, as `--only stress <mode>`
+    /// The suite under the stress runs named, each a mode or a part of one,
+    /// and without the JIT if `NO_JIT` is among them, at once
+    /// (`stress_suite_runs`): each ends in a long tail of a few depth-limit
+    /// tests that leaves most cores idle, and the tails overlap. One of them
+    /// alone, as `--only stress <mode>` or `stress <mode> <part>/<parts>`
     /// narrows the group to, runs on every thread with its output shown.
     StressSuites(Vec<String>, Lowerings),
     /// `cargo xtask shipped-code`, unless the artifact is current
@@ -1097,8 +1099,8 @@ fn main() -> ExitCode {
                 .iter()
                 .try_for_each(|step| run(step, &root, &mut times)),
             Part::RecordedSuite => run_recorded_suite(&root, &mut times),
-            Part::StressSuites(modes, lowerings) => {
-                run_stress_suites(&root, modes, *lowerings, from_an_archive, &mut times)
+            Part::StressSuites(names, lowerings) => {
+                run_stress_suites(&root, names, *lowerings, from_an_archive, &mut times)
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
@@ -1334,11 +1336,11 @@ fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
         Part::RecordedSuite => vec!["suite".to_string()],
-        Part::StressSuites(modes, _) => std::iter::once("stress suites".to_string())
+        Part::StressSuites(names, _) => std::iter::once("stress suites".to_string())
             .chain(
-                modes
+                names
                     .iter()
-                    .flat_map(|mode| stress_run_and_parts(mode))
+                    .flat_map(|name| stress_run_and_parts(name))
                     .map(|name| format!("stress {name}")),
             )
             .collect(),
@@ -1380,9 +1382,9 @@ fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
                     .collect();
                 (!kept.is_empty()).then_some(Part::Steps(kept))
             }
-            Part::StressSuites(modes, lowerings) if label != "stress suites" => modes
+            Part::StressSuites(names, lowerings) if label != "stress suites" => names
                 .iter()
-                .flat_map(|mode| stress_run_and_parts(mode))
+                .flat_map(|name| stress_run_and_parts(name))
                 .find(|name| format!("stress {name}") == label)
                 .map(|name| Part::StressSuites(vec![name], lowerings)),
             other => part_labels(&other)
@@ -1687,25 +1689,25 @@ fn run_issues(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), St
     outcome
 }
 
-/// The suite under each of the stress runs `modes` names at once, each
+/// The suite under each of the stress runs `names` names at once, each
 /// into its own log under `.temp/`; then each log's summary line. A run
 /// alone writes no log: it runs on every thread with its output shown, as
 /// a CI job reads it, every test run past a failure so that it reports
 /// them all.
 fn run_stress_suites(
     root: &Path,
-    modes: &[String],
+    names: &[String],
     lowerings: Lowerings,
     from_an_archive: bool,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
-    let runs = stress_runs_named(modes);
-    let names: Vec<&str> = runs.iter().map(|(name, _)| name.as_str()).collect();
+    let runs = stress_runs_named(names);
+    let run_names: Vec<&str> = runs.iter().map(|(name, _)| name.as_str()).collect();
     let config = unreached::write_generated_config(root)?;
     let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    if let [(mode, variable)] = runs.as_slice() {
-        let label = format!("stress {mode}");
-        let mut arguments = stress_suite_arguments(mode, &config, machine, lowerings);
+    if let [(name, variable)] = runs.as_slice() {
+        let label = format!("stress {name}");
+        let mut arguments = stress_suite_arguments(name, &config, machine, lowerings);
         arguments.push("--no-fail-fast".to_string());
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let mut step = Step::cargo(&label, &arguments).with_environment(variable, "1");
@@ -1714,26 +1716,26 @@ fn run_stress_suites(
         }
         return run(&step, root, times);
     }
-    println!("\n==> the suite under {}, at once", names.join(", "));
+    println!("\n==> the suite under {}, at once", run_names.join(", "));
     let logs = root.join(".temp");
     std::fs::create_dir_all(&logs).map_err(|error| format!("create .temp/: {error}"))?;
-    let shares = stress_threads(&names, machine);
-    let listed: Vec<String> = names
+    let shares = stress_threads(&run_names, machine);
+    let listed: Vec<String> = run_names
         .iter()
         .zip(&shares)
-        .map(|(mode, threads)| format!("{mode} {threads}"))
+        .map(|(name, threads)| format!("{name} {threads}"))
         .collect();
     println!("    test threads: {}", listed.join(", "));
     let started = Instant::now();
     let mut children = Vec::new();
-    for ((mode, variable), threads) in runs.iter().zip(shares) {
-        let log_path = logs.join(format!("stress-{mode}.log"));
+    for ((name, variable), threads) in runs.iter().zip(shares) {
+        let log_path = logs.join(format!("stress-{name}.log"));
         let log = std::fs::File::create(&log_path)
             .map_err(|error| format!("create {}: {error}", log_path.display()))?;
         let error_log = log
             .try_clone()
             .map_err(|error| format!("{}: {error}", log_path.display()))?;
-        let arguments = stress_suite_arguments(mode, &config, threads, lowerings);
+        let arguments = stress_suite_arguments(name, &config, threads, lowerings);
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let mut step = Step::cargo("", &arguments).with_environment(variable, "1");
         if from_an_archive {
@@ -1743,23 +1745,23 @@ fn run_stress_suites(
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(error_log))
             .spawn()
-            .map_err(|error| format!("stress {mode}: could not start: {error}"))?;
-        children.push((mode, log_path, child));
+            .map_err(|error| format!("stress {name}: could not start: {error}"))?;
+        children.push((name, log_path, child));
     }
     let mut failed = Vec::new();
-    for (mode, log_path, mut child) in children {
+    for (name, log_path, mut child) in children {
         let status = child
             .wait()
-            .map_err(|error| format!("stress {mode}: {error}"))?;
+            .map_err(|error| format!("stress {name}: {error}"))?;
         let summary = std::fs::read_to_string(&log_path)
             .unwrap_or_default()
             .lines()
             .find(|line| line.contains("Summary"))
             .map(|line| line.trim().to_string())
             .unwrap_or_else(|| "no summary".to_string());
-        println!("  {mode}: {summary}");
+        println!("  {name}: {summary}");
         if !status.success() {
-            failed.push(format!("stress {mode}: {}", log_path.display()));
+            failed.push(format!("stress {name}: {}", log_path.display()));
         }
     }
     times.push((
