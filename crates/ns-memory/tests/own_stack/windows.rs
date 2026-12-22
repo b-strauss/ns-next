@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use ns_assembler::x64::{R10, R11, R13, R14, R15, RAX, RBX, RDI, RSI};
 use windows_sys::Win32::Foundation::{
     DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, ERROR_ACCESS_DENIED, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW, HANDLE,
@@ -138,8 +139,8 @@ fn code_range(program: &Program) -> Range<u64> {
 
 /// The address `label` of `program` was bound at.
 fn address_of_label(program: &Program, label: Label) -> u64 {
-    let offset = program.label_offsets[label.index()].expect("bound");
-    program.writer.zone().executable_address(CodeOffset(offset)) as u64
+    let offset = program.offset_of(label);
+    program.writer.zone().executable_address(offset) as u64
 }
 
 /// The exit code `last_filter` ends its process with.
@@ -171,32 +172,13 @@ fn fault(case: &str) {
         // SAFETY: the filter is a function of the type asked for.
         unsafe { SetUnhandledExceptionFilter(Some(last_filter)) };
     }
-    let mut code = Code::entered(stack);
-    code.push_word();
-    match kind {
-        "read" => {
-            code.assembler.move_immediate(RAX, 0);
-            code.assembler.load(
-                Width::Word64,
-                RAX,
-                Memory {
-                    base: RAX,
-                    displacement: 0,
-                },
-            );
-        }
-        "push" => {
-            let head = code.assembler.label();
-            code.assembler.bind(head);
-            code.push_word();
-            code.assembler.jump(head);
-        }
-        _ => code.call_leaf(0, RBX, RBX),
-    }
-    code.assembler.pop(RAX);
-    code.leave();
+    let program = match kind {
+        "read" => code_reading_address_0(stack),
+        "push" => code_pushing_without_end(stack),
+        _ => code_calling_a_leaf(stack),
+    };
     let own = OwnStack::new();
-    code.finish().enter(&own.block(), &mut (), &[leaf]);
+    program.enter(&own.block(), &mut (), &[leaf]);
 }
 
 #[test]
@@ -297,8 +279,7 @@ enum Resumption {
 
 /// Faults in code on `stack` and goes on there; answers the bytes Windows
 /// and the handler wrote on the own stack below the code's stack pointer.
-fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
-    const PAINT: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> u64 {
     let mut code = Code::entered(stack);
     let (faulting, resumed) = (code.assembler.label(), code.assembler.label());
     code.push_word();
@@ -326,11 +307,7 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
         name_as_a_continuation_target(address).expect("the policy lets it");
     }
     let mut own = OwnStack::new();
-    let committed = OwnStack::UNCOMMITTED..own.reservation.size();
-    own.reservation
-        .words_mut(committed.clone())
-        .expect("committed")
-        .fill(PAINT);
+    own.paint();
     // SAFETY: the handler is a function of the type asked for, and is
     // removed before this function ends.
     let handler = unsafe { AddVectoredExceptionHandler(1, Some(resume_past_the_fault)) };
@@ -348,9 +325,8 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
         stack == Stack::OwnWithLimits,
         "{stack:?}: the limits the code ran with"
     );
-    let words = own.reservation.words(committed).expect("committed");
-    let untouched = words.iter().take_while(|word| **word == PAINT).count();
-    ((words.len() - untouched) * 8).saturating_sub(OwnStack::ABOVE_TOP + 8)
+    // Below the one word the code pushed.
+    own.written_below(own.top() - 8)
 }
 
 /// Windows writes the exception's record and context below the faulting
@@ -364,7 +340,7 @@ fn a_vectored_handler_resumes_the_code_on_its_own_stack() {
     for stack in Stack::OWN {
         for resumption in [Resumption::Again, Resumption::Elsewhere] {
             let used = resume_after_a_fault(*stack, resumption);
-            assert!(used > size_of::<CONTEXT>(), "the context lies there");
+            assert!(used > size_of::<CONTEXT>() as u64, "the context lies there");
             println!("{stack:?}, {resumption:?}: {used} bytes written below the stack pointer");
         }
     }
@@ -1164,7 +1140,7 @@ fn sample(stack: Stack, walker: Walker, pushed: Pushed) {
                     Pushed::Word => PUSHED_WORD,
                     Pushed::Address => address_past_a_large_frame(),
                 };
-                let block = own.block_from(own.high() - OwnStack::ABOVE_TOP as u64, word);
+                let block = own.block_from(own.top(), word);
                 let mut sampled = Sampled { calls: 0 };
                 let wrong = program.enter(&block, &mut sampled, &[leaf]);
                 (wrong, block.get(word::EXTRA), sampled.calls)

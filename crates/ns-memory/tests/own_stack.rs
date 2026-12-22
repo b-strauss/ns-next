@@ -1,31 +1,45 @@
-//! Machine code that runs on a stack of its own and switches to the
-//! thread's stack for every call into Rust: what an operating system makes
-//! of a stack pointer outside the thread's stack
+//! Machine code whose frames lie on a stack of its own while every call
+//! into Rust runs on the thread's: what a processor and an operating system
+//! make of it
 //! (docs/design/execution.md, "Standing optimized frames", decision 3 and
 //! "Conditions"). ns-next's own machine code runs on the thread's stack;
 //! these tests hold what a stack of its own may rely on.
+//!
+//! On x64 the processor's stack pointer moves onto the own stack
+//! (`own_stack/x64.rs`); on AArch64 it stays on the thread's, and the
+//! frames are addressed through a register (`own_stack/aarch64.rs`). The
+//! tests here run on both, those of what one system does in `windows.rs`
+//! and `posix.rs`.
 //!
 //! On Windows most tests run twice: with the thread's stack limits in its
 //! thread environment block (TEB) left at the thread's stack, and with the
 //! limits naming the own stack while the code runs on it, as a fiber's do.
 
-#![cfg(target_arch = "x86_64")]
+#![cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", unix)))]
 
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ns_assembler::x64::{
-    R8, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP, X64,
-};
 use ns_assembler::{Assembler, Condition, Label, Memory, Register, Width};
 use ns_memory::native_stack::lowest_usable_address;
 use ns_memory::{CodeOffset, CodeWriter, CodeZone, EntryBlock, Leaf, Reservation};
 
+#[cfg(target_arch = "aarch64")]
+#[path = "own_stack/aarch64.rs"]
+mod machine;
+#[cfg(target_arch = "x86_64")]
+#[path = "own_stack/x64.rs"]
+mod machine;
+#[cfg(unix)]
+#[path = "own_stack/posix.rs"]
+mod posix;
 #[cfg(windows)]
 #[path = "own_stack/windows.rs"]
 mod windows;
+
+use machine::{ANSWER, BLOCK, KEPT, Machine, SCRATCH};
 
 /// The words of the entry block the code under test uses. The stack
 /// pointer of a leaf call is not stored in the block's own word for it,
@@ -34,16 +48,18 @@ mod windows;
 mod word {
     /// The shim's address, which `CodeZone::enter` writes.
     pub const SHIM: usize = 1;
-    /// Where the code's own stack begins, its highest address: written by
-    /// the test, read at the entry.
+    /// Where the code begins on its own stack: written by the test, read
+    /// at the entry.
     pub const OWN_TOP: usize = 4;
-    /// The code's stack pointer while a leaf runs.
+    /// The code's own stack pointer while a leaf runs, and where an entry
+    /// left it when frames stay on the own stack.
     pub const OWN_STACK_POINTER: usize = 5;
     /// The thread's stack pointer the entry was called with, its saved
     /// registers pushed.
     pub const THREAD_STACK_POINTER: usize = 6;
     /// The thread's stack pointer at a leaf call: the one above, aligned,
     /// below it the frame of the call's stack arguments.
+    #[cfg(target_arch = "x86_64")]
     pub const LEAF_FRAME: usize = 7;
     /// The own stack's lowest committed address, for the TEB's limits.
     pub const OWN_LOW: usize = 8;
@@ -64,31 +80,7 @@ mod word {
 /// A word no address and no small number is.
 const PUSHED_WORD: u64 = 0x5EED_0F0A_57AC_C0DE;
 
-/// The registers a C function keeps for its caller.
-#[cfg(windows)]
-const CALLEE_SAVED: &[Register] = &[RBX, RBP, RDI, RSI, R12, R13, R14, R15];
-#[cfg(not(windows))]
-const CALLEE_SAVED: &[Register] = &[RBX, RBP, R12, R13, R14, R15];
-
-/// The registers a C function takes its first four arguments in.
-#[cfg(windows)]
-const ARGUMENTS: [Register; 4] = [RCX, RDX, R8, ns_assembler::x64::R9];
-#[cfg(not(windows))]
-const ARGUMENTS: [Register; 4] = [RDI, RSI, RDX, RCX];
-
-/// The bytes a leaf call reserves below the aligned stack pointer: on
-/// Windows the 32 bytes of shadow space and the fifth argument, rounded up
-/// to the alignment; nothing where all five arguments are in registers.
-#[cfg(windows)]
-const LEAF_FRAME_BYTES: i32 = 48;
-#[cfg(not(windows))]
-const LEAF_FRAME_BYTES: i32 = 0;
-
-/// Where the fifth argument lies above the shadow space.
-#[cfg(windows)]
-const FIFTH_ARGUMENT: i32 = 32;
-
-/// The stack the code runs on.
+/// The stack the code's frames lie on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stack {
     /// The thread's, as ns-next's machine code runs today.
@@ -125,15 +117,12 @@ impl Stack {
 /// The code under test while it is written: a complete C function that
 /// `CodeZone::enter` enters with the block's address.
 struct Code {
-    assembler: Assembler<X64>,
+    assembler: Assembler<Machine>,
     stack: Stack,
     /// Instructions `ns-assembler` has no operation for, by the label they
     /// stand at.
     raw: Vec<(Label, &'static [u8])>,
 }
-
-/// The block's address while the code runs: a register every call keeps.
-const BLOCK: Register = R12;
 
 /// The block's word `index`.
 fn block_word(index: usize) -> Memory {
@@ -144,35 +133,14 @@ fn block_word(index: usize) -> Memory {
 }
 
 impl Code {
-    /// The entry: saves the registers of its caller and the thread's stack
-    /// pointer, and goes to the code's stack.
+    /// Code that begins with its entry.
     fn entered(stack: Stack) -> Code {
         let mut code = Code {
             assembler: Assembler::new(),
             stack,
             raw: Vec::new(),
         };
-        code.assembler.enter_called();
-        for register in CALLEE_SAVED {
-            code.assembler.push(*register);
-        }
-        code.assembler.move_register(BLOCK, ARGUMENTS[0]);
-        code.store(word::THREAD_STACK_POINTER, RSP);
-        code.assembler.move_register(R11, RSP);
-        code.assembler.and_immediate(R11, -16);
-        code.assembler.add_immediate(R11, -LEAF_FRAME_BYTES);
-        code.store(word::LEAF_FRAME, R11);
-        #[cfg(windows)]
-        if stack == Stack::OwnWithLimits {
-            code.raw(windows::LOAD_R11_FROM_STACK_BASE);
-            code.store(word::THREAD_STACK_BASE, R11);
-            code.raw(windows::LOAD_R11_FROM_STACK_LIMIT);
-            code.store(word::THREAD_STACK_LIMIT, R11);
-        }
-        if stack != Stack::Thread {
-            code.load(RSP, word::OWN_TOP);
-            code.name_own_limits();
-        }
+        code.enter();
         code
     }
 
@@ -188,7 +156,7 @@ impl Code {
 
     /// `bytes` in the code's line: `finish` writes them over the zeros the
     /// assembler lays out here.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "aarch64"))]
     fn raw(&mut self, bytes: &'static [u8]) {
         let label = self.assembler.label();
         self.assembler.bind(label);
@@ -197,78 +165,25 @@ impl Code {
         self.raw.push((label, bytes));
     }
 
-    /// The TEB's limits := the own stack's. Clobbers `r11`.
-    fn name_own_limits(&mut self) {
-        #[cfg(windows)]
-        self.name_limits(word::OWN_HIGH, word::OWN_LOW);
-    }
-
-    /// The TEB's limits := the thread's stack's. Clobbers `r11`.
-    fn name_thread_limits(&mut self) {
-        #[cfg(windows)]
-        self.name_limits(word::THREAD_STACK_BASE, word::THREAD_STACK_LIMIT);
-    }
-
-    #[cfg(windows)]
-    fn name_limits(&mut self, base: usize, limit: usize) {
-        if self.stack == Stack::OwnWithLimits {
-            self.load(R11, base);
-            self.raw(windows::STORE_R11_INTO_STACK_BASE);
-            self.load(R11, limit);
-            self.raw(windows::STORE_R11_INTO_STACK_LIMIT);
-        }
-    }
-
-    /// Pushes the block's word `PUSHED`. Clobbers `r11`.
+    /// Pushes the block's word `PUSHED`. Clobbers the first of `SCRATCH`.
     fn push_word(&mut self) {
-        self.load(R11, word::PUSHED);
-        self.assembler.push(R11);
+        self.load(SCRATCH[0], word::PUSHED);
+        self.push(SCRATCH[0]);
     }
 
-    /// `rax :=` what leaf `index` answers to `first`, 0 and `third`, called
-    /// on the thread's stack. Both are in registers a call keeps.
-    ///
-    /// On the thread's stack it saves and realigns the stack pointer as
-    /// `MacroAssembler::call_leaf` does; on the own one it loads the
-    /// thread's, which the entry aligned.
-    fn call_leaf(&mut self, index: u64, first: Register, third: Register) {
-        self.store(word::OWN_STACK_POINTER, RSP);
-        if self.stack == Stack::Thread {
-            self.assembler.and_immediate(RSP, -16);
-            self.assembler.add_stack(-LEAF_FRAME_BYTES);
-        } else {
-            self.name_thread_limits();
-            self.load(RSP, word::LEAF_FRAME);
-        }
-        self.assembler.move_register(ARGUMENTS[0], BLOCK);
-        self.assembler.move_immediate(ARGUMENTS[1], index);
-        self.assembler.move_register(ARGUMENTS[2], first);
-        self.assembler.move_immediate(ARGUMENTS[3], 0);
-        #[cfg(windows)]
-        self.assembler.store(
-            Width::Word64,
-            Memory {
-                base: RSP,
-                displacement: FIFTH_ARGUMENT,
-            },
-            third,
-        );
-        #[cfg(not(windows))]
-        self.assembler.move_register(R8, third);
-        self.load(RAX, word::SHIM);
-        self.assembler.call_register(RAX);
-        self.load(RSP, word::OWN_STACK_POINTER);
-        self.name_own_limits();
+    /// Calls the routine at `routine`, which begins with `enter_routine`.
+    /// Clobbers the second of `SCRATCH`.
+    fn call_routine(&mut self, routine: Label) {
+        self.assembler.load_label_address(SCRATCH[1], routine, 0);
+        self.assembler.call_register(SCRATCH[1]);
     }
 
-    /// Goes back to the thread's stack and answers `rax`.
-    fn leave(&mut self) {
-        self.name_thread_limits();
-        self.load(RSP, word::THREAD_STACK_POINTER);
-        for register in CALLEE_SAVED.iter().rev() {
-            self.assembler.pop(*register);
+    /// The word on top of the code's stack.
+    fn top_word(&self) -> Memory {
+        Memory {
+            base: self.stack_pointer(),
+            displacement: 0,
         }
-        self.assembler.return_();
     }
 
     /// The code in a zone of its own, ready to enter.
@@ -291,21 +206,27 @@ impl Code {
 /// Finished code and the zone it lies in.
 struct Program {
     writer: CodeWriter,
-    #[cfg_attr(
-        not(windows),
-        allow(
-            dead_code,
-            reason = "only the fault tests, Windows' own, ask for a label"
-        )
-    )]
     label_offsets: Vec<Option<u32>>,
 }
 
 impl Program {
     fn enter<C>(&self, block: &EntryBlock, context: &mut C, leaves: &[Leaf<C>]) -> u64 {
-        self.writer
-            .zone()
-            .enter(CodeOffset(0), block, context, leaves)
+        self.enter_at(CodeOffset(0), block, context, leaves)
+    }
+
+    fn enter_at<C>(
+        &self,
+        entry: CodeOffset,
+        block: &EntryBlock,
+        context: &mut C,
+        leaves: &[Leaf<C>],
+    ) -> u64 {
+        self.writer.zone().enter(entry, block, context, leaves)
+    }
+
+    /// Where `label` was bound.
+    fn offset_of(&self, label: Label) -> CodeOffset {
+        CodeOffset(self.label_offsets[label.index()].expect("bound"))
     }
 }
 
@@ -314,11 +235,40 @@ impl Program {
 fn code_calling_a_leaf(stack: Stack) -> Program {
     let mut code = Code::entered(stack);
     code.push_word();
-    code.load(RBX, word::PUSHED);
-    code.assembler.move_register(R13, RSP);
-    code.call_leaf(0, RBX, R13);
-    code.assembler.pop(RAX);
+    code.load(KEPT[0], word::PUSHED);
+    let stack_pointer = code.stack_pointer();
+    code.assembler.move_register(KEPT[1], stack_pointer);
+    code.call_leaf(0, KEPT[0], KEPT[1]);
+    code.pop(ANSWER);
     code.leave();
+    code.finish()
+}
+
+/// Code that reads address 0.
+fn code_reading_address_0(stack: Stack) -> Program {
+    let mut code = Code::entered(stack);
+    code.push_word();
+    code.assembler.move_immediate(ANSWER, 0);
+    code.assembler.load(
+        Width::Word64,
+        ANSWER,
+        Memory {
+            base: ANSWER,
+            displacement: 0,
+        },
+    );
+    code.pop(ANSWER);
+    code.leave();
+    code.finish()
+}
+
+/// Code that pushes without end.
+fn code_pushing_without_end(stack: Stack) -> Program {
+    let mut code = Code::entered(stack);
+    let head = code.assembler.label();
+    code.assembler.bind(head);
+    code.push_word();
+    code.assembler.jump(head);
     code.finish()
 }
 
@@ -359,9 +309,36 @@ impl OwnStack {
         (self.low()..self.high()).contains(&address)
     }
 
+    /// Where the outermost frame begins.
+    fn top(&self) -> u64 {
+        self.high() - Self::ABOVE_TOP as u64
+    }
+
+    /// What `paint` fills the stack with.
+    const PAINT: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+
+    /// Fills the committed part, so that `written_below` can tell what was
+    /// written since.
+    fn paint(&mut self) {
+        let committed = Self::UNCOMMITTED..self.reservation.size();
+        self.reservation
+            .words_mut(committed)
+            .expect("committed")
+            .fill(Self::PAINT);
+    }
+
+    /// How far below `stack_pointer` a word was written since `paint`.
+    fn written_below(&self, stack_pointer: u64) -> u64 {
+        let committed = Self::UNCOMMITTED..self.reservation.size();
+        let words = self.reservation.words(committed).expect("committed");
+        let untouched = words.iter().take_while(|word| **word == Self::PAINT);
+        let lowest = self.low() + 8 * untouched.count() as u64;
+        stack_pointer.saturating_sub(lowest)
+    }
+
     /// A block for code that begins at the stack's top.
     fn block(&self) -> EntryBlock {
-        self.block_from(self.high() - Self::ABOVE_TOP as u64, PUSHED_WORD)
+        self.block_from(self.top(), PUSHED_WORD)
     }
 
     /// A block for code that begins at `top` and pushes `pushed`.
@@ -617,7 +594,7 @@ impl Nested {
 /// Enters code on `stack` from its leaves, `Nested::DEPTH` deep.
 fn enter_again(stack: Stack) {
     let mut nested = Nested::new(stack);
-    nested.enter_from(nested.own.high() - OwnStack::ABOVE_TOP as u64);
+    nested.enter_from(nested.own.top());
     let expected: Vec<u64> = (0..Nested::DEPTH as u64)
         .rev()
         .map(|depth| PUSHED_WORD + depth)
@@ -654,26 +631,21 @@ fn code_rewriting_a_return_address(stack: Stack) -> Program {
     let new_place = code.assembler.label();
     let end = code.assembler.label();
     code.push_word();
-    code.assembler.load_label_address(RAX, routine, 0);
-    code.assembler.call_register(RAX);
-    code.assembler.move_immediate(RAX, NOT_REWRITTEN);
+    code.call_routine(routine);
+    code.assembler.move_immediate(ANSWER, NOT_REWRITTEN);
     code.assembler.jump(end);
     code.assembler.bind(new_place);
-    code.assembler.move_immediate(RAX, REWRITTEN);
+    code.assembler.move_immediate(ANSWER, REWRITTEN);
     code.assembler.bind(end);
-    code.assembler.pop(R11);
+    code.pop(SCRATCH[0]);
     code.leave();
     code.assembler.bind(routine);
-    code.assembler.load_label_address(R10, new_place, 0);
-    code.assembler.store(
-        Width::Word64,
-        Memory {
-            base: RSP,
-            displacement: 0,
-        },
-        R10,
-    );
-    code.assembler.return_();
+    code.enter_routine();
+    code.assembler.load_label_address(SCRATCH[1], new_place, 0);
+    let return_address = code.top_word();
+    code.assembler
+        .store(Width::Word64, return_address, SCRATCH[1]);
+    code.return_from_routine();
     code.finish()
 }
 
@@ -696,6 +668,140 @@ fn a_rewritten_return_address_is_taken() {
     }
 }
 
+/// What an entry answers that ended with its frame standing.
+const LEFT_STANDING: u64 = 3;
+
+/// Code that lays a frame and leaves for Rust from the routine it calls, so
+/// that the frame stands with its return address on top of it, and the
+/// second entry, at the label, that returns into it. The frame then answers
+/// its own word, after a call of leaf 0 with it where `calls_a_leaf` says
+/// so. Every exit stores the own stack's pointer in the block.
+///
+/// This is what a compiled body does that calls one without machine code
+/// (docs/design/execution.md, "Standing optimized frames", decision 3): the
+/// run loop interprets the callee and enters again at the address the frame
+/// holds.
+fn code_leaving_a_frame(stack: Stack, calls_a_leaf: bool) -> (Program, Label) {
+    let mut code = Code::entered(stack);
+    let leaving = code.assembler.label();
+    let returning = code.assembler.label();
+    let stack_pointer = code.stack_pointer();
+    code.push_word();
+    code.call_routine(leaving);
+    // Only the second entry comes here: the first one's registers and its
+    // frame on the thread's stack are gone.
+    if calls_a_leaf {
+        let word = code.top_word();
+        code.assembler.load(Width::Word64, KEPT[0], word);
+        code.call_leaf(0, KEPT[0], KEPT[0]);
+    }
+    code.pop(ANSWER);
+    code.store(word::OWN_STACK_POINTER, stack_pointer);
+    code.leave();
+    code.assembler.bind(leaving);
+    code.enter_routine();
+    code.store(word::OWN_STACK_POINTER, stack_pointer);
+    code.assembler.move_immediate(ANSWER, LEFT_STANDING);
+    code.leave();
+    code.assembler.bind(returning);
+    code.enter();
+    code.pop(SCRATCH[1]);
+    code.assembler.jump_register(SCRATCH[1]);
+    (code.finish(), returning)
+}
+
+/// Writes over 64 KiB of the thread's stack below the caller's frame.
+#[inline(never)]
+fn write_over_the_thread_s_stack() {
+    std::hint::black_box(&mut [0xA5u8; 64 << 10]);
+}
+
+/// Runs `body` 16 KiB further down the thread's stack.
+#[inline(never)]
+fn further_down<T>(body: impl FnOnce() -> T) -> T {
+    let room = std::hint::black_box([0u8; 16 << 10]);
+    let answer = body();
+    std::hint::black_box(&room);
+    answer
+}
+
+/// Leaves `count` frames standing, each by an entry of its own, and returns
+/// into one after another, the last one first. Meanwhile the thread's stack
+/// where those entries ran is written over: by Rust alone, or
+/// `with_leaves` by leaves too, of code entered below the standing frames
+/// and of the frames themselves.
+fn return_into_standing_frames(stack: Stack, count: u64, with_leaves: bool) {
+    fn leaf(words: &mut Vec<u64>, arguments: [u64; 3]) -> u64 {
+        write_over_the_thread_s_stack();
+        words.push(arguments[0]);
+        0
+    }
+    let case = format!("{stack:?}, {count} frames, leaves: {with_leaves}");
+    let own = OwnStack::new();
+    let (program, returning) = code_leaving_a_frame(stack, with_leaves);
+    let calling = code_calling_a_leaf(stack);
+    let mut words = Vec::new();
+    // One block for every entry, as the VM has one: each entry writes what
+    // it needs of it.
+    let block = own.block();
+    for frame in 0..count {
+        block.set(word::PUSHED, PUSHED_WORD + frame);
+        let answer = further_down(|| program.enter(&block, &mut words, &[leaf]));
+        assert_eq!(answer, LEFT_STANDING, "{case}");
+        let stack_pointer = block.get(word::OWN_STACK_POINTER);
+        assert!(
+            own.contains(stack_pointer) && stack_pointer < block.get(word::OWN_TOP),
+            "{case}: frame {frame} stands on the own stack"
+        );
+        block.set(word::OWN_TOP, stack_pointer);
+    }
+    // No frame may answer with what the block holds.
+    block.set(word::PUSHED, 0);
+    for frame in (0..count).rev() {
+        write_over_the_thread_s_stack();
+        if with_leaves {
+            let below = own.block_from(block.get(word::OWN_TOP), 0);
+            assert_eq!(calling.enter(&below, &mut words, &[leaf]), 0, "{case}");
+            assert_eq!(words.pop(), Some(0), "{case}");
+        }
+        let entry = program.offset_of(returning);
+        let answer = program.enter_at(entry, &block, &mut words, &[leaf]);
+        assert_eq!(answer, PUSHED_WORD + frame, "{case}: frame {frame}");
+        assert_eq!(words.pop(), with_leaves.then_some(answer), "{case}");
+        block.set(word::OWN_TOP, block.get(word::OWN_STACK_POINTER));
+    }
+    assert_eq!(block.get(word::OWN_TOP), own.top(), "{case}: none is left");
+}
+
+/// A frame outlives the entry that laid it, so the run loop can run while
+/// it stands and go back into it.
+#[test]
+fn a_frame_is_returned_into_after_its_entry_ended() {
+    for stack in Stack::OWN {
+        for count in [1, 8] {
+            for with_leaves in [false, true] {
+                return_into_standing_frames(*stack, count, with_leaves);
+            }
+        }
+    }
+}
+
+/// A backtrace walks from the leaf to the code, which has no unwind data.
+#[test]
+fn a_backtrace_in_a_leaf_ends() {
+    fn leaf(captured: &mut bool, _: [u64; 3]) -> u64 {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        *captured = backtrace.status() == std::backtrace::BacktraceStatus::Captured;
+        0
+    }
+    for stack in Stack::OWN {
+        let own = OwnStack::new();
+        let mut captured = false;
+        let answer = code_calling_a_leaf(*stack).enter(&own.block(), &mut captured, &[leaf]);
+        assert_eq!((answer, captured), (PUSHED_WORD, true), "{stack:?}");
+    }
+}
+
 /// What a leaf call costs on each stack: a measurement, for a release build
 /// on a quiet machine, its process pinned to one kind of core.
 #[test]
@@ -710,12 +816,12 @@ fn the_switch_s_cost() {
         .iter()
         .map(|stack| {
             let mut code = Code::entered(*stack);
-            code.load(RBX, word::EXTRA);
+            code.load(KEPT[0], word::EXTRA);
             let head = code.assembler.label();
             code.assembler.bind(head);
-            code.call_leaf(0, RBX, RBX);
-            code.assembler.add_immediate(RBX, -1);
-            code.assembler.compare_immediate(RBX, 0);
+            code.call_leaf(0, KEPT[0], KEPT[0]);
+            code.assembler.add_immediate(KEPT[0], -1);
+            code.assembler.compare_immediate(KEPT[0], 0);
             code.assembler.jump_if(Condition::NotEqual, head);
             code.leave();
             (*stack, code.finish())
