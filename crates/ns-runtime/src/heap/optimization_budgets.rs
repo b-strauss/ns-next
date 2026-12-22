@@ -71,6 +71,10 @@ pub(crate) struct OptimizationBudgets {
     /// Whether it committed more since the last shrink: demand, which
     /// keeps the next collection from shrinking it.
     grew: bool,
+    /// Whether every id is taken for one past the capacity, which no test
+    /// could register the bodies for.
+    #[cfg(test)]
+    every_row_taken: bool,
 }
 
 impl OptimizationBudgets {
@@ -92,7 +96,24 @@ impl OptimizationBudgets {
             armed: Vec::new(),
             damping: super::limits::ShrinkDamping::default(),
             grew: false,
+            #[cfg(test)]
+            every_row_taken: false,
         }
+    }
+
+    /// Whether the row at `index` lies past the table.
+    fn is_past_the_capacity(&self, index: usize) -> bool {
+        #[cfg(test)]
+        if self.every_row_taken {
+            return true;
+        }
+        index >= CAPACITY_ROWS
+    }
+
+    /// Has every id spend from the sink from now on.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn take_every_row(&mut self) {
+        self.every_row_taken = true;
     }
 
     /// The address of row 0, fixed for the reservation's life.
@@ -110,7 +131,7 @@ impl OptimizationBudgets {
     /// its page committed, or the sink's for a code id past the capacity.
     pub(crate) fn spending_address(&mut self, row: CodeId) -> u64 {
         let index = row.index();
-        if index >= CAPACITY_ROWS {
+        if self.is_past_the_capacity(index) {
             self.commit_sink();
             return self.address() + (CAPACITY_ROWS * ROW_BYTES) as u64;
         }
@@ -138,7 +159,7 @@ impl OptimizationBudgets {
     /// row past the capacity is not armed. Answers whether it was.
     pub(crate) fn arm(&mut self, row: CodeId, budget: i64) -> bool {
         let index = row.index();
-        if index >= CAPACITY_ROWS {
+        if self.is_past_the_capacity(index) {
             return false;
         }
         if index >= self.rows {

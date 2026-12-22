@@ -11,7 +11,10 @@
 //! frame, another key or a compile knows nothing of that frame: every
 //! write here therefore leaves the row armed for the switch and changes
 //! the kept wait alone. A pending switch back ends in two ways only: the
-//! row's run-out takes it (`run_out`), or a caller says that it ends --
+//! row's run-out takes it (`run_out`) -- but one by a frame held out of
+//! its copy, which may not switch and leaves it pending
+//! (`BudgetSlot::withhold`, `end_withholding`) --, or a caller says that it
+//! ends --
 //! `end_switch_arming`, `start_afresh`, `rearm_all`, and
 //! `BudgetSlot::row_cleared`, where the row itself is cleared. The slot's
 //! fields are private and the heap's row writers take a `RowWrite`, which

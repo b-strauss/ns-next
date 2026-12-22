@@ -2706,14 +2706,15 @@ the same copy, enters neither that copy nor its optimized twin at any loop's
 head, a loop of a body the copy inlined among them, before its own body's
 budget has run out of its own wait, whichever activation runs it out: until
 then it is as if the frame had no such copy, while another copy, one
-installed in that one's place included, takes it as it takes any frame. The
-run-out of an arming is not that of the wait: such a frame that takes one at
-a backward jump does not switch on it, and the arming stands again whenever
-the frame does not run the body's baseline code, the wait beside it less what
-the frame spent, unless what ends any arming ended it. That a frame is held
-out is its activation's alone: it goes with it into a suspension and back,
-ends at its pop, holds for no activation pushed at its offset later, and is
-written into no image. A
+installed in that one's place included, takes it as it takes any frame. A
+body past the last budget row has no wait, and none of its frames is held
+out. The run-out of an arming is not that of the wait: such a frame that
+takes one at a backward jump does not switch on it, and the arming stands
+again whenever the frame does not run the body's baseline code, the wait
+beside it less what the frame spent, unless what ends any arming ended it.
+That a frame is held out is its activation's alone: it goes with it into a
+suspension and back, ends at its pop, holds for no activation pushed at its
+offset later, and is written into no image. A
 refused frame goes on in baseline code, the copy kept, and tries again when
 its body's budget runs out where its refusal may pass -- a value of another
 kind or constant, two words no longer one value, or no room -- but a frame

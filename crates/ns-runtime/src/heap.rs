@@ -834,9 +834,10 @@ pub(crate) struct TrappedIn {
 /// The `TrappedIn` of every frame on the stack whose flags say `trapped`,
 /// by its offset, ascending. No pop removes one, since a pop asks nothing
 /// for the mark: a record is read only for a frame whose flags hold the
-/// bit, which a pushed frame's never do, and the next record at its offset
-/// or below replaces it, so that the table is never longer than the stack
-/// was deep.
+/// bit, which a pushed frame's never do. A dead frame's record stays until
+/// one is made at its offset or below, so that the table can be longer than
+/// the stack is deep; its offsets differ, which bounds it by the stack's
+/// words.
 #[derive(Default)]
 struct TrappedFrames(Vec<TrappedFrame>);
 
@@ -1818,19 +1819,16 @@ impl ActivationStack {
         Some(frames[index].trapped_in)
     }
 
-    /// Records that a trap threw the frame at `offset` out of `trapped_in`,
-    /// or that nothing holds it any more. Every record at the offset or
-    /// above it goes: the frames above, if any, are the scopes the same
-    /// exit laid out, which are marked after it if at all.
-    fn set_trapped_in(&mut self, offset: u32, trapped_in: Option<TrappedIn>) {
+    /// Records that a trap threw the frame at `offset` out of `trapped_in`.
+    /// Every record at the offset or above it goes: the frames above, if
+    /// any, are the scopes the same exit laid out, which are marked after
+    /// it if at all.
+    fn set_trapped_in(&mut self, offset: u32, trapped_in: TrappedIn) {
         let flags = FrameFlags {
-            trapped: trapped_in.is_some(),
+            trapped: true,
             ..self.flags(offset)
         };
         self.set_header_word(offset, frame_header::FLAGS, flags.word());
-        let Some(trapped_in) = trapped_in else {
-            return;
-        };
         let frames = &mut self.trapped.0;
         let kept = frames.partition_point(|frame| frame.offset < offset);
         frames.truncate(kept);
@@ -8039,6 +8037,13 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// Has every body spend from the sink, as one whose id lies past the
+    /// table does.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn take_every_optimization_budget_row(&mut self) {
+        self.optimization_budgets.take_every_row();
+    }
+
     /// Arms the optimization budget row of code id `id` with `budget`, for
     /// the one module that writes rows, with what the body's slot records
     /// beside them (`jit::budgets`).
@@ -10126,8 +10131,8 @@ impl<'gc> Heap<'gc> {
         self.stack.live += 1;
         #[cfg(debug_assertions)]
         self.stack.advance_generation();
-        if suspension.trapped_in.is_some() {
-            self.stack.set_trapped_in(offset, suspension.trapped_in);
+        if let Some(trapped_in) = suspension.trapped_in {
+            self.stack.set_trapped_in(offset, trapped_in);
         }
         self.activation_handle(offset)
     }
@@ -12348,13 +12353,12 @@ impl<'gc> Heap<'gc> {
         self.stack.trapped_in(activation.offset)
     }
 
-    /// Marks `activation` as thrown out of `trapped_in` by a trap, or ends
-    /// its mark.
+    /// Marks `activation` as thrown out of `trapped_in` by a trap.
     #[cfg(ns_jit)]
     pub(crate) fn set_activation_trapped_in(
         &mut self,
         activation: ActivationReference,
-        trapped_in: Option<TrappedIn>,
+        trapped_in: TrappedIn,
     ) {
         self.check_activation(activation);
         self.stack.set_trapped_in(activation.offset, trapped_in);
@@ -22835,9 +22839,9 @@ mod tests {
         });
         let below = push(&mut heap, class);
         assert_eq!(heap.activation_trapped_in(below), None);
-        heap.set_activation_trapped_in(below, Some(first));
+        heap.set_activation_trapped_in(below, first);
         let popped = push(&mut heap, class);
-        heap.set_activation_trapped_in(popped, Some(second));
+        heap.set_activation_trapped_in(popped, second);
         let offset = popped.offset;
         heap.pop_activation(popped);
         let top = push(&mut heap, class);
@@ -22845,7 +22849,7 @@ mod tests {
         assert_eq!(heap.activation_trapped_in(top), None);
         assert_eq!(heap.activation_trapped_in(below), Some(first));
 
-        heap.set_activation_trapped_in(top, Some(second));
+        heap.set_activation_trapped_in(top, second);
         let (below_frame, top_frame) = (heap.reify(below), heap.reify(top));
         heap.retain_registers(top);
         heap.suspend_activations(0);
@@ -22854,8 +22858,6 @@ mod tests {
         heap.pop_activation(resumed);
         let resumed = heap.resume_activation(below_frame, FeedbackBase::NOT_ASSIGNED);
         assert_eq!(heap.activation_trapped_in(resumed), Some(first));
-        heap.set_activation_trapped_in(resumed, None);
-        assert_eq!(heap.activation_trapped_in(resumed), None);
         heap.pop_activation(resumed);
     }
 

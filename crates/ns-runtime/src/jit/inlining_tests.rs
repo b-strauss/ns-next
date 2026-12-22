@@ -5284,7 +5284,8 @@ mod trapped_frames {
     /// over the site in the same copy retires it. `late:odd:` makes a block
     /// at the turn `reifiedAt`. `loop:with:…` runs `call` at its 41st turn
     /// and allocates past its loop, where a collection throws its frame out
-    /// with nothing of the loop left.
+    /// with nothing of the loop left; `Second`'s `allocate:` is a loop small
+    /// enough to be inlined, which runs its own budget out there.
     const LOOPS: &str = indoc! {"
         class Subject = Object new (
           |
@@ -5359,7 +5360,15 @@ mod trapped_frames {
               ^value weight
             )
           )
-          class Second = First new () ()
+          class Second = First new () (
+            allocate: count = (
+              |
+                index ::= 0.
+              |
+              [index < count] whileTrue: [index:: index + 1].
+              ^0
+            )
+          )
           ask: value = (
             ^value weight
           )
@@ -5486,6 +5495,17 @@ mod trapped_frames {
               odd: usual then: 0.
             ^second loop: turns with: (Call on: first turns: 5 with: NoCall new odd: usual then: 0)
               odd: usual then: 0
+          )
+          public onlyFirst: turns = (
+            ^first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0
+          )
+          public installed: turns = (
+            |
+              innermost = Call on: second turns: 20 with: NoCall new odd: usual then: 100000.
+              middle = Call on: first turns: 60 with: innermost odd: other then: 0.
+            |
+            ^second loop: turns with: middle odd: usual then: 0
           )
           public loopOdd: turns = (
             ^first
@@ -5742,6 +5762,52 @@ mod trapped_frames {
         assert_eq!(runs, [([1, 0, 0], 1, 2), ([1, 0, 1], 1, 2)]);
     }
 
+    /// An install's arming, made for the copy of another receiver class
+    /// while the frame is held, stays for the frame of that class below it,
+    /// which switches; the held one does not.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_install_s_arming_a_trapped_frame_takes_stays_for_its_own() {
+        let mut subject = Subject::warmed("onlyFirst:", PLAIN_BUDGET);
+        let done = subject.run("installed:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(
+            done.after.switch_back_armings, done.before.switch_back_armings,
+            "no collection's exit armed the row"
+        );
+        assert_eq!(
+            done.after.optimized_bodies,
+            done.before.optimized_bodies + 1,
+            "the copy for `Second`"
+        );
+        // One switch is the loop `allocate:` ran in the innermost frame,
+        // folded into the new copy; the other the frame's the arming is for.
+        assert_eq!(done.counts(), [1, 0, 2]);
+        assert_eq!(
+            done.after.optimized_switches_folding,
+            done.before.optimized_switches_folding + 1
+        );
+    }
+
+    /// A body without a budget row has no wait that could run out, so that
+    /// its frame is not held out at all, rather than for good.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_of_a_body_without_a_budget_is_not_held() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        subject.set("once");
+        subject
+            .interpreter
+            .enter(|mutator| mutator.heap.take_every_optimization_budget_row());
+        let done = subject.run("ownOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+    }
+
     /// A frame is held out of the very copy that trapped, for the run-outs
     /// of its body's budget counted then: a copy compiled in that one's
     /// place takes it at once.
@@ -5788,7 +5854,7 @@ mod trapped_frames {
                 };
                 mutator
                     .heap
-                    .set_activation_trapped_in(activation, Some(trapped_in));
+                    .set_activation_trapped_in(activation, trapped_in);
                 crate::jit::is_held(mutator, activation)
             };
             if let Some(installation) = installation {

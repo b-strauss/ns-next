@@ -6650,8 +6650,10 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
 /// that ran another copy is left unmarked, since nothing that copy
 /// speculated on failed, and so is a scope the copy had inlined: the copy
 /// is its caller's, whose mark keeps the scope's loop out of it too, and
-/// the scope's own copy did not trap. Called once the trap is counted: a
-/// copy it retired holds no frame back.
+/// the scope's own copy did not trap. Nor is a frame whose body has no
+/// budget row, its code id past the table: no run-out would ever end its
+/// mark. Called once the trap is counted: a copy it retired holds no frame
+/// back.
 #[cfg(ns_jit)]
 fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
     let trapped_out = std::mem::take(&mut mutator.jit.trapped_out);
@@ -6665,15 +6667,18 @@ fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
         let activation = mutator.heap.machine_activation_at(frame.offset);
         let stands = copy_of_activation(&mutator.jit, &mutator.heap, activation)
             .is_some_and(|(_, copy)| copy.installation == installation);
-        if stands {
-            let code = mutator.heap.activation_code(activation);
+        if !stands {
+            continue;
+        }
+        let code = mutator.heap.activation_code(activation);
+        if !mutator.heap.optimization_budget_of(&code).sink {
             let trapped_in = crate::heap::TrappedIn {
                 installation,
                 run_outs: code.jit.budget.run_outs(),
             };
             mutator
                 .heap
-                .set_activation_trapped_in(activation, Some(trapped_in));
+                .set_activation_trapped_in(activation, trapped_in);
         }
     }
 }

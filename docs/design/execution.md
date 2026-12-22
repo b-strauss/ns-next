@@ -14852,14 +14852,15 @@ the rows and what the slot keeps beside them (`jit/budgets.rs`,
 `RowWrite` only it makes; the clears alone are the heap's, where a body's
 machine code or its code id is freed. Each of the module's writes leaves
 the row at 0 while a switch back is pending and changes the kept wait
-alone. A pending one ends at the row's run-out, and otherwise only where a
-caller says so: at an exit that is no collection's (above); where a copy
-of the body is freed and none is left that runs it, its own or one that
-inlined it (`rearm_after_a_free`); where the row is cleared with the
-body's machine code, whose frames go on interpreted and try the switch at
-every backward jump into machine code; and where a test hook sets every
-budget between runs. A full collection carries the row's 0 to the body's
-new id, the kept wait staying on the slot.
+alone. A pending one ends at the row's run-out -- but at one by a frame a trap
+threw out, which leaves it pending (below) --, and otherwise only where a
+caller says so: at an exit that is no collection's (above); where a copy of
+the body is freed and none is left that runs it, its own or one that inlined
+it (`rearm_after_a_free`); where the row is cleared with the body's machine
+code, whose frames go on interpreted and try the switch at every backward jump
+into machine code; and where a test hook sets every budget between runs. A
+full collection carries the row's 0 to the body's new id, the kept wait
+staying on the slot.
 
 **A frame a trap threw out stays out of the copy that trapped** until its
 body's budget has run out of its own wait
@@ -14897,6 +14898,9 @@ next pass over the site meets the same check. A scope the copy had inlined
 needs no mark, since the copy is entered through its caller's frame, whose
 mark keeps the scope's loop out of it too; at that loop's run-out the walk
 passes over the caller, which has its copy, and requests the scope's own.
+Nor is a frame marked whose body has no budget row, its code id past the
+table: its baseline code spends from the sink, which never runs out, and
+the mark would hold it for good.
 
 A marked frame in baseline code spends its budget as any other, so that it
 reaches the wait's end wherever it goes on looping, and `at_back_edge`
