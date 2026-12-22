@@ -157,7 +157,8 @@ Rust 1.100.0, edition 2024, seven crates:
   non-local return, allocation and the barrier", "The code zone"), the
   optimizing JIT's first three stages, its unboxed floats and its
   on-stack replacement (`jit/optimizing/`: a body whose
-  budget -- a row per code id in `heap/optimization_budgets.rs`, which
+  budget -- a row per code id in `heap/optimization_budgets.rs`, written
+  by `jit/budgets.rs` alone, which keeps a pending switch back, and which
   its baseline code spends through a data word of each copy's -- runs
   out is snapshotted at the next safepoint (`snapshot.rs`), built into
   an SSA graph (`build.rs`), each value tagged or a raw `Float64`

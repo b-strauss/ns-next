@@ -163,14 +163,6 @@ impl OptimizationBudgets {
         0
     }
 
-    /// Parks an armed `row` at the most it holds: its body's optimization
-    /// is requested, and its code spends on without calling the leaf.
-    pub(crate) fn park(&mut self, row: CodeId) {
-        if self.is_armed(row) {
-            self.write(row.index(), PARKED);
-        }
-    }
-
     /// What `row` holds; 0 for a row not committed.
     pub(crate) fn budget(&self, row: CodeId) -> i64 {
         self.read(row.index())
@@ -342,17 +334,15 @@ mod tests {
     }
 
     /// A row not armed -- never, or cleared since -- is left alone by a
-    /// raise and a park, so that neither arms a row for a body whose code
-    /// spends from it no more.
+    /// raise, so that it arms no row for a body whose code spends from it
+    /// no more.
     #[test]
-    fn only_an_armed_row_is_raised_or_parked() {
+    fn only_an_armed_row_is_raised() {
         let mut budgets = OptimizationBudgets::new(&crate::heap::layout::Layout::apart());
         budgets.raise(id(5), 20_000);
-        budgets.park(id(5));
         assert_eq!(budgets.budget(id(5)), 0);
         assert!(!budgets.is_armed(id(5)));
-        budgets.arm(id(5), 10);
-        budgets.park(id(5));
+        budgets.arm(id(5), PARKED);
         assert_eq!(budgets.budget(id(5)), PARKED);
         budgets.clear(id(5));
         assert!(!budgets.is_armed(id(5)));

@@ -13366,8 +13366,9 @@ positions, the live ranges and the bindings), `allocate.rs` (the
 linear scan and the write-backs), `metadata.rs` (the interrupt points'
 metadata and the allocation's verifier), `emit.rs` (the code) and
 `mod.rs` (`optimizing::compile`) -- `heap/optimization_budgets.rs` (the
-budget rows), and in `jit/mod.rs` the budget leaf's work, the request,
-the compile and install at the safepoint, the entries and abandonment.
+budget rows), `jit/budgets.rs` (their one writer), and in `jit/mod.rs` the
+budget leaf's work, the request, the compile and install at the safepoint,
+the entries and abandonment.
 
 Open: [issue 54](../issues/0054-the-optimizing-tiers-first-stage-left-three-unmeasured.md),
 the optimizing tier's first stage left three unmeasured costs;
@@ -14632,7 +14633,7 @@ run-out instead, inlining the block if its plan does, since its budget
 row cannot tell its calls from its back edges. HotSpot's call
 predicate is the model (`compiler/compilationPolicy.cpp`,
 `method_back_branch_event`); the minimum is measured ("What inlining
-moved"). A request for a frame above parks the recompilee's row and
+moved"). A request for a frame above parks the recompilee's budget and
 the trigger's, the trigger's armed again after the safepoint's compiles
 (`JitState::parked_for_recompilees`).
 
@@ -14723,7 +14724,7 @@ but where the poll's re-entry knows the frame left that very code, the
 switch checks first that the frame is one the code may take.
 
 **The trigger is the budget.** An install arms the body's row to run out
-at once (`install_switch_arming`), so that a frame going on in baseline
+at once (`budgets::arm_for_install`), so that a frame going on in baseline
 code -- the one whose run-out asked for the copy among them -- runs it out
 at its next spend; the budget leaf finds the frame's copy installed
 (`optimization_due`, `Due::Switch`) and the exit leaves the frame to the
@@ -14763,7 +14764,7 @@ too, its budget waiting the plain wait where the walk goes nowhere
 turns the switch off for a test that pins what the callees' own copies
 do. A run-out the install armed
 for a frame of another key counts against the plain wait it replaced
-(`armed_for_switch`), so that no key's wait is shortened by another's
+(`SwitchArming::Install`), so that no key's wait is shortened by another's
 install. A switch refused is no trap -- the speculation did not fail, the
 frame is only not one the copy was compiled for -- and the frame goes on
 in its baseline code, its budget armed again for a try a wait later
@@ -14804,8 +14805,23 @@ entry, for a refused pair and for a reified frame its copy can never take
 nothing exits. Only a wait that ran out as well is an ordinary run-out,
 which may request an optimization. Meanwhile what reads a budget as how
 often a body ran reads the kept wait (`budget_left`), a cache fill raises
-it rather than the row, and any other arming of the row ends it.
-`--jit-statistics` counts the bodies armed (`switch_back_armings`).
+it rather than the row. `--jit-statistics` counts the bodies armed
+(`switch_back_armings`).
+
+Whoever else arms or parks a budget -- for another frame, another key, a
+compile requested, put off or dropped, a copy installed or retired --
+knows nothing of the frame that waits to switch back. So one module writes
+the rows and what the slot keeps beside them (`jit/budgets.rs`,
+`BudgetSlot`), its fields private and the heap's writers asking for a
+`RowWrite` only it makes, and each of its writes leaves the row at 0 while
+a switch back is pending and changes the kept wait alone. A pending one
+ends at the row's run-out, and otherwise only where a caller says so: where
+a copy of the body is freed and none is left that runs it, its own or one
+that inlined it (`rearm_after_a_free`); where the row is cleared with the
+body's machine code, whose frames go on interpreted and try the switch at
+every backward jump into machine code; and where a test hook sets every
+budget between runs. A full collection carries the row's 0 to the body's new id, the kept
+wait staying on the slot.
 
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll

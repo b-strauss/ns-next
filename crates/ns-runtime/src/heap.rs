@@ -7868,6 +7868,7 @@ impl<'gc> Heap<'gc> {
             self.machine_entries.clear(id.index());
             // Its next compile arms the row afresh.
             self.optimization_budgets.clear(id);
+            code.jit.budget.row_cleared();
         }
     }
 
@@ -7957,23 +7958,27 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Arms the optimization budget row of code id `id` with `budget`.
+    /// Arms the optimization budget row of code id `id` with `budget`, for
+    /// the one module that writes rows, with what the body's slot records
+    /// beside them (`jit::budgets`).
     #[cfg(ns_jit)]
-    pub(crate) fn arm_optimization_budget(&mut self, id: CodeId, budget: i64) {
+    pub(crate) fn arm_optimization_budget(
+        &mut self,
+        id: CodeId,
+        budget: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) {
         self.optimization_budgets.arm(id, budget);
-    }
-
-    /// Parks the optimization budget row of code id `id`: its body's
-    /// optimization is requested.
-    #[cfg(ns_jit)]
-    pub(crate) fn park_optimization_budget(&mut self, id: CodeId) {
-        self.optimization_budgets.park(id);
     }
 
     /// Arms every armed optimization budget row afresh with `budget`
     /// (`Interpreter::set_optimization_budget`).
     #[cfg(ns_jit)]
-    pub(crate) fn rearm_optimization_budgets(&mut self, budget: i64) {
+    pub(crate) fn rearm_optimization_budgets(
+        &mut self,
+        budget: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) {
         self.optimization_budgets.rearm_all(budget);
     }
 
@@ -7996,12 +8001,12 @@ impl<'gc> Heap<'gc> {
             let code = self.activation_code(activation);
             // A row a collection armed for a switch keeps its wait beside
             // it, which is the one to raise.
-            if code.jit.raise_replaced_wait(at_least) {
+            if code.jit.budget.raise_replaced_wait(at_least) {
                 return;
             }
             let raised = self.optimization_budgets.raise(id, at_least);
             if raised > 0 {
-                code.jit.record_budget_raise(raised);
+                code.jit.budget.record_raise(raised);
             }
         }
     }
@@ -8041,6 +8046,7 @@ impl<'gc> Heap<'gc> {
         let key = Rc::as_ptr(code) as usize;
         if let Some(id) = self.tables.code_ids.get(&key).copied() {
             self.optimization_budgets.clear(id);
+            code.jit.budget.row_cleared();
         }
     }
 

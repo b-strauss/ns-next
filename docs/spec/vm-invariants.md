@@ -2687,7 +2687,10 @@ install of a copy has it do at once. The collection's arming
 keeps the wait it replaced: its run-out, the frame switched or not, puts
 back what was left of it, less what was spent, and requests no
 optimization unless that wait ran out as well, so that no collection
-puts off the copy of another key. A refused frame goes on in
+puts off the copy of another key. Until that run-out nothing else that
+arms or parks the body's budget ends the arming, but changes the kept wait
+alone, unless a copy of the body is freed and none that runs it is left,
+or the body's machine code is freed. A refused frame goes on in
 baseline code, the copy kept, and tries again when its body's budget runs
 out where its refusal may pass -- a value of another kind or constant,
 two words no longer one value, or no room -- but a

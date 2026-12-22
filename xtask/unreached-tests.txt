@@ -3309,7 +3309,7 @@ ns-runtime heap::limits::tests::the_band_is_past_the_threshold_and_twice_the_kep
 ns-runtime heap::machine_entries::tests::the_names_entry_bit_follows_every_write_of_a_row
 ns-runtime heap::optimization_budgets::tests::a_raise_never_lowers_a_budget
 ns-runtime heap::optimization_budgets::tests::an_id_past_the_capacity_spends_from_the_parked_sink
-ns-runtime heap::optimization_budgets::tests::only_an_armed_row_is_raised_or_parked
+ns-runtime heap::optimization_budgets::tests::only_an_armed_row_is_raised
 ns-runtime heap::optimized_copies::tests::a_block_holds_its_last_rows_and_the_vacant_block_none
 ns-runtime heap::optimized_copies::tests::the_table_gives_back_the_blocks_above_the_code_table
 ns-runtime heap::space::tests::a_flip_and_an_emptied_nursery_put_eden_back_at_its_base

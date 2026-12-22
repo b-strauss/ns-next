@@ -3089,7 +3089,7 @@ mod polls {
 
     /// Whether the environment turns a stress mode on, each of which changes
     /// which code runs, or leaves it at every poll.
-    fn a_stress_mode_is_on() -> bool {
+    pub(super) fn a_stress_mode_is_on() -> bool {
         std::env::vars_os().any(|(name, value)| {
             name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
                 && !value.is_empty()
@@ -3624,6 +3624,146 @@ mod polls {
         assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
         assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
     }
+}
+
+/// `work:with:`, inherited by `First` and `Second`, loops over its
+/// partner's `work: 0 with:`, which runs no loop of its own but sends
+/// `burn:`, whose loop makes `count` arrays.
+#[cfg(debug_assertions)]
+const A_BODY_BELOW_ITSELF: &str = indoc! {"
+    class Subject = Object new (
+      |
+        count ::= 1.
+      |
+    ) (
+      class Base = Object new () (
+        burn: turns = (
+          |
+            sum ::= 0.
+            index ::= 0.
+            last
+          |
+          [index < turns] whileTrue: [
+            last:: {index. index. index. index. index. index. index. index}.
+            sum:: sum + (last at: 8).
+            index:: index + 1.
+          ].
+          ^sum
+        )
+        public work: turns with: partner = (
+          |
+            total ::= 0.
+            turn ::= 0.
+          |
+          turns = 0 ifTrue: [
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + (self burn: count).
+            count:: 1.
+          ].
+          [turn < turns] whileTrue: [
+            total:: total + (partner work: 0 with: self).
+            turn:: turn + 1.
+          ].
+          ^total
+        )
+      ) : ()
+      class First = Base new () () : ()
+      class Second = Base new () () : ()
+      public many = (
+        count:: 3500.
+      )
+      public first = (
+        ^First new
+      )
+      public second = (
+        ^Second new
+      )
+      public base = (
+        ^Base
+      )
+    ) : ()
+"};
+
+/// A frame a collection's exit threw out of its copy goes back in at its
+/// next backward jumps though its body's row was parked meanwhile for the
+/// copy of another key, whose compile is then put off: `work:with:` of a
+/// `Second`, sent by the frame of a `First`, is the recompilee of
+/// `burn:`'s run-out, which comes after the collection.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_recompile_put_off_keeps_the_switch_back() {
+    let module = ns_syntax::parse(A_BODY_BELOW_ITSELF).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        A_BODY_BELOW_ITSELF.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_stress_caches(false);
+    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_step(false);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let made = |interpreter: &mut Interpreter, name: &str| {
+        expect_ok(interpreter.send(&subject, Symbol::intern(name), &[]), name)
+    };
+    let first = made(&mut interpreter, "first");
+    let partner = made(&mut interpreter, "first");
+    let second = made(&mut interpreter, "second");
+    let work = |interpreter: &mut Interpreter, partner: &crate::Root, turns: i64| {
+        let turns = interpreter.stash(crate::Value::small_integer(turns));
+        let selector = Symbol::intern("work:with:");
+        let answer = interpreter.send(&first, selector, &[turns, partner.clone()]);
+        expect_ok(answer, "work:with:");
+    };
+    // Both classes seen before the copy is made, so that neither traps.
+    work(&mut interpreter, &second, 2);
+    for _ in 0..20 {
+        work(&mut interpreter, &partner, 500);
+    }
+    made(&mut interpreter, "many");
+    interpreter.set_optimization_budget(40_000);
+    interpreter.set_scavenge_threshold(64 * 1024);
+    let base = made(&mut interpreter, "base");
+    let (code, held) = interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &base,
+            MethodSide::Instance,
+            Symbol::intern("work:with:"),
+        )
+        .expect("the method");
+        // The body ran most of its wait, and its next copy finds no room.
+        crate::jit::budgets::spend_down_to(mutator, &code, 5_000);
+        let lean = code.jit.map.get();
+        mutator.jit.bodies[lean as usize].optimized_needed = u32::MAX;
+        mutator.jit.zone_exhausted = true;
+        (code, mutator.jit.held_compiles)
+    });
+    let before = interpreter.jit_statistics();
+    work(&mut interpreter, &second, 40);
+    let after = interpreter.jit_statistics();
+    let held_after = interpreter.enter(|mutator| mutator.jit.held_compiles);
+    if polls::a_stress_mode_is_on() {
+        return;
+    }
+    // The collection's exit armed the row, `burn:`'s run-out had the walk
+    // ask for the copy for `Second`, and that compile was put off.
+    assert_eq!(after.switch_back_armings - before.switch_back_armings, 1);
+    assert_eq!(after.recompilees_above - before.recompilees_above, 1);
+    assert_eq!(held_after, held + 1, "put off");
+    let installed = |copy: &&crate::jit::CustomizedCopy| copy.body != crate::jit::NO_BODY;
+    assert_eq!(code.jit.copies.borrow().iter().filter(installed).count(), 1);
+    // All the same the frame of `First` is back in its copy.
+    assert_eq!(after.optimized_switches - before.optimized_switches, 1);
 }
 
 /// `run` makes a block every turn, which reifies its frame, through a
