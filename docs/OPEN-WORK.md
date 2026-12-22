@@ -18,7 +18,9 @@ every other tier's frames on one stack of ns-next's own. Eight steps,
 each measured before the next. The first two are done:
 the immediate switch back into optimized code after a collection, and
 the trial on Windows, which accepts a stack of our own ("Conditions"
-there). Next is one plan for the third to the seventh: the one stack,
+there). The third to the seventh have one
+[plan](superpowers/plans/2026-12-22-2349-standing-optimized-frames.md),
+which waits for the user's approval; nothing of it is built: the one stack,
 frames that survive a collection, calls into callees without machine
 code that leave the caller standing, arguments in registers and direct
 calls, and the escaping blocks of inlined methods ("The order of building

@@ -15920,7 +15920,8 @@ the optimizing tier has no range analysis.
 **Not built** but for the first two steps of "The order of building it"
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
-Designed with the user on 2026-12-22 in ten decisions; every other
+Designed with the user on 2026-12-22 in ten decisions, made exact by
+eight more that day while its plan was prepared; every other
 section of this document describes what is built. Optimized frames
 stand while the collector, the unwinder and the debugger look at them,
 hold their values where the register allocator puts them, and lie with
@@ -15974,6 +15975,26 @@ observer simple, and it costs:
    A call into Rust or C switches to the thread's stack. The caller's
    frame stands at every call, into a callee without machine code too.
    Cog runs its frames so (`cogitX64SysV.c:8893`).
+   - **A call into a callee without machine code returns to the one run
+     loop**, the caller's frame standing on the own stack; the loop
+     interprets the callee and goes back in at the return address in its
+     frame. Cog does so (`cointerp.c:18810-18815`, `:24421-24478`). No
+     Rust frame lies between two stretches of machine code, so a
+     collection still starts where no native frame holds a handle, and
+     one entry block is enough. Rejected: a run loop nested in a leaf,
+     which would hold the mutator across a collection and bind the
+     program's state to the thread's stack.
+   - **On AArch64 `sp` stays on the thread's stack.** Frames are
+     addressed through the frame register, the prologue stores `x30` into
+     the frame's return-address word and the return loads it, so the
+     frames have x64's order of words. A leaf call then switches nothing
+     and no signal lands on the own stack. `sp` itself in the own stack
+     would need every frame padded to sixteen bytes and a switch at every
+     leaf call.
+   - The interpreter's frame is the compiled one: register *n* lies *n*
+     words below register 0, the return address directly below the last
+     argument, where x64's `call` writes it, as the header's first word.
+     An optimized frame's header is that word and the receiver.
    - The thread's stack, HotSpot's and V8's choice, would need an
      interpreter in machine code first
      ([issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md))
@@ -16023,6 +16044,17 @@ observer simple, and it costs:
    searched for on the stack; and no object at all, since
    `enclosingActivation` answers the same object every time, after the
    method's end too.
+   - The object is a frame object of ten fixed fields without registers,
+     one size for every method; the scope's number lies in the bits of
+     its married word above the stack offset. An activation that leaves
+     the stack puts its registers into a second object. One that made
+     blocks reading its registers by reference keeps the object with
+     every register.
+   - Optimized code makes the object for the blocks of the method it
+     compiles, too, and the runtime makes it where a handler search, a
+     `sender` or the debugger names an inlined scope. Both come before
+     the free slots, which end the transfer of a frame into the baseline
+     code's twin; the optimized twin goes with it.
 
 8. **A variable keeps its object alive until its last read**, by one
    rule that the bytecode fixes and every tier follows, so that what a
@@ -16030,7 +16062,23 @@ observer simple, and it costs:
    - Under `--debug` every variable is kept to the method's end, as
      HotSpot keeps them when a debugger may read them
      (`share/ci/ciMethod.cpp:384`).
-   - The arguments of an activation `retry` runs again are kept.
+   - `self` is kept to the activation's end, an inlined scope's too: the
+     debugger, a mirror on activations and edit-and-continue need it, and
+     an `Ephemeron` must not clean up an object whose method runs.
+   - A running block keeps every value it captured until it returns, an
+     inlined one too.
+   - An activation that made a block reading its registers by reference
+     -- a fallback closure, or any block of the reference lowering --
+     keeps the registers such blocks name. So the rule is fixed by the
+     bytecode and by which of these blocks the activation made, never by
+     the tier.
+   - The registers of `on:do:`, `ensure:` and `ifCurtailed:` that the
+     runtime reads are kept, and so are the arguments of an activation
+     `retry` runs again.
+   - "Keep everything" is a mode of the interpreter that attaching a
+     debugger switches on: all optimized code goes and every body's dead
+     sets are cleared. What was dropped before is not available, and a
+     frame that lacks an argument or a captured value refuses a restart.
    - A mirror on an activation
      ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
      would show a variable past its last read as not available.
@@ -16042,11 +16090,14 @@ observer simple, and it costs:
    rewritten to an exit, and is rebuilt only when something returns into
    it; the code and its descriptions stay until no frame needs them.
    HotSpot (`share/runtime/frame.cpp:352`) and V8
-   (`deoptimizer/deoptimizer.cc:413`) do the same. A compaction of the
-   code zone moves every body and adjusts the return addresses of
-   standing frames, as Cog does (`cointerp.c:25573`). Rejected: never
-   moving code, which breaks the zone into gaps, and leaving code with
-   standing frames in place, V8's pinned pages
+   (`deoptimizer/deoptimizer.cc:413`) do the same. A full collection that
+   slides the feedback sites rewrites the places in the code that hold a
+   cell's displacement or a feedback base, from a list each installed
+   body keeps, so that it frees no code and no frame leaves for it. A
+   compaction of the code zone moves every body and adjusts the return
+   addresses of standing frames, as Cog does (`cointerp.c:25573`).
+   Rejected: never moving code, which breaks the zone into gaps, and
+   leaving code with standing frames in place, V8's pinned pages
    (`heap/mark-compact.cc:6090`), which leaves gaps around long loops.
 
 10. **`on:do:`, `ensure:` and `ifCurtailed:` are inlined.** The
@@ -16081,8 +16132,10 @@ observer simple, and it costs:
 - **A frame the debugger wrote goes on interpreted**
   (`r[vm.machine.written-frame-goes-on-interpreted]`), through the same
   exit as invalid code.
-- **Images** hold no machine code and are written when nothing runs, so
-  the format does not change. An image of a running program
+- **Images** hold no machine code and are written when nothing runs. The
+  return-address word makes the header fourteen words, which the code
+  records count in their register numbers, so `FORMAT_VERSION` rises
+  once; nothing else of the format changes. An image of a running program
   ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md))
   would write each inlined scope as an ordinary frame first, a variable
   past its last read as `nil`.
@@ -16095,26 +16148,51 @@ These rules are rewritten in the commits that make them untrue:
   `r[vm.machine.optimized-frame-is-interpreters]`,
   `r[vm.machine.exit-writes-every-scope]`,
   `r[vm.machine.registers-held-between-frame-nodes]`,
+  `r[vm.machine.back-into-optimized-code]`,
+  `r[vm.machine.switch-into-optimized-code]`,
+  `r[vm.machine.entered-only-at-entries]`,
+  `r[vm.machine.inlined-scope-current-class]`,
+  `r[vm.machine.inlined-callee-ends-sender-bindings]`,
+  `r[vm.machine.eliminated-block-made-once]`,
+  `r[vm.machine.leaf-call-survivors]`,
+  `r[vm.machine.unguarded-slot-reads-verified]`,
+  `r[vm.machine.outer-local-at-its-frame]`,
   `r[vm.machine.raw-area]` and `r[vm.machine.float-shadow]` (decisions 1
   and 2);
 - `r[vm.machine.no-return-address-at-safepoint]`,
-  `r[vm.heap.no-native-frame-below-safepoint]`,
-  `r[vm.machine.entry-returns-to-its-caller]`,
   `r[vm.machine.exited-frame-returns-through-loop]`,
-  `r[vm.machine.return-address-slot]`, `r[vm.machine.leaf-contract]`,
-  since Newspeak code runs below a machine frame that stands, and
-  `r[vm.machine.entry-block-current]`, since each nested entry has a
-  block of its own (decision 3);
-- `r[vm.activation.closure-home-derived]` and
+  `r[vm.machine.return-address-slot]`,
+  `r[vm.machine.native-stack-room]`,
+  `r[vm.activation.top-at-window-end]`,
+  `r[vm.activation.only-senders-callee-on-slots]`,
+  `r[vm.activation.header-one-size]`, `r[bytecode.register.layout]` and
+  `r[bytecode.register.argument-window]`, and in their wording
+  `r[vm.machine.entry-returns-to-its-caller]` and
+  `r[vm.machine.entry-block-current]` (decision 3);
+  `r[vm.heap.no-native-frame-below-safepoint]` stays true;
+- `r[vm.machine.call-writes-receiver-and-class]`,
+  `r[vm.machine.stub-acts-as-interpreter]`,
+  `r[vm.machine.cells-follow-entries]` and
+  `r[vm.machine.leaf-contract]` (decisions 4 and 5);
+- `r[vm.activation.closure-home-derived]`,
+  `r[vm.activation.frame-object-full-register-file]`,
+  `r[vm.activation.suspension-copies-registers]`,
+  `r[vm.activation.divorce-on-pop]`,
+  `r[vm.activation.unwind-target-is-frame]` and
   `r[vm.machine.reify-only-in-twin]` (decision 7);
 - `r[vm.activation.dead-registers-nilled]` and
   `r[vm.activation.debugger-reads-no-dead-register]`, with a new rule
   beside `r[runtime.memory.weak]` that says how long a variable keeps
   its object (decision 8);
 - `r[vm.machine.zone-compacted-at-safepoint]`,
-  `r[vm.machine.compaction-remaps-every-holder]` and
-  `r[vm.machine.stale-copies-freed]` (decision 9);
-- `r[vm.activation.unwind-marker-from-code]` and
+  `r[vm.machine.compaction-remaps-every-holder]`,
+  `r[vm.machine.stale-copies-freed]`,
+  `r[vm.machine.moved-base-frees-code]`,
+  `r[vm.machine.code-ids-kept-with-code]`,
+  `r[vm.machine.frame-names-body-by-code]` and
+  `r[vm.machine.written-frame-goes-on-interpreted]` (decision 9);
+- `r[vm.machine.observed-never-inlined]`,
+  `r[vm.activation.unwind-marker-from-code]` and
   `r[vm.machine.cut-pops-as-returns-pop]` (decision 10).
 
 What a program observes stays as it is but for decision 8.
@@ -16222,16 +16300,27 @@ What a program observes stays as it is but for decision 8.
 - **An entry checks the room of both stacks.** The code's frames take
   the own stack's and its leaf calls the thread's, so neither check
   stands for the other.
-- **Each nested entry has an entry block of its own.** Both stack
-  pointers are kept in words of the block, so a call back from C that
-  used the running entry's block would overwrite the ones that entry
-  returns by.
-- **The conditions of Linux and macOS, AArch64 included, are open** and
-  are settled in the plan of steps 3 to 7. A signal's frame is written on the
-  stack it interrupts unless the handler asks for another, so the own
-  stack needs room below its deepest frame there too. The trial's
-  general tests are written for every x86_64 system; on AArch64 nothing
-  was tried.
+- **One entry block is enough for steps 3 to 7**, since no entry nests
+  in another. A call back from C, which nests one, brings a block of its
+  own.
+- **On Linux and macOS nothing argues against the own stack.** Neither
+  kernel looks at `sp` when it delivers a signal or serves a fault. A
+  handler installed without `SA_ONSTACK` runs on the stack `sp` points
+  into, on x64 the own one, below the deepest frame and x64's red zone;
+  the processor's saved state decides the size, which Linux publishes as
+  `AT_MINSIGSTKSZ`. The room is 64 KiB on every system, more on Linux
+  where that value asks for it. ns-next installs no handler, Rust's own
+  use an alternate stack. On AArch64 `sp` never points there. The trial's
+  general tests have run on Linux and Windows on x64, none on AArch64.
+- **Under a shadow stack that is strictly in force ns-next runs
+  interpreted.** On Linux any active one refuses a rewritten return
+  address, x64's and AArch64's; on Windows the strict mode does. The
+  start detects it and says so in one line on standard error. The
+  executables stay unmarked, which a test checks, so that none is in
+  force by default ([issue
+  445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md)).
+- **macOS on x86_64 has no JIT**, as Windows on ARM has none: nothing
+  tests it there, and macOS 27 runs on Apple silicon only.
 - **What reads the thread's stack today changes with the stack.**
   `native_stack::machine_word` reads between the leaf call's stack
   pointer in the entry block and the entry's frame, which then lie on
@@ -16258,11 +16347,6 @@ No gain of the whole is measured. Each of these is measured in its step:
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |
 
-Open in the design, and settled in the plan: the header's words, the
-size of the object an escaping block names -- today ten fixed fields and
-every register --, and the layout of the interpreter's frame on a stack
-that grows downwards.
-
 ### The order of building it
 
 Steps 1 and 2 had a plan of their own, since the trial could overturn
@@ -16275,9 +16359,12 @@ step is measured before the next.
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
 3. The one stack, and calls into callees without machine code that leave
    the caller standing.
-4. How long a variable keeps its object, in every tier.
+4. How long a variable keeps its object, in every tier. It is built
+   before step 3, since it needs nothing of it and decides what a
+   description lists.
 5. Descriptions, free slots, frames that survive a collection, the exit
-   at the return, and the compaction under standing frames.
+   at the return, the compaction under standing frames, and decision 7's
+   object for the blocks of the compiled method itself.
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.
@@ -16295,7 +16382,7 @@ made -- and whose return addresses lead into optimized code, every one
 of the stretch and not the callee's direct caller alone. That would need
 a way out of its own, which step 5 takes away again: a test after every
 call that is not inlined, frames finished in place, or optimized callers
-that go on exiting. The plan confirms that this order leaves none of it.
+that go on exiting. The plan's order leaves none of it.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;
@@ -17869,8 +17956,9 @@ the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
   `src/codegen/arm64/macro-assembler-arm64.cc:3124`) and HotSpot
   (`build_frame`, `cpu/aarch64/macroAssembler_aarch64.cpp:5996-6004`)
   keep it so. Rejected: Cog's second stack pointer, `x16`, which its
-  frames are pushed on in 8-byte words and from which it aligns `sp`
-  before each call into C (`cogitARMv8.c:345`, `:6560`) -- a register
+  frames are pushed on in 8-byte words while `sp` is loaded from the C
+  stack's saved pointer before a call into C (`cogitARMv8.c:345`,
+  `:6543`) -- a register
   taken, and a native stack laid out unlike x64's. Three operations of
   `ns-assembler` carry it, each nothing or the plain instruction on x64, whose machine code they leave byte for byte
   as it was:
