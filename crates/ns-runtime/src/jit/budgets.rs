@@ -56,9 +56,9 @@ pub(super) enum SwitchArming {
 /// and installs' (`JitState::switch_armings`), never how many are pending:
 /// each optimized copy holds the number at the last exit that looked at
 /// the slots of its bodies and left none armed
-/// (`InstalledBody::armings_at_last_look`), and while the number stands
-/// there, none of them can be armed since. Never lowered, so that no way an
-/// arming ends -- its body's death among them -- has to be told of.
+/// (`InstalledBody::armings_at_last_look`), and while the number is
+/// unchanged, none of them has been armed since. Never lowered, so that no
+/// way an arming ends -- its body's death among them -- has to be told of.
 #[derive(Default)]
 pub(crate) struct SwitchArmings {
     made: u64,
