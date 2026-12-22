@@ -24,16 +24,18 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::SystemServices::{
-    DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD, PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY,
+    DYNAMIC_EH_CONTINUATION_TARGET_ADD, DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD,
+    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DEBUG_ONLY_THIS_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetCurrentThreadStackLimits, GetExitCodeProcess, GetProcessMitigationPolicy,
     InitializeProcThreadAttributeList, OpenThread, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE, PROCESS_INFORMATION, ProcessUserShadowStackPolicy,
-    ResumeThread, STARTUPINFOEXW, SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROCESS_DYNAMIC_EH_CONTINUATION_TARGET, PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE,
+    PROCESS_INFORMATION, ProcessUserShadowStackPolicy, ResumeThread, STARTUPINFOEXW, SuspendThread,
+    THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 
 use super::*;
@@ -288,6 +290,9 @@ enum Resumption {
     Again,
     /// The code goes on at another address.
     Elsewhere,
+    /// The same, the address named to Windows as one a handler may resume
+    /// at.
+    ElsewhereNamed,
 }
 
 /// Faults in code on `stack` and goes on there; answers the bytes Windows
@@ -314,9 +319,12 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
     FAULTING.store(address_of_label(&program, faulting), Ordering::Relaxed);
     let address = match resumption {
         Resumption::Again => 0,
-        Resumption::Elsewhere => address_of_label(&program, resumed),
+        Resumption::Elsewhere | Resumption::ElsewhereNamed => address_of_label(&program, resumed),
     };
     RESUMED.store(address, Ordering::Relaxed);
+    if matches!(resumption, Resumption::ElsewhereNamed) {
+        name_as_a_continuation_target(address);
+    }
     let mut own = OwnStack::new();
     let committed = OwnStack::UNCOMMITTED..own.reservation.size();
     own.reservation
@@ -494,9 +502,10 @@ fn run_child_with_policy(test: &str, case: &str, policy: u64) -> i32 {
 const SHADOW_STACK_ALWAYS_ON: u64 = 1 << 28;
 const SHADOW_STACK_STRICT: u64 = 3 << 28;
 /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF`:
-/// the process may mark its own code compatible, which otherwise only
-/// another process may do for it.
-const MARKING_ITS_OWN_CODE: u64 = 2 << 48;
+/// the process may mark its own code compatible and name addresses a
+/// handler may resume at, which otherwise only another process may do for
+/// it.
+const SETTING_ITS_OWN_CODE: u64 = 2 << 48;
 
 /// The exit codes of a child of the shadow stack's test that ran to its
 /// end, by whether its policy was in force.
@@ -519,6 +528,9 @@ fn run_under_the_shadow_stack(case: &str) {
         }
         "elsewhere" => {
             resume_after_a_fault(stack, Resumption::Elsewhere);
+        }
+        "elsewhere named" => {
+            resume_after_a_fault(stack, Resumption::ElsewhereNamed);
         }
         "marked calls" => {
             let own = OwnStack::new();
@@ -543,27 +555,54 @@ type MarkCompatible = unsafe extern "system" fn(
     u16,
     *mut PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE,
 ) -> windows_sys::core::BOOL;
+type NameTargets = unsafe extern "system" fn(
+    HANDLE,
+    u16,
+    *mut PROCESS_DYNAMIC_EH_CONTINUATION_TARGET,
+) -> windows_sys::core::BOOL;
 
-/// `SetProcessDynamicEnforcedCetCompatibleRanges`, which came to Windows 10
-/// version 2004 with an update
-/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicenforcedcetcompatibleranges):
-/// looked up, since an import would keep the whole test binary from
-/// starting where it is missing.
-fn marking_function() -> Option<MarkCompatible> {
-    // SAFETY: both names end with a zero, kernel32.dll is loaded in every
-    // process and never unloaded, and the function has the type its page
-    // gives.
+/// A function of kernel32.dll that Windows 10 got after its first version
+/// 2004, `None` before: looked up, since an import would keep the whole
+/// test binary from starting there. `name` ends with a zero.
+fn late_function(name: &std::ffi::CStr) -> Option<unsafe extern "system" fn() -> isize> {
+    // SAFETY: both names end with a zero, and kernel32.dll is loaded in
+    // every process and never unloaded.
     unsafe {
         let library = GetModuleHandleW(windows_sys::core::w!("kernel32.dll"));
-        let function = GetProcAddress(
-            library,
-            windows_sys::core::s!("SetProcessDynamicEnforcedCetCompatibleRanges"),
-        )?;
-        Some(std::mem::transmute::<
-            unsafe extern "system" fn() -> isize,
-            MarkCompatible,
-        >(function))
+        GetProcAddress(library, name.as_ptr().cast())
     }
+}
+
+/// `SetProcessDynamicEnforcedCetCompatibleRanges`
+/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicenforcedcetcompatibleranges).
+fn marking_function() -> Option<MarkCompatible> {
+    let function = late_function(c"SetProcessDynamicEnforcedCetCompatibleRanges")?;
+    // SAFETY: the function has the type its page gives.
+    Some(unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, MarkCompatible>(function)
+    })
+}
+
+/// `SetProcessDynamicEHContinuationTargets`
+/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicehcontinuationtargets).
+fn naming_function() -> Option<NameTargets> {
+    let function = late_function(c"SetProcessDynamicEHContinuationTargets")?;
+    // SAFETY: the function has the type its page gives.
+    Some(unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, NameTargets>(function)
+    })
+}
+
+/// Names `address` as one at which a handler may resume a thread.
+fn name_as_a_continuation_target(address: u64) {
+    let name = naming_function().expect("the parent asked for it");
+    let mut target = PROCESS_DYNAMIC_EH_CONTINUATION_TARGET {
+        TargetAddress: usize::try_from(address).expect("64 bits"),
+        Flags: usize::try_from(DYNAMIC_EH_CONTINUATION_TARGET_ADD).expect("small"),
+    };
+    // SAFETY: the call reads and writes the one target it is given.
+    let named = unsafe { name(GetCurrentProcess(), 1, &mut target) };
+    assert!(named != 0, "{}", std::io::Error::last_os_error());
 }
 
 /// Marks the program's zone as code compatible with the shadow stack.
@@ -628,7 +667,7 @@ fn the_shadow_stack_accepts_the_own_stack() {
         for stack in Stack::ALL {
             assert_eq!(ended("again", stack, policy), ran, "{stack:?}");
             // Windows checks the address a handler sends the thread to, in
-            // either mode.
+            // either mode, unless it was named (below).
             assert_eq!(ended("elsewhere", stack, policy), fatal, "{stack:?}");
             // The default mode ends the process for a rewritten address in
             // code marked compatible only.
@@ -638,14 +677,21 @@ fn the_shadow_stack_accepts_the_own_stack() {
                 ran
             };
             assert_eq!(ended("rewritten", stack, policy), rewritten, "{stack:?}");
-            if marking_function().is_some() {
-                let marking = policy | MARKING_ITS_OWN_CODE;
-                assert_eq!(ended("marked calls", stack, marking), ran, "{stack:?}");
-                assert_eq!(
-                    ended("marked rewritten", stack, marking),
-                    fatal,
-                    "{stack:?}"
-                );
+            // Windows' pages do not say what these calls answer where no
+            // shadow stack is in force.
+            let own_settings = policy | SETTING_ITS_OWN_CODE;
+            if in_force && marking_function().is_some() {
+                let marked = |kind| ended(kind, stack, own_settings);
+                assert_eq!(marked("marked calls"), ran, "{stack:?}");
+                assert_eq!(marked("marked rewritten"), fatal, "{stack:?}");
+            } else {
+                println!("skipped for {stack:?}: code marked compatible");
+            }
+            if in_force && naming_function().is_some() {
+                let named = ended("elsewhere named", stack, own_settings);
+                assert_eq!(named, ran, "{stack:?}");
+            } else {
+                println!("skipped for {stack:?}: a named address to resume at");
             }
         }
     }
@@ -845,7 +891,19 @@ struct Samples {
     /// The walks that went on past the code to a function that has unwind
     /// data.
     passed_code: usize,
+    /// The walks from the own stack that went on past its end.
+    past_own_stack: usize,
     deepest: usize,
+}
+
+/// The word the sampled code pushes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pushed {
+    /// One that is no address.
+    Word,
+    /// An address in a function whose frame is larger than what lies above
+    /// the own stack's outermost frame, as a stale return address is one.
+    Address,
 }
 
 /// How far a sampler walks.
@@ -884,7 +942,13 @@ fn walk(
                 .any(|stack| stack.start <= address && address + margin <= stack.end)
     };
     let mut came_to_code = false;
+    let mut on_own_stack = stacks[0].contains(&context.0.Rsp);
+    BEGAN_ON_OWN_STACK.store(on_own_stack, Ordering::Relaxed);
     for frame in 0..FRAMES {
+        if on_own_stack && context.0.Rsp > stacks[0].end {
+            seen.past_own_stack += 1;
+            on_own_stack = false;
+        }
         seen.deepest = seen.deepest.max(frame);
         let address = context.0.Rip;
         if walker == Walker::ToZero && address == 0 {
@@ -996,17 +1060,44 @@ const MEETING_TIME: Duration = Duration::from_secs(20);
 /// How long it waits for the sampled thread to run once.
 const SAMPLE_TIME: Duration = Duration::from_secs(10);
 
+/// Runs `body` below `PADDING` bytes of zeros on the thread's stack.
+#[inline(never)]
+fn below_zeros<T>(body: impl FnOnce() -> T) -> T {
+    let padding = std::hint::black_box([0u8; PADDING]);
+    let answer = body();
+    std::hint::black_box(&padding);
+    answer
+}
+
+/// A function whose frame is 4 KiB large at least.
+#[inline(never)]
+fn with_a_large_frame() -> u64 {
+    std::hint::black_box([1u64; 512]).iter().sum()
+}
+
+/// The address in `with_a_large_frame` where its frame stands: past the
+/// prologue, whose size its unwind data give.
+fn address_past_a_large_frame() -> u64 {
+    std::hint::black_box(with_a_large_frame());
+    let start = (with_a_large_frame as fn() -> u64) as usize as u64;
+    let mut image = 0;
+    // SAFETY: the entry of a function of this image, whose unwind data lie
+    // at the address it names in the image; the second byte is the
+    // prologue's size.
+    unsafe {
+        let entry = RtlLookupFunctionEntry(start, &mut image, std::ptr::null_mut());
+        assert!(!entry.is_null(), "it has a frame and so unwind data");
+        let unwind = image + u64::from((*entry).Anonymous.UnwindInfoAddress);
+        let prologue =
+            std::ptr::with_exposed_provenance::<u8>(usize::try_from(unwind).expect("64 bits") + 1)
+                .read();
+        image + u64::from((*entry).BeginAddress) + u64::from(prologue)
+    }
+}
+
 /// Samples a thread that alternates between `stack` and its leaf, and
 /// checks that its code computed right.
-fn sample(stack: Stack, walker: Walker) {
-    /// Runs `body` below `PADDING` bytes of the thread's stack.
-    #[inline(never)]
-    fn below_padding<T>(body: impl FnOnce() -> T) -> T {
-        let padding = std::hint::black_box([0u8; PADDING]);
-        let answer = body();
-        std::hint::black_box(&padding);
-        answer
-    }
+fn sample(stack: Stack, walker: Walker, pushed: Pushed) {
     fn leaf(sampled: &mut Sampled, _: [u64; 3]) -> u64 {
         sampled.calls += 1;
         CALLS.store(sampled.calls, Ordering::Relaxed);
@@ -1018,7 +1109,7 @@ fn sample(stack: Stack, walker: Walker) {
     let thread = std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(move || {
-            below_padding(|| {
+            below_zeros(|| {
                 let own = OwnStack::new();
                 let program = code_alternating(stack);
                 addresses
@@ -1027,7 +1118,11 @@ fn sample(stack: Stack, walker: Walker) {
                         code_range(&program),
                     ))
                     .expect("the sampler waits");
-                let block = own.block();
+                let word = match pushed {
+                    Pushed::Word => PUSHED_WORD,
+                    Pushed::Address => address_past_a_large_frame(),
+                };
+                let block = own.block_from(own.high() - OwnStack::ABOVE_TOP as u64, word);
                 let mut sampled = Sampled { calls: 0 };
                 let wrong = program.enter(&block, &mut sampled, &[leaf]);
                 (wrong, block.get(word::EXTRA), sampled.calls)
@@ -1042,12 +1137,14 @@ fn sample(stack: Stack, walker: Walker) {
     let started = Instant::now();
     let mut taken = 0;
     // As many as it takes to meet the thread in its code, in its leaf and
-    // on its own stack, where it has one, even on a machine so busy that
-    // this takes longer.
+    // on its own stack, where it has one -- an address pushed there leading
+    // the walk past its end --, even on a machine so busy that this takes
+    // longer.
     let met = |seen: &Samples| {
         seen.in_code > 0
             && seen.reached_code > 0
-            && (stack == Stack::Thread || seen.on_own_stack > 0)
+            && (stack == Stack::Thread
+                || seen.on_own_stack > 0 && (pushed == Pushed::Word || seen.past_own_stack > 0))
     };
     while (taken < SAMPLES && started.elapsed() < SAMPLING_TIME)
         || (!met(&seen) && started.elapsed() < MEETING_TIME)
@@ -1098,7 +1195,7 @@ fn sample(stack: Stack, walker: Walker) {
 #[test]
 fn a_sampler_walks_a_thread_on_its_own_stack() {
     for stack in Stack::ALL {
-        sample(*stack, Walker::Knowing);
+        sample(*stack, Walker::Knowing, Pushed::Word);
     }
 }
 
@@ -1107,8 +1204,13 @@ static STACK_ENDS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// The exit code of a child whose walk read where nothing is mapped.
 const WALK_FAULTED: i32 = 78;
+/// The same for a walk that began on the own stack.
+const WALK_FAULTED_FROM_OWN_STACK: i32 = 79;
 
-/// Has a fault of the walk end this child as `WALK_FAULTED`.
+/// Whether the walk now under way began on the own stack.
+static BEGAN_ON_OWN_STACK: AtomicBool = AtomicBool::new(false);
+
+/// Has a fault of the walk end this child with one of the codes above.
 fn end_at_a_fault_of_the_walk(stacks: &[Range<u64>; 2]) {
     for (end, stack) in STACK_ENDS.iter().zip(stacks) {
         end.store(stack.end, Ordering::Relaxed);
@@ -1132,38 +1234,54 @@ unsafe extern "system" fn end_the_child(exception: *mut EXCEPTION_POINTERS) -> i
         past(own),
         past(thread)
     );
-    std::process::exit(WALK_FAULTED)
+    std::process::exit(if BEGAN_ON_OWN_STACK.load(Ordering::Relaxed) {
+        WALK_FAULTED_FROM_OWN_STACK
+    } else {
+        WALK_FAULTED
+    })
 }
 
-/// A walk by the documented rule alone runs over words that are no return
-/// addresses and ends at the first 0, on either stack. One that does not
-/// end there runs past the outermost frame of whichever stack it is on:
-/// whether it faults is the chance of what lies behind.
+/// A walk by the documented rule alone takes the own stack's words for
+/// return addresses. Begun there, it ends well by construction where none
+/// is an address and zeros lie above the outermost frame. The zeros do not
+/// end one that meets an address in a function with a frame: it adds the
+/// frame's size and goes on past them, here past the stack's end, where it
+/// faults or not by what is mapped. A walk begun on the thread's stack
+/// depends on what the callers left there, and one without an end runs past
+/// whichever stack it is on: neither is pinned.
 #[test]
 fn a_sampler_that_knows_no_stack_of_ours() {
+    const CASES: [(Walker, Pushed); 3] = [
+        (Walker::ToZero, Pushed::Word),
+        (Walker::ToZero, Pushed::Address),
+        (Walker::Bounded, Pushed::Word),
+    ];
+    let named = |(walker, pushed): (Walker, Pushed)| format!("{walker:?} {pushed:?}");
     if let Some(case) = child_case() {
-        let (walker, stack) = case.split_once(' ').expect("a case of two parts");
-        let walker = match walker {
-            "ToZero" => Walker::ToZero,
-            _ => Walker::Bounded,
-        };
-        sample(Stack::named(stack), walker);
+        let (set_up, stack) = case.rsplit_once(' ').expect("a set-up and a stack");
+        let (walker, pushed) = CASES
+            .into_iter()
+            .find(|case| named(*case) == set_up)
+            .expect("one of the cases");
+        sample(Stack::named(stack), walker, pushed);
         return;
     }
     for stack in Stack::ALL {
-        let ended = |walker: Walker| {
-            run_child(
+        for case in CASES {
+            let set_up = named(case);
+            let (status, errors) = run_child(
                 "windows::a_sampler_that_knows_no_stack_of_ours",
-                &format!("{walker:?} {stack:?}"),
-            )
-        };
-        let (status, errors) = ended(Walker::ToZero);
-        assert!(status.success(), "{stack:?}: {status}, {errors}");
-        let (status, errors) = ended(Walker::Bounded);
-        println!("{stack:?}, without an end: {status}, {errors}");
-        assert!(
-            status.success() || status.code() == Some(WALK_FAULTED),
-            "{stack:?}: {status}, {errors}"
-        );
+                &format!("{set_up} {stack:?}"),
+            );
+            println!("{set_up} {stack:?}: {status}, {errors}");
+            let faulted = status.code();
+            assert!(
+                status.success()
+                    || faulted == Some(WALK_FAULTED)
+                    || faulted == Some(WALK_FAULTED_FROM_OWN_STACK)
+                        && case != (Walker::ToZero, Pushed::Word),
+                "{set_up} {stack:?}: {status}, {errors}"
+            );
+        }
     }
 }

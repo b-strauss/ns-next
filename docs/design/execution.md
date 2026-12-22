@@ -16008,8 +16008,8 @@ What a program observes stays as it is but for decision 8.
     the stack's end ends it as an access violation, without Rust's
     report of an overflow, since no room is left to run a handler on. A
     vectored handler runs on the own stack and resumes the code, at the
-    same instruction or at another; at another only without CET's shadow
-    stack (below).
+    same instruction or at another; at another, where CET's shadow stack
+    is in force, only at an address named to Windows (below).
     The process's last handler, where a crash reporter sits, is not
     reached from a fault in the code; on the thread's stack it is reached
     only by luck, the code having no unwind data.
@@ -16017,20 +16017,33 @@ What a program observes stays as it is but for decision 8.
     and its stack, steps it and lets it go on. The trial's debugger is a
     loop over Windows' debugging functions.
   - **A sampling profiler** that suspends the thread and walks it by the
-    unwind data, tried with three walkers of the trial's own, with the
-    same outcome on either stack:
+    unwind data, tried with three walkers of the trial's own, each
+    bounded to 64 frames:
     - One that knows both stacks, reads only within them and ends at the
       second function without unwind data never faults. It sees the Rust
-      frames of a leaf up to the machine code, and nothing past it.
-    - One that knows no stack of ours and takes every function without
-      unwind data for a leaf function, as Windows documents it, ending
-      at a return address of 0, never faults either. Past the machine
-      code it takes the stack's words for return addresses, up to the
-      first 0. The own stack therefore keeps zero words above its
-      outermost frame.
-    - The same without that end, bounded to 64 frames, runs past the
-      outermost frame. It faulted in some runs, on the thread's stack as
-      well, each time at the end of the thread's stack.
+      frames of a leaf up to the machine code, and nothing past it, on
+      either stack.
+    - One that knows no stack of ours, takes every function without
+      unwind data for a leaf function, as Windows documents it, and ends
+      at a return address of 0. Past the machine code it takes the
+      stack's words for return addresses. Begun on the own stack, it
+      cannot fault where no word there is an address and zero words lie
+      above the outermost frame. All 240 runs that ended well had this
+      set-up, with 256 KiB of zeros above the code's frames on the
+      thread's stack; it also ended well with those bytes left unwritten,
+      with stale frames in them and without them (120 runs each).
+    - An address of a Rust function with a frame of 4 KiB, pushed on the
+      own stack, leads the same walker over the zero words and past the
+      stack's end. So the zero words are necessary for such a walk and
+      not sufficient. It did not fault there, in 320 runs, by the chance
+      of what was mapped behind. On the thread's stack the same address
+      had it fault past the stack's end in all 40 runs with nothing above
+      the code but the thread's own first frames.
+    - One without an end but its bound runs past the outermost frame of
+      either stack. It faulted in about one run in seven, on the
+      thread's stack as well, each time at the end of the thread's
+      stack; the own stack's end it passed without a fault by
+      the same chance.
   - **The thread's stack limits in its TEB need not name the own
     stack.** Every test ran both ways, with the same outcome. Leaving
     them alone is better: Windows documents no way to write them.
@@ -16040,17 +16053,26 @@ What a program observes stays as it is but for decision 8.
     the strict mode too, and a handler that runs the faulting
     instruction again. A handler that resumes the code at another
     address ends the process, in both modes and on either stack
-    (`STATUS_STACK_BUFFER_OVERRUN`).
+    (`STATUS_STACK_BUFFER_OVERRUN`), unless the address was named with
+    `SetProcessDynamicEHContinuationTargets`
+    (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessdynamicehcontinuationtargets),
+    which lifts this in both modes. By default only another process may
+    call it; the trial's child was started with a policy that lets it
+    call it itself.
   - **A rewritten return address** (decision 9) is taken under the
-    shadow stack's default mode, in which a mismatch is fatal only in
-    code marked compatible, and ends the process in the strict mode, on
-    either stack. So an executable linked with `/CETCOMPAT`, or a code
-    zone registered as compatible, would make decision 9's rewritten
-    addresses fatal in the default mode too; the trial shows it for the
-    registered zone
+    shadow stack's default mode and ends the process in the strict mode,
+    on either stack. In the default mode a mismatch is fatal only in
+    code marked compatible: an image linked with `/CETCOMPAT`, or
+    dynamic code registered with
+    `SetProcessDynamicEnforcedCetCompatibleRanges`
     (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
-    V8 handles this by a way of its own
-    (`deoptimizer/deoptimizer.cc:408`).
+    The trial shows both sides: linked with `/CETCOMPAT` and started
+    without a policy, its executable runs with the shadow stack in the
+    default mode, and a rewritten address in the zone, which is not
+    registered, is still taken; in a registered zone it ends the
+    process. The marked executable also has a handler that resumes
+    elsewhere end the process. V8 handles rewritten addresses by a way
+    of its own (`deoptimizer/deoptimizer.cc:408`).
   - **Not tried**: an interactive debugger such as WinDbg; the kernel's
     stack walk for a system-wide recording (ETW), which needs an
     elevated one; Windows Error Reporting, which the trial's children
