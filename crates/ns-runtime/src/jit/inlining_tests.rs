@@ -3766,8 +3766,9 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     assert_eq!(after.optimized_switches - before.optimized_switches, 1);
 }
 
-/// What becomes of a budget row armed for a switch once an exit that is
-/// no collection's throws a frame out of a copy that runs its body.
+/// What becomes of a budget row armed for a switch, and left at 0 by a
+/// frame that entered its copy without spending it, once an exit that is no
+/// collection's throws a frame out of a copy that runs its body.
 #[cfg(debug_assertions)]
 mod leftover_armings {
     use super::*;
@@ -3783,6 +3784,9 @@ mod leftover_armings {
     /// `inner:then:` out, whose entry would take its row's run-out; from `run:`'s
     /// turn `limit` on `ask:` is handed `other`, which `changing` makes of
     /// a class it was never handed before, so that the copy traps there.
+    /// `calling:` calls `allocate:` at every turn, for `burnt` arrays at the
+    /// 11th, and `poke:`, whose send ends at `doesNotUnderstand:` from turn
+    /// `from` on, an exit each time.
     const A_LOOP_OVER_AN_INLINED_LOOP: &str = indoc! {"
         class Subject = Object new (
           |
@@ -3791,8 +3795,16 @@ mod leftover_armings {
             limit ::= 30.
             usual = Usual new.
             other ::= Usual new.
+            ghost = Ghost new.
+            burnt ::= 0.
+            from ::= 20.
           |
         ) (
+          class Ghost = Object new () (
+            public doesNotUnderstand: message = (
+              ^1
+            )
+          ) : ()
           class Usual = Object new () (
             public weight = (
               ^1
@@ -3857,6 +3869,34 @@ mod leftover_armings {
           )
           public late = (
             limit:: 3000.
+          )
+          public burning = (
+            burnt:: 60.
+          )
+          public quiet = (
+            from:: 1000000.
+          )
+          public poking = (
+            from:: 20.
+          )
+          public pokingLate = (
+            from:: 40.
+          )
+          poke: turn = (
+            ^turn < from ifTrue: [0] ifFalse: [ghost missing - 1]
+          )
+          public calling: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (self allocate: (turn = 10 ifTrue: [burnt] ifFalse: [0])).
+              total:: total + (self poke: turn).
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
           )
           public making: turns = (
             |
@@ -4024,13 +4064,14 @@ mod leftover_armings {
         assert!(subject.waits("run:"));
     }
 
-    /// The same where what is left is the arming of a body the copy
-    /// inlined that the trap's chain of scopes does not hold: the
-    /// collection's exit came past `inner:then:`'s loop, so that `run:`'s
-    /// run-out switched the frame back, and `ask:` trapped.
+    /// What is left is here the arming of a body the copy inlined that no
+    /// frame the trap threw out runs: the collection's exit came past
+    /// `inner:then:`'s loop, so that `run:`'s run-out switched the frame
+    /// back, and `ask:` trapped. The arming stands, and a later activation
+    /// of `inner:then:` takes it once without its held caller going back.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_trap_ends_the_arming_of_a_body_its_chain_does_not_hold() {
+    fn an_inlined_body_s_arming_takes_no_trapped_caller_back() {
         let mut subject = Subject::warmed();
         subject.set("collectingAfter");
         // Up to the turn before the trap's: the arming is left over.
@@ -4038,8 +4079,7 @@ mod leftover_armings {
         let left_over = !subject.waits("inner:then:");
         subject.set("none");
         subject.set("changing");
-        let inner = subject.code("inner:then:");
-        let (_, trapped, _) = subject.run(31);
+        let (_, trapped, _) = subject.run(60);
         if polls::a_stress_mode_is_on() {
             return;
         }
@@ -4051,7 +4091,8 @@ mod leftover_armings {
         assert!(left_over, "the inner loop's body is armed still");
         assert_eq!(trapped.traps - after.traps, 1);
         assert_eq!(trapped.made_not_entrant, before.made_not_entrant);
-        assert!(!inner.jit.budget.is_armed_for_a_switch());
+        assert_eq!(trapped.optimized_switches, after.optimized_switches);
+        assert!(trapped.budget_exits - after.budget_exits <= 1);
         assert!(subject.waits("inner:then:"));
         assert!(subject.waits("run:"));
     }
@@ -4080,165 +4121,123 @@ mod leftover_armings {
         assert!(subject.waits("run:"));
     }
 
-    /// An exit that is no collection's ends the armings of its callers'
-    /// copies too: `allocate:`, compiled for integers, is handed a `Float`
-    /// and traps below `run:`'s copy, which it throws out.
+    /// `calling:` with its copy, its row armed as the copy's install leaves
+    /// it, `allocate:` compiled without one, and the budgets otherwise armed
+    /// at the JIT's own.
+    fn installed_calling() -> Subject {
+        let mut subject = Subject::new(5_000);
+        subject.set("burning");
+        subject.answered("calling:", 40);
+        subject.set("quiet");
+        let [calling, allocate] = ["calling:", "allocate:"].map(|name| subject.code(name));
+        subject.interpreter.enter(|mutator| {
+            budgets::arm_wait(mutator, &allocate, PLAIN_BUDGET, PLAIN_BUDGET);
+        });
+        for _ in 0..12 {
+            subject.answered("calling:", 100);
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        let copies = |code: &Rc<crate::bytecode::CompiledCode>| {
+            let copies = code.jit.copies.borrow();
+            copies.iter().filter(|copy| copy.body != NO_BODY).count()
+        };
+        if !polls::a_stress_mode_is_on() {
+            assert_eq!([copies(&calling), copies(&allocate)], [1, 0]);
+        }
+        subject
+            .interpreter
+            .enter(|mutator| budgets::arm_for_install(mutator, &calling));
+        subject
+    }
+
+    /// An install's arming survives the budget exit of a callee, which
+    /// throws the caller out of the new copy though nothing the copy
+    /// speculated on failed: the caller goes back in at its next backward
+    /// jump, rather than wait a whole budget in baseline code.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_callee_s_trap_ends_its_caller_s_armings() {
+    fn an_install_s_arming_survives_a_callee_s_budget_exit() {
+        let mut subject = installed_calling();
+        let allocate = subject.code("allocate:");
+        subject
+            .interpreter
+            .enter(|mutator| budgets::spend_down_to(mutator, &allocate, 3_000));
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(after.traps, before.traps);
+        assert_eq!(after.optimized_bodies - before.optimized_bodies, 1);
+        // The callee's run-out and its switch into the copy that asked for,
+        // then the caller's.
+        assert_eq!(after.budget_exits - before.budget_exits, 2);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 2);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// Below the copy a send exits at every turn from the 20th on, as a call
+    /// into a callee without machine code does: what is left of an arming
+    /// sends the caller back once and no more.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_callee_that_exits_at_every_turn_has_an_arming_taken_once() {
+        let mut subject = installed_calling();
+        subject.set("poking");
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        // The 40 turns' own, and the one that switches the caller back.
+        assert_eq!(after.exits - before.exits, 41);
+        assert_eq!(after.budget_exits - before.budget_exits, 1);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// The same below a frame that trapped: what is left of its body's
+    /// arming ended with the trap, and is not taken and kept for another by
+    /// turns, an exit each time, while the frame may not switch.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_has_nothing_left_of_its_arming() {
+        let mut subject = installed_calling();
+        subject.set("pokingLate");
+        subject.set("changing");
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(after.traps - before.traps, 1);
+        // The trap and the last 20 turns' own.
+        assert_eq!(after.exits - before.exits, 21);
+        assert_eq!(after.budget_exits, before.budget_exits);
+        assert_eq!(after.optimized_switches, before.optimized_switches);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// A trap leaves the armings of callers that ran another copy, whose
+    /// speculation did not fail: `allocate:`, compiled for integers, is
+    /// handed a `Float` and traps below `run:`'s copy, which it throws out,
+    /// and `run:` goes back in once.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_callee_s_trap_leaves_its_caller_s_arming() {
         let mut subject = Subject::warmed();
         subject.set("fractional");
-        let codes = [subject.code("run:"), subject.code("inner:then:")];
-        subject.interpreter.enter(|mutator| {
-            for code in &codes {
-                assert!(budgets::arm_switch_back(mutator, code));
-            }
-        });
+        let run = subject.code("run:");
+        subject
+            .interpreter
+            .enter(|mutator| assert!(budgets::arm_switch_back(mutator, &run)));
         let (before, after, _) = subject.run(60);
         if polls::a_stress_mode_is_on() {
             return;
         }
         assert!(after.traps > before.traps);
         assert_eq!(after.switch_back_armings, before.switch_back_armings);
-        // No row ran out: `allocate:`'s own frame goes on in baseline
-        // code, held out of its copy by its trap.
-        assert_eq!(after.budget_exits, before.budget_exits);
+        // `allocate:`'s own frame is held out of its copy by its trap.
+        assert_eq!(after.budget_exits - before.budget_exits, 1);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
         assert!(subject.waits("run:"));
-        assert!(subject.waits("inner:then:"));
-    }
-
-    /// The looks at the slots of a copy's bodies that exits have made.
-    fn looks(subject: &mut Subject) -> u64 {
-        subject
-            .interpreter
-            .enter(|mutator| mutator.jit.switch_armings.looks)
-    }
-
-    /// `run:`'s copy, by its index in `bodies`, and its number of armings at
-    /// its last look; `None` where it has none.
-    fn copy_of_run(subject: &mut Subject) -> Option<(u32, Option<u64>)> {
-        let run = subject.code("run:");
-        subject.interpreter.enter(|mutator| {
-            let copies = run.jit.copies.borrow();
-            copies.iter().find_map(|row| {
-                let copy = mutator.jit.live_body(row.body)?;
-                Some((row.body, copy.armings_at_last_look))
-            })
-        })
-    }
-
-    /// Whether `run:`'s copy looked at its bodies' slots and no arming was
-    /// made since.
-    fn has_looked(subject: &mut Subject) -> bool {
-        let number = copy_of_run(subject).and_then(|(_, number)| number);
-        let made = subject
-            .interpreter
-            .enter(|mutator| mutator.jit.switch_armings.made());
-        number == Some(made)
-    }
-
-    /// Frees the machine code of `allocate:`, installed before `run:`'s
-    /// copy, and compacts the code zone, which moves the copy's record to
-    /// another index, its number with it.
-    fn move_the_copy(subject: &mut Subject) {
-        let allocate = subject.code("allocate:");
-        let before = copy_of_run(subject);
-        subject
-            .interpreter
-            .enter(|mutator| crate::jit::free_for_patch(mutator, &allocate));
-        subject.interpreter.compact_jit_zone();
-        let after = copy_of_run(subject);
-        if polls::a_stress_mode_is_on() {
-            return;
-        }
-        let (index, number) = before.expect("`run:` has its copy");
-        let (moved, kept) = after.expect("the compaction keeps the copy");
-        assert!(moved < index, "the record moved: {index}, {moved}");
-        assert!(number.is_some());
-        assert_eq!(kept, number);
-    }
-
-    /// Of two exits of one copy, the second ends what was armed since the
-    /// first looked, by a collection's exit or an install: `allocate:`
-    /// traps below `run:`'s copy, and in the next run the copy itself at
-    /// `ask:`.
-    /// A full collection in between, which carries the armings to the rows
-    /// of the bodies' ids after it, and a compaction of the code zone,
-    /// which moves the copy's record, hide nothing from it.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn a_second_exit_ends_what_was_armed_since_the_first() {
-        type Arming = fn(&mut crate::interpreter::Mutator<'_>, &Rc<crate::bytecode::CompiledCode>);
-        type Step = fn(&mut Subject);
-        let between: [(&str, Step); 3] = [
-            ("nothing", |_| {}),
-            ("a full collection", |subject| {
-                subject.interpreter.collect_now();
-            }),
-            ("a compaction", move_the_copy),
-        ];
-        let armings: [(&str, Arming); 2] = [
-            ("a collection's", |mutator, code| {
-                budgets::arm_switch_back(mutator, code);
-            }),
-            ("an install's", budgets::arm_for_install),
-        ];
-        for ((armed, arm), (between, step)) in armings
-            .into_iter()
-            .flat_map(|arming| between.map(|step| (arming, step)))
-        {
-            let name = format!("{armed}, {between}");
-            let mut subject = Subject::warmed();
-            subject.set("fractional");
-            let (before, first, _) = subject.run(30);
-            let looked = has_looked(&mut subject);
-            subject.set("none");
-            subject.set("changing");
-            let codes = [subject.code("run:"), subject.code("inner:then:")];
-            subject.interpreter.enter(|mutator| {
-                for code in &codes {
-                    arm(mutator, code);
-                }
-            });
-            let armed = !subject.waits("run:") && !subject.waits("inner:then:");
-            step(&mut subject);
-            let (_, second, _) = subject.run(31);
-            // The debug check at every look left out holds for the other
-            // cases too.
-            if polls::a_stress_mode_is_on() {
-                continue;
-            }
-            assert!(looked, "{name}");
-            assert!(armed, "{name}");
-            assert!(first.traps > before.traps, "{name}");
-            assert_eq!(second.traps - first.traps, 1, "{name}");
-            assert_eq!(second.budget_exits, first.budget_exits, "{name}");
-            assert!(subject.waits("run:"), "{name}");
-            assert!(subject.waits("inner:then:"), "{name}");
-        }
-    }
-
-    /// Of two exits of one copy with no arming between them, the second
-    /// looks at no slot.
-    // spec: vm.machine.switch-into-optimized-code
-    #[test]
-    fn a_second_exit_with_no_arming_between_looks_at_nothing() {
-        let mut subject = Subject::warmed();
-        subject.set("fractional");
-        let (_, first, _) = subject.run(30);
-        let looked = looks(&mut subject);
-        let has_looked = has_looked(&mut subject);
-        subject.set("none");
-        subject.set("changing");
-        let (_, second, _) = subject.run(31);
-        if polls::a_stress_mode_is_on() {
-            return;
-        }
-        assert!(has_looked);
-        assert_eq!(second.traps - first.traps, 1);
-        assert_eq!(second.optimized_bodies, first.optimized_bodies);
-        assert_eq!(second.switch_back_armings, first.switch_back_armings);
-        assert_eq!(looks(&mut subject), looked);
     }
 
     /// A trap is no collection's exit though a collection is due: the tuple
@@ -4974,217 +4973,6 @@ fn a_twin_first_compiled_after_an_edit_inlines_the_edited_method() {
         assert!(names(&edited), "the twin relies on the edited body");
         assert!(!names(&replaced), "the twin relies on no replaced body");
     });
-}
-
-/// `AN_ARM_ONLY_THE_TWIN_INLINES` with three sends of `weight` a turn, each
-/// to `usual` but in the last turn, where it goes to a slot of its own
-/// that `change1` to `change3` fill with an instance of another class: the
-/// frame then traps at that send, in the twin when it made its block
-/// (`run`) and in the copy when it did not (`runUnreified`), and leaves
-/// the loop interpreted. `long` sets the turns, and the answer is three
-/// for each.
-#[cfg(debug_assertions)]
-const A_TWIN_AND_ITS_COPY_THAT_TRAP: &str = indoc! {"
-    class Subject = Object new (
-      |
-        kept
-        turns ::= 10.
-        usual = Usual new.
-        first ::= usual.
-        second ::= usual.
-        third ::= usual.
-      |
-    ) (
-      class Counter = Object new () ()
-
-      class Usual = Object new () (
-        public weight = (
-          ^1
-        )
-      )
-
-      class Other = Object new () (
-        public weight = (
-          ^2 - 1
-        )
-      )
-
-      public class Vec = Object new () (
-        public + other = (
-          | result ::= 40. |
-          ^result + 1.
-        )
-      )
-
-      twice: value = (
-        ^value + value.
-      )
-
-      accumulate: start reifying: reifying = (
-        |
-          sum ::= start * 1.0.
-          index ::= 1.
-          total ::= 0.0.
-          count ::= 0.
-        |
-        reifying ifTrue: [kept:: [index]].
-        [index <= turns] whileTrue: [
-          sum:: start * 1.0.
-          Counter.
-          total:: self twice: sum.
-          count:: count + (index < turns ifTrue: [usual] ifFalse: [first]) weight.
-          count:: count + (index < turns ifTrue: [usual] ifFalse: [second]) weight.
-          count:: count + (index < turns ifTrue: [usual] ifFalse: [third]) weight.
-          index:: index + 1.
-        ].
-        ^count.
-      )
-
-      public warm = (
-        ^self twice: Vec new.
-      )
-
-      public long = (
-        turns:: 100000.
-      )
-
-      public change1 = (
-        first:: Other new.
-      )
-
-      public change2 = (
-        first:: usual.
-        second:: Other new.
-      )
-
-      public change3 = (
-        second:: usual.
-        third:: Other new.
-      )
-
-      public run = (
-        ^self accumulate: 0.5 reifying: true.
-      )
-
-      public runUnreified = (
-        ^self accumulate: 0.5 reifying: false.
-      )
-    ) : ()
-"};
-
-/// An optimized twin looks for armings by a number of its own, since it
-/// lays out bodies its copy does not, `Vec>>+` here. The twin traps, which
-/// leaves the copy's number alone, `Vec>>+` is armed, and the copy traps,
-/// which leaves the twin's alone: the copy's number is the current one and
-/// `Vec>>+` armed still. The twin's second trap ends that arming.
-#[cfg(debug_assertions)]
-// spec: vm.machine.switch-into-optimized-code
-#[test]
-fn a_twin_looks_for_armings_by_a_number_of_its_own() {
-    let source = A_TWIN_AND_ITS_COPY_THAT_TRAP;
-    let module = ns_syntax::parse(source).expect("parse");
-    let origin = SourceOrigin::File("test.ns".into());
-    let resolved = crate::resolve(module, source.into(), origin)
-        .unwrap_or_else(|_| panic!("the module resolves"));
-    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
-    interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimization_budget(5_000);
-    let class = interpreter.load_module(&resolved);
-    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    let send = |interpreter: &mut Interpreter, selector: &str| {
-        let answer = interpreter.send(&instance, Symbol::intern(selector), &[]);
-        expect_ok(answer, selector)
-    };
-    // Sends `selector`, answering how often it trapped.
-    let run = |interpreter: &mut Interpreter, selector: &str| {
-        let before = interpreter.jit_statistics().traps;
-        let answer = send(interpreter, selector);
-        let answer = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
-        assert_eq!(answer, Some(300_000), "{selector}");
-        interpreter.jit_statistics().traps - before
-    };
-    send(&mut interpreter, "warm");
-    // Short runs, so that the last turn's branches have run too.
-    for selector in ["run", "runUnreified", "long"] {
-        send(&mut interpreter, selector);
-    }
-    for selector in ["runUnreified", "run"] {
-        run(&mut interpreter, selector);
-    }
-    let vec_class = send(&mut interpreter, "Vec");
-    let code = |interpreter: &mut Interpreter, class: &Root, selector: &str| {
-        interpreter.enter(|mutator| {
-            let selector = Symbol::intern(selector);
-            crate::interpreter::method_code(mutator, class, MethodSide::Instance, selector)
-                .expect("the method")
-        })
-    };
-    let vec_plus = code(&mut interpreter, &vec_class, "+");
-    let accumulate = code(&mut interpreter, &class, "accumulate:reifying:");
-    // The number of armings made, the copy's and the twin's.
-    let numbers = |interpreter: &mut Interpreter| {
-        interpreter.enter(|mutator| {
-            let number = |index: u32| mutator.jit.bodies[index as usize].armings_at_last_look;
-            let made = mutator.jit.switch_armings.made();
-            copy_and_twin(mutator, &accumulate)
-                .map(|(copy, twin)| (Some(made), number(copy), number(twin)))
-        })
-    };
-    let a_stress_mode_is_on = polls::a_stress_mode_is_on();
-    if !a_stress_mode_is_on {
-        interpreter.enter(|mutator| {
-            let (copy, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
-            let lays_out = |index: u32| {
-                let metadata = mutator.jit.bodies[index as usize].metadata.as_ref();
-                metadata.is_some_and(|metadata| {
-                    let mut scopes = metadata.scopes.iter().flatten();
-                    scopes.any(|scope| std::rc::Rc::ptr_eq(&scope.code, &vec_plus))
-                })
-            };
-            assert!(lays_out(twin), "the twin inlines `Vec>>+`");
-            assert!(!lays_out(copy), "its copy does not");
-        });
-    }
-
-    // Afresh, so that no body `run` sends to in baseline code runs its row
-    // out in the runs below: its install would be an arming too.
-    interpreter.set_optimization_budget(5_000);
-    send(&mut interpreter, "change1");
-    let first_traps = run(&mut interpreter, "run");
-    let first = numbers(&mut interpreter);
-    let armed =
-        interpreter.enter(|mutator| crate::jit::budgets::arm_switch_back(mutator, &vec_plus));
-
-    send(&mut interpreter, "change2");
-    let copy_traps = run(&mut interpreter, "runUnreified");
-    let between = numbers(&mut interpreter);
-    let still_armed = vec_plus.jit.budget.is_armed_for_a_switch();
-
-    send(&mut interpreter, "change3");
-    let second_traps = run(&mut interpreter, "run");
-    let second = numbers(&mut interpreter);
-    if a_stress_mode_is_on {
-        return;
-    }
-    assert_eq!([first_traps, copy_traps, second_traps], [1, 1, 1]);
-    assert!(armed);
-    let (made, copy, twin) = first.expect("the twin stays");
-    assert_eq!(twin, made, "the twin looked");
-    assert_ne!(copy, made, "its copy did not");
-
-    let (made, copy, twin_between) = between.expect("the twin stays");
-    assert_eq!(copy, made, "the copy looked");
-    assert_eq!(twin_between, twin, "the twin did not");
-    assert!(still_armed, "the copy lays out no `Vec>>+`");
-
-    let (made_at_the_end, _, twin) = second.expect("the twin stays");
-    assert_eq!(made_at_the_end, made, "no arming hid the copy's number");
-    assert_eq!(twin, made, "the twin looked again");
-    assert!(!vec_plus.jit.budget.is_armed_for_a_switch());
 }
 
 /// Whether a reified frame's copy can ever take it, which decides whether

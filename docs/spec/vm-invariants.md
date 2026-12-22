@@ -2684,46 +2684,46 @@ collection's, or by an allocation that found eden full --
 tries at its next backward jump in baseline code, if the copy has a poll
 that takes frames at a loop of its body, unless an entry of the body or a
 backward jump of another activation of it took the budget's run-out
-first, or an exit that is no collection's threw another activation out of
-a copy that has a scope for the body, after which it waits the budget;
-any other frame going on in baseline code tries once its body's budget has
-run out, which the install of a copy has it do at once. The collection's
-arming keeps the wait it replaced: its run-out, the frame switched or not,
-puts back what was left of it, less what was spent, and requests no
-optimization unless that wait ran out as well, so that no collection puts
-off the copy of another key. Until that run-out nothing else that arms or
-parks the body's budget ends the arming, but changes the kept wait alone,
-unless a copy of the body is freed and none that runs it is left, or the
-body's machine code is freed. An exit that is no collection's ends it, and
-an install's arming too, for every body the copy it throws a frame out of
-has a scope for, each budget back at the wait the arming replaced: a frame
-that goes on in baseline code waits its budget, and is not sent straight
-back to where it left, while one that goes on interpreted tries the switch
-at its next backward jump into machine code, and one that leaves baseline
-code for a safepoint at a backward jump's poll tries it at that jump. But a
-frame a trap threw out of a copy, the one that trapped or a caller that ran
-the same copy, enters neither that copy nor its optimized twin at any loop's
-head, a loop of a body the copy inlined among them, before its own body's
-budget has run out of its own wait, whichever activation runs it out: until
-then it is as if the frame had no such copy, while another copy, one
-installed in that one's place included, takes it as it takes any frame. A
-body past the last budget row has no wait, and none of its frames is held
-out. The run-out of an arming is not that of the wait: such a frame that
-takes one at a backward jump does not switch on it, and the arming stands
-again whenever the frame does not run the body's baseline code, the wait
-beside it less what the frame spent, unless what ends any arming ended it.
-That a frame is held out is its activation's alone: it goes with it into a
-suspension and back, ends at its pop, holds for no activation pushed at its
-offset later, and is written into no image. A
-refused frame goes on in baseline code, the copy kept, and tries again when
-its body's budget runs out where its refusal may pass -- a value of another
-kind or constant, two words no longer one value, or no room -- but a frame
-reified among the activations a copy would inline, which none takes while it
-lives, is not sent to try, nor a reified frame its own copy can never take
--- the copy's twin refused for good, or no poll of its own scope taking
-frames in the twin, or in the copy while no twin is compiled --, nor a frame
-at its body's entry, which stands at no loop's head, nor a frame whose facts
-the poll fails for a reason that lasts as long as the frames live -- another
+first, or a trap that threw another activation of it out ended the arming,
+after which it waits the budget; any other frame going on in baseline code
+tries once its body's budget has run out, which the install of a copy has it
+do at once. The collection's arming keeps the wait it replaced: its run-out,
+the frame switched or not, puts back what was left of it, less what was
+spent, and requests no optimization unless that wait ran out as well, so
+that no collection puts off the copy of another key. Until that run-out
+nothing else that arms or parks the body's budget ends the arming, but
+changes the kept wait alone, unless a copy of the body is freed and none
+that runs it is left, or the body's machine code is freed, or a trap holds a
+frame of the body out of its copy, which ends an install's arming too, the
+budget back at the wait the arming replaced. An exit that is neither a
+collection's nor a trap makes no arming, and ends none but one its own
+run-out spent: a frame it throws out waits its budget in baseline code
+unless an arming is left, which sends it back once, while one that goes on
+interpreted tries the switch at its next backward jump into machine code,
+and one that leaves baseline code for a safepoint at a backward jump's poll
+tries it at that jump. But a frame a trap threw out of a copy, the one that
+trapped or a caller that ran the same copy, enters neither that copy nor its
+optimized twin at any loop's head, a loop of a body the copy inlined among
+them, before its own body's budget has run out of its own wait, whichever
+activation runs it out: until then it is as if the frame had no such copy,
+while another copy, one installed in that one's place included, takes it as
+it takes any frame. A body past the last budget row has no wait, and none of
+its frames is held out. The run-out of an arming is not that of the wait:
+such a frame that takes one at a backward jump does not switch on it, and
+the arming stands again whenever the frame does not run the body's baseline
+code, the wait beside it less what the frame spent, unless what ends any
+arming ended it. That a frame is held out is its activation's alone: it goes
+with it into a suspension and back, ends at its pop, holds for no activation
+pushed at its offset later, and is written into no image. A refused frame
+goes on in baseline code, the copy kept, and tries again when its body's
+budget runs out where its refusal may pass -- a value of another kind or
+constant, two words no longer one value, or no room -- but a frame reified
+among the activations a copy would inline, which none takes while it lives,
+is not sent to try, nor a reified frame its own copy can never take -- the
+copy's twin refused for good, or no poll of its own scope taking frames in
+the twin, or in the copy while no twin is compiled --, nor a frame at its
+body's entry, which stands at no loop's head, nor a frame whose facts the
+poll fails for a reason that lasts as long as the frames live -- another
 scope chain, receiver class or feedback base, a reified frame, an eliminated
 block or no poll: such a frame asks for the recompile walk instead, and
 where the walk ends at the frame itself its budget waits the plain wait; the

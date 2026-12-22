@@ -111,7 +111,7 @@ impl OptimizationBudgets {
     }
 
     /// Has every id spend from the sink from now on.
-    #[cfg(all(test, ns_jit))]
+    #[cfg(all(test, ns_jit, debug_assertions))]
     pub(crate) fn take_every_row(&mut self) {
         self.every_row_taken = true;
     }

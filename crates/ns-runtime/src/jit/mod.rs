@@ -1600,14 +1600,6 @@ struct InstalledBody {
     /// Optimized code's interrupt points inside its inlined scopes; `None`
     /// for code that inlines nothing, baseline code among it.
     metadata: Option<Rc<OptimizedMetadata>>,
-    /// How many armings for a switch had been made
-    /// (`budgets::SwitchArmings`) when an exit last ended those of the
-    /// bodies optimized code runs, a copy or an optimized twin each for
-    /// itself: at the same number an exit need not look at them again.
-    /// `None` until the first such exit, and for baseline code. Kept in the
-    /// record, which a compaction moves whole and an install makes anew.
-    #[cfg(ns_jit)]
-    armings_at_last_look: Option<u64>,
     /// Optimized code's deepest chain of inlined scopes and one past the
     /// highest physical register they reach, which a push into it holds
     /// the depth limit and the stack's room to (`entered`); 0 for code
@@ -1836,11 +1828,6 @@ pub(crate) struct JitState {
     /// while the exit is taken: noted by its walk (`mark_trapped_frames`).
     #[cfg(ns_jit)]
     pub(crate) trapped_out: Vec<materialize::TrappedOut>,
-    /// How many armings for a switch were made, which `budgets` alone
-    /// counts and an exit compares with its copy's last look
-    /// (`materialize::note_thrown_out`).
-    #[cfg(ns_jit)]
-    pub(crate) switch_armings: budgets::SwitchArmings,
     /// The cut's walk over the compiled frames' return addresses, while
     /// the cut stub makes it (`cut`).
     #[cfg(ns_jit)]
@@ -2377,8 +2364,6 @@ impl JitState {
             thrown_out: Vec::new(),
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
-            #[cfg(ns_jit)]
-            switch_armings: budgets::SwitchArmings::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
@@ -3687,8 +3672,6 @@ impl JitState {
             thrown_out: Vec::new(),
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
-            #[cfg(ns_jit)]
-            switch_armings: budgets::SwitchArmings::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
@@ -5994,8 +5977,6 @@ fn install_body(
         rows: 0,
     });
     state.bodies.push(InstalledBody {
-        #[cfg(ns_jit)]
-        armings_at_last_look: None,
         code: Rc::downgrade(code),
         method: method.map(Rc::downgrade),
         feedback_base,
@@ -6654,6 +6635,13 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
 /// budget row, its code id past the table: no run-out would ever end its
 /// mark. Called once the trap is counted: a copy it retired holds no frame
 /// back.
+///
+/// What is left of an arming of a marked frame's body ends with the mark: a
+/// frame enters its copy at the interpreter's backward jump and by a push
+/// without spending the row, which stays at 0 behind it. The frame may not
+/// switch on it, and could only take it again and again: kept for another
+/// (`budgets::end_withholding`), the arming would send a frame whose callee
+/// exits at every turn to the interpreter at every other one.
 #[cfg(ns_jit)]
 fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
     let trapped_out = std::mem::take(&mut mutator.jit.trapped_out);
@@ -6679,6 +6667,7 @@ fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
             mutator
                 .heap
                 .set_activation_trapped_in(activation, trapped_in);
+            budgets::end_switch_arming(mutator, &code);
         }
     }
 }
@@ -13349,7 +13338,7 @@ mod tests {
 
         /// A switch of the JIT and a replaced zone clear every budget row,
         /// and end with it whatever the row was armed for: a slot that said
-        /// otherwise would have the next exit write a row no machine code
+        /// otherwise leave a run-out to the arming of a row no machine code
         /// spends from.
         // spec: vm.machine.switch-into-optimized-code
         #[test]

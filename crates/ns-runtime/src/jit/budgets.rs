@@ -59,29 +59,6 @@ pub(super) enum SwitchArming {
     Collection { wait: i64 },
 }
 
-/// How many armings for a switch were made in the whole VM, a collection's
-/// and installs' (`JitState::switch_armings`), never how many are pending:
-/// each optimized copy holds the number at the last exit that looked at
-/// the slots of its bodies and left none armed
-/// (`InstalledBody::armings_at_last_look`), and while the number is
-/// unchanged, none of them has been armed since. Never lowered, so that no
-/// way an arming ends -- its body's death among them -- has to be told of.
-#[derive(Default)]
-pub(crate) struct SwitchArmings {
-    made: u64,
-    /// How often an exit looked at the slots of the bodies its copy laid
-    /// out. For tests.
-    #[cfg(test)]
-    pub(super) looks: u64,
-}
-
-impl SwitchArmings {
-    /// The number of armings made so far.
-    pub(super) fn made(&self) -> u64 {
-        self.made
-    }
-}
-
 /// A budget row's last arming afresh: what it was armed with, and the
 /// plain budget then.
 #[derive(Clone, Copy, Default)]
@@ -121,18 +98,17 @@ impl BudgetSlot {
         self.arming.get()
     }
 
-    /// Records that the row is armed for the switch `armed_for`, counted in
-    /// `armings`. The one way a slot becomes armed: every other write ends
-    /// an arming or changes the wait kept beside one that was counted.
-    fn arm(&self, armed_for: SwitchArming, armings: &mut SwitchArmings) {
-        armings.made += 1;
+    /// Records that the row is armed for the switch `armed_for`. The one way
+    /// a slot becomes armed: every other write ends an arming or changes the
+    /// wait kept beside one.
+    fn arm(&self, armed_for: SwitchArming) {
         self.armed_for_switch.set(armed_for);
         self.withheld.set(false);
     }
 
     /// Whether a collection's exit or an install armed the row to run out
     /// at once, an arming withheld from the row included.
-    #[cfg(debug_assertions)]
+    #[cfg(all(test, debug_assertions))]
     pub(super) fn is_armed_for_a_switch(&self) -> bool {
         self.armed_for_switch.get() != SwitchArming::None || self.withheld.get()
     }
@@ -311,7 +287,7 @@ pub(super) fn arm_for_install(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
         return;
     }
     slot.arming.set(BudgetArming { armed: 0, plain });
-    slot.arm(SwitchArming::Install, &mut mutator.jit.switch_armings);
+    slot.arm(SwitchArming::Install);
     write_row(mutator, code, 0);
 }
 
@@ -343,10 +319,7 @@ pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
             .armed_optimization_budget(code)
             .expect("internal: the row is armed"),
     };
-    slot.arm(
-        SwitchArming::Collection { wait },
-        &mut mutator.jit.switch_armings,
-    );
+    slot.arm(SwitchArming::Collection { wait });
     write_row(mutator, code, 0);
     true
 }

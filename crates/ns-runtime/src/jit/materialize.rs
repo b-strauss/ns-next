@@ -119,17 +119,18 @@ pub(crate) struct TrappedOut {
 
 /// Notes that the exit threw the frame at `offset`, which ran `installed`
 /// at the point `inlined`, out of its optimized code, where the exit is a
-/// collection's: made with a safepoint requested, or by an allocation that
-/// found eden full, which requests one as it runs again, and never a
-/// trap, which failed whether a collection is due or not. Such an exit says
-/// nothing against the code, unlike any other, which going straight back
-/// in would only meet again: that one ends what is left of an earlier
-/// arming instead (`end_switch_armings`), and compares two numbers where
-/// none was made since the copy's last such exit. Asked of what holds at this
-/// very exit -- the kind the stub wrote into the block before anything
-/// else, and the request -- since no other step runs at every exit: a
-/// frame that exits with nothing above it is walked by none
-/// (`walk_exit`).
+/// trap or a collection's: made with a safepoint requested, or by an
+/// allocation that found eden full, which requests one as it runs again,
+/// and never a trap, which failed whether a collection is due or not. A
+/// collection's says nothing against the code, so that the frame is sent
+/// back at once; any other, which going straight back in would only meet
+/// again, sends it nowhere, and ends no arming made before it: one is
+/// spent by a single run-out, so that what is left of it sends a frame
+/// back once at most. Asked of what holds at this very exit -- the kind
+/// the stub wrote into the block before anything else, and the request --
+/// since no other step runs at every exit: a frame that exits with nothing
+/// above it is walked by none (`walk_exit`).
+#[inline]
 fn note_thrown_out(
     mutator: &mut Mutator<'_>,
     installed: &Installed,
@@ -141,29 +142,35 @@ fn note_thrown_out(
     }
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
     if kind == ExitKind::Trap as u64 {
-        let body = &mutator.jit.bodies[installed.index as usize];
-        let copy = match body.twin_of_copy {
-            Some(copy) => &mutator.jit.bodies[copy as usize],
-            None => body,
-        };
-        let installation = copy.installation;
-        mutator.jit.trapped_out.push(TrappedOut {
-            offset,
-            installation,
-        });
+        note_trapped_out(mutator, installed, offset);
+    } else if kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested() {
+        note_out_for_a_collection(mutator, installed, inlined, offset);
     }
-    let for_a_collection = kind == ExitKind::EdenFull as u64
-        || (kind != ExitKind::Trap as u64 && mutator.heap.safepoint_requested());
-    if !for_a_collection {
-        let made = mutator.jit.switch_armings.made();
-        if mutator.jit.bodies[installed.index as usize].armings_at_last_look == Some(made) {
-            #[cfg(debug_assertions)]
-            assert_none_armed(mutator, installed);
-        } else {
-            end_switch_armings(mutator, installed);
-        }
-        return;
-    }
+}
+
+/// `note_thrown_out` for a trap.
+#[cold]
+fn note_trapped_out(mutator: &mut Mutator<'_>, installed: &Installed, offset: u32) {
+    let body = &mutator.jit.bodies[installed.index as usize];
+    let copy = match body.twin_of_copy {
+        Some(copy) => &mutator.jit.bodies[copy as usize],
+        None => body,
+    };
+    let installation = copy.installation;
+    mutator.jit.trapped_out.push(TrappedOut {
+        offset,
+        installation,
+    });
+}
+
+/// `note_thrown_out` for a collection's exit.
+#[cold]
+fn note_out_for_a_collection(
+    mutator: &mut Mutator<'_>,
+    installed: &Installed,
+    inlined: Option<&InlinedAt>,
+    offset: u32,
+) {
     let scopes = match inlined {
         Some(inlined) => inlined
             .chain()
@@ -179,52 +186,6 @@ fn note_thrown_out(
         None => vec![Rc::clone(&installed.code)],
     };
     mutator.jit.thrown_out.push(ThrownOut { offset, scopes });
-}
-
-/// Ends the arming for a switch of every body the copy `installed` has a
-/// scope for, a collection's or an install's: a frame can enter the copy
-/// without its body's row running out -- folded in by an inlined loop's
-/// run-out, at the interpreter's own backward jump, by a push -- and leave
-/// the row at 0, which would send the frame this exit threw out straight
-/// back to where it left. Every scope of the copy counts, not only those
-/// the exit stood in: another inlined body's loop, run as a frame of its
-/// own from here, would switch back into the same copy. The copy keeps the
-/// number of armings made, so that its next such exit looks only after
-/// another.
-#[cold]
-fn end_switch_armings(mutator: &mut Mutator<'_>, installed: &Installed) {
-    #[cfg(test)]
-    {
-        mutator.jit.switch_armings.looks += 1;
-    }
-    super::budgets::end_switch_arming(mutator, &installed.code);
-    let made = mutator.jit.switch_armings.made();
-    let body = &mut mutator.jit.bodies[installed.index as usize];
-    body.armings_at_last_look = Some(made);
-    let metadata = body.metadata.clone();
-    for scope in metadata
-        .iter()
-        .flat_map(|metadata| &metadata.scopes)
-        .flatten()
-    {
-        super::budgets::end_switch_arming(mutator, &scope.code);
-    }
-}
-
-/// Checks that no body `end_switch_armings` would look at is armed, where
-/// no arming was made since the copy's last look: one missed would leave a
-/// row at 0 that sends a frame back to its trap.
-#[cfg(debug_assertions)]
-fn assert_none_armed(mutator: &Mutator<'_>, installed: &Installed) {
-    let metadata = &mutator.jit.bodies[installed.index as usize].metadata;
-    let scopes = metadata.iter().flat_map(|metadata| &metadata.scopes);
-    let bodies = scopes.flatten().map(|scope| &scope.code);
-    for code in bodies.chain([&installed.code]) {
-        assert!(
-            !code.jit.budget.is_armed_for_a_switch(),
-            "internal: a body was armed for a switch and the arming not counted"
-        );
-    }
 }
 
 /// A `Float64` a raw slot holds for a register of a scope's activation:

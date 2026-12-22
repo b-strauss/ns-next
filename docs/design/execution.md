@@ -14799,27 +14799,18 @@ allocation that asked for it and the next poll: its speculation failed
 whether a collection is due or not. It arms nothing for the
 callers it throws out either.
 
-For the same reason such an exit ends the armings it finds, an install's
-among them (`materialize::end_switch_armings`): after an exit that is no
-collection's has thrown a frame out of a copy, the innermost or a caller,
-no body the copy has a scope for is armed for a switch, and each row holds
-the wait its arming replaced. A frame enters a copy without its body's row
-running out where an inlined loop's run-out folds it in, at the
-interpreter's own backward jump and by a push, and the row stays at 0
-behind it. Left there, it would send the frame back at its next backward
-jump to the trap it left at, whose second trap retires a good copy. That
-holds for a frame that goes on in baseline code, as the callers do once
-they are returned to. The innermost goes on interpreted, and its next
-backward jump into machine code tries the switch whatever its row holds,
-as does the backward jump at whose poll a frame leaves baseline code for a
-safepoint (`vm::after_safepoint`): what keeps a frame that trapped from
-going back in there is its mark (below). Every
-scope the copy laid out counts, not only the chain the exit stood in,
-since another inlined body's loop, run as a frame of its own after the
-exit, would switch back into the same copy. The VM counts the armings made
-(`budgets::SwitchArmings`), and a copy keeps the number at which such an
-exit last looked at the slots of its bodies: the next one looks again only
-when an arming was made since, and compares two numbers otherwise.
+Nor does such an exit end an arming made before it, a collection's or an
+install's. A frame enters a copy without its body's row running out where
+an inlined loop's run-out folds it in, at the interpreter's own backward
+jump and by a push, and the row stays at 0 behind it. The next exit of any
+kind that throws the frame out then has it back in the copy at its next
+backward jump, once: a single run-out spends the arming, and after it the
+frame waits its budget, so that a callee that exits at every turn has its
+caller go in and out for it no more than once for each arming. For a caller
+whose callee ran its budget out just after the caller's copy was installed,
+which says nothing against that copy, it is the way back that the install
+had meant for it. Only a trap ends what is left: the arming of each frame's
+body it marks (below), which may not switch on it.
 
 The budget is one per body and shared by its keys, so the arming keeps the
 wait it replaced beside the row (`SwitchArming::Collection`), and a second
@@ -14837,10 +14828,8 @@ counts the bodies armed (`switch_back_armings`).
 
 The row names no activation, so an entry of the body, or a backward jump
 of another activation of it -- but of one a trap threw out (below) -- can
-take the run-out, and an exit that is no
-collection's can end the arming where it throws another activation out of
-a copy that has a scope for the body, a callee's that inlined the same
-loop, say: the frame thrown out first then waits the body's budget. An
+take the run-out, and a trap that throws another activation of it out can
+end the arming: the frame thrown out first then waits the body's budget. An
 arming of its own for each activation would leave the row at 0 for the
 others, each of whose spends would call the leaf.
 
@@ -14854,9 +14843,9 @@ machine code or its code id is freed. Each of the module's writes leaves
 the row at 0 while a switch back is pending and changes the kept wait
 alone. A pending one ends at the row's run-out -- but at one by a frame a trap
 threw out, which leaves it pending (below) --, and otherwise only where a
-caller says so: at an exit that is no collection's (above); where a copy of
-the body is freed and none is left that runs it, its own or one that inlined
-it (`rearm_after_a_free`); where the row is cleared with the body's machine
+caller says so: at a trap that marks a frame of the body (below); where a
+copy of the body is freed and none is left that runs it, its own or one that
+inlined it (`rearm_after_a_free`); where the row is cleared with the body's machine
 code, whose frames go on interpreted and try the switch at every backward jump
 into machine code; and where a test hook sets every budget between runs. A
 full collection carries the row's 0 to the body's new id, the kept wait
@@ -14901,6 +14890,12 @@ passes over the caller, which has its copy, and requests the scope's own.
 Nor is a frame marked whose body has no budget row, its code id past the
 table: its baseline code spends from the sink, which never runs out, and
 the mark would hold it for good.
+
+What is left of an arming of a marked frame's body ends with the mark
+(`budgets::end_switch_arming`), the row back at the wait it replaced. Kept
+for another activation, as one the frame takes later is, it would send the
+frame to the interpreter once for every other turn whose callee exits, for
+nothing: such a frame enters machine code at a return each time (below).
 
 A marked frame in baseline code spends its budget as any other, so that it
 reaches the wait's end wherever it goes on looping, and `at_back_edge`

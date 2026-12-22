@@ -8039,7 +8039,7 @@ impl<'gc> Heap<'gc> {
 
     /// Has every body spend from the sink, as one whose id lies past the
     /// table does.
-    #[cfg(all(test, ns_jit))]
+    #[cfg(all(test, ns_jit, debug_assertions))]
     pub(crate) fn take_every_optimization_budget_row(&mut self) {
         self.optimization_budgets.take_every_row();
     }
