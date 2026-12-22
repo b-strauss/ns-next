@@ -5076,7 +5076,12 @@ mod trapped_frames {
     /// enough to be inlined, which runs its own budget out there. The
     /// `weight` of `exiting` ends at `doesNotUnderstand:`, an exit each time,
     /// and a `Leaving`'s last leaves the loop by a non-local return from the
-    /// frame that called it.
+    /// frame that called it. `driving:`'s copy inlines `held:with:`, which
+    /// has one of its own too, and both inline `spin:at:`. `drivingHeld:`
+    /// has a collection throw the driving frame out and then calls
+    /// `held:with:`, which traps on `ArmingSteps`, has an activation of its
+    /// own body arm its row at turn 5, and spins the budget of `spin:at:`
+    /// out at turn 7.
     const LOOPS: &str = indoc! {"
         class Subject = Object new (
           |
@@ -5146,8 +5151,36 @@ mod trapped_frames {
               ^0
             )
           )
+          class Steps of: length then: count = Object new (
+            |
+              length = length.
+              count = count.
+            |
+          ) (
+            public at: turn = (
+              ^length
+            )
+            public end = (
+              ^first allocate: count
+            )
+          )
+          class ArmingSteps on: runner of: length = Object new (
+            |
+              runner = runner.
+              length = length.
+              collecting = Steps of: 3 then: 2000.
+            |
+          ) (
+            public at: turn = (
+              turn = 5 ifTrue: [runner held: 5 with: collecting].
+              ^turn = 7 ifTrue: [length] ifFalse: [3]
+            )
+            public end = (
+              ^0
+            )
+          )
           class First = Object new () (
-            allocate: count = (
+            public allocate: count = (
               |
                 index ::= 0.
                 sum ::= 0.
@@ -5340,6 +5373,49 @@ mod trapped_frames {
           )
           public theFirst = (
             ^first
+          )
+          lengthOf: steps at: turn = (
+            ^steps at: turn
+          )
+          spin: steps at: turn = (
+            |
+              index ::= 0.
+              length = self lengthOf: steps at: turn.
+            |
+            [index < length] whileTrue: [index:: index + 1].
+          )
+          public held: turns with: steps = (
+            |
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              self spin: steps at: turn.
+              turn:: turn + 1.
+            ].
+            ^steps end
+          )
+          driving: turns with: steps then: count = (
+            |
+              total ::= 0.
+              turn ::= 0.
+              usualSteps = Steps of: 3 then: 1.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (first allocate: (turn = 20 ifTrue: [count] ifFalse: [1])).
+              total:: total + (self
+                held: (turn = 20 ifTrue: [8] ifFalse: [3])
+                with: (turn = 20 ifTrue: [steps] ifFalse: [usualSteps])).
+              turn:: turn + 1.
+            ].
+            ^total + turn
+          )
+          public driving: turns = (
+            self held: 1 with: (Steps of: 3 then: 1).
+            self held: turns with: (Steps of: 3 then: 1).
+            ^self driving: turns with: (Steps of: 3 then: 1) then: 1
+          )
+          public drivingHeld: turns = (
+            ^self driving: turns with: (ArmingSteps on: self of: 100000) then: 2000
           )
           class LeavingCall on: runner turns: turns with: call = Object new (
             |
@@ -5643,6 +5719,31 @@ mod trapped_frames {
         // The arming sends no held frame to the interpreter, only the
         // caller that may switch on it.
         assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 1], 1, 1)]);
+    }
+
+    /// A held frame's withheld arming hides from no one that it delivers to
+    /// its caller's send: a loop it calls runs its own budget out meanwhile,
+    /// and switches into the copy of the held frame's caller, which inlines
+    /// them both, rather than have a copy of its own compiled.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_loop_below_a_withheld_arming_takes_its_caller_s_caller_s_copy() {
+        let mut subject = Subject::warmed("driving:", PLAIN_BUDGET);
+        let done = subject.run("drivingHeld:", 21);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+        let bodies = done.after.optimized_bodies - done.before.optimized_bodies;
+        let exits = done.after.budget_exits - done.before.budget_exits;
+        let folding =
+            done.after.optimized_switches_folding - done.before.optimized_switches_folding;
+        // The second trap is the copy's, which expects other steps at
+        // `held:with:`'s end.
+        assert_eq!(
+            (done.counts(), armings, exits, folding, bodies),
+            ([2, 0, 1], 2, 1, 1, 0)
+        );
     }
 
     /// An arming a held frame withholds stands again where the frame leaves

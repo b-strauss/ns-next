@@ -10223,14 +10223,24 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> Option<FrameReference<'gc>> {
         self.check_activation(activation);
-        let row = self.stack.continuation(activation.offset);
-        let then = match self.continuations.get(row) {
-            Continuation::ArmingWithheld(withheld) => &withheld.then,
-            then => then,
-        };
-        match then {
+        match self.activation_settled_continuation(activation) {
             Continuation::ReturnToSuspended(suspended) => Some(suspended.sender),
             _ => None,
+        }
+    }
+
+    /// The continuation of `activation` as it stands outside of a stretch
+    /// of machine code: looked through a withheld arming
+    /// (`Continuation::ArmingWithheld`), which only a return of the
+    /// activation is to meet.
+    fn activation_settled_continuation(
+        &self,
+        activation: ActivationReference,
+    ) -> &Continuation<'gc> {
+        let row = self.stack.continuation(activation.offset);
+        match self.continuations.get(row) {
+            Continuation::ArmingWithheld(withheld) => &withheld.then,
+            then => then,
         }
     }
 
@@ -10442,7 +10452,10 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn activation_delivers(&self, activation: ActivationReference) -> bool {
         self.check_activation(activation);
-        self.stack.continuation(activation.offset).is_none()
+        matches!(
+            self.activation_settled_continuation(activation),
+            Continuation::Deliver
+        )
     }
 
     /// Register `index` of the window `base` names: one index into the
@@ -10892,14 +10905,9 @@ impl<'gc> Heap<'gc> {
     /// is on the stack or suspended.
     fn activation_own_continuation(&self, activation: ActivationReference) -> &Continuation<'gc> {
         self.check_activation(activation);
-        let row = self.stack.continuation(activation.offset);
-        let mut own = self.continuations.get(row);
-        loop {
-            own = match own {
-                Continuation::ReturnToSuspended(suspended) => &suspended.then,
-                Continuation::ArmingWithheld(withheld) => &withheld.then,
-                own => return own,
-            };
+        match self.activation_settled_continuation(activation) {
+            Continuation::ReturnToSuspended(suspended) => &suspended.then,
+            own => own,
         }
     }
 
@@ -22922,6 +22930,58 @@ mod tests {
         assert!(matches!(withheld.then, Continuation::Evaluated));
         let popped = heap.pop_activation(delivers);
         assert!(matches!(popped.then, Continuation::Deliver));
+    }
+
+    /// A frame resumed above a suspended sender that withholds an arming
+    /// while its machine code runs still returns to that sender: a walk of
+    /// the senders, as the handler search makes from the stretch, goes on in
+    /// the suspended frame, not in the frame below on the stack. Nor does
+    /// such a frame deliver to the frame below it, where one that withholds
+    /// an arming and is an ordinary send's does.
+    #[cfg(ns_jit)]
+    // spec: vm.activation.sender-walks-reach-suspended
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_withheld_arming_hides_no_suspended_sender() {
+        use crate::interpreter::unwind::WalkedActivation;
+
+        fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
+            heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+                .expect("the stack holds the frame")
+        }
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Withholding");
+        let below = push(&mut heap, class);
+        let floor = heap.activation_stack_top();
+        let sender = push(&mut heap, class);
+        let sender_frame = heap.reify(sender);
+        push(&mut heap, class);
+        let top_frame = heap.suspend_activations(floor).expect("two suspended");
+        let top = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
+
+        for activation in [below, top] {
+            heap.withhold_arming_until_return(activation);
+        }
+
+        assert!(
+            heap.activation_suspended_sender(top)
+                .is_some_and(|found| found.same(sender_frame))
+        );
+        assert!(matches!(
+            WalkedActivation::Live(top).sender(&heap),
+            Some(WalkedActivation::Suspended(found)) if found.same(sender_frame)
+        ));
+        assert!(!heap.activation_delivers(top));
+        assert!(heap.activation_suspended_sender(below).is_none());
+        assert!(heap.activation_delivers(below));
+
+        for activation in [top, below] {
+            heap.end_withholding_continuation(activation);
+        }
+        heap.pop_activation(top);
+        let resumed = heap.resume_activation(sender_frame, FeedbackBase::NOT_ASSIGNED);
+        heap.pop_activation(resumed);
+        heap.pop_activation(below);
     }
 
     /// The mark of a frame a trap threw out goes with the activation: its

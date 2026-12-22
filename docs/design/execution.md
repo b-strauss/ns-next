@@ -14922,10 +14922,13 @@ its pop reads the frame's continuation word, as every pop does: the leaf
 wraps the frame's continuation in `Continuation::ArmingWithheld`, which
 `vm::finish` applies by making the arming again and then what it wraps. An
 exit takes the wrapper off, so that it lives only while one stretch runs,
-and no unwind, suspension, collection or image meets one; a leaf that asks
-for the continuation meanwhile looks through it. An unwind past the frame,
-a safepoint with what it collects, moves or frees, and a non-local return
-out of the stretch each come after an exit; one the cut carries inside the
+and no unwind, suspension, collection or image meets one. Whoever asks for
+the continuation meanwhile -- a leaf, as the handler search's walk of the
+senders, or the exit itself before it settles, which asks whether a
+caller's copy takes the frames above it -- looks through it
+(`Heap::activation_settled_continuation`). An unwind past the frame, a
+safepoint with what it collects, moves or frees, and a non-local return out
+of the stretch each come after an exit; one the cut carries inside the
 stretch ends at the entry frame at the latest, whose return is the one
 above. No other return or exit tests anything for it.
 
