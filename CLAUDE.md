@@ -1345,6 +1345,13 @@ a decision is that decision and no order to build. Before the plan is
 approved there is no branch and no change to code or tests. A small,
 self-contained change the user asks for directly needs no plan.
 
+A design is built by one plan. It is split into several only where a
+result can still overturn a decision the later steps rest on, never
+because steps build on each other; the plan ends at that result, and the
+split and its reason are put to the user with the plan. A design the user
+approved is not changed afterwards without telling them what changed and
+why.
+
 The suites run under `cargo-nextest` (`cargo install cargo-nextest --locked`),
 and the commit gate builds the specification with mdBook 0.5.4
 (`cargo install mdbook --locked --version 0.5.4`).
