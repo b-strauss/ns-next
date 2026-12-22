@@ -468,6 +468,26 @@ pub enum Continuation<'gc> {
     /// raised again as `Unwind` raises it. An evaluation's base, as
     /// `Evaluated`'s is.
     ExitEvaluated(Box<PendingUnwind<'gc>>),
+    /// The activation runs machine code it may not leave for its optimized
+    /// copy, and took an arming of its body's budget that another
+    /// activation is to take (`jit::budget_spent`): the arming is made
+    /// again, then the activation's own continuation applied. Only while
+    /// one stretch of machine code runs, since every exit takes it off
+    /// (`Heap::end_withholding_continuation`), so that the unwinder, a
+    /// suspension and an image never meet one. A continuation because every
+    /// return asks for one already, and nothing else of the frame.
+    ArmingWithheld(Box<ArmingWithheld<'gc>>),
+}
+
+/// What an activation that returns from a stretch of machine code it
+/// withheld an arming in has to do (`Continuation::ArmingWithheld`). Owned
+/// by exactly one activation.
+#[derive(Debug, Clone)]
+pub struct ArmingWithheld<'gc> {
+    /// The body whose budget the arming is of: the activation's own.
+    pub(crate) code: Rc<crate::bytecode::CompiledCode>,
+    /// The activation's own continuation, a `ReturnToSuspended` included.
+    pub(crate) then: Continuation<'gc>,
 }
 
 /// What a resumed activation returns to when its sender is suspended

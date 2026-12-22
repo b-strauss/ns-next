@@ -3074,6 +3074,7 @@ mod polls {
             statistics: crate::jit::JitStatistics {
                 poll_reentries: after.poll_reentries - before.poll_reentries,
                 poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
+                switch_back_armings: after.switch_back_armings - before.switch_back_armings,
                 safepoint_exits: after.safepoint_exits - before.safepoint_exits,
                 materialized_blocks: after.materialized_blocks - before.materialized_blocks,
                 polls_without_an_entry: after.polls_without_an_entry
@@ -3088,7 +3089,7 @@ mod polls {
 
     /// Whether the environment turns a stress mode on, each of which changes
     /// which code runs, or leaves it at every poll.
-    fn a_stress_mode_is_on() -> bool {
+    pub(super) fn a_stress_mode_is_on() -> bool {
         std::env::vars_os().any(|(name, value)| {
             name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
                 && !value.is_empty()
@@ -3557,6 +3558,42 @@ mod polls {
         );
     }
 
+    /// `install_the_copy_again` at the first poll alone.
+    fn install_the_copy_again_once(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        if mutator.jit.statistics.poll_deoptimizations == 0 {
+            install_the_copy_again(mutator, stopped);
+        }
+    }
+
+    /// Ends the optimize stress mode, whose rows run out at once anyway,
+    /// for the JIT's own budget, which no loop of the measured run spends.
+    fn spend_a_plain_budget(interpreter: &mut Interpreter) {
+        interpreter.set_optimize_stress(false);
+        interpreter.set_optimization_budget(240_000);
+    }
+
+    /// The one frame a collection's exit does not arm for, since it waits
+    /// at its poll, is armed for once it cannot go back in there, which is
+    /// the run's one arming.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_frame_its_poll_does_not_take_back_is_armed_for() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling_with(
+            (AN_ALLOCATING_INLINED_LOOP, 10100),
+            2_000,
+            Some(install_the_copy_again_once),
+            (|_| {}, spend_a_plain_budget),
+        );
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(statistics.poll_deoptimizations, 1, "{statistics:?}");
+        assert_eq!(statistics.switch_back_armings, 1, "{statistics:?}");
+    }
+
     /// Makes the optimized code compiled from now on give no poll an entry.
     fn refuse_poll_entries(interpreter: &mut Interpreter) {
         interpreter.enter(|mutator| mutator.jit.refuse_poll_entries = true);
@@ -3586,6 +3623,747 @@ mod polls {
         assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
         assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
         assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
+    }
+}
+
+/// `work:with:`, inherited by `First` and `Second`, loops over its
+/// partner's `work: 0 with:`, which runs no loop of its own but sends
+/// `burn:`, whose loop makes `count` arrays.
+#[cfg(debug_assertions)]
+const A_BODY_BELOW_ITSELF: &str = indoc! {"
+    class Subject = Object new (
+      |
+        count ::= 1.
+      |
+    ) (
+      class Base = Object new () (
+        burn: turns = (
+          |
+            sum ::= 0.
+            index ::= 0.
+            last
+          |
+          [index < turns] whileTrue: [
+            last:: {index. index. index. index. index. index. index. index}.
+            sum:: sum + (last at: 8).
+            index:: index + 1.
+          ].
+          ^sum
+        )
+        public work: turns with: partner = (
+          |
+            total ::= 0.
+            turn ::= 0.
+          |
+          turns = 0 ifTrue: [
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + 1 - 2 + 3 - 4 + 5 - 6 + 7 - 8 + 4.
+            total:: total + (self burn: count).
+            count:: 1.
+          ].
+          [turn < turns] whileTrue: [
+            total:: total + (partner work: 0 with: self).
+            turn:: turn + 1.
+          ].
+          ^total
+        )
+      ) : ()
+      class First = Base new () () : ()
+      class Second = Base new () () : ()
+      public many = (
+        count:: 3500.
+      )
+      public first = (
+        ^First new
+      )
+      public second = (
+        ^Second new
+      )
+      public base = (
+        ^Base
+      )
+    ) : ()
+"};
+
+/// A frame a collection's exit threw out of its copy goes back in at its
+/// next backward jumps though its body's row was parked meanwhile for the
+/// copy of another key, whose compile is then put off: `work:with:` of a
+/// `Second`, sent by the frame of a `First`, is the recompilee of
+/// `burn:`'s run-out, which comes after the collection.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_recompile_put_off_keeps_the_switch_back() {
+    let module = ns_syntax::parse(A_BODY_BELOW_ITSELF).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        A_BODY_BELOW_ITSELF.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_stress_caches(false);
+    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_step(false);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let made = |interpreter: &mut Interpreter, name: &str| {
+        expect_ok(interpreter.send(&subject, Symbol::intern(name), &[]), name)
+    };
+    let first = made(&mut interpreter, "first");
+    let partner = made(&mut interpreter, "first");
+    let second = made(&mut interpreter, "second");
+    let work = |interpreter: &mut Interpreter, partner: &crate::Root, turns: i64| {
+        let turns = interpreter.stash(crate::Value::small_integer(turns));
+        let selector = Symbol::intern("work:with:");
+        let answer = interpreter.send(&first, selector, &[turns, partner.clone()]);
+        expect_ok(answer, "work:with:");
+    };
+    // Both classes seen before the copy is made, so that neither traps.
+    work(&mut interpreter, &second, 2);
+    for _ in 0..20 {
+        work(&mut interpreter, &partner, 500);
+    }
+    made(&mut interpreter, "many");
+    interpreter.set_optimization_budget(40_000);
+    interpreter.set_scavenge_threshold(64 * 1024);
+    let base = made(&mut interpreter, "base");
+    let (code, held) = interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &base,
+            MethodSide::Instance,
+            Symbol::intern("work:with:"),
+        )
+        .expect("the method");
+        // The body ran most of its wait, and its next copy finds no room.
+        crate::jit::budgets::spend_down_to(mutator, &code, 5_000);
+        let lean = code.jit.map.get();
+        mutator.jit.bodies[lean as usize].optimized_needed = u32::MAX;
+        mutator.jit.zone_exhausted = true;
+        (code, mutator.jit.held_compiles)
+    });
+    let before = interpreter.jit_statistics();
+    work(&mut interpreter, &second, 40);
+    let after = interpreter.jit_statistics();
+    let held_after = interpreter.enter(|mutator| mutator.jit.held_compiles);
+    if polls::a_stress_mode_is_on() {
+        return;
+    }
+    // The collection's exit armed the row, `burn:`'s run-out had the walk
+    // ask for the copy for `Second`, and that compile was put off.
+    assert_eq!(after.switch_back_armings - before.switch_back_armings, 1);
+    assert_eq!(after.recompilees_above - before.recompilees_above, 1);
+    assert_eq!(held_after, held + 1, "put off");
+    let installed = |copy: &&crate::jit::CustomizedCopy| copy.body != crate::jit::NO_BODY;
+    assert_eq!(code.jit.copies.borrow().iter().filter(installed).count(), 1);
+    // All the same the frame of `First` is back in its copy.
+    assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+}
+
+/// What becomes of a budget row armed for a switch, and left at 0 by a
+/// frame that entered its copy without spending it, once an exit that is no
+/// collection's throws a frame out of a copy that runs its body.
+#[cfg(debug_assertions)]
+mod leftover_armings {
+    use super::*;
+    use crate::jit::{CustomizedCopy, NO_BODY, budgets};
+    use crate::{JitStatistics, Value};
+    use std::rc::Rc;
+
+    /// `run:` loops over `inner:`, which loops itself, and over `ask:`,
+    /// both of which its copy inlines. At `run:`'s 11th turn `allocate:`,
+    /// too large to be inlined, makes `within` arrays in each turn of
+    /// `inner:then:`'s loop and `after` arrays past that loop, and the
+    /// next turn, which a frame thrown out runs interpreted, leaves
+    /// `inner:then:` out, whose entry would take its row's run-out; from `run:`'s
+    /// turn `limit` on `ask:` is handed `other`, which `changing` makes of
+    /// a class it was never handed before, so that the copy traps there.
+    /// `calling:` calls `allocate:` at every turn, for `burnt` arrays at the
+    /// 11th, and `poke:`, whose send ends at `doesNotUnderstand:` from turn
+    /// `from` on, an exit each time.
+    const A_LOOP_OVER_AN_INLINED_LOOP: &str = indoc! {"
+        class Subject = Object new (
+          |
+            within ::= 20.
+            after ::= 20.
+            limit ::= 30.
+            usual = Usual new.
+            other ::= Usual new.
+            ghost = Ghost new.
+            burnt ::= 0.
+            from ::= 20.
+          |
+        ) (
+          class Ghost = Object new () (
+            public doesNotUnderstand: message = (
+              ^1
+            )
+          ) : ()
+          class Usual = Object new () (
+            public weight = (
+              ^1
+            )
+          ) : ()
+          class Other = Object new () (
+            public weight = (
+              |
+                index ::= 0.
+              |
+              [index < 2] whileTrue: [index:: index + 1].
+              ^index - 1
+            )
+          ) : ()
+          ask: value = (
+            ^value weight
+          )
+          allocate: count = (
+            |
+              index ::= 0.
+              sum ::= 0.
+              last
+            |
+            [index < count] whileTrue: [
+              last:: {index. index. index. index. index. index. index. index}.
+              sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+              sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+              sum:: sum - (last at: 7) - (last at: 8).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+          public inner: inside then: outside = (
+            |
+              index ::= 0.
+              sum ::= 0.
+            |
+            [index < 6] whileTrue: [
+              sum:: sum + (self allocate: inside).
+              index:: index + 1.
+            ].
+            ^sum + (self allocate: outside)
+          )
+          public none = (
+            within:: 0.
+            after:: 0.
+          )
+          public collectingWithin = (
+            within:: 500.
+          )
+          public collectingAfter = (
+            after:: 2000.
+          )
+          public fractional = (
+            within:: 0.5.
+          )
+          public changing = (
+            other:: Other new.
+          )
+          public restoring = (
+            other:: Usual new.
+          )
+          public late = (
+            limit:: 3000.
+          )
+          public burning = (
+            burnt:: 60.
+          )
+          public quiet = (
+            from:: 1000000.
+          )
+          public poking = (
+            from:: 20.
+          )
+          public pokingLate = (
+            from:: 40.
+          )
+          poke: turn = (
+            ^turn < from ifTrue: [0] ifFalse: [ghost missing - 1]
+          )
+          public calling: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (self allocate: (turn = 10 ifTrue: [burnt] ifFalse: [0])).
+              total:: total + (self poke: turn).
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          public making: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+              made
+            |
+            [turn < turns] whileTrue: [
+              made:: turn = 30 ifTrue: [{turn. turn}] ifFalse: [usual].
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          public run: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              turn = 11 ifFalse: [
+                total:: total + (self
+                  inner: (turn = 10 ifTrue: [within] ifFalse: [0])
+                  then: (turn = 10 ifTrue: [after] ifFalse: [0])).
+              ].
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+        ) : ()
+    "};
+
+    /// The JIT's own budget, which no loop below spends in its measured run.
+    const PLAIN_BUDGET: i64 = 240_000;
+
+    struct Subject {
+        interpreter: Interpreter,
+        class: Root,
+        instance: Root,
+    }
+
+    impl Subject {
+        /// A `Subject`, every body armed at `budget` and compiled at its
+        /// first entry.
+        fn new(budget: i64) -> Subject {
+            let source = A_LOOP_OVER_AN_INLINED_LOOP;
+            let module = ns_syntax::parse(source).expect("parse");
+            let origin = SourceOrigin::File("test.ns".into());
+            let resolved = crate::resolve(module, source.into(), origin)
+                .unwrap_or_else(|_| panic!("the module resolves"));
+            let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+            interpreter.set_stress_caches(false);
+            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_jit_enabled(true);
+            interpreter.set_jit_stress(true);
+            interpreter.set_optimization_budget(budget);
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            Subject {
+                interpreter,
+                class,
+                instance,
+            }
+        }
+
+        /// One whose `run:` has its copy, which inlines `inner:then:`, the
+        /// budgets armed at the JIT's own since and a scavenge due every
+        /// 64 KiB.
+        fn warmed() -> Subject {
+            let mut subject = Subject::new(5_000);
+            for _ in 0..10 {
+                subject.run(2_000);
+            }
+            subject.set("none");
+            subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+            subject.interpreter.set_scavenge_threshold(64 * 1024);
+            subject
+        }
+
+        fn set(&mut self, name: &str) {
+            let answer = self
+                .interpreter
+                .send(&self.instance, Symbol::intern(name), &[]);
+            expect_ok(answer, name);
+        }
+
+        /// Sends `run:` (`answered`).
+        fn run(&mut self, turns: i64) -> (JitStatistics, JitStatistics, usize) {
+            self.answered("run:", turns)
+        }
+
+        /// Sends `selector`, whose answer is its turns, and answers what the
+        /// JIT did before and after, and how many scavenges ran.
+        fn answered(
+            &mut self,
+            selector: &str,
+            turns: i64,
+        ) -> (JitStatistics, JitStatistics, usize) {
+            let scavenges = self.interpreter.collector_statistics().scavenges;
+            let before = self.interpreter.jit_statistics();
+            let argument = self.interpreter.stash(Value::small_integer(turns));
+            let answer =
+                self.interpreter
+                    .send(&self.instance, Symbol::intern(selector), &[argument]);
+            let answer = expect_ok(answer, selector);
+            let sum = self
+                .interpreter
+                .enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(sum, Some(turns));
+            let scavenges = self.interpreter.collector_statistics().scavenges - scavenges;
+            (before, self.interpreter.jit_statistics(), scavenges)
+        }
+
+        fn code(&mut self, selector: &str) -> Rc<crate::bytecode::CompiledCode> {
+            let class = self.class.clone();
+            self.interpreter.enter(|mutator| {
+                crate::interpreter::method_code(
+                    mutator,
+                    &class,
+                    MethodSide::Instance,
+                    Symbol::intern(selector),
+                )
+                .expect("the method")
+            })
+        }
+
+        /// Whether the row of `selector`'s body is armed for no switch and
+        /// holds a wait.
+        fn waits(&mut self, selector: &str) -> bool {
+            let code = self.code(selector);
+            self.interpreter.enter(|mutator| {
+                !code.jit.budget.is_armed_for_a_switch()
+                    && mutator
+                        .heap
+                        .armed_optimization_budget(&code)
+                        .is_some_and(|held| held > 0)
+            })
+        }
+    }
+
+    /// A collection's exit arms both loops of `run:`'s copy, and the inner
+    /// one's run-out switches the frame back: a trap then leaves the frame
+    /// waiting its budget in baseline code, rather than have what is left
+    /// of the arming send it straight back to the site it trapped at.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_after_the_inner_loop_s_switch_back_leaves_the_copy() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingWithin");
+        subject.set("changing");
+        let (before, after, scavenges) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 1, "{scavenges} scavenges");
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        let switches = after.optimized_switches - before.optimized_switches;
+        let folding = after.optimized_switches_folding - before.optimized_switches_folding;
+        assert!(folding >= 1, "the inner loop switched back");
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(switches, folding, "the outer loop did not");
+        assert_eq!(after.traps - before.traps, 1);
+        assert!(subject.waits("run:"));
+    }
+
+    /// What is left is here the arming of a body the copy inlined that no
+    /// frame the trap threw out runs: the collection's exit came past
+    /// `inner:then:`'s loop, so that `run:`'s run-out switched the frame
+    /// back, and `ask:` trapped. The arming stands, and a later activation
+    /// of `inner:then:` takes it once without its held caller going back.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_inlined_body_s_arming_takes_no_trapped_caller_back() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingAfter");
+        // Up to the turn before the trap's: the arming is left over.
+        let (before, after, _) = subject.run(30);
+        let left_over = !subject.waits("inner:then:");
+        subject.set("none");
+        subject.set("changing");
+        let (_, trapped, _) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        assert_eq!(
+            after.optimized_switches_folding, before.optimized_switches_folding,
+            "the inner loop did not switch back"
+        );
+        assert!(left_over, "the inner loop's body is armed still");
+        assert_eq!(trapped.traps - after.traps, 1);
+        assert_eq!(trapped.made_not_entrant, before.made_not_entrant);
+        assert_eq!(trapped.optimized_switches, after.optimized_switches);
+        assert!(trapped.budget_exits - after.budget_exits <= 1);
+        assert!(subject.waits("inner:then:"));
+        assert!(subject.waits("run:"));
+    }
+
+    /// An install's arming is left over as a collection's is where the
+    /// frame enters the copy by the interpreter's own backward jump, and
+    /// ends at the trap as well.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_ends_what_is_left_of_an_install_s_arming() {
+        let mut subject = Subject::new(20_000);
+        // `ask:` sent both ways before the copy is made.
+        subject.run(40);
+        subject.set("none");
+        subject.set("late");
+        subject.set("changing");
+        let (before, after, _) = subject.run(3_050);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.optimized_bodies > before.optimized_bodies);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert_eq!(after.traps - before.traps, 1);
+        assert!(subject.waits("run:"));
+    }
+
+    /// `calling:` with its copy, its row armed as the copy's install leaves
+    /// it, `allocate:` compiled without one, and the budgets otherwise armed
+    /// at the JIT's own.
+    fn installed_calling() -> Subject {
+        let mut subject = Subject::new(5_000);
+        subject.set("burning");
+        subject.answered("calling:", 40);
+        subject.set("quiet");
+        let [calling, allocate] = ["calling:", "allocate:"].map(|name| subject.code(name));
+        subject.interpreter.enter(|mutator| {
+            budgets::arm_wait(mutator, &allocate, PLAIN_BUDGET, PLAIN_BUDGET);
+        });
+        for _ in 0..12 {
+            subject.answered("calling:", 100);
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        let copies = |code: &Rc<crate::bytecode::CompiledCode>| {
+            let copies = code.jit.copies.borrow();
+            copies.iter().filter(|copy| copy.body != NO_BODY).count()
+        };
+        if !polls::a_stress_mode_is_on() {
+            assert_eq!([copies(&calling), copies(&allocate)], [1, 0]);
+        }
+        subject
+            .interpreter
+            .enter(|mutator| budgets::arm_for_install(mutator, &calling));
+        subject
+    }
+
+    /// An install's arming survives the budget exit of a callee, which
+    /// throws the caller out of the new copy though nothing the copy
+    /// speculated on failed: the caller goes back in at its next backward
+    /// jump, rather than wait a whole budget in baseline code.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_install_s_arming_survives_a_callee_s_budget_exit() {
+        let mut subject = installed_calling();
+        let allocate = subject.code("allocate:");
+        subject
+            .interpreter
+            .enter(|mutator| budgets::spend_down_to(mutator, &allocate, 3_000));
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(after.traps, before.traps);
+        assert_eq!(after.optimized_bodies - before.optimized_bodies, 1);
+        // The callee's run-out and its switch into the copy that asked for,
+        // then the caller's.
+        assert_eq!(after.budget_exits - before.budget_exits, 2);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 2);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// Below the copy a send exits at every turn from the 20th on, as a call
+    /// into a callee without machine code does: what is left of an arming
+    /// sends the caller back once and no more.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_callee_that_exits_at_every_turn_has_an_arming_taken_once() {
+        let mut subject = installed_calling();
+        subject.set("poking");
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        // The 40 turns' own, and the one that switches the caller back.
+        assert_eq!(after.exits - before.exits, 41);
+        assert_eq!(after.budget_exits - before.budget_exits, 1);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// The same below a frame that trapped: what is left of its body's
+    /// arming ended with the trap, and is not taken and kept for another by
+    /// turns, an exit each time, while the frame may not switch.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_has_nothing_left_of_its_arming() {
+        let mut subject = installed_calling();
+        subject.set("pokingLate");
+        subject.set("changing");
+        let (before, after, _) = subject.answered("calling:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(after.traps - before.traps, 1);
+        // The trap and the last 20 turns' own.
+        assert_eq!(after.exits - before.exits, 21);
+        assert_eq!(after.budget_exits, before.budget_exits);
+        assert_eq!(after.optimized_switches, before.optimized_switches);
+        assert!(subject.waits("calling:"));
+    }
+
+    /// A trap leaves the armings of callers that ran another copy, whose
+    /// speculation did not fail: `allocate:`, compiled for integers, is
+    /// handed a `Float` and traps below `run:`'s copy, which it throws out,
+    /// and `run:` goes back in once.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_callee_s_trap_leaves_its_caller_s_arming() {
+        let mut subject = Subject::warmed();
+        subject.set("fractional");
+        let run = subject.code("run:");
+        subject
+            .interpreter
+            .enter(|mutator| assert!(budgets::arm_switch_back(mutator, &run)));
+        let (before, after, _) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.traps > before.traps);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        // `allocate:`'s own frame is held out of its copy by its trap.
+        assert_eq!(after.budget_exits - before.budget_exits, 1);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert!(subject.waits("run:"));
+    }
+
+    /// A trap is no collection's exit though a collection is due: the tuple
+    /// `making:` makes requests a scavenge, without an exit, and the trap
+    /// follows in the same turn, before any poll. The loop of `Other`'s
+    /// `weight` then takes the safepoint, so that `making:`'s frame, which
+    /// would leave for it at its own poll, goes on in baseline code.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_with_a_safepoint_requested_arms_nothing() {
+        let mut subject = Subject::new(5_000);
+        for _ in 0..10 {
+            subject.answered("making:", 2_000);
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        subject.interpreter.set_scavenge_threshold(8);
+        subject.set("changing");
+        let (before, after, scavenges) = subject.answered("making:", 35);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(scavenges, 1);
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(after.traps - before.traps, 1);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert!(subject.waits("making:"));
+    }
+
+    /// An arming a trap ended is made again by the next collection's exit,
+    /// which sends its frame back at its next backward jump.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_collection_s_exit_after_a_trap_arms_again() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingWithin");
+        subject.set("changing");
+        subject.run(60);
+        subject.set("restoring");
+        let (before, after, scavenges) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 1, "{scavenges} scavenges");
+        assert_eq!(after.traps, before.traps);
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        assert!(after.optimized_switches > before.optimized_switches);
+        assert_eq!(after.made_not_entrant, 0);
+    }
+
+    /// A full collection carries a pending switch back to the row of the
+    /// id the body has after it: the row still runs out at once, and the
+    /// wait it replaced is kept.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.budget-words-name-own-row
+    #[test]
+    fn a_full_collection_carries_a_pending_switch_back() {
+        let mut subject = Subject::warmed();
+        let code = subject.code("run:");
+        subject.interpreter.enter(|mutator| {
+            budgets::arm_wait(mutator, &code, 7_000, PLAIN_BUDGET);
+            assert!(budgets::arm_switch_back(mutator, &code));
+        });
+        subject.interpreter.collect_now();
+        subject.interpreter.enter(|mutator| {
+            assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
+            assert_eq!(code.jit.budget.replaced_wait(), Some(7_000));
+        });
+    }
+
+    /// A body's own copy freed leaves a switch back pending where another
+    /// body's copy inlined it, into which a frame of the body can still
+    /// go, and ends it where none did.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_freed_copy_keeps_the_switch_back_into_a_caller_s() {
+        let mut subject = Subject::warmed();
+        // Its own copy, beside `run:`'s, from sends of the host's.
+        subject.interpreter.set_optimization_budget(5_000);
+        for _ in 0..2_000 {
+            let nothing = subject.interpreter.stash(Value::small_integer(0));
+            let answer = subject.interpreter.send(
+                &subject.instance,
+                Symbol::intern("inner:then:"),
+                &[nothing.clone(), nothing],
+            );
+            expect_ok(answer, "inner:then:");
+        }
+        let inner = subject.code("inner:then:");
+        let run = subject.code("run:");
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        subject.interpreter.enter(|mutator| {
+            let retire = |mutator: &mut Mutator<'_>, code: &Rc<crate::bytecode::CompiledCode>| {
+                let keys: Vec<_> = code
+                    .jit
+                    .copies
+                    .borrow()
+                    .iter()
+                    .filter(|copy: &&CustomizedCopy| copy.body != NO_BODY)
+                    .map(|copy| copy.key)
+                    .collect();
+                assert_eq!(keys.len(), 1, "one copy");
+                let reason = crate::trace_events::RetireReason::Traps;
+                assert!(crate::jit::retire_optimized(
+                    mutator,
+                    code,
+                    Some(keys[0]),
+                    reason
+                ));
+            };
+            for code in [&inner, &run] {
+                budgets::arm_wait(mutator, code, 7_000, PLAIN_BUDGET);
+                assert!(budgets::arm_switch_back(mutator, code));
+            }
+            retire(mutator, &inner);
+            assert_eq!(mutator.heap.armed_optimization_budget(&inner), Some(0));
+            assert_eq!(inner.jit.budget.replaced_wait(), Some(4 * PLAIN_BUDGET));
+            retire(mutator, &run);
+            assert_eq!(run.jit.budget.replaced_wait(), None);
+            assert_eq!(
+                mutator.heap.armed_optimization_budget(&run),
+                Some(4 * PLAIN_BUDGET)
+            );
+        });
     }
 }
 
@@ -4275,4 +5053,846 @@ fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
             "the twin's polls decide"
         );
     });
+}
+
+/// A frame a trap threw out of an optimized copy stays out of that copy
+/// until its body's budget has run out of its own wait, by whichever way
+/// it would go back in (`jit::held_out_of`).
+#[cfg(debug_assertions)]
+mod trapped_frames {
+    use super::*;
+    use crate::interpreter::{Arguments, inline_cache::FeedbackBase};
+    use crate::{JitStatistics, Value};
+
+    /// Loops that hand `weight`'s send `odd` from their 31st turn on --
+    /// `own:odd:` to `until`, `blocks:odd:` from a turn its frame has its
+    /// optimized twin at, `scoped:odd:` in the loop of a body its copy
+    /// inlines, of `long` turns once -- and `usual` before, each compiled
+    /// for `usual` alone, so that the first `odd` traps and a second pass
+    /// over the site in the same copy retires it. `late:odd:` makes a block
+    /// at the turn `reifiedAt`. `loop:with:…` runs `call` at its 41st turn
+    /// and allocates past its loop, where a collection throws its frame out
+    /// with nothing of the loop left; `Second`'s `allocate:` is a loop small
+    /// enough to be inlined, which runs its own budget out there. The
+    /// `weight` of `exiting` ends at `doesNotUnderstand:`, an exit each time,
+    /// and a `Leaving`'s last leaves the loop by a non-local return from the
+    /// frame that called it. `driving:`'s copy inlines `held:with:`, which
+    /// has one of its own too, and both inline `spin:at:`. `drivingHeld:`
+    /// has a collection throw the driving frame out and then calls
+    /// `held:with:`, which traps on `ArmingSteps`, has an activation of its
+    /// own body arm its row at turn 5, and spins the budget of `spin:at:`
+    /// out at turn 7.
+    const LOOPS: &str = indoc! {"
+        class Subject = Object new (
+          |
+            usual = Usual new.
+            other = Other new.
+            exiting = Exiting on: Ghost new.
+            until ::= 1000.
+            long ::= 3.
+            reifiedAt ::= -1.
+            first = First new.
+            second = Second new.
+            kept
+          |
+        ) (
+          class Usual = Object new () (
+            public weight = (
+              ^1
+            )
+          )
+          class Other = Object new () (
+            public weight = (
+              ^2 - 1
+            )
+          )
+          class Ghost = Object new () (
+            public doesNotUnderstand: message = (
+              ^1
+            )
+          )
+          class Exiting on: ghost = Object new (
+            |
+              ghost = ghost.
+            |
+          ) (
+            public weight = (
+              ^ghost missing
+            )
+          )
+          class Leaving after: visits with: leave = Object new (
+            |
+              visits ::= visits.
+              leave = leave.
+            |
+          ) (
+            public weight = (
+              visits:: visits - 1.
+              visits = 0 ifTrue: [leave value].
+              ^1
+            )
+          )
+          class NoCall = Object new () (
+            public go = (
+              ^0
+            )
+          )
+          class Call on: runner turns: turns with: call odd: odd then: count = Object new (
+            |
+              runner = runner.
+              turns = turns.
+              call = call.
+              odd = odd.
+              count = count.
+            |
+          ) (
+            public go = (
+              runner loop: turns with: call odd: odd then: count.
+              ^0
+            )
+          )
+          class Steps of: length then: count = Object new (
+            |
+              length = length.
+              count = count.
+            |
+          ) (
+            public at: turn = (
+              ^length
+            )
+            public end = (
+              ^first allocate: count
+            )
+          )
+          class ArmingSteps on: runner of: length = Object new (
+            |
+              runner = runner.
+              length = length.
+              collecting = Steps of: 3 then: 2000.
+            |
+          ) (
+            public at: turn = (
+              turn = 5 ifTrue: [runner held: 5 with: collecting].
+              ^turn = 7 ifTrue: [length] ifFalse: [3]
+            )
+            public end = (
+              ^0
+            )
+          )
+          class First = Object new () (
+            public allocate: count = (
+              |
+                index ::= 0.
+                sum ::= 0.
+                last
+              |
+              [index < count] whileTrue: [
+                last:: {index. index. index. index. index. index. index. index}.
+                sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+                sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+                sum:: sum - (last at: 7) - (last at: 8).
+                index:: index + 1.
+              ].
+              ^sum
+            )
+            public loop: turns with: call odd: odd then: count = (
+              |
+                total ::= 0.
+                turn ::= 0.
+              |
+              [turn < turns] whileTrue: [
+                total:: total + (self ask: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+                turn = 40 ifTrue: [total:: total + call go].
+                turn:: turn + 1.
+              ].
+              ^total + (self allocate: count)
+            )
+            ask: value = (
+              ^value weight
+            )
+          )
+          class Second = First new () (
+            allocate: count = (
+              |
+                index ::= 0.
+              |
+              [index < count] whileTrue: [index:: index + 1].
+              ^0
+            )
+          )
+          ask: value = (
+            ^value weight
+          )
+          own: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 30 ifTrue: [usual] ifFalse: [
+                turn < until ifTrue: [odd] ifFalse: [usual]]) weight.
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          polling: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (Array new: 200) size - 200.
+              total:: total + (self ask: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          inner: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + odd weight.
+              turn:: turn + 1.
+            ].
+            ^total - turns
+          )
+          scoped: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (self
+                inner: (turn = 30 ifTrue: [long] ifFalse: [3])
+                odd: (turn < 30 ifTrue: [usual] ifFalse: [odd])).
+              turn:: turn + 1.
+            ].
+            ^total + turn
+          )
+          blocks: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            kept:: [turn].
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 20000 ifTrue: [usual] ifFalse: [odd]) weight.
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          late: turns odd: odd = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (turn < 30 ifTrue: [usual] ifFalse: [odd]) weight.
+              turn = reifiedAt ifTrue: [kept:: [turn]].
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+          public late: turns = (
+            ^self late: turns odd: usual
+          )
+          public lateOdd: turns = (
+            ^self late: turns odd: other
+          )
+          public longer = (
+            long:: 40000.
+          )
+          public reifying = (
+            reifiedAt:: 30.
+          )
+          public once = (
+            until:: 31.
+          )
+          public own: turns = (
+            ^self own: turns odd: usual
+          )
+          public ownOdd: turns = (
+            ^self own: turns odd: other
+          )
+          public polling: turns = (
+            ^self polling: turns odd: usual
+          )
+          public pollingOdd: turns = (
+            ^self polling: turns odd: other
+          )
+          public scoped: turns = (
+            ^self scoped: turns odd: usual
+          )
+          public scopedOdd: turns = (
+            ^self scoped: turns odd: other
+          )
+          public blocks: turns = (
+            ^self blocks: turns odd: usual
+          )
+          public blocksOdd: turns = (
+            ^self blocks: turns odd: other
+          )
+          nested: runner odd: odd then: count = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: count.
+              middle = Call on: first turns: 60 with: innermost odd: odd then: 0.
+            |
+            ^runner loop: 60 with: middle odd: usual then: 0
+          )
+          public loops: turns = (
+            first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0.
+            ^second loop: turns with: (Call on: first turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0
+          )
+          public onlyFirst: turns = (
+            ^first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0
+          )
+          public installed: turns = (
+            |
+              innermost = Call on: second turns: 20 with: NoCall new odd: usual then: 100000.
+              middle = Call on: first turns: 60 with: innermost odd: other then: 0.
+            |
+            ^second loop: turns with: middle odd: usual then: 0
+          )
+          public loopOdd: turns = (
+            ^first
+              loop: turns
+              with: (Call on: first turns: 5 with: NoCall new odd: usual then: 2000)
+              odd: other
+              then: 0
+          )
+          public nestedSame: turns = (
+            ^self nested: first odd: other then: 2000
+          )
+          public nestedOther: turns = (
+            ^self nested: second odd: other then: 2000
+          )
+          public theFirst = (
+            ^first
+          )
+          lengthOf: steps at: turn = (
+            ^steps at: turn
+          )
+          spin: steps at: turn = (
+            |
+              index ::= 0.
+              length = self lengthOf: steps at: turn.
+            |
+            [index < length] whileTrue: [index:: index + 1].
+          )
+          public held: turns with: steps = (
+            |
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              self spin: steps at: turn.
+              turn:: turn + 1.
+            ].
+            ^steps end
+          )
+          driving: turns with: steps then: count = (
+            |
+              total ::= 0.
+              turn ::= 0.
+              usualSteps = Steps of: 3 then: 1.
+            |
+            [turn < turns] whileTrue: [
+              total:: total + (first allocate: (turn = 20 ifTrue: [count] ifFalse: [1])).
+              total:: total + (self
+                held: (turn = 20 ifTrue: [8] ifFalse: [3])
+                with: (turn = 20 ifTrue: [steps] ifFalse: [usualSteps])).
+              turn:: turn + 1.
+            ].
+            ^total + turn
+          )
+          public driving: turns = (
+            self held: 1 with: (Steps of: 3 then: 1).
+            self held: turns with: (Steps of: 3 then: 1).
+            ^self driving: turns with: (Steps of: 3 then: 1) then: 1
+          )
+          public drivingHeld: turns = (
+            ^self driving: turns with: (ArmingSteps on: self of: 100000) then: 2000
+          )
+          class LeavingCall on: runner turns: turns with: call = Object new (
+            |
+              runner = runner.
+              turns = turns.
+              call = call.
+            |
+          ) (
+            public go = (
+              runner loop: turns with: call odd: (Leaving after: 21 with: [^0]) then: 0.
+              ^0
+            )
+          )
+          public loopsLeaving: turns = (
+            first loop: turns with: (Call on: second turns: 5 with: NoCall new odd: usual then: 0)
+              odd: usual then: 0.
+            ^second loop: turns with: (LeavingCall on: first turns: 5 with: NoCall new)
+              odd: usual then: 0
+          )
+          public nestedLeaving: turns = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: 2000.
+              middle = LeavingCall on: first turns: turns with: innermost.
+            |
+            ^(second loop: 60 with: middle odd: usual then: 0) - 60 + turns
+          )
+          public nestedExiting: turns = (
+            |
+              innermost = Call on: first turns: 5 with: NoCall new odd: usual then: 2000.
+              middle = Call on: first turns: turns with: innermost odd: exiting then: 0.
+            |
+            ^(second loop: 60 with: middle odd: usual then: 0) - 60 + turns
+          )
+        ) : ()
+    "};
+
+    /// The JIT's own budget, which no loop below spends in its measured run.
+    const PLAIN_BUDGET: i64 = 240_000;
+
+    struct Subject {
+        interpreter: Interpreter,
+        instance: Root,
+    }
+
+    impl Subject {
+        /// One whose `selector` ran until its loop had its copy, compiled
+        /// for `usual` alone, the budgets armed at `budget` since and a
+        /// scavenge due every 64 KiB.
+        fn warmed(selector: &str, budget: i64) -> Subject {
+            let module = ns_syntax::parse(LOOPS).expect("parse");
+            let origin = SourceOrigin::File("test.ns".into());
+            let resolved = crate::resolve(module, LOOPS.into(), origin)
+                .unwrap_or_else(|_| panic!("the module resolves"));
+            let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+            interpreter.set_stress_caches(false);
+            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_jit_enabled(true);
+            interpreter.set_jit_stress(true);
+            interpreter.set_optimization_budget(5_000);
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let mut subject = Subject {
+                interpreter,
+                instance,
+            };
+            for _ in 0..10 {
+                subject.run(selector, 2_000);
+            }
+            subject.interpreter.set_optimization_budget(budget);
+            subject.interpreter.set_scavenge_threshold(64 * 1024);
+            subject
+        }
+
+        fn set(&mut self, name: &str) {
+            let answer = self
+                .interpreter
+                .send(&self.instance, Symbol::intern(name), &[]);
+            expect_ok(answer, name);
+        }
+
+        /// Sends `selector`, whose answer is its turns, and answers what
+        /// the JIT did meanwhile and how many scavenges ran.
+        fn run(&mut self, selector: &str, turns: i64) -> Done {
+            let scavenges = self.interpreter.collector_statistics().scavenges;
+            let before = self.interpreter.jit_statistics();
+            let argument = self.interpreter.stash(Value::small_integer(turns));
+            let answer =
+                self.interpreter
+                    .send(&self.instance, Symbol::intern(selector), &[argument]);
+            let answer = expect_ok(answer, selector);
+            let sum = self
+                .interpreter
+                .enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(sum, Some(turns), "{selector}");
+            Done {
+                before,
+                after: self.interpreter.jit_statistics(),
+                scavenges: self.interpreter.collector_statistics().scavenges - scavenges,
+            }
+        }
+
+        /// The wait kept beside the arming the row of `loop:with:odd:then:`
+        /// stands at, `None` where it is armed for no switch back.
+        fn wait_beside_the_first_s_arming(&mut self) -> Option<i64> {
+            let first = self
+                .interpreter
+                .send(&self.instance, Symbol::intern("theFirst"), &[]);
+            let first = expect_ok(first, "theFirst");
+            self.interpreter.enter(|mutator| {
+                let class = mutator.class_of(mutator.fetch(&first));
+                let selector = Symbol::intern("loop:with:odd:then:");
+                mutator
+                    .heap
+                    .class_application(class)
+                    .and_then(|application| application.mixin.compiled_method(selector).cloned())
+                    .expect("the method")
+                    .code
+                    .jit
+                    .budget
+                    .replaced_wait()
+            })
+        }
+    }
+
+    struct Done {
+        before: JitStatistics,
+        after: JitStatistics,
+        scavenges: usize,
+    }
+
+    impl Done {
+        /// The traps, the copies retired and the switches into one.
+        fn counts(&self) -> [u64; 3] {
+            [
+                self.after.traps - self.before.traps,
+                self.after.made_not_entrant - self.before.made_not_entrant,
+                self.after.optimized_switches - self.before.optimized_switches,
+            ]
+        }
+    }
+
+    /// A trap in the looping frame's own scope leaves it interpreted, whose
+    /// next backward jump would switch it without a budget.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_in_the_frame_s_own_scope_keeps_it_out() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        let done = subject.run("ownOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+    }
+
+    /// A trap in an inlined callee leaves the frame in baseline code, whose
+    /// own poll with a scavenge due would switch it once that is served.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_safepoint_at_its_own_poll_keeps_a_trapped_frame_out() {
+        let mut subject = Subject::warmed("polling:", PLAIN_BUDGET);
+        let before_the_trap = subject.run("polling:", 30);
+        let done = subject.run("pollingOdd:", 300);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(done.scavenges >= before_the_trap.scavenges + 2);
+        assert_eq!(done.counts()[..2], [1, 0]);
+    }
+
+    /// An arming a collection's exit made for another activation of the
+    /// body, which returned without taking it, sends no trapped frame back.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn another_activation_s_arming_keeps_a_trapped_frame_out() {
+        let runs = [60, 100].map(|turns| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run("loopOdd:", turns);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            let counts = (done.counts(), armings, budget_exits);
+            (counts, subject.wait_beside_the_first_s_arming())
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        let [(short, short_wait), (long, long_wait)] = runs;
+        assert_eq!([short, long], [([1, 0, 0], 1, 0); 2]);
+        // The arming stands behind the frame, which took it: its turns are
+        // spent from the wait beside it.
+        assert!(
+            long_wait.expect("armed") < short_wait.expect("armed"),
+            "{long_wait:?}, {short_wait:?}"
+        );
+    }
+
+    /// The mark lasts until the body's own wait has run out: the frame then
+    /// switches into the copy it trapped in, whose site is handed `usual`
+    /// again.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_switches_once_its_budget_ran_out() {
+        let runs = [200, 40_000].map(|turns| {
+            let mut subject = Subject::warmed("own:", 100_000);
+            subject.set("once");
+            let done = subject.run("ownOdd:", turns);
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            (done.counts(), budget_exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(runs, [([1, 0, 0], 0), ([1, 0, 1], 1)]);
+    }
+
+    /// The loop of a scope the copy had inlined takes its caller's frame
+    /// no more back into the copy that trapped than the caller's own does.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_inlined_scope_s_loop_keeps_its_trapped_caller_out() {
+        let mut subject = Subject::warmed("scoped:", PLAIN_BUDGET);
+        let done = subject.run("scopedOdd:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+    }
+
+    /// While its caller is held out, the loop of a body the copy inlined is
+    /// no candidate for that copy: its run-out asks for a copy of its own.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_loop_below_a_trapped_caller_gets_a_copy_of_its_own() {
+        let mut subject = Subject::warmed("scoped:", 20_000);
+        subject.set("longer");
+        let done = subject.run("scopedOdd:", 32);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+        assert_eq!(
+            done.after.optimized_switches_folding, done.before.optimized_switches_folding,
+            "it switched into its own copy"
+        );
+        assert_eq!(
+            done.after.optimized_bodies,
+            done.before.optimized_bodies + 1
+        );
+    }
+
+    /// A frame reified in the turn it trapped in, on its way to its
+    /// backward jump, has no optimized twin compiled while it is held out.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_reified_since_has_no_twin_compiled() {
+        let mut subject = Subject::warmed("late:", PLAIN_BUDGET);
+        subject.set("reifying");
+        let done = subject.run("lateOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 0]);
+        assert_eq!(done.after.optimized_twins, done.before.optimized_twins);
+    }
+
+    /// A reified frame that switched into its copy's optimized twin and
+    /// trapped there is held out of the twin as any other is of its copy.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_in_an_optimized_twin_keeps_its_frame_out() {
+        let mut subject = Subject::warmed("blocks:", 20_000);
+        subject.run("blocks:", 20_200);
+        let done = subject.run("blocksOdd:", 20_200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+        assert_eq!(
+            done.after.optimized_switches_into_twins,
+            done.before.optimized_switches_into_twins + 1
+        );
+    }
+
+    /// A caller a trap threw out with the frame that trapped is held out of
+    /// the copy where it ran the same one, and takes the arming the frame
+    /// that trapped left it where it ran another: here one of the same
+    /// body, for a receiver of another class.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_holds_back_the_callers_that_ran_the_same_copy() {
+        let runs = ["nestedSame:", "nestedOther:"].map(|selector| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run(selector, 60);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            (done.counts(), armings, budget_exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        // The arming sends no held frame to the interpreter, only the
+        // caller that may switch on it.
+        assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 1], 1, 1)]);
+    }
+
+    /// A held frame's withheld arming hides from no one that it delivers to
+    /// its caller's send: a loop it calls runs its own budget out meanwhile,
+    /// and switches into the copy of the held frame's caller, which inlines
+    /// them both, rather than have a copy of its own compiled.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_loop_below_a_withheld_arming_takes_its_caller_s_caller_s_copy() {
+        let mut subject = Subject::warmed("driving:", PLAIN_BUDGET);
+        let done = subject.run("drivingHeld:", 21);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+        let bodies = done.after.optimized_bodies - done.before.optimized_bodies;
+        let exits = done.after.budget_exits - done.before.budget_exits;
+        let folding =
+            done.after.optimized_switches_folding - done.before.optimized_switches_folding;
+        // The second trap is the copy's, which expects other steps at
+        // `held:with:`'s end.
+        assert_eq!(
+            (done.counts(), armings, exits, folding, bodies),
+            ([2, 0, 1], 2, 1, 1, 0)
+        );
+    }
+
+    /// An arming a held frame withholds stands again where the frame leaves
+    /// by an unwind past it.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_unwind_past_a_held_frame_leaves_the_arming_it_withheld() {
+        let mut subject = Subject::warmed("loopsLeaving:", PLAIN_BUDGET);
+        // Leaves at its 51st turn, past the 41st, where the arming is made.
+        let done = subject.run("nestedLeaving:", 1_000);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+        let budget_exits = done.after.budget_exits - done.before.budget_exits;
+        assert_eq!((done.counts(), armings, budget_exits), ([1, 0, 1], 1, 1));
+    }
+
+    /// A held frame whose callee exits at every turn is entered at a return
+    /// each time, where nothing asks whether it is held. An arming made for
+    /// another activation meanwhile takes it out of its machine code at no
+    /// turn, however many follow, and stands once it has returned: the
+    /// caller it was made for switches back.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn another_s_arming_costs_a_held_frame_no_exit_at_any_turn() {
+        let runs = [60, 1_000].map(|turns| {
+            let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
+            let done = subject.run("nestedExiting:", turns);
+            let armings = done.after.switch_back_armings - done.before.switch_back_armings;
+            let budget_exits = done.after.budget_exits - done.before.budget_exits;
+            let exits = done.after.exits - done.before.exits;
+            (turns, done.counts(), armings, budget_exits, exits)
+        });
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        for (turns, counts, armings, budget_exits, exits) in runs {
+            assert!(exits >= turns.unsigned_abs() - 31, "{exits} exits");
+            assert_eq!(counts, [1, 0, 1], "{turns} turns");
+            assert_eq!(armings, 1, "{turns} turns");
+            // The caller's own.
+            assert_eq!(budget_exits, 1, "{turns} turns");
+        }
+    }
+
+    /// An install's arming, made for the copy of another receiver class
+    /// while the frame is held, stays for the frame of that class below it,
+    /// which switches; the held one does not.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn an_install_s_arming_a_trapped_frame_takes_stays_for_its_own() {
+        let mut subject = Subject::warmed("onlyFirst:", PLAIN_BUDGET);
+        let done = subject.run("installed:", 60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(
+            done.after.switch_back_armings, done.before.switch_back_armings,
+            "no collection's exit armed the row"
+        );
+        assert_eq!(
+            done.after.optimized_bodies,
+            done.before.optimized_bodies + 1,
+            "the copy for `Second`"
+        );
+        // One switch is the loop `allocate:` ran in the innermost frame,
+        // folded into the new copy; the other the frame's the arming is for.
+        assert_eq!(done.counts(), [1, 0, 2]);
+        assert_eq!(
+            done.after.optimized_switches_folding,
+            done.before.optimized_switches_folding + 1
+        );
+    }
+
+    /// A body without a budget row has no wait that could run out, so that
+    /// its frame is not held out at all, rather than for good.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_of_a_body_without_a_budget_is_not_held() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        subject.set("once");
+        subject
+            .interpreter
+            .enter(|mutator| mutator.heap.take_every_optimization_budget_row());
+        let done = subject.run("ownOdd:", 200);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(done.counts(), [1, 0, 1]);
+    }
+
+    /// A frame is held out of the very copy that trapped, for the run-outs
+    /// of its body's budget counted then: a copy compiled in that one's
+    /// place takes it at once.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn only_the_copy_that_trapped_holds_a_frame_out() {
+        let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
+        let selector = Symbol::intern("own:odd:");
+        subject.interpreter.enter(|mutator| {
+            let receiver = mutator.fetch(&subject.instance);
+            let current_class = mutator.class_of(receiver);
+            let method = mutator
+                .heap
+                .class_application(current_class)
+                .and_then(|application| application.mixin.compiled_method(selector).cloned())
+                .expect("the method");
+            let code = std::rc::Rc::clone(&method.code);
+            let arguments = [Value::small_integer(1), Value::small_integer(1)];
+            let activation = mutator
+                .heap
+                .push_activation(
+                    crate::heap::ActivationHeader {
+                        receiver,
+                        current_class: Some(current_class),
+                        kind: crate::types::ActivationKind::Method(selector),
+                        method: Some(method),
+                        code: std::rc::Rc::clone(&code),
+                        feedback_base: FeedbackBase::NOT_ASSIGNED,
+                        then: crate::types::Continuation::Deliver,
+                        counted: true,
+                    },
+                    Arguments::Values(&arguments.as_slice()),
+                    0,
+                )
+                .expect("room");
+            let installation =
+                crate::jit::copy_of_activation(&mutator.jit, &mutator.heap, activation)
+                    .map(|(_, copy)| copy.installation);
+            let run_outs = code.jit.budget.run_outs();
+            let mut held = |installation: u64| {
+                let trapped_in = crate::heap::TrappedIn {
+                    installation,
+                    run_outs,
+                };
+                mutator
+                    .heap
+                    .set_activation_trapped_in(activation, trapped_in);
+                crate::jit::is_held(mutator, activation)
+            };
+            if let Some(installation) = installation {
+                assert!(!held(installation + 1));
+                assert!(held(installation));
+                code.jit.budget.count_run_out();
+                assert!(!held(installation));
+            }
+            mutator.heap.pop_activation(activation);
+            assert!(polls::a_stress_mode_is_on() || installation.is_some());
+        });
+    }
 }

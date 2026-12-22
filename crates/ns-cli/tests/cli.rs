@@ -478,7 +478,8 @@ fn jit_statistics_print_one_line_to_stderr() {
          # inlined frames materialized, # budget exits \
          (# recompilees above), # poll re-entries, \
          # poll deoptimizations, # polls without an entry, \
-         # optimized switches (# into twins, # folding scopes, # refused)"
+         # optimized switches (# into twins, # folding scopes, # refused), \
+         # switch-back armings"
     );
 }
 
@@ -1971,9 +1972,9 @@ const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} bas
     +0x0056  mov r11,[r14+58h]
     +0x005a  mov rdx,[r11+70h]
     +0x005e  add rdx,1
-    +0x0062  and rdx,7FFFFFFFh
+    +0x0062  and rdx,3FFFFFFFh
     +0x0069  mov [r11+70h],rdx
-    +0x006d  shl rdx,1Eh
+    +0x006d  shl rdx,1Fh
     +0x0071  mov ecx,28000001h
     +0x0076  add rdx,rcx
     +0x0079  mov [rbx+20h],rdx

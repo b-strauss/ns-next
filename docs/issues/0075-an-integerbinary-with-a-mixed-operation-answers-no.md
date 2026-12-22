@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-09
 origin: "`Float` in machine code, 2026-11-09, none a wrong answer"
-related: [46, 47, 53, 417, 427]
+related: [46, 47, 53, 417, 427, 444]
 ---
 
 ### What is slow or unexplained
@@ -170,6 +170,12 @@ The prior art to read for it: C2's `JVMState` and oop maps
 deoptimization data (`prior-art/v8/src/codegen/safepoint-table.h`,
 `prior-art/v8/src/deoptimizer/`), and Strongtalk's and Cog's stack slots
 (execution.md, "The optimizing tier's foundation").
+
+Answered with the user on 2026-12-22
+([execution.md](../design/execution.md), "Standing optimized frames",
+decision 2): the graph's values live in free slots, and a description at
+each call says where each one is. The splitting stage comes after the
+step that builds them.
 
 ### Where
 

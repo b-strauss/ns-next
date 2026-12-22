@@ -814,6 +814,39 @@ struct ActivationStack {
     /// Machine code reads and writes the count in place, so it lives
     /// there and nowhere else.
     machine_words: MachineWords,
+    /// What each frame whose flags say `trapped` was thrown out of.
+    trapped: TrappedFrames,
+}
+
+/// The optimized copy a trap threw a frame out of, and when: what decides
+/// how long the frame stays out of that copy (`jit::held_out_of`). Names
+/// no object, frame or body, so that nothing has to rewrite it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrappedIn {
+    /// The copy's installation (`jit::InstalledBody`), which no other copy
+    /// has, one compiled in its place included.
+    pub(crate) installation: u64,
+    /// How often the budget of the frame's body had run out of its own
+    /// wait (`jit::budgets::BudgetSlot::run_outs`).
+    pub(crate) run_outs: u64,
+}
+
+/// The `TrappedIn` of every frame on the stack whose flags say `trapped`,
+/// by its offset, ascending. No pop removes one, since a pop asks nothing
+/// for the mark: a record is read only for a frame whose flags hold the
+/// bit, which a pushed frame's never do. A dead frame's record stays until
+/// one is made at its offset or below, so that the table can be longer than
+/// the stack is deep; its offsets differ, which bounds it by the stack's
+/// words.
+#[derive(Default)]
+struct TrappedFrames(Vec<TrappedFrame>);
+
+struct TrappedFrame {
+    offset: u32,
+    trapped_in: TrappedIn,
+    /// The marked activation's generation, which the frame read must have.
+    #[cfg(debug_assertions)]
+    generation: u32,
 }
 
 /// Hands every word of `words` to `tracer`: words of the activation
@@ -828,11 +861,12 @@ fn trace_words<T: crate::trace::Tracer>(words: &mut [u64], tracer: &mut T) {
     }
 }
 
-/// The bits of a debug build's generation counter: inside 31, so that a
+/// The bits of a debug build's generation counter, as many as a flags word
+/// has for one (`frames::GENERATION_SHIFT`), so that a
 /// generation reads back as the `u32` a handle holds whatever the counter
 /// has wrapped through.
 #[cfg(debug_assertions)]
-const GENERATION_MASK: u32 = 0x7FFF_FFFF;
+const GENERATION_MASK: u32 = 0x3FFF_FFFF;
 
 // The compiler leaves the header's words out of the register numbering by
 // this many numbers, so the two must agree.
@@ -1762,7 +1796,48 @@ impl ActivationStack {
             innermost: NO_FRAME,
             live: 0,
             machine_words: machine_words.clone(),
+            trapped: TrappedFrames::default(),
         }
+    }
+
+    /// What the frame at `offset` was thrown out of by a trap, `None` for a
+    /// frame no trap threw out, or none whose mark stands.
+    fn trapped_in(&self, offset: u32) -> Option<TrappedIn> {
+        let flags = self.flags(offset);
+        if !flags.trapped {
+            return None;
+        }
+        let frames = &self.trapped.0;
+        let Ok(index) = frames.binary_search_by_key(&offset, |frame| frame.offset) else {
+            unreachable!("internal: a frame marked as trapped has its record");
+        };
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            frames[index].generation, flags.generation,
+            "internal: a trapped frame's record is another activation's"
+        );
+        Some(frames[index].trapped_in)
+    }
+
+    /// Records that a trap threw the frame at `offset` out of `trapped_in`.
+    /// Every record at the offset or above it goes: the frames above, if
+    /// any, are the scopes the same exit laid out, which are marked after
+    /// it if at all.
+    fn set_trapped_in(&mut self, offset: u32, trapped_in: TrappedIn) {
+        let flags = FrameFlags {
+            trapped: true,
+            ..self.flags(offset)
+        };
+        self.set_header_word(offset, frame_header::FLAGS, flags.word());
+        let frames = &mut self.trapped.0;
+        let kept = frames.partition_point(|frame| frame.offset < offset);
+        frames.truncate(kept);
+        frames.push(TrappedFrame {
+            offset,
+            trapped_in,
+            #[cfg(debug_assertions)]
+            generation: flags.generation,
+        });
     }
 
     /// The generation the next frame pushed takes: one past the last,
@@ -1772,7 +1847,7 @@ impl ActivationStack {
     #[cfg(debug_assertions)]
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "the word holds a generation, masked to 31 bits"
+        reason = "the word holds a generation, masked to 30 bits"
     )]
     fn peek_next_generation(&self) -> u32 {
         let last = self.machine_words.get(MachineWord::NextGeneration) as u32;
@@ -1959,6 +2034,9 @@ struct Suspension<'gc> {
     entered_level: ApplicationIndex,
     /// See `FrameFlags::retains_registers`.
     retains_registers: bool,
+    /// See `FrameFlags::trapped`: the frame resumed is as much the one the
+    /// trap threw out as the frame suspended was.
+    trapped_in: Option<TrappedIn>,
 }
 
 /// The heap's side table of suspended activations, a row per frame,
@@ -1977,6 +2055,7 @@ impl crate::trace::Trace for Suspension<'_> {
             counted: _,           // not a handle
             entered_level: _,     // not a handle
             retains_registers: _, // not a handle
+            trapped_in: _,        // not a handle
         } = self;
         tracer.frame(frame);
         then.trace(tracer);
@@ -7868,6 +7947,7 @@ impl<'gc> Heap<'gc> {
             self.machine_entries.clear(id.index());
             // Its next compile arms the row afresh.
             self.optimization_budgets.clear(id);
+            code.jit.budget.row_cleared();
         }
     }
 
@@ -7957,23 +8037,34 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Arms the optimization budget row of code id `id` with `budget`.
-    #[cfg(ns_jit)]
-    pub(crate) fn arm_optimization_budget(&mut self, id: CodeId, budget: i64) {
-        self.optimization_budgets.arm(id, budget);
+    /// Has every body spend from the sink, as one whose id lies past the
+    /// table does.
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    pub(crate) fn take_every_optimization_budget_row(&mut self) {
+        self.optimization_budgets.take_every_row();
     }
 
-    /// Parks the optimization budget row of code id `id`: its body's
-    /// optimization is requested.
+    /// Arms the optimization budget row of code id `id` with `budget`, for
+    /// the one module that writes rows, with what the body's slot records
+    /// beside them (`jit::budgets`).
     #[cfg(ns_jit)]
-    pub(crate) fn park_optimization_budget(&mut self, id: CodeId) {
-        self.optimization_budgets.park(id);
+    pub(crate) fn arm_optimization_budget(
+        &mut self,
+        id: CodeId,
+        budget: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) {
+        self.optimization_budgets.arm(id, budget);
     }
 
     /// Arms every armed optimization budget row afresh with `budget`
     /// (`Interpreter::set_optimization_budget`).
     #[cfg(ns_jit)]
-    pub(crate) fn rearm_optimization_budgets(&mut self, budget: i64) {
+    pub(crate) fn rearm_optimization_budgets(
+        &mut self,
+        budget: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) {
         self.optimization_budgets.rearm_all(budget);
     }
 
@@ -7983,23 +8074,17 @@ impl<'gc> Heap<'gc> {
         self.optimization_budgets.park_sink();
     }
 
-    /// Raises the optimization budget of the body the innermost activation
-    /// runs to `at_least`, if its row is armed: a send of it filled its
-    /// site's cache after a miss, so that its compile waits for the
-    /// feedback to settle (`interpreter::inline_cache`'s `fill`). The
-    /// activation's code id names its body: a running activation's row is
-    /// never freed.
+    /// Raises the optimization budget row of code id `id` to `at_least`, if
+    /// it is armed and holds less, and answers by how much
+    /// (`jit::budgets::raise_running`).
     #[cfg(ns_jit)]
-    pub(crate) fn raise_running_optimization_budget(&mut self, at_least: i64) {
-        if let Some(activation) = self.top_activation() {
-            let id = self.activation_code_id(activation);
-            let raised = self.optimization_budgets.raise(id, at_least);
-            if raised > 0 {
-                self.activation_code(activation)
-                    .jit
-                    .record_budget_raise(raised);
-            }
-        }
+    pub(crate) fn raise_optimization_budget(
+        &mut self,
+        id: CodeId,
+        at_least: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) -> i64 {
+        self.optimization_budgets.raise(id, at_least)
     }
 
     /// Whether `code` has a code id, without registering one: a full
@@ -8024,9 +8109,15 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn armed_optimization_budget(&self, code: &Rc<CompiledCode>) -> Option<i64> {
         let id = self.tables.code_ids.get(&(Rc::as_ptr(code) as usize))?;
+        self.budget_of_armed_row(*id)
+    }
+
+    /// What the row of `id` holds, if it is armed.
+    #[cfg(ns_jit)]
+    pub(crate) fn budget_of_armed_row(&self, id: CodeId) -> Option<i64> {
         self.optimization_budgets
-            .is_armed(*id)
-            .then(|| self.optimization_budgets.budget(*id))
+            .is_armed(id)
+            .then(|| self.optimization_budgets.budget(id))
     }
 
     /// Clears the optimization budget row of `code`'s id, if it has one:
@@ -8037,6 +8128,7 @@ impl<'gc> Heap<'gc> {
         let key = Rc::as_ptr(code) as usize;
         if let Some(id) = self.tables.code_ids.get(&key).copied() {
             self.optimization_budgets.clear(id);
+            code.jit.budget.row_cleared();
         }
     }
 
@@ -8073,14 +8165,19 @@ impl<'gc> Heap<'gc> {
         codes
     }
 
-    /// Clears every machine entry: the code zone they lie in was replaced
-    /// (`Interpreter::set_jit_zone_bytes`).
+    /// Clears every machine entry and every budget row: the code zone the
+    /// entries lie in was replaced (`Interpreter::set_jit_zone_bytes`), or
+    /// the JIT switched on or off (`Interpreter::set_jit_enabled`).
     pub(crate) fn forget_machine_entries(&mut self) {
         #[cfg(ns_jit)]
         {
             self.machine_entries.clear_all();
-            // Every row is armed afresh at its body's next spend.
+            // A body's next spend or compile arms its row afresh; until
+            // then no slot may say that its row is armed.
             self.optimization_budgets.clear_all();
+            for entry in self.tables.codes.iter().flatten() {
+                entry.code.jit.budget.row_cleared();
+            }
         }
     }
 
@@ -9862,6 +9959,7 @@ impl<'gc> Heap<'gc> {
                 counted: flags.counted,
                 entered_level: ApplicationIndex::from_raw(frames::number_as_u32(entered_level)),
                 retains_registers: flags.retains_registers,
+                trapped_in: self.stack.trapped_in(offset),
             });
             let sender = match sender {
                 Some(sender) => self.store(Value::object(self.frame_object(sender))),
@@ -10039,6 +10137,9 @@ impl<'gc> Heap<'gc> {
         self.stack.live += 1;
         #[cfg(debug_assertions)]
         self.stack.advance_generation();
+        if let Some(trapped_in) = suspension.trapped_in {
+            self.stack.set_trapped_in(offset, trapped_in);
+        }
         self.activation_handle(offset)
     }
 
@@ -10122,10 +10223,24 @@ impl<'gc> Heap<'gc> {
         activation: ActivationReference,
     ) -> Option<FrameReference<'gc>> {
         self.check_activation(activation);
-        let row = self.stack.continuation(activation.offset);
-        match self.continuations.get(row) {
+        match self.activation_settled_continuation(activation) {
             Continuation::ReturnToSuspended(suspended) => Some(suspended.sender),
             _ => None,
+        }
+    }
+
+    /// The continuation of `activation` as it stands outside of a stretch
+    /// of machine code: looked through a withheld arming
+    /// (`Continuation::ArmingWithheld`), which only a return of the
+    /// activation is to meet.
+    fn activation_settled_continuation(
+        &self,
+        activation: ActivationReference,
+    ) -> &Continuation<'gc> {
+        let row = self.stack.continuation(activation.offset);
+        match self.continuations.get(row) {
+            Continuation::ArmingWithheld(withheld) => &withheld.then,
+            then => then,
         }
     }
 
@@ -10337,7 +10452,10 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn activation_delivers(&self, activation: ActivationReference) -> bool {
         self.check_activation(activation);
-        self.stack.continuation(activation.offset).is_none()
+        matches!(
+            self.activation_settled_continuation(activation),
+            Continuation::Deliver
+        )
     }
 
     /// Register `index` of the window `base` names: one index into the
@@ -10730,15 +10848,64 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// Has `activation`, which runs machine code, make the arming of its
+    /// body's budget it took again when it returns, before its own
+    /// continuation is applied (`Continuation::ArmingWithheld`).
+    #[cfg(ns_jit)]
+    pub(crate) fn withhold_arming_until_return(&mut self, activation: ActivationReference) {
+        let code = self.activation_code(activation);
+        let then = self.take_activation_continuation(activation);
+        let withheld = Continuation::ArmingWithheld(Box::new(ArmingWithheld { code, then }));
+        let row = self.continuations.store(withheld);
+        self.stack.set_continuation(activation.offset, row);
+    }
+
+    /// Gives `activation` its own continuation back, an exit having ended
+    /// the stretch of machine code it withheld an arming in, and answers
+    /// the body the arming is of.
+    ///
+    /// # Panics
+    ///
+    /// If `activation` withholds none.
+    #[cfg(ns_jit)]
+    pub(crate) fn end_withholding_continuation(
+        &mut self,
+        activation: ActivationReference,
+    ) -> Rc<CompiledCode> {
+        let Continuation::ArmingWithheld(withheld) = self.take_activation_continuation(activation)
+        else {
+            unreachable!("internal: the exit was told of a frame that withholds an arming");
+        };
+        let ArmingWithheld { code, then } = *withheld;
+        let row = self.continuations.store(then);
+        self.stack.set_continuation(activation.offset, row);
+        code
+    }
+
+    /// Takes the continuation of `activation`, its row freed and its word
+    /// left naming it, for the caller to write.
+    #[cfg(ns_jit)]
+    fn take_activation_continuation(
+        &mut self,
+        activation: ActivationReference,
+    ) -> Continuation<'gc> {
+        self.check_activation(activation);
+        match self.stack.continuation(activation.offset) {
+            None => Continuation::Deliver,
+            Some(row) => self.continuations.take(row),
+        }
+    }
+
     /// The continuation `activation` applies to its value when it returns,
     /// looked through a return to a suspended sender
     /// (`Continuation::ReturnToSuspended`), which wraps it once the
-    /// activation is resumed: what the activation was pushed to do, whether
-    /// its sender is on the stack or suspended.
+    /// activation is resumed, and through a withheld arming
+    /// (`Continuation::ArmingWithheld`), which wraps either while machine
+    /// code runs: what the activation was pushed to do, whether its sender
+    /// is on the stack or suspended.
     fn activation_own_continuation(&self, activation: ActivationReference) -> &Continuation<'gc> {
         self.check_activation(activation);
-        let row = self.stack.continuation(activation.offset);
-        match self.continuations.get(row) {
+        match self.activation_settled_continuation(activation) {
             Continuation::ReturnToSuspended(suspended) => &suspended.then,
             own => own,
         }
@@ -11739,7 +11906,7 @@ impl<'gc> Heap<'gc> {
             ..FrameFlags::new(kind_tag::METHOD, argument_count, true, false)
         };
         let Ok(mask) = i32::try_from(GENERATION_MASK) else {
-            unreachable!("internal: a generation fits 31 bits");
+            unreachable!("internal: a generation fits 30 bits");
         };
         let Ok(flags_register) = u16::try_from(frame_header::FLAGS) else {
             unreachable!("internal: the header's words are numbered from 0 to 12");
@@ -12245,6 +12412,28 @@ impl<'gc> Heap<'gc> {
         };
         self.stack
             .set_header_word(activation.offset, frame_header::FLAGS, flags.word());
+    }
+
+    /// What `activation` was thrown out of by a trap, while the mark stands
+    /// (`FrameFlags::trapped`).
+    #[cfg(ns_jit)]
+    pub(crate) fn activation_trapped_in(
+        &self,
+        activation: ActivationReference,
+    ) -> Option<TrappedIn> {
+        self.check_activation(activation);
+        self.stack.trapped_in(activation.offset)
+    }
+
+    /// Marks `activation` as thrown out of `trapped_in` by a trap.
+    #[cfg(ns_jit)]
+    pub(crate) fn set_activation_trapped_in(
+        &mut self,
+        activation: ActivationReference,
+        trapped_in: TrappedIn,
+    ) {
+        self.check_activation(activation);
+        self.stack.set_trapped_in(activation.offset, trapped_in);
     }
 
     /// Makes the frames an exit materialized the stack's: `innermost` the
@@ -17445,7 +17634,8 @@ mod tests {
             feedback_base: FeedbackBase::NOT_ASSIGNED,
             reifies: false,
             optimized: false,
-            described: None,
+            index: 0,
+            described: false,
             raw_words: 0,
         };
         let frame = crate::jit::materialize::machine_frame(
@@ -22698,6 +22888,141 @@ mod tests {
         let resumed = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
         heap.pop_activation(resumed);
         let resumed = heap.resume_activation(bottom_frame, FeedbackBase::NOT_ASSIGNED);
+        heap.pop_activation(resumed);
+    }
+
+    /// A frame that withholds an arming while its machine code runs keeps
+    /// what it does with its value: an exit gives it back, a return finds it
+    /// inside, and a reader meanwhile looks through.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_withheld_arming_wraps_the_activation_s_own_continuation() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Withholding");
+        let delivers = heap
+            .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+            .expect("the stack holds the frame");
+        let evaluates = heap
+            .push_activation(
+                ActivationHeader {
+                    then: Continuation::Evaluated,
+                    ..suspendable_header(class, 0, 1)
+                },
+                Arguments::NONE,
+                1,
+            )
+            .expect("the stack holds the frame");
+
+        for (activation, is_base) in [(delivers, false), (evaluates, true)] {
+            let code = heap.activation_code(activation);
+            heap.withhold_arming_until_return(activation);
+            assert_eq!(heap.activation_is_evaluation_base(activation), is_base);
+            let withheld = heap.end_withholding_continuation(activation);
+            assert!(Rc::ptr_eq(&withheld, &code));
+        }
+        assert_eq!(heap.continuation_count(), 1, "the one of its own");
+
+        heap.withhold_arming_until_return(evaluates);
+        let Continuation::ArmingWithheld(withheld) = heap.pop_activation(evaluates).then else {
+            panic!("the return finds the arming")
+        };
+        assert!(matches!(withheld.then, Continuation::Evaluated));
+        let popped = heap.pop_activation(delivers);
+        assert!(matches!(popped.then, Continuation::Deliver));
+    }
+
+    /// A frame resumed above a suspended sender that withholds an arming
+    /// while its machine code runs still returns to that sender: a walk of
+    /// the senders, as the handler search makes from the stretch, goes on in
+    /// the suspended frame, not in the frame below on the stack. Nor does
+    /// such a frame deliver to the frame below it, where one that withholds
+    /// an arming and is an ordinary send's does.
+    #[cfg(ns_jit)]
+    // spec: vm.activation.sender-walks-reach-suspended
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_withheld_arming_hides_no_suspended_sender() {
+        use crate::interpreter::unwind::WalkedActivation;
+
+        fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
+            heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+                .expect("the stack holds the frame")
+        }
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Withholding");
+        let below = push(&mut heap, class);
+        let floor = heap.activation_stack_top();
+        let sender = push(&mut heap, class);
+        let sender_frame = heap.reify(sender);
+        push(&mut heap, class);
+        let top_frame = heap.suspend_activations(floor).expect("two suspended");
+        let top = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
+
+        for activation in [below, top] {
+            heap.withhold_arming_until_return(activation);
+        }
+
+        assert!(
+            heap.activation_suspended_sender(top)
+                .is_some_and(|found| found.same(sender_frame))
+        );
+        assert!(matches!(
+            WalkedActivation::Live(top).sender(&heap),
+            Some(WalkedActivation::Suspended(found)) if found.same(sender_frame)
+        ));
+        assert!(!heap.activation_delivers(top));
+        assert!(heap.activation_suspended_sender(below).is_none());
+        assert!(heap.activation_delivers(below));
+
+        for activation in [top, below] {
+            heap.end_withholding_continuation(activation);
+        }
+        heap.pop_activation(top);
+        let resumed = heap.resume_activation(sender_frame, FeedbackBase::NOT_ASSIGNED);
+        heap.pop_activation(resumed);
+        heap.pop_activation(below);
+    }
+
+    /// The mark of a frame a trap threw out goes with the activation: its
+    /// pop ends it for whatever is pushed at its offset next, and its
+    /// suspension takes it along and brings it back, a mark of the frame
+    /// below untouched.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trapped_frame_s_mark_goes_with_its_activation() {
+        fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
+            heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
+                .expect("the stack holds the frame")
+        }
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Trapped");
+        let [first, second] = [1, 2].map(|installation| TrappedIn {
+            installation,
+            run_outs: 7,
+        });
+        let below = push(&mut heap, class);
+        assert_eq!(heap.activation_trapped_in(below), None);
+        heap.set_activation_trapped_in(below, first);
+        let popped = push(&mut heap, class);
+        heap.set_activation_trapped_in(popped, second);
+        let offset = popped.offset;
+        heap.pop_activation(popped);
+        let top = push(&mut heap, class);
+        assert_eq!(top.offset, offset);
+        assert_eq!(heap.activation_trapped_in(top), None);
+        assert_eq!(heap.activation_trapped_in(below), Some(first));
+
+        heap.set_activation_trapped_in(top, second);
+        let (below_frame, top_frame) = (heap.reify(below), heap.reify(top));
+        heap.retain_registers(top);
+        heap.suspend_activations(0);
+        let resumed = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
+        assert_eq!(heap.activation_trapped_in(resumed), Some(second));
+        heap.pop_activation(resumed);
+        let resumed = heap.resume_activation(below_frame, FeedbackBase::NOT_ASSIGNED);
+        assert_eq!(heap.activation_trapped_in(resumed), Some(first));
         heap.pop_activation(resumed);
     }
 

@@ -10041,8 +10041,9 @@ which closed with it ([formal-model.md](design/formal-model.md)).
 - **The book**: every grammar block printed from the model by
   `generate-grammar` and checked current by the `lean` gate, which
   closed [issue 4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md).
-- **Left open**, the next work in the order the user decided on
-  2026-12-14 ([OPEN-WORK.md](OPEN-WORK.md), "Next"): splitting at a fast
+- **Left open**, in the order the user decided on 2026-12-14, standing
+  optimized frames now before them
+  ([OPEN-WORK.md](OPEN-WORK.md), "Next"): splitting at a fast
   path's merge
   ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
   then hot swap's batch B
@@ -10142,5 +10143,49 @@ Branch `feature/newspeaknext-syntax`. It closed
   to [issue 436](issues/0436-optimized-code-loads-a-literal-made-once-through-a-frame-node.md));
   the editor's warning of a factory parameter in a clause
   ([issue 437](issues/0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md)).
-  Next is splitting at a fast path's merge
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next").
+
+## Standing optimized frames: the design and its first two steps (2026-12-22)
+
+Plan: [standing-frames-first-steps](superpowers/plans/2026-12-22-0140-standing-frames-first-steps.md).
+Branch `feature/standing-optimized-frames`, the first of
+[issue 444](issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
+which stays open.
+
+- **The design** (with the user, 2026-12-22, in ten decisions;
+  [execution.md](design/execution.md), "Standing optimized frames"):
+  optimized frames stand while the collector, the unwinder and the
+  debugger look at them, hold their values in free slots a description
+  at each call names, and lie with every other tier's frames on one
+  stack of ns-next's own; eight steps, each measured before the next.
+- **The switch back after a collection** (execution.md, "On-stack
+  replacement into optimized code"; `jit::arm_for_switch_back`): an
+  optimized frame a collection's exit throws out goes back into its copy
+  at its next backward jump but one, where it waited a whole budget
+  before. The exit arms the body's budget to run out at once and keeps
+  the wait it replaced; every other exit arms nothing. `jit/budgets.rs`
+  is the one writer of the budgets but for the heap's clears, which tell
+  the slot, all but the clear of a code id a full collection reclaims.
+  How often the switch is taken, before and now, is counted in issue 444;
+  the rule is `r[vm.machine.switch-into-optimized-code]`.
+- **A frame a trap threw out stays out of the copy that trapped**
+  (`jit::held_out_of`) until its body's budget has run out of its own
+  wait, where it went straight back, trapped again and had a good copy
+  retired.
+- **Measured** against the tree before it (execution.md, "What the switch
+  back moved"): loops that allocate up to 1.8% faster, a loop that trapped
+  59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
+  and 0.8% slower once warm, every other benchmark program level.
+- **The trial on Windows** (execution.md, "Conditions";
+  `crates/ns-memory/tests/own_stack.rs`): Windows runs machine code on a
+  stack of our own -- leaf calls, panics, faults and their handlers, a
+  debugger, a sampling profiler and CET's shadow stack --, so the
+  decision for one own stack stands, under the conditions listed there.
+- **Left open** ([OPEN-WORK.md](OPEN-WORK.md), "Next"): the third
+  to the seventh step, in one plan (execution.md, "The order of building
+  it"), the conditions of Linux and macOS among them, and the eighth
+  once its count asks for it. Splitting at a fast path's merge
+  ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md))
+  follows the fifth step, which gives its values a place, and hot swap's
+  batch B
+  ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md))
+  comes after it.

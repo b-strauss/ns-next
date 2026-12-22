@@ -249,7 +249,11 @@ tier's foundation", "Speculation", "Inlining", "Floats in machine code",
 Splitting at a fast path's merge, the eleventh stage, decided on
 2026-12-08 ([issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
-is the road's next work; in the order the user decided on 2026-12-14
+comes after the free slots of standing optimized frames ([issue
+444](issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md);
+[execution.md](design/execution.md), "Standing optimized frames"), the
+road's next work, designed on 2026-12-22; in the order the user decided
+on 2026-12-14
 ([OPEN-WORK.md](OPEN-WORK.md), "Next") it comes before hot swap's batch
 B ([issue
 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) and the

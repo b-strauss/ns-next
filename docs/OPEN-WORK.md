@@ -8,7 +8,24 @@ piece of work.
 
 ## Next
 
-**Splitting at a fast path's merge** (decided with the user on 2026-12-08,
+**Standing optimized frames** (designed and ordered by the user on
+2026-12-22; [execution.md](design/execution.md), "Standing optimized
+frames"; [issue
+444](issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)):
+optimized frames stand while the collector, the unwinder and the
+debugger look at them, hold their values in free slots, and lie with
+every other tier's frames on one stack of ns-next's own. Eight steps,
+each measured before the next. The first two are done:
+the immediate switch back into optimized code after a collection, and
+the trial on Windows, which accepts a stack of our own ("Conditions"
+there). Next is one plan for the third to the seventh: the one stack,
+frames that survive a collection, calls into callees without machine
+code that leave the caller standing, arguments in registers and direct
+calls, and the escaping blocks of inlined methods ("The order of building
+it" there). The eighth waits for its count.
+
+**Splitting at a fast path's merge**, after the step that builds the free
+slots (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
 which takes [issue
@@ -175,7 +192,8 @@ word kept as its shadow; measured -8.82% on the geometric mean against
 +0.2 to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and
 its steady state level ("What unboxed floats moved").
 
-After splitting (above), road step 9's next stage is the **fourth, inlined
+The step of standing optimized frames (above) that lets a block escape
+from an inlined method is road step 9's **fourth stage, inlined
 frame objects and the non-local return into an inlined home**, with
 `NS_NEXT_STRESS_INLINED_FRAMES` ("The optimizing JIT", "Closures, frames and
 non-local return in inlined scopes", "Stages"), which lifts the plan's rule that

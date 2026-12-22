@@ -3619,9 +3619,7 @@ fn fill<'gc>(
         // (`materialize::leaf_frame`).
         #[cfg(ns_jit)]
         if !mutator.jit.optimize_stress() {
-            mutator
-                .heap
-                .raise_running_optimization_budget(jit::BUDGET_AFTER_CACHE_CHANGE);
+            jit::budgets::raise_running(&mut mutator.heap, jit::BUDGET_AFTER_CACHE_CHANGE);
         }
     }
 }

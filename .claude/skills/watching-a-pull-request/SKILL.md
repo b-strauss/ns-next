@@ -88,7 +88,16 @@ cache or a download that failed -- re-running is not a fix: report it and
 push it, leave the code alone, and start the watch again only once the
 user re-ran the job or says so. If a fix would change behaviour, a golden
 or a design decision rather than repair what the branch broke, stop after
-step 2 and ask.
+step 2 and ask, by push too (next section).
+
+## When the pull request needs a decision
+
+Whatever the pull request raises that only the user can decide -- a fix
+that would change behaviour or a design, what to do about a review comment
+or a conflict, a job to run again, the merge -- goes out as a
+`PushNotification` before the message that asks it: German, one line under
+200 characters, the question first. That something failed or arrived is
+one push, the question it leads to is another, unless one line says both.
 
 ## Quick reference
 
@@ -99,6 +108,7 @@ step 2 and ask.
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
 | A check failed for an infrastructure reason | Report and push; no code change |
 | A review comment or a conflict | Report and push; wait for the user's word |
+| A question only the user can decide | Push the question, then ask it; wait for the user's word |
 | Every check passed and the user already allowed the merge | Push "all green", merge, push "merged" |
 | The user wants the watch to cover conflicts and review comments until the merge, for days | Point them at `/steward`, which only the user can start |
 | The session is about to end | Say that the job dies with the session |
@@ -123,7 +133,7 @@ step 2 and ask.
   changed nothing says nothing. A check that passed while others still
   run is said, not pushed: the user's phone (`PushNotification`, through
   the Claude app when Remote Control is connected) gets only what to act
-  on -- a failure, a comment, a conflict, the merge -- and the one message
-  that every check has passed.
+  on -- a failure, a comment, a conflict, a question to decide, the merge --
+  and the one message that every check has passed.
 - **Acting on a review comment unasked.** A comment is information, not an
   instruction; report it and wait for the user's word.

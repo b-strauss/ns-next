@@ -275,7 +275,8 @@ pub enum TraceEventKind {
     /// A frame at the backward jump to `loop_head`, whose body or a
     /// caller's has an optimized copy, did not enter it for `reason`
     /// (`osr-optimized-refused`, its value `at=`): it goes on in baseline
-    /// code, and tries again a budget later. Not a trap: the copy stays.
+    /// code, and tries again once its body's budget has run out or a
+    /// collection's exit has armed it. Not a trap: the copy stays.
     OsrOptimizedRefused {
         loop_head: u32,
         reason: OptimizedSwitchRefusal,

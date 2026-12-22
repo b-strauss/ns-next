@@ -157,8 +157,9 @@ Rust 1.100.0, edition 2024, seven crates:
   non-local return, allocation and the barrier", "The code zone"), the
   optimizing JIT's first three stages, its unboxed floats and its
   on-stack replacement (`jit/optimizing/`: a body whose
-  budget -- a row per code id in `heap/optimization_budgets.rs`, which
-  its baseline code spends through a data word of each copy's -- runs
+  budget -- a row per code id in `heap/optimization_budgets.rs`, written
+  by `jit/budgets.rs` alone but for the clears, which are the heap's, and
+  spent by its baseline code through a data word of each copy's -- runs
   out is snapshotted at the next safepoint (`snapshot.rs`), built into
   an SSA graph (`build.rs`), each value tagged or a raw `Float64`
   (`represent.rs`: a float operation's `Float` and a constant, a phi
@@ -185,9 +186,13 @@ Rust 1.100.0, edition 2024, seven crates:
   the normal optimized copy at the poll of the loop's head, the poll's
   re-entry for a frame that never left the copy, once a check in Rust
   holds every fact the code past the poll assumes, read off the compile
-  (`metadata::entry_facts`), a refusal no trap but a retry a budget
-  later, the install arming the budget so that a frame in baseline code
-  exits to the interpreter at its next backward jump's spend, a reified
+  (`metadata::entry_facts`), a refusal no trap but a retry at the
+  budget's next run-out, the install arming the budget so that a frame in
+  baseline code exits to the interpreter at its next backward jump's
+  spend, and so a collection's exit for each optimized frame it throws
+  out, the wait it replaces kept (`jit::arm_for_switch_back`), a frame a
+  trap threw out held out of the copy that trapped until its body's
+  budget has run out of its own wait (`jit::held_out_of`), a reified
   frame into the copy's optimized twin, an optimizing compile of its
   own from a tree taken at its first such switch, planned afresh, whose
   own returns divorce the frame, whose own `MakeClosure`s close over it
@@ -919,6 +924,9 @@ do not run on without end: what the findings show decides, never their
 count, and findings that are one cause in new shapes get the cause fixed
 instead of the next case. A finding older than the branch in
 something it does not work on goes to the user, who says where it belongs.
+A finding that shares its cause with one the branch made, or lies in the
+mechanism the branch works on, is the branch's own, however old it is: it
+is fixed there without asking, and the ruling is recorded.
 
 ## Invariants that are easy to break
 
@@ -1336,6 +1344,13 @@ implementation (`superpowers:subagent-driven-development`). A "yes" to
 a decision is that decision and no order to build. Before the plan is
 approved there is no branch and no change to code or tests. A small,
 self-contained change the user asks for directly needs no plan.
+
+A design is built by one plan. It is split into several only where a
+result can still overturn a decision the later steps rest on, never
+because steps build on each other; the plan ends at that result, and the
+split and its reason are put to the user with the plan. A design the user
+approved is not changed afterwards without telling them what changed and
+why.
 
 The suites run under `cargo-nextest` (`cargo install cargo-nextest --locked`),
 and the commit gate builds the specification with mdBook 0.5.4

@@ -3462,6 +3462,9 @@ impl<'gc> Mutator<'gc> {
             Continuation::Evaluated => {
                 unreachable!("internal: vm::finish ends an evaluation itself")
             }
+            Continuation::ArmingWithheld(_) => {
+                unreachable!("internal: vm::finish makes a withheld arming again itself")
+            }
             // A method breakpoint's condition at an exit by an unwind
             // answered: the exit is decided, and the unwind goes on.
             Continuation::ExitEvaluated(pending) => Err(self.exit_evaluated(*pending, value)),

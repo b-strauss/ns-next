@@ -162,16 +162,17 @@ pub(super) mod kind_tag {
 
 /// Where each field of `FrameFlags` sits in the flags word's
 /// `SmallInteger`: the kind tag in bits 0-7, the argument count in bits
-/// 8-23, `counted` at 24, `retains_registers` at 25, `compiled` at 26 and,
-/// in a debug build, the 31-bit generation in bits 27-57, and a compiled
-/// block's call shift in bits 58-59 (`CALL_SHIFT_BITS`); 60 bits, inside
-/// 61.
+/// 8-23, `counted` at 24, `retains_registers` at 25, `compiled` at 26,
+/// `trapped` at 27 and, in a debug build, the 30-bit generation in bits
+/// 28-57, and a compiled block's call shift in bits 58-59
+/// (`CALL_SHIFT_BITS`); 60 bits, inside 61.
 pub(crate) const KIND_TAG_MASK: u64 = 0xFF;
 pub(crate) const ARGUMENT_COUNT_SHIFT: u32 = 8;
 pub(crate) const ARGUMENT_COUNT_MASK: u64 = 0xFFFF;
 pub(crate) const COUNTED_BIT: u64 = 1 << 24;
 pub(crate) const RETAINS_REGISTERS_BIT: u64 = 1 << 25;
 pub(crate) const COMPILED_BIT: u64 = 1 << 26;
+const TRAPPED_BIT: u64 = 1 << 27;
 /// Past every field of `FrameFlags`, which reads none of them: the slots a
 /// compiled call shifted a block's frame up by, so that the block writes
 /// none of the send's slots (`jit::targets`'s closure stubs). Written by the
@@ -181,9 +182,9 @@ pub(crate) const COMPILED_BIT: u64 = 1 << 26;
 #[cfg(ns_jit)]
 pub(crate) const CALL_SHIFT_BITS: u64 = 0b11 << 58;
 #[cfg(debug_assertions)]
-pub(crate) const GENERATION_SHIFT: u32 = 27;
+pub(crate) const GENERATION_SHIFT: u32 = 28;
 #[cfg(debug_assertions)]
-const GENERATION_MASK: u64 = 0x7FFF_FFFF;
+const GENERATION_MASK: u64 = 0x3FFF_FFFF;
 /// The bits below a `SmallInteger`'s payload.
 pub(crate) const SMALL_INTEGER_TAG_BITS: u32 = 3;
 /// A `SmallInteger`'s tag.
@@ -212,8 +213,14 @@ pub(super) struct FrameFlags {
     /// frame's words are the interpreter's, so clearing the bit is the
     /// whole conversion to an interpreted frame.
     pub(super) compiled: bool,
+    /// Whether a trap threw the frame out of an optimized copy, which the
+    /// stack's `TrappedFrames` names. Every push writes the flags word
+    /// whole, so that no later activation at the same offset holds the
+    /// bit, and only a frame the run loop runs or enters machine code at
+    /// has it: machine code writes no such frame's flags word.
+    pub(super) trapped: bool,
     /// The activation's generation, which a debug build checks every
-    /// `ActivationReference` against; 31 bits.
+    /// `ActivationReference` against; 30 bits.
     #[cfg(debug_assertions)]
     pub(super) generation: u32,
 }
@@ -235,19 +242,20 @@ impl FrameFlags {
             counted,
             retains_registers,
             compiled: false,
+            trapped: false,
             #[cfg(debug_assertions)]
             generation: 0,
         }
     }
 
-    /// These flags with the generation `generation`, which must fit 31
+    /// These flags with the generation `generation`, which must fit 30
     /// bits.
     #[cfg(debug_assertions)]
     #[inline(always)]
     pub(super) fn with_generation(self, generation: u32) -> FrameFlags {
         debug_assert!(
             u64::from(generation) <= GENERATION_MASK,
-            "internal: a generation fits 31 bits"
+            "internal: a generation fits 30 bits"
         );
         FrameFlags { generation, ..self }
     }
@@ -279,6 +287,9 @@ impl FrameFlags {
         if self.compiled {
             payload |= COMPILED_BIT;
         }
+        if self.trapped {
+            payload |= TRAPPED_BIT;
+        }
         #[cfg(debug_assertions)]
         {
             payload |= (u64::from(self.generation) & GENERATION_MASK) << GENERATION_SHIFT;
@@ -297,6 +308,7 @@ impl FrameFlags {
             counted: payload & COUNTED_BIT != 0,
             retains_registers: payload & RETAINS_REGISTERS_BIT != 0,
             compiled: payload & COMPILED_BIT != 0,
+            trapped: payload & TRAPPED_BIT != 0,
             #[cfg(debug_assertions)]
             generation: ((payload >> GENERATION_SHIFT) & GENERATION_MASK) as u32,
         }
@@ -984,9 +996,9 @@ mod tests {
     }
 
     /// The generations a debug build's flags word must carry: the least
-    /// and the most the 31-bit counter reaches.
+    /// and the most the 30-bit counter reaches.
     #[cfg(debug_assertions)]
-    const GENERATIONS: [u32; 2] = [0, 0x7FFF_FFFF];
+    const GENERATIONS: [u32; 2] = [0, 0x3FFF_FFFF];
     #[cfg(not(debug_assertions))]
     const GENERATIONS: [u32; 1] = [0];
 
@@ -998,9 +1010,13 @@ mod tests {
                     for (retains_registers, compiled) in
                         [(false, false), (true, false), (false, true), (true, true)]
                     {
-                        for generation in GENERATIONS {
+                        for (generation, trapped) in GENERATIONS
+                            .into_iter()
+                            .flat_map(|generation| [(generation, false), (generation, true)])
+                        {
                             let flags = FrameFlags {
                                 compiled,
+                                trapped,
                                 ..FrameFlags::new(
                                     kind_tag,
                                     argument_count,
@@ -1047,12 +1063,19 @@ mod tests {
             }),
             1 << 26
         );
+        assert_eq!(
+            payload(FrameFlags {
+                trapped: true,
+                ..FrameFlags::new(kind_tag::METHOD, 0, false, false)
+            }),
+            1 << 27
+        );
         #[cfg(debug_assertions)]
         assert_eq!(
             payload(
-                FrameFlags::new(kind_tag::METHOD, 0, false, false).with_generation(0x7FFF_FFFF)
+                FrameFlags::new(kind_tag::METHOD, 0, false, false).with_generation(0x3FFF_FFFF)
             ),
-            0x7FFF_FFFF << 27
+            0x3FFF_FFFF << 28
         );
     }
 
