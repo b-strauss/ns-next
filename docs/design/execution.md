@@ -14781,18 +14781,22 @@ optimized frame of the stretch leaves its code before the collector runs,
 the callers of the frame that met the request among them, and only the
 innermost can go back in at its poll. The others go on in baseline code
 though nothing their copies speculated on failed, and would stay there for
-a whole budget. So where an exit is made with a safepoint requested, or by
-an allocation that found eden full (`ExitKind::EdenFull`), the walk notes
-each optimized frame it leaves with the bodies of its scopes
-(`materialize::note_thrown_out`), and once the exit is taken the row of
-each such body is armed at 0, unless the frame waits to go back in at its
-poll (`StoppedAtPoll`) -- one that then cannot is armed for after the
-safepoint. A body is armed only if the copy, or for a reified frame its
-twin, has a poll that takes frames at a loop of that very scope: no switch
-could answer another's run-out. The frame leaves at its next backward jump
-and, as after an install, runs one turn interpreted, up to the jump that
-switches it. An exit for any other reason arms nothing: it may come back
-at every turn, and going straight back in would only meet it again.
+a whole budget. So where an exit other than a trap is made with a
+safepoint requested, or by an allocation that found eden full
+(`ExitKind::EdenFull`), the walk notes each optimized frame it leaves with
+the bodies of its scopes (`materialize::note_thrown_out`), and once the
+exit is taken the row of each such body is armed at 0, unless the frame
+waits to go back in at its poll (`StoppedAtPoll`) -- one that then cannot is
+armed for after the safepoint. A body is armed only if the copy, or for a
+reified frame its twin, has a poll that takes frames at a loop of that very
+scope: no switch could answer another's run-out. The frame leaves at its
+next backward jump and, as after an install, runs one turn interpreted, up
+to the jump that switches it. An exit for any other reason arms nothing: it
+may come back at every turn, and going straight back in would only meet it
+again. A trap is such an exit also with a safepoint requested, between the
+allocation that asked for it and the next poll: its speculation failed
+whether a collection is due or not. The callers it throws out wait a budget
+with it.
 
 For the same reason such an exit ends the armings it finds, an install's
 among them (`materialize::end_switch_armings`): after an exit that is no
@@ -14802,7 +14806,12 @@ the wait its arming replaced. A frame enters a copy without its body's row
 running out where an inlined loop's run-out folds it in, at the
 interpreter's own backward jump and by a push, and the row stays at 0
 behind it. Left there, it would send the frame back at its next backward
-jump to the trap it left at, whose second trap retires a good copy. Every
+jump to the trap it left at, whose second trap retires a good copy. That
+holds for a frame that goes on in baseline code, as the callers do once
+they are returned to. The innermost goes on interpreted, and its next
+backward jump into machine code tries the switch whatever its row holds,
+as does the backward jump at whose poll a frame leaves baseline code for a
+safepoint (`vm::after_safepoint`). Every
 scope the copy laid out counts, not only the chain the exit stood in,
 since another inlined body's loop, run as a frame of its own after the
 exit, would switch back into the same copy. A body armed for nothing costs
@@ -14823,10 +14832,12 @@ it rather than the row (`budgets::raise_running`). `--jit-statistics`
 counts the bodies armed (`switch_back_armings`).
 
 The row names no activation, so an entry of the body, or a backward jump
-of another activation of it, can take the run-out: the frame thrown out
-then waits the body's budget. An arming of its own for each activation
-would leave the row at 0 for the others, each of whose spends would call
-the leaf.
+of another activation of it, can take the run-out, and an exit that is no
+collection's can end the arming where it throws another activation out of
+a copy that has a scope for the body, a callee's that inlined the same
+loop, say: the frame thrown out first then waits the body's budget. An
+arming of its own for each activation would leave the row at 0 for the
+others, each of whose spends would call the leaf.
 
 Whoever else arms or parks a budget -- for another frame, another key, a
 compile requested, put off or dropped, a copy installed or retired --

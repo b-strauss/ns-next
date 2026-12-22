@@ -112,7 +112,8 @@ pub(crate) struct ThrownOut {
 /// Notes that the exit threw the frame at `offset`, which ran `installed`
 /// at the point `inlined`, out of its optimized code, where the exit is a
 /// collection's: made with a safepoint requested, or by an allocation that
-/// found eden full, which requests one as it runs again. Such an exit says
+/// found eden full, which requests one as it runs again, and never a
+/// trap, which failed whether a collection is due or not. Such an exit says
 /// nothing against the code, unlike any other, which going straight back
 /// in would only meet again: that one ends what is left of an earlier
 /// arming instead (`end_switch_armings`). Asked of what holds at this
@@ -127,7 +128,8 @@ fn note_thrown_out(
     offset: u32,
 ) {
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
-    let for_a_collection = kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested();
+    let for_a_collection = kind == ExitKind::EdenFull as u64
+        || (kind != ExitKind::Trap as u64 && mutator.heap.safepoint_requested());
     if !installed.optimized {
         return;
     }

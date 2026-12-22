@@ -3800,7 +3800,11 @@ mod leftover_armings {
           ) : ()
           class Other = Object new () (
             public weight = (
-              ^1
+              |
+                index ::= 0.
+              |
+              [index < 2] whileTrue: [index:: index + 1].
+              ^index - 1
             )
           ) : ()
           ask: value = (
@@ -3853,6 +3857,19 @@ mod leftover_armings {
           )
           public late = (
             limit:: 3000.
+          )
+          public making: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+              made
+            |
+            [turn < turns] whileTrue: [
+              made:: turn = 30 ifTrue: [{turn. turn}] ifFalse: [usual].
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
           )
           public run: turns = (
             |
@@ -3928,16 +3945,25 @@ mod leftover_armings {
             expect_ok(answer, name);
         }
 
-        /// Sends `run:`, whose answer is its turns, and answers what the
-        /// JIT did before and after, and how many scavenges ran.
+        /// Sends `run:` (`answered`).
         fn run(&mut self, turns: i64) -> (JitStatistics, JitStatistics, usize) {
+            self.answered("run:", turns)
+        }
+
+        /// Sends `selector`, whose answer is its turns, and answers what the
+        /// JIT did before and after, and how many scavenges ran.
+        fn answered(
+            &mut self,
+            selector: &str,
+            turns: i64,
+        ) -> (JitStatistics, JitStatistics, usize) {
             let scavenges = self.interpreter.collector_statistics().scavenges;
             let before = self.interpreter.jit_statistics();
             let argument = self.interpreter.stash(Value::small_integer(turns));
-            let answer = self
-                .interpreter
-                .send(&self.instance, Symbol::intern("run:"), &[argument]);
-            let answer = expect_ok(answer, "run:");
+            let answer =
+                self.interpreter
+                    .send(&self.instance, Symbol::intern(selector), &[argument]);
+            let answer = expect_ok(answer, selector);
             let sum = self
                 .interpreter
                 .enter(|mutator| mutator.fetch(&answer).as_small_integer());
@@ -4079,6 +4105,32 @@ mod leftover_armings {
         assert_eq!(after.budget_exits, before.budget_exits);
         assert!(subject.waits("run:"));
         assert!(subject.waits("inner:then:"));
+    }
+
+    /// A trap is no collection's exit though a collection is due: the tuple
+    /// `making:` makes requests a scavenge, without an exit, and the trap
+    /// follows in the same turn, before any poll. The loop of `Other`'s
+    /// `weight` then takes the safepoint, so that `making:`'s frame, which
+    /// would leave for it at its own poll, goes on in baseline code.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_with_a_safepoint_requested_arms_nothing() {
+        let mut subject = Subject::new(5_000);
+        for _ in 0..10 {
+            subject.answered("making:", 2_000);
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        subject.interpreter.set_scavenge_threshold(8);
+        subject.set("changing");
+        let (before, after, scavenges) = subject.answered("making:", 35);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert_eq!(scavenges, 1);
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(after.traps - before.traps, 1);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert!(subject.waits("making:"));
     }
 
     /// An arming a trap ended is made again by the next collection's exit,

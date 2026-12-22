@@ -2679,40 +2679,42 @@ neither lowering makes a loop's head, but a body an image carries may --
 since a backward jump to a scope's first instruction stands past the
 inlined scope's entry, which a poll describes at the sender's send. A
 frame of optimized code that a collection's exit threw out -- one made
-with a safepoint requested, or by an allocation that found eden full --
+with a safepoint requested, but for a trap, which is never a
+collection's, or by an allocation that found eden full --
 tries at its next backward jump in baseline code, if the copy has a poll
 that takes frames at a loop of its body, unless an entry of the body or a
 backward jump of another activation of it took the budget's run-out
-first, after which it waits the budget; any other frame going on in
-baseline code tries once its body's budget has run out, which the
-install of a copy has it do at once. The collection's arming
-keeps the wait it replaced: its run-out, the frame switched or not, puts
-back what was left of it, less what was spent, and requests no
-optimization unless that wait ran out as well, so that no collection
-puts off the copy of another key. Until that run-out nothing else that
-arms or parks the body's budget ends the arming, but changes the kept wait
-alone, unless a copy of the body is freed and none that runs it is left,
-or the body's machine code is freed. An exit that is no collection's ends
-it, and an install's arming too, for every body the copy it throws a frame
-out of has a scope for, each budget back at the wait the arming replaced:
-the frame waits its budget, and is not sent straight back to where it
-left. A refused frame goes on in
-baseline code, the copy kept, and tries again when its body's budget runs
-out where its refusal may pass -- a value of another kind or constant,
-two words no longer one value, or no room -- but a
-frame reified among the activations a copy would inline, which none
-takes while it lives, is not sent to try, nor a reified frame its own
-copy can never take -- the copy's twin refused for good, or no poll of
-its own scope taking frames in the twin, or in the copy while no twin
-is compiled --, nor a frame at its body's
-entry, which stands at no loop's head, nor a frame whose facts the
-poll fails for a reason that lasts as long as the frames live --
-another scope chain, receiver class or feedback base, a reified frame,
-an eliminated block or no poll: such a frame asks for the recompile
-walk instead, and where the walk ends at the frame itself its budget
-waits the plain wait; the activations the copy inlined
-are taken out of the stack's bookkeeping as a poll's re-entry takes
-them.
+first, or an exit that is no collection's threw another activation out of
+a copy that has a scope for the body, after which it waits the budget;
+any other frame going on in baseline code tries once its body's budget has
+run out, which the install of a copy has it do at once. The collection's
+arming keeps the wait it replaced: its run-out, the frame switched or not,
+puts back what was left of it, less what was spent, and requests no
+optimization unless that wait ran out as well, so that no collection puts
+off the copy of another key. Until that run-out nothing else that arms or
+parks the body's budget ends the arming, but changes the kept wait alone,
+unless a copy of the body is freed and none that runs it is left, or the
+body's machine code is freed. An exit that is no collection's ends it, and
+an install's arming too, for every body the copy it throws a frame out of
+has a scope for, each budget back at the wait the arming replaced: a frame
+that goes on in baseline code waits its budget, and is not sent straight
+back to where it left, while one that goes on interpreted tries the switch
+at its next backward jump into machine code, and one that leaves baseline
+code for a safepoint at a backward jump's poll tries it at that jump. A
+refused frame goes on in baseline code, the copy kept, and tries again when
+its body's budget runs out where its refusal may pass -- a value of another
+kind or constant, two words no longer one value, or no room -- but a frame
+reified among the activations a copy would inline, which none takes while it
+lives, is not sent to try, nor a reified frame its own copy can never take
+-- the copy's twin refused for good, or no poll of its own scope taking
+frames in the twin, or in the copy while no twin is compiled --, nor a frame
+at its body's entry, which stands at no loop's head, nor a frame whose facts
+the poll fails for a reason that lasts as long as the frames live -- another
+scope chain, receiver class or feedback base, a reified frame, an eliminated
+block or no poll: such a frame asks for the recompile walk instead, and
+where the walk ends at the frame itself its budget waits the plain wait; the
+activations the copy inlined are taken out of the stack's bookkeeping as a
+poll's re-entry takes them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),

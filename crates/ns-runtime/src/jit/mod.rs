@@ -12995,6 +12995,58 @@ mod tests {
             });
         }
 
+        /// A cache fill's raise lifts the running body's wait where it
+        /// stands: in the row, or beside it while a switch back is
+        /// pending, whose 0 the row keeps; the arming grows with it, and a
+        /// wait past the raise is left alone.
+        // spec: vm.machine.switch-into-optimized-code
+        #[test]
+        fn a_cache_fill_raises_the_running_body_s_wait() {
+            use crate::jit::budgets;
+
+            let mut interpreter = pinning_the_budget();
+            interpreter.enter(|mutator| {
+                let code = body_with_a_loop();
+                enter_twice(&mut mutator.jit, &code);
+                crate::jit::after_compile_trigger(mutator);
+                let class = mutator.builtin_class(crate::types::BuiltinClass::Object);
+                let activation = mutator
+                    .heap
+                    .push_activation(
+                        crate::heap::ActivationHeader {
+                            receiver: crate::Value::object(class),
+                            current_class: Some(class),
+                            kind: crate::types::ActivationKind::Factory(class),
+                            method: None,
+                            feedback_base: FeedbackBase::NOT_ASSIGNED,
+                            code: Rc::clone(&code),
+                            then: crate::types::Continuation::Deliver,
+                            counted: true,
+                        },
+                        crate::interpreter::Arguments::NONE,
+                        code.registers_above_header(),
+                    )
+                    .unwrap_or_else(|_| panic!("the stack holds the frame"));
+                let stands = |mutator: &crate::interpreter::Mutator<'_>, row, wait, armed| {
+                    assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(row));
+                    assert_eq!(code.jit.budget.replaced_wait(), wait);
+                    assert_eq!(code.jit.budget.arming().armed, armed);
+                };
+                budgets::arm_wait(mutator, &code, 1_000, 1_000);
+                budgets::raise_running(&mut mutator.heap, 3_000);
+                stands(mutator, 3_000, None, 3_000);
+                budgets::raise_running(&mut mutator.heap, 2_000);
+                stands(mutator, 3_000, None, 3_000);
+
+                assert!(budgets::arm_switch_back(mutator, &code));
+                budgets::raise_running(&mut mutator.heap, 5_000);
+                stands(mutator, 0, Some(5_000), 5_000);
+                budgets::raise_running(&mut mutator.heap, 4_000);
+                stands(mutator, 0, Some(5_000), 5_000);
+                let _ = mutator.heap.pop_activation(activation);
+            });
+        }
+
         /// Every arming that ends a parked budget -- after the compile of
         /// another frame's body, for an optimization put off, for a
         /// request dropped -- keeps the switch back a collection's exit
