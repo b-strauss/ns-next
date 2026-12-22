@@ -62,7 +62,8 @@ interpreter registers across a send are as above.
 
 As designed in [execution.md](../design/execution.md), "Standing
 optimized frames", in the steps of its "The order of building it", each
-step with a plan and a measurement of its own.
+measured before the next: the first two by a plan of their own, the third
+to the seventh by one plan, the eighth once its count asks for it.
 
 ### Prior art
 

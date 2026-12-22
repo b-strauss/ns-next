@@ -10156,8 +10156,7 @@ which stays open.
   optimized frames stand while the collector, the unwinder and the
   debugger look at them, hold their values in free slots a description
   at each call names, and lie with every other tier's frames on one
-  stack of ns-next's own; eight steps, each with a plan and a
-  measurement of its own.
+  stack of ns-next's own; eight steps, each measured before the next.
 - **The switch back after a collection** (execution.md, "On-stack
   replacement into optimized code"; `jit::arm_for_switch_back`): an
   optimized frame a collection's exit throws out goes back into its copy
@@ -10174,12 +10173,10 @@ which stays open.
   stack of our own -- leaf calls, panics, faults and their handlers, a
   debugger, a sampling profiler and CET's shadow stack --, so the
   decision for one own stack stands, under the conditions listed there.
-- **Left open** ([OPEN-WORK.md](OPEN-WORK.md), "Next"): the third step,
-  the one stack and calls into callees without machine code that leave
-  the caller standing, whose plan needs a question decided first, what a
-  collection does with an optimized caller that stands (execution.md,
-  "The order of building it"), and the conditions of Linux and macOS;
-  then the five later steps. Splitting at a fast path's merge
+- **Left open** ([OPEN-WORK.md](OPEN-WORK.md), "Next"): the third
+  to the seventh step, in one plan (execution.md, "The order of building
+  it"), the conditions of Linux and macOS among them, and the eighth
+  once its count asks for it. Splitting at a fast path's merge
   ([issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md))
   follows the fifth step, which gives its values a place, and hot swap's
   batch B

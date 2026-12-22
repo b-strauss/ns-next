@@ -16158,7 +16158,7 @@ What a program observes stays as it is but for decision 8.
   used the running entry's block would overwrite the ones that entry
   returns by.
 - **The conditions of Linux and macOS, AArch64 included, are open** and
-  are settled for step 3's plan. A signal's frame is written on the
+  are settled in the plan of steps 3 to 7. A signal's frame is written on the
   stack it interrupts unless the handler asks for another, so the own
   stack needs room below its deepest frame there too. The trial's
   general tests are written for every x86_64 system; on AArch64 nothing
@@ -16196,7 +16196,9 @@ that grows downwards.
 
 ### The order of building it
 
-Each step has a plan of its own and is measured before the next.
+Steps 1 and 2 had a plan of their own, since the trial could overturn
+decision 3. Steps 3 to 7 are one plan; step 8 waits for its count. Each
+step is measured before the next.
 
 1. The immediate switch back into optimized code after a collection, a
    small step on today's frames. Built: "On-stack replacement into
@@ -16214,40 +16216,17 @@ Each step has a plan of its own and is measured before the next.
 
 Splitting comes after step 5, which gives its values a place.
 
-**Open under step 3, for the user to decide before its plan**: what a
-collection does with an optimized caller that stands. Step 3 lets a
-caller stand while an interpreted callee runs, but the descriptions by
-which the collector reads such a frame, and the exit at the return by
-which it leaves its code, come with step 5. A collection inside the
-callee then meets a frame that is not yet the interpreter's -- scopes
-without their headers, raw floats, blocks not made -- and whose return
-address leads into optimized code. It meets every optimized frame of
-the stretch so, not only the callee's direct caller: where optimized A
-calls compiled B and B calls C, which has no machine code, A stands too.
-Today's exit writes out all of them. Three options:
-
-- **Finish the frame in place** at the safepoint, which today's layout
-  allows, and have the code after the call test a word and leave for
-  the baseline code. No return address is rewritten, so A learns of it
-  only once B's plain `ret` is back in its code. It costs the test after
-  every call optimized code makes into another body and does not inline,
-  whatever that body has or has not, collection or not; and the
-  write-out of every optimized frame of the stretch at a collection,
-  after which each goes on in baseline code as today. Step 5 takes both
-  out again.
-- **Move the exit at the return** (decision 9) into step 3. Calls pay no
-  test. It costs a rewritten return address for each optimized frame of
-  the stretch already here, with what CET's shadow stack asks of it
-  ("Conditions"), and a larger step 3; the frames are still
-  finished in place until step 5 describes them.
-- **Let only baseline callers stand** in step 3; optimized callers exit
-  as today until step 5. Nothing is built that step 5 takes out. It
-  costs the gain of step 3 until then for optimized callers, whose
-  calls into callees without machine code stay full exits, and for every
-  baseline caller with an optimized frame further out in the stretch: B
-  cannot stand while A has to exit, since B returns into A's code.
-  A call then leaves its callers standing only where the whole stretch
-  is baseline code, and there are two kinds of calls meanwhile.
+Inside that plan no caller stands over a callee without machine code
+before step 5's parts are there: the descriptions by which the collector
+reads an optimized frame, and the exit at the return by which such a
+frame leaves its code. Built the other way round, a collection inside
+the callee would meet optimized frames that are not yet the
+interpreter's -- scopes without their headers, raw floats, blocks not
+made -- and whose return addresses lead into optimized code, every one
+of the stretch and not the callee's direct caller alone. That would need
+a way out of its own, which step 5 takes away again: a test after every
+call that is not inlined, frames finished in place, or optimized callers
+that go on exiting. The plan confirms that this order leaves none of it.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;

@@ -15,12 +15,14 @@ frames"; [issue
 optimized frames stand while the collector, the unwinder and the
 debugger look at them, hold their values in free slots, and lie with
 every other tier's frames on one stack of ns-next's own. Eight steps,
-each with a plan and a measurement of its own. The first two are done:
+each measured before the next. The first two are done:
 the immediate switch back into optimized code after a collection, and
 the trial on Windows, which accepts a stack of our own ("Conditions"
-there). Next is the third, the one stack and calls into callees without
-machine code that leave the caller standing, which needs a question
-decided ("The order of building it" there) and then its plan.
+there). Next is one plan for the third to the seventh: the one stack,
+frames that survive a collection, calls into callees without machine
+code that leave the caller standing, arguments in registers and direct
+calls, and the escaping blocks of inlined methods ("The order of building
+it" there). The eighth waits for its count.
 
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
