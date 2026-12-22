@@ -19,7 +19,8 @@ each with a plan and a measurement of its own. The first two are done:
 the immediate switch back into optimized code after a collection, and
 the trial on Windows, which accepts a stack of our own ("Conditions"
 there). Next is the third, the one stack and calls into callees without
-machine code that leave the caller standing, which needs its plan.
+machine code that leave the caller standing, which needs a question
+decided ("The order of building it" there) and then its plan.
 
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,

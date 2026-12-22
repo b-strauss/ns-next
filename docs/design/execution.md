@@ -15970,13 +15970,17 @@ These rules are rewritten in the commits that make them untrue:
 - `r[vm.machine.observers-after-exit]`,
   `r[vm.machine.optimized-frame-is-interpreters]`,
   `r[vm.machine.exit-writes-every-scope]`,
+  `r[vm.machine.registers-held-between-frame-nodes]`,
   `r[vm.machine.raw-area]` and `r[vm.machine.float-shadow]` (decisions 1
   and 2);
 - `r[vm.machine.no-return-address-at-safepoint]`,
   `r[vm.heap.no-native-frame-below-safepoint]`,
   `r[vm.machine.entry-returns-to-its-caller]`,
-  `r[vm.machine.exited-frame-returns-through-loop]` and
-  `r[vm.machine.return-address-slot]` (decision 3);
+  `r[vm.machine.exited-frame-returns-through-loop]`,
+  `r[vm.machine.return-address-slot]`, `r[vm.machine.leaf-contract]`,
+  since Newspeak code runs below a machine frame that stands, and
+  `r[vm.machine.entry-block-current]`, since each nested entry has a
+  block of its own (decision 3);
 - `r[vm.activation.closure-home-derived]` and
   `r[vm.machine.reify-only-in-twin]` (decision 7);
 - `r[vm.activation.dead-registers-nilled]` and
@@ -16083,6 +16087,9 @@ What a program observes stays as it is but for decision 8.
   fault's record and the processor's state there and runs the handlers
   on it: 2,624 bytes in the trial, more where a handler needs more or
   the processor has wider registers. The entry's check counts this room.
+- **The own stack keeps zero words above its outermost frame**, where a
+  walker that knows nothing of it ends: necessary for such a walk, not
+  sufficient ("A sampling profiler" above).
 - **An entry checks the room of both stacks.** The code's frames take
   the own stack's and its leaf calls the thread's, so neither check
   stands for the other.
@@ -16090,6 +16097,12 @@ What a program observes stays as it is but for decision 8.
   pointers are kept in words of the block, so a call back from C that
   used the running entry's block would overwrite the ones that entry
   returns by.
+- **The conditions of Linux and macOS, AArch64 included, are open** and
+  are settled for step 3's plan. A signal's frame is written on the
+  stack it interrupts unless the handler asks for another, so the own
+  stack needs room below its deepest frame there too. The trial's
+  general tests are written for every x86_64 system; on AArch64 nothing
+  was tried.
 - **What reads the thread's stack today changes with the stack.**
   `native_stack::machine_word` reads between the leaf call's stack
   pointer in the entry block and the entry's frame, which then lie on
@@ -16140,6 +16153,31 @@ Each step has a plan of its own and is measured before the next.
 8. The second entry for raw floats, if the count asks for it.
 
 Splitting comes after step 5, which gives its values a place.
+
+**Open under step 3, for the user to decide before its plan**: what a
+collection does with an optimized caller that stands. Step 3 lets a
+caller stand while an interpreted callee runs, but the descriptions by
+which the collector reads such a frame, and the exit at the return by
+which it leaves its code, come with step 5. A collection inside the
+callee then meets a frame that is not yet the interpreter's -- scopes
+without their headers, raw floats, blocks not made -- and whose return
+address leads into optimized code. Three options:
+
+- **Finish the frame in place** at the safepoint, which today's layout
+  allows, and have the code after the call test a word and leave for
+  the baseline code. No return address is rewritten. It costs the test
+  after every such call, collection or not, and the write-out of the
+  frame at a collection, after which the frame goes on in baseline code
+  as today; step 5 takes both out again.
+- **Move the exit at the return** (decision 9) into step 3. Calls pay no
+  test. It costs a rewritten return address already here, with what
+  CET's shadow stack asks of it ("Conditions"), and a larger step 3; the
+  frame is still finished in place until step 5 describes it.
+- **Let only baseline callers stand** in step 3; optimized callers exit
+  as today until step 5. Nothing is built that step 5 takes out. It
+  costs the gain of step 3 for optimized callers, whose calls into
+  callees without machine code stay full exits until then, and two
+  kinds of callers meanwhile.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;
