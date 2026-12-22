@@ -64,19 +64,19 @@
 - [ ] **Step 6: Update the rule and the design section.** The rule says that a frame a collection's exit threw out tries at its next backward jump, any other a budget later, and that the arming keeps the wait it replaced. In "The order of building it", step 1 says it is built and names the section.
 - [ ] **Step 7:** `cargo xtask gates commit`, then commit: `perf(jit): a loop a collection threw out goes back into its optimized code at once`.
 
-### Task 2: What the switch back moved
+### Task 2: What the switch back moved, an interim measurement
 
 **Files:**
-- Modify: `docs/design/execution.md` (the section Task 1 wrote), `docs/issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md` (its Motivation's numbers)
+- Modify: `docs/issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md` (its Motivation's numbers)
 
 **Interfaces:**
 - Consumes: `JitStatistics::switch_back_armings`, printed by `--jit-statistics`.
 
-- [ ] **Step 1: Build both sides** by the `measuring-performance` skill, three builds a side with its flags and paddings, base `6019d03b`, head Task 1's commit, paths of equal length. Nothing else builds while anything is timed.
-- [ ] **Step 2: Count**, in runs of their own with `--jit-statistics`: a program whose loop calls an allocating method, with 0, 5 and 50 turns of an inner loop, about 126 scavenges: switches, armings, refusals and budget exits on both sides.
-- [ ] **Step 3: Time** that program in its three forms, every Are We Fast Yet program and the micro sources, by the skill's points 4 to 8.
-- [ ] **Step 4: Judge.** A slowdown the builds separate is diagnosed and reported with its cause, not averaged away; the controller dispatches the fix.
-- [ ] **Step 5: Write** the counts, the pooled times, the spread and what was not covered into both files; `cargo xtask issues --check` and `cargo xtask spec`; commit: `docs: what the switch back after a collection moved`.
+- [ ] **Step 1: Build both sides** by the `measuring-performance` skill's point 4, one pinned build a side, base `6019d03b`, head Task 1's reviewed commit, paths of equal length. Nothing else builds while anything is timed.
+- [ ] **Step 2: Count**, in runs of their own with `--jit-statistics`: a program whose loop calls an allocating method, with 0, 5 and 50 turns of an inner loop, about 126 scavenges: switches, armings, refusals and budget exits on both sides. A fourth form collects nearly every turn of the caller's loop, where the one interpreted turn before the switch weighs most.
+- [ ] **Step 3: Time** the four forms and the Are We Fast Yet programs that collect most (those with the most scavenges by `--jit-statistics` or the collector's statistics, at least four), 15 iterations, three rounds; the seconds-long ones left to Task 4.
+- [ ] **Step 4: Judge.** A slowdown beyond the build spread is diagnosed and reported with its cause; the controller dispatches the fix.
+- [ ] **Step 5: Write** the counts into the issue, `cargo xtask issues --check`, commit: `docs: how often the switch back after a collection is taken`.
 
 ### Task 3: The trial of a stack of our own on Windows
 
@@ -109,3 +109,16 @@ A test whose process may die runs itself again as a child (`std::env::current_ex
 - [ ] **Step 5:** `cargo xtask gates commit memory`, then commit: `test(memory): machine code runs on a stack of its own on Windows` -- or, where the trial fails, a subject that says so.
 
 A failed trial opens decision 3 again: the controller stops and puts it to the user.
+
+### Task 4: The benchmarks at the batch's end
+
+After the final whole-branch review and its fixes, so that the numbers are the reviewed code's (the user, 2026-12-22).
+
+**Files:**
+- Modify: `docs/design/execution.md` (the section Task 1 wrote)
+
+- [ ] **Step 1: Verify** the programs: `cargo xtask gates benchmarks`. Expected: every program's outcome as recorded.
+- [ ] **Step 2: Build** three builds a side by the `measuring-performance` skill, base `6019d03b`, head the reviewed commit, with its flags, paddings and paths of equal length.
+- [ ] **Step 3: Time** every Are We Fast Yet program, the micro sources and Task 2's four forms, by the skill's points 3 to 8.
+- [ ] **Step 4: Judge.** A slowdown the builds separate is diagnosed and fixed before the batch is finished; the fix is reviewed and what it can move is timed again.
+- [ ] **Step 5: Write** the pooled times, the spread and what was not covered into the section; `cargo xtask spec`; commit: `docs: what the switch back after a collection moved`.
