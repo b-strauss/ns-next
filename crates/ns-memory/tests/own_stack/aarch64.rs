@@ -11,7 +11,8 @@
 
 pub use ns_assembler::aarch64::Aarch64 as Machine;
 use ns_assembler::aarch64::{
-    SP, X0, X1, X2, X3, X4, X9, X10, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28,
+    SP, X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X19, X20, X21, X22,
+    X23, X24, X25, X26, X27, X28, X29,
 };
 
 use super::*;
@@ -38,6 +39,19 @@ pub const KEPT: [Register; 3] = [X21, X22, X23];
 
 /// Registers no call keeps. `Code`'s operations clobber the first.
 pub const SCRATCH: [Register; 2] = [X9, X10];
+
+/// The registers a signal's test fills and compares: all but `FRAME`,
+/// `BLOCK`, the first of `KEPT`, which holds an address there, the first of
+/// `SCRATCH`, `x29` below, and `x16`, `x17`, `x18` and `x30`, which
+/// `ns-assembler` takes in no operand.
+pub const FILLED: &[Register] = &[
+    X23, X22, X24, X25, X26, X27, X28, X0, X1, X2, X3, X4, X5, X6, X7, X8, X10, X11, X12, X13, X14,
+    X15,
+];
+
+/// The registers it compares without having written them: Apple lets no
+/// code put anything but a frame record's address into `x29`.
+pub const KEPT_BY_HOST: &[Register] = &[X29];
 
 /// A word of the own stack.
 const WORD_BYTES: i32 = 8;

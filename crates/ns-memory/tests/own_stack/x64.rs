@@ -30,6 +30,29 @@ pub const KEPT: [Register; 3] = [RBX, R13, R14];
 /// Registers no call keeps. `Code`'s operations clobber the first.
 pub const SCRATCH: [Register; 2] = [R11, R10];
 
+/// The registers a signal's test fills and compares: all but `rsp`,
+/// `BLOCK`, the first of `KEPT`, which holds an address there, and the
+/// first of `SCRATCH`.
+#[cfg(unix)]
+pub const FILLED: &[Register] = &[
+    R14,
+    R13,
+    R15,
+    RBP,
+    RAX,
+    RCX,
+    RDX,
+    RSI,
+    RDI,
+    R8,
+    ns_assembler::x64::R9,
+    R10,
+];
+
+/// The registers it compares without having written them: none.
+#[cfg(unix)]
+pub const KEPT_BY_HOST: &[Register] = &[];
+
 /// The bytes a leaf call reserves below the aligned stack pointer: on
 /// Windows the 32 bytes of shadow space and the fifth argument, rounded up
 /// to the alignment; nothing where all five arguments are in registers.

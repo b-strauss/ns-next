@@ -377,11 +377,42 @@ fn arguments_of(test: &str) -> [&str; 4] {
     ["--exact", test, "--nocapture", "--test-threads=1"]
 }
 
+/// The variable that names the runner cargo and nextest start this binary
+/// through where it is built for AArch64 Linux: the emulator, in the gate
+/// `aarch64`. This crate has no build script to learn its target from, and
+/// no other target of its tests has a runner.
+const RUNNER: &str = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER";
+
+/// A command that starts this test binary as it was started itself: through
+/// its target's runner where one is set, since the kernel would hand an
+/// emulated program's child to whatever handler it has registered. The
+/// variable is read and split as `ns-cli`'s `src/target_runner.rs` does,
+/// which this crate cannot depend on.
+fn this_test_binary() -> Command {
+    let binary = std::env::current_exe().expect("the test binary");
+    let runner = if cfg!(all(
+        target_arch = "aarch64",
+        target_os = "linux",
+        target_env = "gnu"
+    )) {
+        std::env::var(RUNNER).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut words = runner.split_whitespace();
+    let Some(program) = words.next() else {
+        return Command::new(binary);
+    };
+    let mut command = Command::new(program);
+    command.args(words).arg(binary);
+    command
+}
+
 /// `test` run again in a process of its own as `case`: how it ended and
 /// what it wrote to standard error. A child that takes longer than
 /// `CHILD_TIME` is ended and fails the test.
 fn run_child(test: &str, case: &str) -> (ExitStatus, String) {
-    let mut child = Command::new(std::env::current_exe().expect("the test binary"))
+    let mut child = this_test_binary()
         .args(arguments_of(test))
         .env(CASE, case)
         .stdin(Stdio::null())
@@ -408,6 +439,19 @@ fn run_child(test: &str, case: &str) -> (ExitStatus, String) {
     let text = reader.join().expect("the reader");
     assert!(ended.is_ok(), "{test}, {case}: still ran after 30 s");
     (status, text)
+}
+
+/// What a child writes at its end, so that one that ran no test at all does
+/// not pass for one that succeeded.
+const CHILD_ENDED: &str = "the child ran to its end";
+
+/// Runs `test` as `case` in a child, which has to run to its end, and
+/// prints what it wrote.
+fn succeed_in_a_child(test: &str, case: &str) {
+    let (status, errors) = run_child(test, case);
+    println!("{case}: {errors}");
+    assert!(status.success(), "{case}: {status}, {errors}");
+    assert!(errors.contains(CHILD_ENDED), "{case}: {errors}");
 }
 
 /// What the leaf of `code_calling_a_leaf` saw.
@@ -787,6 +831,8 @@ fn a_frame_is_returned_into_after_its_entry_ended() {
 }
 
 /// A backtrace walks from the leaf to the code, which has no unwind data.
+/// In a child, whose time is limited: a walk that does not end would hold
+/// the whole run.
 #[test]
 fn a_backtrace_in_a_leaf_ends() {
     fn leaf(captured: &mut bool, _: [u64; 3]) -> u64 {
@@ -794,11 +840,17 @@ fn a_backtrace_in_a_leaf_ends() {
         *captured = backtrace.status() == std::backtrace::BacktraceStatus::Captured;
         0
     }
-    for stack in Stack::OWN {
+    if let Some(case) = child_case() {
         let own = OwnStack::new();
         let mut captured = false;
-        let answer = code_calling_a_leaf(*stack).enter(&own.block(), &mut captured, &[leaf]);
-        assert_eq!((answer, captured), (PUSHED_WORD, true), "{stack:?}");
+        let answer =
+            code_calling_a_leaf(Stack::named(&case)).enter(&own.block(), &mut captured, &[leaf]);
+        assert_eq!((answer, captured), (PUSHED_WORD, true), "{case}");
+        eprintln!("{CHILD_ENDED}");
+        return;
+    }
+    for stack in Stack::OWN {
+        succeed_in_a_child("a_backtrace_in_a_leaf_ends", &format!("{stack:?}"));
     }
 }
 

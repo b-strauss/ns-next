@@ -5,6 +5,7 @@ use std::mem::zeroed;
 use std::os::unix::process::ExitStatusExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::machine::{FILLED, KEPT_BY_HOST};
 use super::*;
 
 /// The words the looping code and the signal's handler share, at the
@@ -30,41 +31,82 @@ extern "C" fn record_the_stack(_: libc::c_int) {
 }
 
 /// Code that fills its registers and pushes words, loops until the handler
-/// ran, and answers `PUSHED_WORD` if every register and word is as it left
-/// them.
+/// ran, and answers `PUSHED_WORD` if every register and word it compares is
+/// as it left them.
+///
+/// It compares the registers of `machine::FILLED` and `machine::KEPT_BY_HOST`
+/// and the one that holds `SHARED`'s address. Not compared are:
+///
+/// - the block's register and the stack pointers, through which it reads
+///   what it compares and returns, so that a wrong one ends the child;
+/// - the first of `SCRATCH`, which the loop writes in every round, and the
+///   condition flags, which it sets in every round;
+/// - on AArch64 `x16`, `x17` and `x30`, which `ns-assembler` keeps for
+///   itself, and `x18`, which it keeps out of use as Apple's;
+/// - the floating-point registers, which this code never uses.
 fn code_looping_until_a_signal() -> Program {
-    const WORDS: usize = 16;
+    const WORDS: u64 = 16;
     let shared = |index: usize| Memory {
         base: KEPT[0],
         displacement: i32::try_from(index * 8).expect("small"),
     };
+    // Each register and word has a value of its own, so that one restored
+    // from another's place shows.
+    let word_value = |index: u64| PUSHED_WORD + index;
+    let register_value = |index: usize| !PUSHED_WORD - index as u64;
+    let loaded = SCRATCH[0];
     let mut code = Code::entered(Stack::Own);
+    for register in KEPT_BY_HOST {
+        code.push(*register);
+    }
+    for index in 0..WORDS {
+        code.assembler.move_immediate(loaded, word_value(index));
+        code.push(loaded);
+    }
     code.load(KEPT[0], word::EXTRA);
-    code.load(KEPT[1], word::PUSHED);
-    for _ in 0..WORDS {
-        code.push(KEPT[1]);
+    for (index, register) in FILLED.iter().enumerate() {
+        code.assembler
+            .move_immediate(*register, register_value(index));
     }
     let stack_pointer = code.stack_pointer();
     code.store(word::OWN_STACK_POINTER, stack_pointer);
-    code.assembler.move_immediate(SCRATCH[0], 1);
-    code.assembler
-        .store(Width::Word64, shared(LOOPING), SCRATCH[0]);
+    code.assembler.move_immediate(loaded, 1);
+    code.assembler.store(Width::Word64, shared(LOOPING), loaded);
     let head = code.assembler.label();
     code.assembler.bind(head);
-    code.assembler
-        .load(Width::Word64, SCRATCH[0], shared(HANDLED));
-    code.assembler.compare_immediate(SCRATCH[0], 0);
+    code.assembler.load(Width::Word64, loaded, shared(HANDLED));
+    code.assembler.compare_immediate(loaded, 0);
     code.assembler.jump_if(Condition::Equal, head);
-    // The bits in which anything differs from what the block holds.
-    code.load(KEPT[2], word::PUSHED);
-    code.assembler.xor(KEPT[2], KEPT[1]);
-    for _ in 0..WORDS {
-        code.pop(SCRATCH[0]);
-        code.assembler.xor(SCRATCH[0], KEPT[1]);
-        code.assembler.or_register(KEPT[2], SCRATCH[0]);
+    // The first register, once compared, gathers the bits in which anything
+    // differs.
+    let differences = FILLED[0];
+    for (index, register) in FILLED.iter().enumerate() {
+        code.assembler.move_immediate(loaded, register_value(index));
+        if *register == differences {
+            code.assembler.xor(differences, loaded);
+        } else {
+            code.assembler.xor(*register, loaded);
+            code.assembler.or_register(differences, *register);
+        }
     }
-    code.load(ANSWER, word::PUSHED);
-    code.assembler.xor(ANSWER, KEPT[2]);
+    let expected = FILLED[1];
+    code.load(loaded, word::EXTRA);
+    code.assembler.xor(loaded, KEPT[0]);
+    code.assembler.or_register(differences, loaded);
+    for index in (0..WORDS).rev() {
+        code.pop(loaded);
+        code.assembler.move_immediate(expected, word_value(index));
+        code.assembler.xor(loaded, expected);
+        code.assembler.or_register(differences, loaded);
+    }
+    for register in KEPT_BY_HOST.iter().rev() {
+        code.pop(loaded);
+        code.assembler.xor(loaded, *register);
+        code.assembler.or_register(differences, loaded);
+    }
+    code.load(loaded, word::PUSHED);
+    code.assembler.xor(loaded, differences);
+    code.assembler.move_register(ANSWER, loaded);
     code.leave();
     code.finish()
 }
@@ -120,24 +162,12 @@ fn send_a_signal_to_the_code(flags: libc::c_int) -> Signalled {
     });
     let answer = program.enter(&block, &mut (), &[]);
     assert_eq!(sender.join().expect("the sender ends"), 0);
-    assert_eq!(answer, PUSHED_WORD, "the code's registers and words");
+    assert_eq!(answer, PUSHED_WORD, "the registers and words it compares");
     Signalled {
         own,
         stack_pointer: block.get(word::OWN_STACK_POINTER),
         local: HANDLER_LOCAL.load(Ordering::Relaxed),
     }
-}
-
-/// What a child writes at its end, so that one that ran no test at all does
-/// not pass for one that succeeded.
-const CHILD_ENDED: &str = "the child ran to its end";
-
-/// Runs `test` in a child, which has to succeed, and prints what it wrote.
-fn succeed_in_a_child(test: &str) {
-    let (status, errors) = run_child(test, "signal");
-    println!("{errors}");
-    assert!(status.success(), "{status}: {errors}");
-    assert!(errors.contains(CHILD_ENDED), "{errors}");
 }
 
 /// With `SA_ONSTACK` the kernel lays the signal's frame on the thread's
@@ -149,7 +179,10 @@ fn a_signal_on_an_alternate_stack_leaves_the_own_stack_alone() {
     /// More than any processor's saved state takes.
     const ALTERNATE_BYTES: usize = 256 << 10;
     if child_case().is_none() {
-        succeed_in_a_child("posix::a_signal_on_an_alternate_stack_leaves_the_own_stack_alone");
+        succeed_in_a_child(
+            "posix::a_signal_on_an_alternate_stack_leaves_the_own_stack_alone",
+            "signal",
+        );
         return;
     }
     // Never freed: the thread keeps it as its alternate stack.
@@ -181,7 +214,10 @@ fn a_signal_on_the_own_stack_returns_to_the_code() {
     /// optimized frames", "Conditions").
     const ROOM: u64 = 64 << 10;
     if child_case().is_none() {
-        succeed_in_a_child("posix::a_signal_on_the_own_stack_returns_to_the_code");
+        succeed_in_a_child(
+            "posix::a_signal_on_the_own_stack_returns_to_the_code",
+            "signal",
+        );
         return;
     }
     let signalled = send_a_signal_to_the_code(0);
@@ -208,7 +244,7 @@ fn a_signal_on_the_own_stack_returns_to_the_code() {
 #[test]
 fn a_signal_leaves_the_own_stack_alone() {
     if child_case().is_none() {
-        succeed_in_a_child("posix::a_signal_leaves_the_own_stack_alone");
+        succeed_in_a_child("posix::a_signal_leaves_the_own_stack_alone", "signal");
         return;
     }
     let marker = 0u8;

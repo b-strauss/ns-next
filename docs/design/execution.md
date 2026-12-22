@@ -19363,9 +19363,11 @@ lookup's remembered answers ("The code zone").
   `ns-next` and `ns-next-analyzer` through as well, and `ns-next`'s
   `run-corpus` the children it starts of itself, since a child an
   emulated program started directly the kernel would hand to whatever
-  binfmt handler the engine has (`crates/ns-cli/src/target_runner.rs`,
-  the one place that reads the variable, the triple from each crate's
-  build script) -- the convention cargo has for a test binary, so no
+  binfmt handler the engine has (`crates/ns-cli/src/target_runner.rs`
+  reads the variable, the triple from each crate's build script, and
+  `run_child` in `crates/ns-memory/tests/own_stack.rs`, whose crate cannot
+  depend on `ns-cli`, reads it the same way for the test binary's own
+  children) -- the convention cargo has for a test binary, so no
   test names QEMU. `RUST_MIN_STACK=8388608` is set, since a test thread's default
   2 MiB is too little for AArch64's native-stack bound and a test would
   silently run interpreted (`the_jit_is_available_on_its_architectures`

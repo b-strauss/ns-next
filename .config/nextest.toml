@@ -66,6 +66,14 @@ default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(
 [profile.ci]
 fail-fast = false
 
+# How far below the stack pointer a signal's frame reaches is a figure of
+# the runner's processor and kernel, which the design records for Linux
+# (`docs/design/execution.md`, "Standing optimized frames", "Conditions"):
+# a passing run shows it only where the test's output is asked for.
+[[profile.ci.overrides]]
+filter = "test(=posix::a_signal_on_the_own_stack_returns_to_the_code)"
+success-output = "immediate"
+
 [profile.benchmarks-verify]
 default-filter = "binary(run_benchmarks) | (binary(hinted_goldens) and test(/^hinted::[a-z]+::benchmarks\\//))"
 
