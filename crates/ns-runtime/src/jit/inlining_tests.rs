@@ -3766,6 +3766,422 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     assert_eq!(after.optimized_switches - before.optimized_switches, 1);
 }
 
+/// What becomes of a budget row armed for a switch once an exit that is
+/// no collection's throws a frame out of a copy that runs its body.
+#[cfg(debug_assertions)]
+mod leftover_armings {
+    use super::*;
+    use crate::jit::{CustomizedCopy, NO_BODY, budgets};
+    use crate::{JitStatistics, Value};
+    use std::rc::Rc;
+
+    /// `run:` loops over `inner:`, which loops itself, and over `ask:`,
+    /// both of which its copy inlines. At `run:`'s 11th turn `allocate:`,
+    /// too large to be inlined, makes `within` arrays in each turn of
+    /// `inner:then:`'s loop and `after` arrays past that loop, and the
+    /// next turn, which a frame thrown out runs interpreted, leaves
+    /// `inner:then:` out, whose entry would take its row's run-out; from `run:`'s
+    /// turn `limit` on `ask:` is handed `other`, which `changing` makes of
+    /// a class it was never handed before, so that the copy traps there.
+    const A_LOOP_OVER_AN_INLINED_LOOP: &str = indoc! {"
+        class Subject = Object new (
+          |
+            within ::= 20.
+            after ::= 20.
+            limit ::= 30.
+            usual = Usual new.
+            other ::= Usual new.
+          |
+        ) (
+          class Usual = Object new () (
+            public weight = (
+              ^1
+            )
+          ) : ()
+          class Other = Object new () (
+            public weight = (
+              ^1
+            )
+          ) : ()
+          ask: value = (
+            ^value weight
+          )
+          allocate: count = (
+            |
+              index ::= 0.
+              sum ::= 0.
+              last
+            |
+            [index < count] whileTrue: [
+              last:: {index. index. index. index. index. index. index. index}.
+              sum:: sum + (last at: 1) + (last at: 2) - (last at: 3).
+              sum:: sum + (last at: 4) + (last at: 5) - (last at: 6).
+              sum:: sum - (last at: 7) - (last at: 8).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+          public inner: inside then: outside = (
+            |
+              index ::= 0.
+              sum ::= 0.
+            |
+            [index < 6] whileTrue: [
+              sum:: sum + (self allocate: inside).
+              index:: index + 1.
+            ].
+            ^sum + (self allocate: outside)
+          )
+          public none = (
+            within:: 0.
+            after:: 0.
+          )
+          public collectingWithin = (
+            within:: 500.
+          )
+          public collectingAfter = (
+            after:: 2000.
+          )
+          public fractional = (
+            within:: 0.5.
+          )
+          public changing = (
+            other:: Other new.
+          )
+          public restoring = (
+            other:: Usual new.
+          )
+          public late = (
+            limit:: 3000.
+          )
+          public run: turns = (
+            |
+              total ::= 0.
+              turn ::= 0.
+            |
+            [turn < turns] whileTrue: [
+              turn = 11 ifFalse: [
+                total:: total + (self
+                  inner: (turn = 10 ifTrue: [within] ifFalse: [0])
+                  then: (turn = 10 ifTrue: [after] ifFalse: [0])).
+              ].
+              total:: total + (self ask: (turn < limit ifTrue: [usual] ifFalse: [other])).
+              turn:: turn + 1.
+            ].
+            ^total
+          )
+        ) : ()
+    "};
+
+    /// The JIT's own budget, which no loop below spends in its measured run.
+    const PLAIN_BUDGET: i64 = 240_000;
+
+    struct Subject {
+        interpreter: Interpreter,
+        class: Root,
+        instance: Root,
+    }
+
+    impl Subject {
+        /// A `Subject`, every body armed at `budget` and compiled at its
+        /// first entry.
+        fn new(budget: i64) -> Subject {
+            let source = A_LOOP_OVER_AN_INLINED_LOOP;
+            let module = ns_syntax::parse(source).expect("parse");
+            let origin = SourceOrigin::File("test.ns".into());
+            let resolved = crate::resolve(module, source.into(), origin)
+                .unwrap_or_else(|_| panic!("the module resolves"));
+            let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+            interpreter.set_stress_caches(false);
+            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_jit_enabled(true);
+            interpreter.set_jit_stress(true);
+            interpreter.set_optimization_budget(budget);
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            Subject {
+                interpreter,
+                class,
+                instance,
+            }
+        }
+
+        /// One whose `run:` has its copy, which inlines `inner:then:`, the
+        /// budgets armed at the JIT's own since and a scavenge due every
+        /// 64 KiB.
+        fn warmed() -> Subject {
+            let mut subject = Subject::new(5_000);
+            for _ in 0..10 {
+                subject.run(2_000);
+            }
+            subject.set("none");
+            subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+            subject.interpreter.set_scavenge_threshold(64 * 1024);
+            subject
+        }
+
+        fn set(&mut self, name: &str) {
+            let answer = self
+                .interpreter
+                .send(&self.instance, Symbol::intern(name), &[]);
+            expect_ok(answer, name);
+        }
+
+        /// Sends `run:`, whose answer is its turns, and answers what the
+        /// JIT did before and after, and how many scavenges ran.
+        fn run(&mut self, turns: i64) -> (JitStatistics, JitStatistics, usize) {
+            let scavenges = self.interpreter.collector_statistics().scavenges;
+            let before = self.interpreter.jit_statistics();
+            let argument = self.interpreter.stash(Value::small_integer(turns));
+            let answer = self
+                .interpreter
+                .send(&self.instance, Symbol::intern("run:"), &[argument]);
+            let answer = expect_ok(answer, "run:");
+            let sum = self
+                .interpreter
+                .enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(sum, Some(turns));
+            let scavenges = self.interpreter.collector_statistics().scavenges - scavenges;
+            (before, self.interpreter.jit_statistics(), scavenges)
+        }
+
+        fn code(&mut self, selector: &str) -> Rc<crate::bytecode::CompiledCode> {
+            let class = self.class.clone();
+            self.interpreter.enter(|mutator| {
+                crate::interpreter::method_code(
+                    mutator,
+                    &class,
+                    MethodSide::Instance,
+                    Symbol::intern(selector),
+                )
+                .expect("the method")
+            })
+        }
+
+        /// Whether the row of `selector`'s body is armed for no switch and
+        /// holds a wait.
+        fn waits(&mut self, selector: &str) -> bool {
+            let code = self.code(selector);
+            self.interpreter.enter(|mutator| {
+                !code.jit.budget.is_armed_for_a_switch()
+                    && mutator
+                        .heap
+                        .armed_optimization_budget(&code)
+                        .is_some_and(|held| held > 0)
+            })
+        }
+    }
+
+    /// A collection's exit arms both loops of `run:`'s copy, and the inner
+    /// one's run-out switches the frame back: a trap then leaves the frame
+    /// waiting its budget in baseline code, rather than have what is left
+    /// of the arming send it straight back to the site it trapped at.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_after_the_inner_loop_s_switch_back_leaves_the_copy() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingWithin");
+        subject.set("changing");
+        let (before, after, scavenges) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 1, "{scavenges} scavenges");
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        let switches = after.optimized_switches - before.optimized_switches;
+        let folding = after.optimized_switches_folding - before.optimized_switches_folding;
+        assert!(folding >= 1, "the inner loop switched back");
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(switches, folding, "the outer loop did not");
+        assert_eq!(after.traps - before.traps, 1);
+        assert!(subject.waits("run:"));
+    }
+
+    /// The same where what is left is the arming of a body the copy
+    /// inlined that the trap's chain of scopes does not hold: the
+    /// collection's exit came past `inner:then:`'s loop, so that `run:`'s
+    /// run-out switched the frame back, and `ask:` trapped.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_ends_the_arming_of_a_body_its_chain_does_not_hold() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingAfter");
+        // Up to the turn before the trap's: the arming is left over.
+        let (before, after, _) = subject.run(30);
+        let left_over = !subject.waits("inner:then:");
+        subject.set("none");
+        subject.set("changing");
+        let inner = subject.code("inner:then:");
+        let (_, trapped, _) = subject.run(31);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        assert_eq!(
+            after.optimized_switches_folding, before.optimized_switches_folding,
+            "the inner loop did not switch back"
+        );
+        assert!(left_over, "the inner loop's body is armed still");
+        assert_eq!(trapped.traps - after.traps, 1);
+        assert_eq!(trapped.made_not_entrant, before.made_not_entrant);
+        assert!(!inner.jit.budget.is_armed_for_a_switch());
+        assert!(subject.waits("inner:then:"));
+        assert!(subject.waits("run:"));
+    }
+
+    /// An install's arming is left over as a collection's is where the
+    /// frame enters the copy by the interpreter's own backward jump, and
+    /// ends at the trap as well.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_trap_ends_what_is_left_of_an_install_s_arming() {
+        let mut subject = Subject::new(20_000);
+        // `ask:` sent both ways before the copy is made.
+        subject.run(40);
+        subject.set("none");
+        subject.set("late");
+        subject.set("changing");
+        let (before, after, _) = subject.run(3_050);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.optimized_bodies > before.optimized_bodies);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        assert_eq!(after.made_not_entrant - before.made_not_entrant, 0);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert_eq!(after.traps - before.traps, 1);
+        assert!(subject.waits("run:"));
+    }
+
+    /// An exit that is no collection's ends the armings of its callers'
+    /// copies too: `allocate:`, compiled for integers, is handed a `Float`
+    /// and traps below `run:`'s copy, which it throws out.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_callee_s_trap_ends_its_caller_s_armings() {
+        let mut subject = Subject::warmed();
+        subject.set("fractional");
+        let codes = [subject.code("run:"), subject.code("inner:then:")];
+        subject.interpreter.enter(|mutator| {
+            for code in &codes {
+                assert!(budgets::arm_switch_back(mutator, code));
+            }
+        });
+        let (before, after, _) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(after.traps > before.traps);
+        assert_eq!(after.switch_back_armings, before.switch_back_armings);
+        // No row ran out: `allocate:`'s own frame, interpreted from its
+        // trap on, tries its copy without one.
+        assert_eq!(after.budget_exits, before.budget_exits);
+        assert!(subject.waits("run:"));
+        assert!(subject.waits("inner:then:"));
+    }
+
+    /// An arming a trap ended is made again by the next collection's exit,
+    /// which sends its frame back at its next backward jump.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_collection_s_exit_after_a_trap_arms_again() {
+        let mut subject = Subject::warmed();
+        subject.set("collectingWithin");
+        subject.set("changing");
+        subject.run(60);
+        subject.set("restoring");
+        let (before, after, scavenges) = subject.run(60);
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 1, "{scavenges} scavenges");
+        assert_eq!(after.traps, before.traps);
+        assert!(after.switch_back_armings - before.switch_back_armings >= 2);
+        assert!(after.optimized_switches > before.optimized_switches);
+        assert_eq!(after.made_not_entrant, 0);
+    }
+
+    /// A full collection carries a pending switch back to the row of the
+    /// id the body has after it: the row still runs out at once, and the
+    /// wait it replaced is kept.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.budget-words-name-own-row
+    #[test]
+    fn a_full_collection_carries_a_pending_switch_back() {
+        let mut subject = Subject::warmed();
+        let code = subject.code("run:");
+        subject.interpreter.enter(|mutator| {
+            budgets::arm_wait(mutator, &code, 7_000, PLAIN_BUDGET);
+            assert!(budgets::arm_switch_back(mutator, &code));
+        });
+        subject.interpreter.collect_now();
+        subject.interpreter.enter(|mutator| {
+            assert_eq!(mutator.heap.armed_optimization_budget(&code), Some(0));
+            assert_eq!(code.jit.budget.replaced_wait(), Some(7_000));
+        });
+    }
+
+    /// A body's own copy freed leaves a switch back pending where another
+    /// body's copy inlined it, into which a frame of the body can still
+    /// go, and ends it where none did.
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_freed_copy_keeps_the_switch_back_into_a_caller_s() {
+        let mut subject = Subject::warmed();
+        // Its own copy, beside `run:`'s, from sends of the host's.
+        subject.interpreter.set_optimization_budget(5_000);
+        for _ in 0..2_000 {
+            let nothing = subject.interpreter.stash(Value::small_integer(0));
+            let answer = subject.interpreter.send(
+                &subject.instance,
+                Symbol::intern("inner:then:"),
+                &[nothing.clone(), nothing],
+            );
+            expect_ok(answer, "inner:then:");
+        }
+        let inner = subject.code("inner:then:");
+        let run = subject.code("run:");
+        if polls::a_stress_mode_is_on() {
+            return;
+        }
+        subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
+        subject.interpreter.enter(|mutator| {
+            let retire = |mutator: &mut Mutator<'_>, code: &Rc<crate::bytecode::CompiledCode>| {
+                let keys: Vec<_> = code
+                    .jit
+                    .copies
+                    .borrow()
+                    .iter()
+                    .filter(|copy: &&CustomizedCopy| copy.body != NO_BODY)
+                    .map(|copy| copy.key)
+                    .collect();
+                assert_eq!(keys.len(), 1, "one copy");
+                let reason = crate::trace_events::RetireReason::Traps;
+                assert!(crate::jit::retire_optimized(
+                    mutator,
+                    code,
+                    Some(keys[0]),
+                    reason
+                ));
+            };
+            for code in [&inner, &run] {
+                budgets::arm_wait(mutator, code, 7_000, PLAIN_BUDGET);
+                assert!(budgets::arm_switch_back(mutator, code));
+            }
+            retire(mutator, &inner);
+            assert_eq!(mutator.heap.armed_optimization_budget(&inner), Some(0));
+            assert_eq!(inner.jit.budget.replaced_wait(), Some(4 * PLAIN_BUDGET));
+            retire(mutator, &run);
+            assert_eq!(run.jit.budget.replaced_wait(), None);
+            assert_eq!(
+                mutator.heap.armed_optimization_budget(&run),
+                Some(4 * PLAIN_BUDGET)
+            );
+        });
+    }
+}
+
 /// `run` makes a block every turn, which reifies its frame, through a
 /// loop long enough for hundreds of its budgets to run out once its copy
 /// is installed.

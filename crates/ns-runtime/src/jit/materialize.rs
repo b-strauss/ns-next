@@ -114,10 +114,12 @@ pub(crate) struct ThrownOut {
 /// collection's: made with a safepoint requested, or by an allocation that
 /// found eden full, which requests one as it runs again. Such an exit says
 /// nothing against the code, unlike any other, which going straight back
-/// in would only meet again. Asked of what holds at this very exit -- the
-/// kind the stub wrote into the block before anything else, and the
-/// request -- since no other step runs at every exit: a frame that exits
-/// with nothing above it is walked by none (`walk_exit`).
+/// in would only meet again: that one ends what is left of an earlier
+/// arming instead (`end_switch_armings`). Asked of what holds at this
+/// very exit -- the kind the stub wrote into the block before anything
+/// else, and the request -- since no other step runs at every exit: a
+/// frame that exits with nothing above it is walked by none
+/// (`walk_exit`).
 fn note_thrown_out(
     mutator: &mut Mutator<'_>,
     installed: &Installed,
@@ -126,7 +128,11 @@ fn note_thrown_out(
 ) {
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
     let for_a_collection = kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested();
-    if !installed.optimized || !for_a_collection {
+    if !installed.optimized {
+        return;
+    }
+    if !for_a_collection {
+        end_switch_armings(mutator, installed);
         return;
     }
     let scopes = match inlined {
@@ -144,6 +150,28 @@ fn note_thrown_out(
         None => vec![Rc::clone(&installed.code)],
     };
     mutator.jit.thrown_out.push(ThrownOut { offset, scopes });
+}
+
+/// Ends the arming for a switch of every body the copy `installed` has a
+/// scope for, a collection's or an install's: a frame can enter the copy
+/// without its body's row running out -- folded in by an inlined loop's
+/// run-out, at the interpreter's own backward jump, by a push -- and leave
+/// the row at 0, which would send the frame this exit threw out straight
+/// back to where it left. Every scope of the copy counts, not only those
+/// the exit stood in: another inlined body's loop, run as a frame of its
+/// own from here, would switch back into the same copy.
+fn end_switch_armings(mutator: &mut Mutator<'_>, installed: &Installed) {
+    super::budgets::end_switch_arming(mutator, &installed.code);
+    let metadata = installed
+        .described
+        .and_then(|index| mutator.jit.live_body(index))
+        .and_then(|body| body.metadata.clone());
+    let Some(metadata) = metadata else {
+        return;
+    };
+    for scope in metadata.scopes.iter().flatten() {
+        super::budgets::end_switch_arming(mutator, &scope.code);
+    }
 }
 
 /// A `Float64` a raw slot holds for a register of a scope's activation:

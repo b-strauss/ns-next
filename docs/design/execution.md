@@ -14794,6 +14794,20 @@ and, as after an install, runs one turn interpreted, up to the jump that
 switches it. An exit for any other reason arms nothing: it may come back
 at every turn, and going straight back in would only meet it again.
 
+For the same reason such an exit ends the armings it finds, an install's
+among them (`materialize::end_switch_armings`): after an exit that is no
+collection's has thrown a frame out of a copy, the innermost or a caller,
+no body the copy has a scope for is armed for a switch, and each row holds
+the wait its arming replaced. A frame enters a copy without its body's row
+running out where an inlined loop's run-out folds it in, at the
+interpreter's own backward jump and by a push, and the row stays at 0
+behind it. Left there, it would send the frame back at its next backward
+jump to the trap it left at, whose second trap retires a good copy. Every
+scope the copy laid out counts, not only the chain the exit stood in,
+since another inlined body's loop, run as a frame of its own after the
+exit, would switch back into the same copy. A body armed for nothing costs
+the exit one look at its slot.
+
 The budget is one per body and shared by its keys, so the arming keeps the
 wait it replaced beside the row (`SwitchArming::Collection`), and a second
 arming before the first is spent keeps the first's. Forgetting it would let
@@ -14805,23 +14819,31 @@ entry, for a refused pair and for a reified frame its copy can never take
 nothing exits. Only a wait that ran out as well is an ordinary run-out,
 which may request an optimization. Meanwhile what reads a budget as how
 often a body ran reads the kept wait (`budget_left`), a cache fill raises
-it rather than the row. `--jit-statistics` counts the bodies armed
-(`switch_back_armings`).
+it rather than the row (`budgets::raise_running`). `--jit-statistics`
+counts the bodies armed (`switch_back_armings`).
+
+The row names no activation, so an entry of the body, or a backward jump
+of another activation of it, can take the run-out: the frame thrown out
+then waits the body's budget. An arming of its own for each activation
+would leave the row at 0 for the others, each of whose spends would call
+the leaf.
 
 Whoever else arms or parks a budget -- for another frame, another key, a
 compile requested, put off or dropped, a copy installed or retired --
 knows nothing of the frame that waits to switch back. So one module writes
 the rows and what the slot keeps beside them (`jit/budgets.rs`,
 `BudgetSlot`), its fields private and the heap's writers asking for a
-`RowWrite` only it makes, and each of its writes leaves the row at 0 while
-a switch back is pending and changes the kept wait alone. A pending one
-ends at the row's run-out, and otherwise only where a caller says so: where
-a copy of the body is freed and none is left that runs it, its own or one
-that inlined it (`rearm_after_a_free`); where the row is cleared with the
+`RowWrite` only it makes; the clears alone are the heap's, where a body's
+machine code or its code id is freed. Each of the module's writes leaves
+the row at 0 while a switch back is pending and changes the kept wait
+alone. A pending one ends at the row's run-out, and otherwise only where a
+caller says so: at an exit that is no collection's (above); where a copy
+of the body is freed and none is left that runs it, its own or one that
+inlined it (`rearm_after_a_free`); where the row is cleared with the
 body's machine code, whose frames go on interpreted and try the switch at
 every backward jump into machine code; and where a test hook sets every
-budget between runs. A full collection carries the row's 0 to the body's new id, the kept
-wait staying on the slot.
+budget between runs. A full collection carries the row's 0 to the body's
+new id, the kept wait staying on the slot.
 
 **What a frame must hold is read off the compile, not listed**
 (`metadata::entry_facts`, `PollEntry::facts`). The code past a poll

@@ -7988,27 +7988,17 @@ impl<'gc> Heap<'gc> {
         self.optimization_budgets.park_sink();
     }
 
-    /// Raises the optimization budget of the body the innermost activation
-    /// runs to `at_least`, if its row is armed: a send of it filled its
-    /// site's cache after a miss, so that its compile waits for the
-    /// feedback to settle (`interpreter::inline_cache`'s `fill`). The
-    /// activation's code id names its body: a running activation's row is
-    /// never freed.
+    /// Raises the optimization budget row of code id `id` to `at_least`, if
+    /// it is armed and holds less, and answers by how much
+    /// (`jit::budgets::raise_running`).
     #[cfg(ns_jit)]
-    pub(crate) fn raise_running_optimization_budget(&mut self, at_least: i64) {
-        if let Some(activation) = self.top_activation() {
-            let id = self.activation_code_id(activation);
-            let code = self.activation_code(activation);
-            // A row a collection armed for a switch keeps its wait beside
-            // it, which is the one to raise.
-            if code.jit.budget.raise_replaced_wait(at_least) {
-                return;
-            }
-            let raised = self.optimization_budgets.raise(id, at_least);
-            if raised > 0 {
-                code.jit.budget.record_raise(raised);
-            }
-        }
+    pub(crate) fn raise_optimization_budget(
+        &mut self,
+        id: CodeId,
+        at_least: i64,
+        _: crate::jit::budgets::RowWrite,
+    ) -> i64 {
+        self.optimization_budgets.raise(id, at_least)
     }
 
     /// Whether `code` has a code id, without registering one: a full

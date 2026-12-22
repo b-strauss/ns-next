@@ -7426,7 +7426,7 @@ fn levels_to<'gc>(
 /// shortens a wait, by its arming. Keeping the longer of the two instead
 /// would keep a wait that is no retired key's too -- a cache fill raises a
 /// running body's budget for its feedback to settle
-/// (`Heap::raise_running_optimization_budget`) -- and hold back the next
+/// (`budgets::raise_running`) -- and hold back the next
 /// key's first copy behind it.
 ///
 /// A switch back pending for the body stays (`budgets::arm_wait`): the
@@ -7450,7 +7450,7 @@ fn rearm_optimization_budget(
 #[cfg(ns_jit)]
 fn rearm_after_a_free(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, version: u8) -> i64 {
     if code.jit.budget.replaced_wait().is_some() && !stands_in_a_copy(mutator, code) {
-        budgets::end_switch_back(mutator, code);
+        budgets::end_switch_arming(mutator, code);
     }
     rearm_optimization_budget(mutator, code, version)
 }
@@ -13034,7 +13034,7 @@ mod tests {
                     }),
                 ];
                 let park = |mutator: &mut crate::interpreter::Mutator<'_>, for_switch: bool| {
-                    budgets::end_switch_back(mutator, &code);
+                    budgets::end_switch_arming(mutator, &code);
                     budgets::arm_wait(mutator, &code, 1_000, 1_000);
                     budgets::park(mutator, &code);
                     assert!(!for_switch || budgets::arm_switch_back(mutator, &code));

@@ -2681,7 +2681,9 @@ inlined scope's entry, which a poll describes at the sender's send. A
 frame of optimized code that a collection's exit threw out -- one made
 with a safepoint requested, or by an allocation that found eden full --
 tries at its next backward jump in baseline code, if the copy has a poll
-that takes frames at a loop of its body; any other frame going on in
+that takes frames at a loop of its body, unless an entry of the body or a
+backward jump of another activation of it took the budget's run-out
+first, after which it waits the budget; any other frame going on in
 baseline code tries once its body's budget has run out, which the
 install of a copy has it do at once. The collection's arming
 keeps the wait it replaced: its run-out, the frame switched or not, puts
@@ -2690,7 +2692,11 @@ optimization unless that wait ran out as well, so that no collection
 puts off the copy of another key. Until that run-out nothing else that
 arms or parks the body's budget ends the arming, but changes the kept wait
 alone, unless a copy of the body is freed and none that runs it is left,
-or the body's machine code is freed. A refused frame goes on in
+or the body's machine code is freed. An exit that is no collection's ends
+it, and an install's arming too, for every body the copy it throws a frame
+out of has a scope for, each budget back at the wait the arming replaced:
+the frame waits its budget, and is not sent straight back to where it
+left. A refused frame goes on in
 baseline code, the copy kept, and tries again when its body's budget runs
 out where its refusal may pass -- a value of another kind or constant,
 two words no longer one value, or no room -- but a
