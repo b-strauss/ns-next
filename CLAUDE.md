@@ -1350,6 +1350,13 @@ the next piece of work. What was only announced beside the question is
 not approved by it. The next piece of work, its plan and the
 investigation for it included, starts on the user's word.
 
+A large plan -- several tasks with a design behind it -- is written and
+carried out in a fresh session, never begun at the end of one that has
+already done other large work. Such a session ends with the handover: the
+documents and the ledger say where the work stands, and the user gets the
+sentence that opens the next session. In a session opened for the plan
+the work starts on the user's word, without proposing yet another one.
+
 A design is built by one plan. It is split into several only where a
 result can still overturn a decision the later steps rest on, never
 because steps build on each other; the plan ends at that result, and the
