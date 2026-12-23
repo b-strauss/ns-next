@@ -2773,10 +2773,11 @@ own scope taking frames in the twin, or in the copy while no twin is compiled
 --, nor a frame at its body's entry, which stands at no loop's head, nor a
 frame whose facts the poll fails for a reason that lasts as long as the frames
 live -- another scope chain, receiver class or feedback base, a reified frame,
-an eliminated block or no poll: such a frame asks for the recompile walk
-instead, and where the walk ends at the frame itself its budget waits the
-plain wait; the activations the copy inlined are taken out of the stack's
-bookkeeping as a poll's re-entry takes them.
+a frame marked to retain its registers where the scope's code notes none, an
+eliminated block or no poll: such a frame asks for the recompile walk instead,
+and where the walk ends at the frame itself its budget waits the plain wait;
+the activations the copy inlined are taken out of the stack's bookkeeping as a
+poll's re-entry takes them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),

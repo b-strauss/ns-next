@@ -14790,7 +14790,8 @@ of the frames between reified, the copy's own reified only where its
 optimized twin can take it, and its poll taking frames at all -- a poll
 whose facts the frames fail for a reason that lasts as long as they
 live, another scope chain, receiver class or feedback base, a reified
-frame, an eliminated block or no poll, standing for none of them
+frame, a frame marked to retain its registers where the scope's code
+notes none, an eliminated block or no poll, standing for none of them
 (`refusal_lasts`); otherwise the walk goes on as for a frame below no
 copy, and a frame of a pair whose own copy is installed but can never
 take it, which the budget leaf sent for the switch, asks for the walk
