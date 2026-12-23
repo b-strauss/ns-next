@@ -74,8 +74,8 @@ pub(crate) struct CutWalk {
     current: Option<(u32, Installed)>,
     /// Every frame above the home passed so far, innermost first.
     passed: Vec<PassedFrame>,
-    /// The frame of the home's activation.
-    home: Option<PhysicalFrame>,
+    /// The frame of the home's activation, set where the walk is set out.
+    home: PhysicalFrame,
     /// The stretch's entry frame, which the run loop pushed or resumed --
     /// or, for a stretch an interpreter's send began, that send's sender:
     /// its register 0's word offset and its header's.
@@ -179,7 +179,7 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let value = heap.machine_word_of(value);
     let offset = register_base + u32::from(code.argument_count);
     let walk = &mut mutator.jit.cut;
-    walk.home = Some(home);
+    walk.home = home;
     walk.entry_base = entry_base;
     walk.entry_offset = entry_offset;
     walk.value = value;
@@ -274,7 +274,7 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         caller_base + u32::from(caller.code.argument_count)
     };
     let caller_frame = PhysicalFrame::of_header(caller_offset);
-    if Some(caller_frame) == home {
+    if caller_frame == home {
         let catches = if at_entry {
             let Some(entry) = mutator.heap.top_activation() else {
                 unreachable!("internal: machine code runs above its entry's frame");

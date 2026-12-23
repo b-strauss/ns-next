@@ -63,7 +63,7 @@ impl StackPosition {
 /// scopes. Unlike an `ActivationReference` it says nothing of the header's
 /// words, so that it can name a frame machine code is still pushing, and
 /// one that may be gone.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct PhysicalFrame(StackPosition);
 
 impl PhysicalFrame {
