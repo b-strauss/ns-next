@@ -2798,7 +2798,6 @@ pub(crate) fn tainted_ranges(code: &CompiledCode) -> u64 {
 /// ranges as its `stripes` registers divide them into: each is loaded, one in
 /// two of the registers, and then read once, so that the last is needed
 /// longest.
-#[cfg(ns_jit)]
 pub(crate) fn dead_in_stripes(kind: CodeKind, stripes: u16) -> CompiledCode {
     let first = first_named(0);
     let striped = || (0..stripes).map(move |index| first + 1 + 2 * index);
@@ -2813,7 +2812,6 @@ pub(crate) fn dead_in_stripes(kind: CodeKind, stripes: u16) -> CompiledCode {
 
 /// A block whose passes read far more ranges than its answers hold: one
 /// register in two of 8,002 loaded, and `moves` moves of the first.
-#[cfg(ns_jit)]
 pub(crate) fn a_block_tainted_in_stripes(moves: u16) -> CompiledCode {
     let mut code = tainted_in_stripes(moves, false);
     code.kind = CodeKind::Block;
@@ -2821,7 +2819,6 @@ pub(crate) fn a_block_tainted_in_stripes(moves: u16) -> CompiledCode {
 }
 
 /// `blocks`, each made by one method.
-#[cfg(ns_jit)]
 pub(crate) fn a_method_making(blocks: Vec<Rc<CompiledCode>>) -> CompiledCode {
     let first = first_named(0);
     let mut instructions: Vec<Instruction> = blocks
