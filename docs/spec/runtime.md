@@ -700,8 +700,12 @@ Kept beyond that are
   core library, the corpus or the benchmarks compile to, and the body alone
   decides whether it is past them.
 
-What keeps nothing alive is seen through a `WeakArray` or an `Ephemeron`
-alone: no program reads a variable that was dropped.
+What keeps nothing alive is seen through a `WeakArray`, an `Ephemeron` or
+an install, which evaluates a changed superclass clause for the class
+objects the program reaches ([`runtime.install.superclass`](#r-runtime.install.superclass))
+and may take the identity of a module nothing reaches any more
+([`runtime.install.module`](#r-runtime.install.module)): no program reads a
+variable that was dropped.
 
 r[runtime.memory.weak]
 A `WeakArray` holds its elements weakly: an element nothing else reaches
