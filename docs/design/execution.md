@@ -16339,14 +16339,27 @@ What a program observes stays as it is but for decision 8.
   code keeps `sp` on the thread's stack (`own_stack/aarch64.rs`). On
   Linux on AArch64 the trial has run nowhere.
 - **Under a shadow stack that is strictly in force ns-next runs
-  interpreted.** On Linux any active one refuses a rewritten return
-  address, x64's and AArch64's; on Windows the strict mode does. The
-  start detects it and says so in one line on standard error. The
-  executables stay unmarked, which a test checks, so that none is in
-  force by default ([issue
+  interpreted** (`r[vm.machine.no-strict-shadow-stack]`). On Linux any
+  active one refuses a rewritten return address, x64's and AArch64's; on
+  Windows the strict mode does, and the default one does not count.
+  `ns_memory::shadow_stack::refuses_rewritten_returns` asks the system
+  once per process -- `arch_prctl` and `prctl` on Linux, the process's
+  mitigation policy and the shadow stack's pointer on Windows, since a
+  policy may ask for what the processor lacks --, and `jit::available`
+  answers `false` there, so that no zone is made and
+  `Interpreter::jit_unavailable` names the reason, which `ns-next`
+  reports as any other ("The baseline JIT's foundation", "The code
+  zone"). `crates/ns-cli/tests/shadow_stack.rs` runs a program in a child
+  under Windows' strict mode, where the processor has one, and
+  everywhere under a debug build's simulation
+  (`NS_NEXT_SIMULATE_STRICT_SHADOW_STACK=1`). No program has run under an
+  active one on Linux. The executables stay unmarked, which a test there
+  reads from the built `ns-next`, so that none is in force by default
+  ([issue
   445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md)).
 - **macOS on x86_64 has no JIT**, as Windows on ARM has none: nothing
-  tests it there, and macOS 27 runs on Apple silicon only.
+  tests it there, and macOS 27 runs on Apple silicon only. `build.rs`
+  sets no `cfg(ns_jit)` for it.
 - **What reads the thread's stack today changes with the stack.**
   `native_stack::machine_word` reads between the leaf call's stack
   pointer in the entry block and the entry's frame, which then lie on
@@ -16456,13 +16469,16 @@ rest of the body; a cached send calls through its site's cell into the callee's
 machine code or a stub, the callee returns by `ret`, and an exit at any
 depth of compiled frames materializes all of them before the interpreter
 runs. The JIT is compiled where `crates/ns-runtime/build.rs` sets
-`cfg(ns_jit)`: on x64 everywhere, and on AArch64 on Linux and Apple's
-platforms (decided with the user on 2026-11-03), every x86_64 binary
+`cfg(ns_jit)`: on x64 everywhere but on macOS, and on AArch64 on Linux
+and Apple's platforms (decided with the user on 2026-11-03 and
+2026-12-22), every x86_64 binary
 built for x86-64-v2 and refusing a processor without it at start
 ("Floats in machine code"). Windows on ARM stays
 interpreted, its calling convention and unwinding ones no stub crosses
-yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, and on every other target,
-`jit::available` answers `false` and every body stays interpreted. x64's
+yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, on every other target, and
+in a process under a strict shadow stack ("Standing optimized frames",
+"Conditions"), `jit::available` answers `false` and every body stays
+interpreted. x64's
 machine code is the same as that of the tree the AArch64 stage started
 from, by an FNV comparison of every stub and of every body the JIT
 compiles over the benchmarks, the runnable corpus and every golden, each
@@ -16508,7 +16524,8 @@ the baseline JIT's foundation moved" that of the first two.
   (`r[vm.machine.body-entered-in-its-zone]`). A zone that cannot be
   reserved -- on a Windows before version 1803, whose placeholders the zone's
   chunks need ([memory.md](memory.md), "Giving committed memory back") --
-  leaves the JIT off with its reason (`Interpreter::jit_unavailable`):
+  leaves the JIT off with its reason (`Interpreter::jit_unavailable`), as
+  a strict shadow stack does, under which none is asked for:
   `ns-next run` and `load` say so in one line on stderr, and `bench` refuses,
   since a measurement must never time the interpreter in the JIT's place.
 - **The native stack's room** (`crates/ns-memory/src/native_stack.rs`):
@@ -17825,8 +17842,9 @@ lowering of one instruction:
 - **`ns-memory`**: the code zone's reservation and its two mappings, the
   one writer through which every byte of code is written, the
   instruction-cache flush, the entry into machine code, the shim through
-  which machine code calls a Rust function, and the bounds of the native
-  stack. The only `unsafe` the JIT needs is here.
+  which machine code calls a Rust function, the bounds of the native
+  stack, and whether the process is under a shadow stack that machine
+  code cannot run under. The only `unsafe` the JIT needs is here.
 - **`ns-assembler`, a crate of its own**, which knows nothing of the VM: a
   set of abstract operations -- moves, loads and stores of the widths the
   heap uses, arithmetic with overflow, compares, conditional and
@@ -17876,7 +17894,8 @@ lowering of one instruction:
   per-code table between machine addresses and program counters, the
   stubs (send, miss, polymorphic, megamorphic, leaf, exit), the exit that
   materializes frames, the machine-readable cache cells, the compile
-  trigger and on-stack replacement.
+  trigger and on-stack replacement; and `jit::available`, the one place
+  that decides whether a process runs machine code at all.
 
 The extension point is **one exhaustive `match` over `Instruction`** in
 the baseline compiler, as `bytecode.rs`'s register-effect matches are

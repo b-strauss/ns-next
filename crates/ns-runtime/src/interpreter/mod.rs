@@ -1375,8 +1375,9 @@ impl Interpreter {
 
     /// Why the JIT is off though it was wanted, `None` while it runs or
     /// when nothing asked for it (`NS_NEXT_NO_JIT=1`, or a build without a
-    /// JIT): its code zone could not be reserved -- on a Windows before
-    /// 10 version 1803 among others, which the reason names. A host reports
+    /// JIT): a strict shadow stack is in force in this process, or its code
+    /// zone could not be reserved -- on a Windows before 10 version 1803
+    /// among others --, which the reason names. A host reports
     /// it, since the program then runs interpreted, several times slower,
     /// and a measurement must refuse it rather than time the interpreter.
     pub fn jit_unavailable(&self) -> Option<String> {

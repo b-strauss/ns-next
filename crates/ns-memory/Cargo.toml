@@ -12,7 +12,7 @@ description = "Reserved, committed and protected memory for ns-next's object spa
 # and macOS) and would be wrong only on the platforms nobody here runs
 # (docs/design/memory.md, "Decisions").
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -27,7 +27,6 @@ ns-assembler = { path = "../ns-assembler" }
 # Test code only: the commit charge a test measures
 # (`K32GetProcessMemoryInfo`, `K32GetPerformanceInfo`), and what
 # `tests/own_stack.rs` debugs, samples and faults with -- a thread's context
-# and its unwinding (`Win32_System_Kernel`) and the shadow stack's policy
-# (`Win32_System_SystemServices`).
+# and its unwinding (`Win32_System_Kernel`).
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Kernel", "Win32_System_ProcessStatus", "Win32_System_SystemServices"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Kernel", "Win32_System_ProcessStatus"] }

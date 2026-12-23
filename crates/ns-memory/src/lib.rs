@@ -21,7 +21,9 @@
 //! it, and it calls Rust back through the zone's leaf shim. Before it
 //! enters, the JIT asks `native_stack::remaining_bytes` whether the
 //! running thread's stack has room for the return addresses of compiled
-//! frames.
+//! frames, and before it makes a zone at all, it asks
+//! `shadow_stack::refuses_rewritten_returns` whether the process may leave
+//! frames otherwise than by their returns.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -33,6 +35,7 @@ mod page_map;
 mod platform;
 mod random;
 pub mod reach;
+pub mod shadow_stack;
 
 use std::cell::Cell;
 use std::ops::Range;

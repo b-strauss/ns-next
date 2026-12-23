@@ -2596,6 +2596,16 @@ below that room (`vm.machine.raw-area`).
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
 
+r[vm.machine.no-strict-shadow-stack]
+No machine code runs in a process under a shadow stack that is strictly
+in force -- any active one on Linux, the strict mode on Windows --: the
+JIT asks once per process and makes no code zone there, and every body
+runs interpreted. Machine code leaves frames otherwise than by their
+returns, the exit and the cut among them, and such a stack ends the
+process at the first return it did not expect.
+
+Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind)
+
 r[vm.machine.raw-area]
 Optimized code whose `Float64` values live across an interrupt point
 reserves a raw area of that many words on the native stack, directly

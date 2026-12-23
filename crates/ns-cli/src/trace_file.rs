@@ -39,7 +39,7 @@ pub(crate) const VERSION: u32 = 1;
 /// sets `cfg(ns_jit)` for; `None` where it has no JIT and so writes no
 /// `code` record.
 pub(crate) fn architecture() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
+    if cfg!(all(target_arch = "x86_64", not(target_os = "macos"))) {
         Some("x64")
     } else if cfg!(all(
         target_arch = "aarch64",

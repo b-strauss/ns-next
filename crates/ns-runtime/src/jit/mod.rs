@@ -9,9 +9,10 @@
 //! machine code and back (`entered`).
 //!
 //! Everything that emits or runs machine code is compiled only where the
-//! build script sets `cfg(ns_jit)` -- x64, and AArch64 on Linux and
-//! Apple's platforms (`build.rs`); elsewhere `available` answers `false` and every body
-//! stays interpreted.
+//! build script sets `cfg(ns_jit)` -- x64 but for macOS, and AArch64 on
+//! Linux and Apple's platforms (`build.rs`); elsewhere, and in a process
+//! under a strict shadow stack (`refusal`), `available` answers `false`
+//! and every body stays interpreted.
 #![cfg_attr(
     not(ns_jit),
     expect(
@@ -180,10 +181,39 @@ fn native_stack_has_room_for(raw_words: u16) -> bool {
         .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED + ENTRY_STUB_BYTES + raw_bytes)
 }
 
-/// Whether this build can compile bodies to machine code.
+/// Why no machine code runs in this process though the build has a JIT;
+/// `None` where it does, and in a build without one. Machine code leaves
+/// frames otherwise than by their returns, which a strict shadow stack
+/// ends the process for (`r[vm.machine.no-strict-shadow-stack]`).
+fn refusal() -> Option<&'static str> {
+    (cfg!(ns_jit) && ns_memory::shadow_stack::refuses_rewritten_returns()).then_some(
+        "a strict shadow stack is in force in this process, and machine code does not run \
+         under one",
+    )
+}
+
+/// Whether bodies can be compiled to machine code and run in this
+/// process: the one place that decides it. Asked when an interpreter is
+/// made and when its zone is replaced, never by code that runs.
 pub(crate) fn available() -> bool {
     crate::reach::record(crate::reach::Reach::Platform);
-    cfg!(ns_jit)
+    cfg!(ns_jit) && refusal().is_none()
+}
+
+/// The zone of `bytes` of an interpreter that wants the JIT, or why it has
+/// none (`Interpreter::jit_unavailable`) -- no reason in a build without a
+/// JIT, where none is missed.
+fn wanted_zone(
+    layout: &crate::heap::layout::Layout,
+    bytes: usize,
+) -> (Option<Zone>, Option<String>) {
+    if !available() {
+        return (None, refusal().map(str::to_owned));
+    }
+    match reserve_zone(layout, bytes) {
+        Ok(zone) => (Some(zone), None),
+        Err(reason) => (None, Some(reason)),
+    }
 }
 
 /// The word a literal is when `make_value` makes it without allocating:
@@ -1765,14 +1795,16 @@ impl Dependents {
 /// zone and its stubs, the bodies installed in it, whether the JIT is on,
 /// and its statistics.
 pub(crate) struct JitState {
-    /// `None` when this build has no JIT (`cfg(ns_jit)` unset), the JIT is turned off by
+    /// `None` when this build has no JIT (`cfg(ns_jit)` unset), the process
+    /// refuses one (`refusal`), the JIT is turned off by
     /// `NS_NEXT_NO_JIT=1`, or the zone could not be reserved.
     zone: Option<Zone>,
     /// The interpreter's cage, in whose code regions every zone is
     /// reserved while they are free (`heap::layout`).
     layout: crate::heap::layout::Layout,
-    /// Why the JIT is off though it was wanted: the zone could not be
-    /// reserved, as the error says (`Interpreter::jit_unavailable`).
+    /// Why the JIT is off though it was wanted: the process refuses
+    /// machine code (`refusal`), or the zone could not be reserved, as the
+    /// error says (`Interpreter::jit_unavailable`).
     /// `None` while it runs, and while it is off because it was not
     /// wanted.
     unavailable: Option<String>,
@@ -2318,13 +2350,9 @@ impl JitState {
         let optimize_stress = stress_optimize_from_env();
         let stress =
             stress_jit || stress_exit_from_env() || stress_zone_from_env() || optimize_stress;
-        let wanted = available()
-            && (stress || std::env::var_os("NS_NEXT_NO_JIT").is_none_or(|value| value != "1"));
+        let wanted = stress || std::env::var_os("NS_NEXT_NO_JIT").is_none_or(|value| value != "1");
         let (zone, unavailable) = if wanted {
-            match reserve_zone(layout, DEFAULT_ZONE_BYTES) {
-                Ok(zone) => (Some(zone), None),
-                Err(reason) => (None, Some(reason)),
-            }
+            wanted_zone(layout, DEFAULT_ZONE_BYTES)
         } else {
             (None, None)
         };
@@ -2432,16 +2460,7 @@ impl JitState {
     /// Reserves a zone of `bytes`, recording why the JIT is off when none
     /// can be reserved.
     fn reserve(&mut self, bytes: usize) {
-        match reserve_zone(&self.layout, bytes) {
-            Ok(zone) => {
-                self.zone = Some(zone);
-                self.unavailable = None;
-            }
-            Err(reason) => {
-                self.zone = None;
-                self.unavailable = Some(reason);
-            }
-        }
+        (self.zone, self.unavailable) = wanted_zone(&self.layout, bytes);
     }
 
     /// Why the JIT is off though it was wanted (`Interpreter::jit_unavailable`).
@@ -2498,11 +2517,12 @@ impl JitState {
     /// names: the caller vacates the caches, whose cells answered 0 while
     /// there was none.
     pub(crate) fn set_enabled(&mut self, enabled: bool) -> bool {
-        let reserved = enabled && self.zone.is_none() && available();
-        if reserved {
+        let missing = enabled && self.zone.is_none();
+        if missing {
             self.reserve(DEFAULT_ZONE_BYTES);
             self.mark_block_stale();
         }
+        let reserved = missing && self.zone.is_some();
         self.enabled = enabled && self.zone.is_some();
         // A JIT switched off is not wanted: no reason is reported for it.
         if !enabled {
@@ -2582,9 +2602,7 @@ impl JitState {
         self.fruitless_compactions = 0;
         self.bytes_freed_since_compaction = 0;
         self.zone = None;
-        if available() {
-            self.reserve(bytes);
-        }
+        self.reserve(bytes);
         self.enabled = self.enabled && self.zone.is_some();
         if !self.enabled {
             self.refuse_abandoned();
@@ -12118,10 +12136,10 @@ mod tests {
 
     #[test]
     fn the_jit_is_available_on_its_architectures() {
-        let has_a_back_end = cfg!(target_arch = "x86_64")
+        let has_a_back_end = (cfg!(target_arch = "x86_64") && !cfg!(target_os = "macos"))
             || (cfg!(target_arch = "aarch64")
                 && (cfg!(target_os = "linux") || cfg!(target_os = "macos")));
-        assert!(!has_a_back_end || super::available());
+        assert_eq!(has_a_back_end, super::available());
     }
 
     #[test]

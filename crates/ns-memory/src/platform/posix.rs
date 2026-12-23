@@ -887,3 +887,74 @@ pub(crate) unsafe fn flush_instruction_cache(address: *const u8, bytes: usize) {
 /// None.
 #[cfg(not(target_arch = "aarch64"))]
 pub(crate) unsafe fn flush_instruction_cache(_address: *const u8, _bytes: usize) {}
+
+/// Whether a shadow stack is active on the running thread, which on x86_64
+/// always ends the process at a return that does not match it. The kernel
+/// writes the thread's active features where it is told to; one that knows
+/// no shadow stack refuses the call
+/// (https://docs.kernel.org/arch/x86/shstk.html).
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    /// The operation and the feature's bit, which the documentation names
+    /// and the kernel's header numbers
+    /// (https://github.com/torvalds/linux/blob/master/arch/x86/include/uapi/asm/prctl.h).
+    const ARCH_SHSTK_STATUS: libc::c_ulong = 0x5005;
+    const ARCH_SHSTK_SHSTK: u64 = 1 << 0;
+    let mut features = 0u64;
+    // SAFETY: the operation writes one 64-bit word, the local it is given,
+    // and changes nothing.
+    let answered = unsafe {
+        libc::syscall(
+            libc::SYS_arch_prctl,
+            ARCH_SHSTK_STATUS,
+            std::ptr::from_mut(&mut features),
+        )
+    };
+    answered == 0 && features & ARCH_SHSTK_SHSTK != 0
+}
+
+/// Whether a guarded control stack, AArch64's shadow stack, is active on
+/// the running thread, which always ends the process at a return that does
+/// not match it. The kernel writes the thread's configuration where it is
+/// told to; one that knows no such stack, or runs on a processor without
+/// it, refuses the call (https://docs.kernel.org/arch/arm64/gcs.html).
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    /// The operation and the bit, which the documentation names and the
+    /// kernel's header numbers
+    /// (https://github.com/torvalds/linux/blob/master/include/uapi/linux/prctl.h).
+    const PR_GET_SHADOW_STACK_STATUS: libc::c_int = 74;
+    const PR_SHADOW_STACK_ENABLE: u64 = 1 << 0;
+    /// The kernel refuses the call unless the arguments it does not use
+    /// are 0.
+    const UNUSED: libc::c_ulong = 0;
+    let mut status = 0u64;
+    // SAFETY: the operation writes one 64-bit word, the local it is given,
+    // and changes nothing.
+    let answered = unsafe {
+        libc::prctl(
+            PR_GET_SHADOW_STACK_STATUS,
+            std::ptr::from_mut(&mut status),
+            UNUSED,
+            UNUSED,
+            UNUSED,
+        )
+    };
+    answered == 0 && status & PR_SHADOW_STACK_ENABLE != 0
+}
+
+/// No other system or processor of this family is known to give a process
+/// a shadow stack.
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    false
+}

@@ -1095,3 +1095,55 @@ pub(crate) unsafe fn flush_instruction_cache(address: *const u8, bytes: usize) {
 /// None.
 #[cfg(not(target_arch = "aarch64"))]
 pub(crate) unsafe fn flush_instruction_cache(_address: *const u8, _bytes: usize) {}
+
+/// Whether the shadow stack is in force in its strict mode, in which every
+/// return that does not match it ends the process; in the default mode one
+/// does so only in code marked compatible, which machine code is not
+/// (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
+/// The policy says what was asked for and the processor whether it is done,
+/// "if supported by the hardware" as that page has it.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
+    use windows_sys::Win32::System::Threading::{
+        GetProcessMitigationPolicy, ProcessUserShadowStackPolicy,
+    };
+    /// `EnableUserShadowStackStrictMode`, the fifth of the policy's bits.
+    const STRICT_MODE: u32 = 1 << 4;
+    // SAFETY: plain data, for which all-zero is a valid value.
+    let mut policy: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes the structure it is given, whose size it is
+    // told. A Windows before 10 version 2004 knows no such policy and
+    // refuses it.
+    let answered = unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessUserShadowStackPolicy,
+            std::ptr::from_mut(&mut policy).cast::<c_void>(),
+            size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
+        )
+    };
+    // SAFETY: every bit pattern is a valid `Flags`.
+    if answered == 0 || unsafe { policy.Anonymous.Flags } & STRICT_MODE == 0 {
+        return false;
+    }
+    let mut pointer = 0u64;
+    // SAFETY: `rdsspq rax` reads the shadow stack's pointer and does
+    // nothing, `rax` staying 0, where none is in force (Intel SDM volume
+    // 2B, "RDSSPD/RDSSPQ -- Read Shadow Stack Pointer").
+    unsafe {
+        std::arch::asm!(
+            "rdsspq rax",
+            inout("rax") pointer,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    pointer != 0
+}
+
+/// Windows has no JIT and no shadow stack of a process on another
+/// processor.
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    false
+}

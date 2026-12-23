@@ -89,8 +89,11 @@ Rust 1.100.0, edition 2024, seven crates:
   `bytecode/compact.rs`; what a callee leaves in a frame's registers, and
   whether a body reads an inlined block's register outside its lifetimes,
   is `bytecode/leftovers.rs`'s analysis), the VM (`vm.rs`), the baseline JIT
-  (`jit/`, on x64 and on AArch64 Linux and Apple, the targets `build.rs`
-  sets `cfg(ns_jit)` for, Windows on ARM interpreted; every x86_64
+  (`jit/`, on x64 but for macOS and on AArch64 Linux and Apple, the
+  targets `build.rs` sets `cfg(ns_jit)` for, Windows on ARM and macOS on
+  x86_64 interpreted, and so every process under a strict shadow stack,
+  as `jit::available` decides
+  (`r[vm.machine.no-strict-shadow-stack]`); every x86_64
   binary built with `target-cpu=x86-64-v2` (`.cargo/config.toml`), which
   `ns-tooling`'s `processor.rs` checks through CPUID first in each
   binary's `main`, refusing a processor without it; AArch64 run under
@@ -629,6 +632,8 @@ Rust 1.100.0, edition 2024, seven crates:
   a region the system does not take back whole staying claimed until the
   cage is released (`docs/design/memory.md`, "The cage"); the native
   stack's remaining room, which every entry into machine code checks (`native_stack.rs`);
+  whether a strict shadow stack is in force, under which none is entered
+  (`shadow_stack.rs`);
   the operating system's random source, for the debugger's token and the
   cage's base (`random.rs`); and the reach record, in a debug
   build, of what a test's process reaches -- the runtime, the compiler,

@@ -8,6 +8,9 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
+#[cfg(windows)]
+pub(crate) mod strict_child;
+
 #[cfg(unix)]
 mod posix;
 #[cfg(unix)]

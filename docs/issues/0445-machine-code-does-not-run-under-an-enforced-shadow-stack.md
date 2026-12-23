@@ -23,11 +23,12 @@ depart from it on purpose in three places:
   (decision 9);
 - frames stand while the run loop runs, and are returned into later.
 
-Decided with the user on 2026-12-22: ns-next's builds stay unmarked for a
-shadow stack, and where one is strictly in force all the same, the start
-detects it, says so and runs the program interpreted. This issue is the
-support that lets machine code run there. That decision is part of the plan
-and not built.
+ns-next's builds stay unmarked for a shadow stack, and where one is
+strictly in force all the same, the program runs interpreted and `ns-next`
+says so in one line on standard error (decided with the user on 2026-12-22;
+`r[vm.machine.no-strict-shadow-stack]`). It then runs several times slower
+than with machine code. This issue is the support that lets machine code
+run there.
 
 How common it is, as of 2026-12-22:
 
@@ -85,4 +86,6 @@ Intel, 4 to 6% on AMD.
 
 - [execution.md](../design/execution.md), "Standing optimized frames",
   decisions 3 and 9, "Conditions"
+- `crates/ns-memory/src/shadow_stack.rs`, `jit::available` in
+  `crates/ns-runtime/src/jit/mod.rs`, which keep machine code away from one
 - `crates/ns-memory/src/code_zone.rs`, `crates/ns-memory/tests/own_stack.rs`
