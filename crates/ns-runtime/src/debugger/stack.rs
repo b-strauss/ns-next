@@ -1323,7 +1323,7 @@ pub(crate) fn frame_values<'gc>(
 fn read_values<'gc>(
     heap: &Heap<'gc>,
     stack_frame: &StackFrame,
-    code: &CompiledCode,
+    code: &Rc<CompiledCode>,
     shown: Option<&[&VariableEntry]>,
 ) -> Vec<NamedValue<'gc>> {
     with_reader(heap, stack_frame, code, |reader| {
@@ -1412,13 +1412,13 @@ pub(crate) fn code_is_shipped(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) ->
 fn with_reader<'gc, T>(
     heap: &Heap<'gc>,
     stack_frame: &StackFrame,
-    code: &CompiledCode,
+    code: &Rc<CompiledCode>,
     read: impl FnOnce(&Reader<'_, 'gc>) -> T,
 ) -> T {
     let frame = stack_frame.read(heap);
     let program_counter = u32::try_from(frame.program_counter(heap))
         .expect("internal: a program counter fits its frame word");
-    let tainted = code.tainted_before(program_counter).to_vec();
+    let tainted = heap.tainted_before(code, program_counter).to_vec();
     read(&Reader {
         heap,
         frame,
@@ -1433,7 +1433,7 @@ struct Reader<'reader, 'gc> {
     frame: Frame<'gc>,
     code: &'reader CompiledCode,
     /// The registers tainted before the frame's stored program counter
-    /// (`CompiledCode::tainted_before`): the leftover analysis's, with the
+    /// (`Heap::tainted_before`): the leftover analysis's, with the
     /// temporaries of every inlined block whose evaluation the frame does
     /// not stand in.
     tainted: &'reader [Range<u16>],
@@ -1500,8 +1500,9 @@ impl<'gc> Reader<'_, 'gc> {
         };
         if let Some(program_counter) = running_at {
             let program_counter = u32::try_from(program_counter).ok()?;
-            let tainted = code
-                .tainted_before(program_counter)
+            let tainted = self
+                .heap
+                .tainted_before(&code, program_counter)
                 .iter()
                 .any(|range| range.contains(&register));
             if tainted {
@@ -1512,8 +1513,9 @@ impl<'gc> Reader<'_, 'gc> {
         let decoded = !self.heap.frame_registers_kept(target);
         let dropped = decoded
             && value.is_nil()
-            && code
-                .registers_at(0, Asked::Returned)
+            && self
+                .heap
+                .registers_needed_no_more(&code, 0, Asked::Returned)
                 .iter()
                 .any(|range| range.contains(&register));
         (!dropped).then_some(value)

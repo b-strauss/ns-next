@@ -463,7 +463,7 @@ fn registers_refer_to<'gc>(
     let Ok(program_counter) = u32::try_from(heap.activation_program_counter(activation)) else {
         return false;
     };
-    let tainted = code.tainted_before(program_counter);
+    let tainted = heap.tainted_before(&code, program_counter);
     (0..code.local_count)
         .filter(|register| is_named_register(&code, *register))
         .filter(|register| !tainted.iter().any(|range| range.contains(register)))

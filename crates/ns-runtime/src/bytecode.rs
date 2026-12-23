@@ -653,7 +653,7 @@ pub struct CompiledCode {
     /// (`InlinedLifetime`): outside every range of its registers a frame
     /// running this body holds nothing there that it reads again, and the
     /// collector's pre-pass nils them as it nils a callee's leftovers
-    /// (`tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
+    /// (`Heap::tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
     /// Empty for a body without such a block. Written by both wires.
     pub inlined_lifetimes: Box<[InlinedLifetime]>,
     pub source: Span,
@@ -896,54 +896,14 @@ impl CompiledCode {
         }
     }
 
-    /// The registers tainted before `program_counter` -- which a frame
-    /// running this body stores -- and those of inlined blocks whose
-    /// evaluation has ended there: all the collector's pre-pass nils while
-    /// a debugger keeps every variable (`leftovers::Asked::Tainted`).
-    pub(crate) fn tainted_before(&self, program_counter: u32) -> std::cell::Ref<'_, [Range<u16>]> {
-        self.registers_at(program_counter, leftovers::Asked::Tainted)
-    }
-
-    /// What `asked` answers at `program_counter`, kept from the first time
-    /// on (`leftovers::RegisterSets`).
-    pub(crate) fn registers_at(
-        &self,
-        program_counter: u32,
-        asked: leftovers::Asked,
-    ) -> std::cell::Ref<'_, [Range<u16>]> {
-        self.register_sets.answers(self, program_counter, asked)
-    }
-
-    /// The set `registers_at` would answer if it is kept already, which it
-    /// would answer without a pass; `None` otherwise.
+    /// What `asked` answers at `program_counter` if it is kept already
+    /// (`leftovers::KeptSets::registers_at`); `None` otherwise.
     pub(crate) fn kept_registers_at(
         &self,
         program_counter: u32,
         asked: leftovers::Asked,
     ) -> Option<std::cell::Ref<'_, [Range<u16>]>> {
         self.register_sets.kept(program_counter, asked)
-    }
-
-    /// Keeps the answers to `asks`, ascending, from one pass over the body
-    /// each way (`leftovers::RegisterSets::fill_all`).
-    pub(crate) fn fill_registers_at(&self, asks: &[(u32, leftovers::Asked)]) {
-        self.register_sets.fill_all(self, asks);
-    }
-
-    /// Whether this body has room for the answer to every question
-    /// (`leftovers::RegisterSets::keeps_every_set`).
-    pub(crate) fn keeps_every_register_set(&self) -> bool {
-        leftovers::RegisterSets::keeps_every_set(self)
-    }
-
-    /// How many answers this body has room for (`leftovers::most_sets_kept`).
-    pub(crate) fn most_register_sets(&self) -> usize {
-        leftovers::most_sets_kept(self)
-    }
-
-    /// Makes room for `more` answers (`leftovers::RegisterSets::make_room`).
-    pub(crate) fn make_room_for_registers_at(&self, more: usize) {
-        self.register_sets.make_room(self, more);
     }
 
     /// The answers to `asks`, ascending, keeping none; `None` for a crafted
@@ -955,11 +915,6 @@ impl CompiledCode {
         left: u64,
     ) -> Option<Vec<Vec<Range<u16>>>> {
         self.register_sets.answer(self, asks, left)
-    }
-
-    /// Forgets every kept set of registers.
-    pub(crate) fn clear_register_sets(&self) {
-        self.register_sets.clear();
     }
 
     /// The instruction at `index`, decoded: what was emitted there.

@@ -3439,7 +3439,7 @@ impl<'a> Lowerer<'a> {
     /// evaluation writes them afresh before it reads them, and no reader of
     /// a frame's registers but the program -- the debugger, a frame object,
     /// an evaluation at a stop -- reads one where the pre-pass would nil it
-    /// (`CompiledCode::tainted_before`). Answers the blocks closed.
+    /// (`Heap::tainted_before`). Answers the blocks closed.
     fn close_inlined_evaluations(&mut self, mark: usize) -> Vec<Span> {
         let end = self.here();
         let closed: Vec<OpenEvaluation> = self.ended_inlined.drain(mark..).collect();

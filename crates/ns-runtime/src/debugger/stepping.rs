@@ -2402,7 +2402,7 @@ pub(crate) fn takes(mutator: &Mutator<'_>, holder: Holder, running: ActivationRe
 pub(crate) fn record(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
-    code: &CompiledCode,
+    code: &Rc<CompiledCode>,
     index: usize,
 ) {
     let Some(previous) = index.checked_sub(1) else {
@@ -2414,8 +2414,9 @@ pub(crate) fn record(
     let Ok(program_counter) = u32::try_from(index) else {
         return;
     };
-    if code
-        .tainted_before(program_counter)
+    if mutator
+        .heap
+        .tainted_before(code, program_counter)
         .iter()
         .any(|range| range.contains(&register))
     {

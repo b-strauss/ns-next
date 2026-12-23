@@ -1293,7 +1293,7 @@ argument registers, and `register K` for each register past the frame's
 header registers (`HEADER_REGISTERS`) up to the body's `local_count`, the
 first scratch register. A scratch register is never shown (decision 13).
 A register of the frame's own the leftover analysis finds tainted before
-the frame's stored program counter (`CompiledCode::tainted_before`;
+the frame's stored program counter (`Heap::tainted_before`;
 `bytecode::leftovers`) is not read -- a named one is not available, a
 numbered one left out (`r[vm.activation.debugger-reads-no-dead-register]`)
 -- since such a word may be one a callee or a popped frame left, a stale

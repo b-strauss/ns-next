@@ -929,20 +929,27 @@ check").
   forwarding's, which is idempotent on purpose.
 
   What an optimizing compile holds of answers over all the bodies it
-  snapshots is bounded as one body's are ([compiler.md](compiler.md), "What
-  a body still needs"). What a body keeps of them is bounded: at most five
-  questions an instruction, each 24 bytes and 4 a range, and no more of them
-  than come to `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however its registers
-  lie (`most_sets_kept`). Every compiled body has room for all its questions
-  and keeps a few hundred bytes. A crafted one of thousands of registers may
-  not: the forward pass's answers alone can come to hundreds of millions of
+  snapshots is bounded as one body's are
+  ([compiler.md](compiler.md), "What a body still needs"). What the bodies
+  of a heap keep of them is bounded over all of them (`leftovers::KeptSets`),
+  at most five questions an instruction, each 24 bytes and 4 a range. A body
+  all of whose questions fit `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however
+  its registers lie, keeps its answers for good, as every compiled body does
+  with a few hundred bytes. A crafted body of thousands of registers may not
+  fit: the forward pass's answers alone can come to hundreds of millions of
   ranges, and none can be cut short, since a tainted register left out may
-  be a stale handle. So where the walk needs a set of such a body and there
-  is no room, the body's sets go, and those of the next frames that run it
-  are filled, as many as fit, the walk looking no further
-  (`fill_missing_sets`): asking again costs a pass over the body for as many
-  questions as fit, never memory ([compiler.md](compiler.md), "What a body
-  still needs").
+  be a stale handle. All such bodies share one `ANSWER_LIMIT`: where the
+  walk needs a set of one and there is no room, the sets of all of them go,
+  and those of the next frames that run any of them are filled, as many as
+  fit, the walk looking no further (`fill_missing_sets`). Asking again costs
+  a pass over each of those bodies for as many questions as fit, never
+  memory. Since an image can bring any number of bodies that do fit, what is
+  kept for good comes to one `ANSWER_LIMIT` as well, and a body that finds
+  too little of it left shares the others' room from then on; no program
+  comes near it, since every body of the goldens, the corpus, `benchmarks/`
+  and the core library, asked at every instruction as a snapshot asks, holds
+  less than half of it together (`every_body_there_is_fits_one_compile`). So a heap keeps no
+  more than 64 MiB of ranges, whatever it loads.
 
   A frame object traced as it lies takes no dropped register either: a
   suspension copies the frame's registers less those the pre-pass would

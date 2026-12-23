@@ -611,7 +611,7 @@ a loop's condition, the `Move` of a value that is no Boolean out of it on the
 path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
-to every set `CompiledCode::registers_at` answers, so the collector's pre-pass
+to every set `KeptSets::registers_at` answers, so the collector's pre-pass
 nils them, and a suspension's copy and the debugger's reads take nothing
 from them. A returned frame that keeps its registers keeps none of an inlined
 block's in its frame object, wherever it returned (`Heap::divorce`): every
@@ -1311,7 +1311,7 @@ block's outside its stretches. So a variable keeps its object until its
 last read and no longer (`r[runtime.memory.variable-lifetime]`;
 [execution.md](execution.md), decision 8 of "Standing optimized frames").
 Its readers go through the body's kept answers
-(`CompiledCode::registers_at`):
+(`leftovers::KeptSets::registers_at`):
 
 - a trace and a suspension of a frame ask `Before` where the frame may run
   its instruction again and `InSend` where a callee delivers to it, which
@@ -1406,8 +1406,8 @@ kept at once, each from its target down to its first source.
   `benchmarks/` and the core library under both lowerings, 124,991 of them
   in one compile, would hold 3,590,822 ranges
   (`every_body_there_is_fits_one_compile`), so no program's compile depends
-  on it. The collector keeps only as many sets as fit (memory.md, "What the
-  collector traces").
+  on it. The collector keeps only as many sets as fit, over all the
+  bodies of a heap (memory.md, "What the collector traces").
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
   since each answer goes over every stretch.

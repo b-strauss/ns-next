@@ -13,8 +13,8 @@ use crate::bytecode::{CallSite, CompiledCode, Literal, jump_target, register_wri
 use crate::{Lowering, Symbol};
 
 thread_local! {
-    /// Lets a body keep this many sets and no more (`most_sets_kept`), for a
-    /// test of a walk over more questions than a body has room for.
+    /// Lets the bodies that share room keep this many sets and no more
+    /// (`KeptSets::shared_room`), for a test of a walk over more questions than a body has room for.
     pub(crate) static MOST_SETS_KEPT: Cell<Option<usize>> = const { Cell::new(None) };
     /// Answers a snapshot this many ranges of tainted registers and no more
     /// (`RegisterSets::answer`), for a test of a compile it refuses.
@@ -971,7 +971,7 @@ fn every_golden_body_stays_within_the_bound() {
     for_each_compiled_body(|label, code| {
         bodies += 1;
         // No collection asks a compiled body one question twice.
-        assert!(RegisterSets::keeps_every_set(code), "{label}");
+        assert!(!KeptSets::shares_room(code), "{label}");
         let instructions = code.instructions();
         match measure(code) {
             Ok(spent) => {
@@ -1213,17 +1213,14 @@ fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
     );
     code.local_count = 16;
     code.inlined_lifetimes = vec![lifetime(14..15, 0..2)].into_boxed_slice();
-    assert!(
-        !code
-            .tainted_before(1)
+    let (code, kept) = (Rc::new(code), KeptSets::default());
+    let tainted = |program_counter| {
+        kept.registers_at(&code, program_counter, Asked::Tainted)
             .iter()
             .any(|range| range.contains(&14))
-    );
-    assert!(
-        code.tainted_before(2)
-            .iter()
-            .any(|range| range.contains(&14))
-    );
+    };
+    assert!(!tainted(1));
+    assert!(tainted(2));
 }
 
 // ---------------------------------------------------------------------
@@ -2722,15 +2719,6 @@ fn tainted_in_stripes(moves: u16, reading_each: bool) -> CompiledCode {
     method(0, 0, scratch, instructions)
 }
 
-/// How many ranges `sets` holds.
-fn ranges_kept(sets: &RegisterSets) -> u64 {
-    sets.sets
-        .borrow()
-        .iter()
-        .map(|set| set.registers.len() as u64)
-        .sum()
-}
-
 /// Two bodies `check` accepts whose tainted registers come to 262,069,502
 /// and 40,014,002 ranges over their instructions, since each load but the
 /// first splits what is tainted once more. A snapshot, which takes them all
@@ -2742,7 +2730,7 @@ fn ranges_kept(sets: &RegisterSets) -> u64 {
 #[test]
 fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
     for (moves, reading_each) in [(63_500, true), (8_000, false)] {
-        let code = tainted_in_stripes(moves, reading_each);
+        let code = Rc::new(tainted_in_stripes(moves, reading_each));
         assert_eq!(
             check(
                 &code.instructions(),
@@ -2763,19 +2751,77 @@ fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
         );
         let within = answer_all(&code, &every[..1], Ended::Added, &Cell::new(false)).1;
         assert_eq!(within.is_none(), reading_each, "{moves} moves");
-        assert!(!RegisterSets::keeps_every_set(&code));
+        assert!(KeptSets::shares_room(&code));
 
-        let first_answer = sets.answers(&code, 5_000, asked).to_vec();
+        let kept = KeptSets::default();
+        let first_answer = kept.registers_at(&code, 5_000, asked).to_vec();
         let last: Vec<(u32, Asked)> = every[every.len() - 4_000..].to_vec();
-        let room = most_sets_kept(&code);
+        let room = (KeptSets::shared_room() / KeptSets::room_of_a_set(&code)) as usize;
         assert!((1_000..4_000).contains(&room), "room for {room}");
-        sets.make_room(&code, room);
-        sets.fill_all(&code, &last[..room]);
-        assert!(ranges_kept(&sets) <= ANSWER_LIMIT);
-        assert!(sets.kept(5_000, asked).is_none(), "it made room");
-        assert_eq!(*sets.answers(&code, 5_000, asked), *first_answer);
-        assert!(ranges_kept(&sets) <= ANSWER_LIMIT);
+        kept.keep_sharing(&[(&code, last[..room].to_vec())]);
+        assert!(code.register_sets.ranges() <= ANSWER_LIMIT);
+        assert!(
+            code.kept_registers_at(5_000, asked).is_none(),
+            "it made room"
+        );
+        assert_eq!(*kept.registers_at(&code, 5_000, asked), *first_answer);
+        assert!(code.register_sets.ranges() <= ANSWER_LIMIT);
     }
+}
+
+/// What the bodies of one heap keep is bounded over all of them: those whose
+/// questions do not all have room share one limit, and those whose do keep
+/// theirs only while they hold no more than one limit together, and share the
+/// other's room past it, however many there are.
+// spec: vm.activation.dead-registers-nilled
+// spec: image.untrusted
+#[test]
+fn what_crafted_bodies_keep_of_their_dead_registers_is_bounded_together() {
+    let held = |codes: &[Rc<CompiledCode>]| -> u64 {
+        codes.iter().map(|code| code.register_sets.ranges()).sum()
+    };
+    let asks_of = |code: &CompiledCode| -> Vec<(u32, Asked)> {
+        (0..code.instruction_count() as u32)
+            .flat_map(|program_counter| {
+                [false, true].map(|retaining| (program_counter, Asked::Before { retaining }))
+            })
+            .collect()
+    };
+
+    // Each would fill the limit alone.
+    let kept = KeptSets::default();
+    let codes: Vec<Rc<CompiledCode>> = (0..3)
+        .map(|_| Rc::new(tainted_in_stripes(4_000, false)))
+        .collect();
+    for code in &codes {
+        assert!(KeptSets::shares_room(code));
+        let room = (KeptSets::shared_room() / KeptSets::room_of_a_set(code)) as usize;
+        let end = code.instruction_count() as u32;
+        let last = (end - room as u32..end)
+            .map(|program_counter| (program_counter, Asked::Tainted))
+            .collect();
+        kept.keep_sharing(&[(code, last)]);
+        assert!(code.register_sets.ranges() > ANSWER_LIMIT / 2);
+        assert!(held(&codes) <= ANSWER_LIMIT, "{} held", held(&codes));
+    }
+
+    let kept = KeptSets::default();
+    let codes: Vec<Rc<CompiledCode>> = (0..14)
+        .map(|_| Rc::new(dead_in_stripes(CodeKind::Method, 900)))
+        .collect();
+    let mut one = 0;
+    for code in &codes {
+        assert!(!KeptSets::shares_room(code), "every question has room");
+        let asks = asks_of(code);
+        if !kept.keep_for_good(code, &asks) {
+            assert!(KeptSets::shares_room(code), "it shares from now on");
+            kept.keep_sharing(&[(code, asks)]);
+        }
+        one = code.register_sets.ranges();
+        assert!(held(&codes) <= 2 * ANSWER_LIMIT, "{} held", held(&codes));
+    }
+    assert!(one * codes.len() as u64 > 2 * ANSWER_LIMIT, "{one} each");
+    assert!(codes[0].register_sets.len() > 0, "kept for good");
 }
 
 /// How many ranges of tainted registers `code` has at its instructions
@@ -2830,9 +2876,11 @@ pub(crate) fn a_method_making(blocks: Vec<Rc<CompiledCode>>) -> CompiledCode {
 }
 
 /// No program's compile comes near what its snapshots may hold together: a
-/// tree takes each body once, and every body of every golden, benchmark,
+/// tree takes each body once, but for a root that calls itself, which it
+/// takes again as its callee, and every body of every golden, benchmark,
 /// corpus and shipped module under both lowerings, all in one, comes to less
-/// than one compile may hold, as does what the forward pass says of any one.
+/// than half of what one compile may hold, so that taking one twice fits as
+/// well. What the forward pass says of any one is less than its limit.
 #[cfg(ns_jit)]
 // spec: image.untrusted
 #[test]
@@ -2852,6 +2900,6 @@ fn every_body_there_is_fits_one_compile() {
         },
     );
     eprintln!("{bodies} bodies hold {held} ranges, at most {most_tainted} tainted in one");
-    assert!(held as u64 <= ANSWER_LIMIT);
+    assert!(held as u64 <= ANSWER_LIMIT / 2);
     assert!(bodies > 20_000, "only {bodies} bodies");
 }

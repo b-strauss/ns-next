@@ -60,7 +60,9 @@
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+
+use crate::hash::IdentityMap;
 
 use super::{
     CodeKind, CompiledCode, HEADER_REGISTERS, INSTRUCTION_LIMIT, InlinedLifetime, Instruction,
@@ -307,14 +309,9 @@ pub(crate) enum Ended {
 ///
 /// What it can reach, per body: one entry per program counter and question
 /// a frame was met with, each 24 bytes and 4 per range of its set, at most
-/// five questions an instruction (`Asked`), and never more entries than
-/// `most_sets_kept` allows, whose ranges take at most 32 MiB. Every
-/// compiled body has room for all its questions and keeps each answer. A
-/// crafted one of many registers may not: a fill that finds no room drops
-/// every set first and keeps those the walk comes to next (`make_room`),
-/// so that asking again costs a pass, never memory, and a walk of the
-/// stack makes one pass for as many frames as sets fit. The entries live
-/// as long as the body, which a full collection gives back once nothing
+/// five questions an instruction (`Asked`). The ranges are bounded over all
+/// the bodies of a heap (`KeptSets`), which alone fills them. The entries
+/// live as long as the body, which a full collection gives back once nothing
 /// names it (`heap/tables.rs`).
 #[derive(Default)]
 pub(crate) struct RegisterSets {
@@ -325,6 +322,9 @@ pub(crate) struct RegisterSets {
     /// Whether the body is past what the backward pass may cost, so that
     /// no later fill weighs it again.
     past_the_bound: Cell<bool>,
+    /// Whether the sets share the room of `KeptSets` rather than stay for
+    /// good.
+    shares: Cell<bool>,
     /// Each question asked, ascending, and its answer.
     sets: RefCell<Vec<RegisterSet>>,
 }
@@ -336,50 +336,17 @@ struct RegisterSet {
 }
 
 impl RegisterSets {
-    /// The registers of `code` -- whose sets these are -- `asked` answers at
-    /// `program_counter`.
-    pub(crate) fn answers(
-        &self,
-        code: &CompiledCode,
-        program_counter: u32,
-        asked: Asked,
-    ) -> Ref<'_, [Range<u16>]> {
-        let asked = (program_counter, asked);
-        let position = || {
-            self.sets
-                .borrow()
-                .binary_search_by_key(&asked, |set| set.asked)
-        };
-        let position = position().or_else(|_| {
-            self.make_room(code, 1);
-            self.fill_all(code, &[asked]);
-            position()
-        });
-        let Ok(position) = position else {
-            unreachable!("internal: a fill keeps what it was asked")
-        };
-        Ref::map(self.sets.borrow(), |sets| &*sets[position].registers)
+    /// How many sets are kept.
+    fn len(&self) -> usize {
+        self.sets.borrow().len()
     }
 
-    /// Whether every question of `code` has room among its sets, so that no
-    /// fill of it ever drops one.
-    pub(crate) fn keeps_every_set(code: &CompiledCode) -> bool {
-        code.instruction_count()
-            .saturating_mul(QUESTIONS_AN_INSTRUCTION)
-            <= most_sets_kept(code)
+    /// Forgets every set kept.
+    fn clear(&self) {
+        *self.sets.borrow_mut() = Vec::new();
     }
 
-    /// Makes room for `more` sets, no more than `most_sets_kept`: every set
-    /// is dropped where they do not fit beside those kept.
-    pub(crate) fn make_room(&self, code: &CompiledCode, more: usize) {
-        let mut sets = self.sets.borrow_mut();
-        if sets.len().saturating_add(more) > most_sets_kept(code) {
-            *sets = Vec::new();
-        }
-    }
-
-    /// The set `answers` would answer if it is kept already, so that asking it
-    /// runs no pass; `None` if no fill has kept it.
+    /// What `asked` answers at `program_counter`, if a fill has kept it.
     pub(crate) fn kept(&self, program_counter: u32, asked: Asked) -> Option<Ref<'_, [Range<u16>]>> {
         let asked = (program_counter, asked);
         Ref::filter_map(self.sets.borrow(), |sets| {
@@ -390,10 +357,13 @@ impl RegisterSets {
         .ok()
     }
 
-    /// Forgets every set kept: a debugger was attached, or the run it was
-    /// attached in is over, and other questions are asked from now on.
-    pub(crate) fn clear(&self) {
-        *self.sets.borrow_mut() = Vec::new();
+    /// How many ranges the sets kept hold.
+    fn ranges(&self) -> u64 {
+        self.sets
+            .borrow()
+            .iter()
+            .map(|set| set.registers.len() as u64)
+            .sum()
     }
 
     /// Keeps the answers to `asks`, which are ascending, from one pass over
@@ -401,11 +371,11 @@ impl RegisterSets {
     /// collector's pre-pass asks for every frame of the body its walk met
     /// and found no set for, so that a collection decodes and analyses a
     /// body once however many frames run it. A set kept already stays as it
-    /// is. The caller has made room for the answers (`make_room`), which
-    /// bounds what the passes hold as well.
+    /// is. `KeptSets` has made room for the answers, which bounds what the
+    /// passes hold as well.
     #[cold]
     #[inline(never)]
-    pub(crate) fn fill_all(&self, code: &CompiledCode, asks: &[(u32, Asked)]) {
+    fn fill_all(&self, code: &CompiledCode, asks: &[(u32, Asked)]) {
         if asks.is_empty() {
             return;
         }
@@ -446,10 +416,6 @@ impl RegisterSets {
                 );
             }
         }
-        debug_assert!(
-            sets.len() <= most_sets_kept(code),
-            "internal: a fill made no room for its answers"
-        );
     }
 
     /// The answers to `asks`, ascending, but for the ended temporaries
@@ -473,6 +439,166 @@ impl RegisterSets {
         };
         answer_all(code, asks, Ended::LeftOut, &self.past_the_bound, most)
             .map(|(answers, _)| answers)
+    }
+}
+
+/// What the bodies of one heap keep of answers for the collector
+/// (`RegisterSets`), bounded over all of them however many bodies a crafted
+/// image has a trace meet:
+///
+/// - A body whose every question has room in `ANSWER_LIMIT`, which every
+///   compiled one has, keeps its answers for good, as long as such bodies
+///   hold no more than `ANSWER_LIMIT` together. No program comes near that:
+///   every body there is, asked at every instruction as a snapshot asks,
+///   holds less than half of it (`every_body_there_is_fits_one_compile`).
+/// - Every other body shares one `ANSWER_LIMIT` with its like. Where an
+///   answer finds no room, all of theirs go, so that asking again costs a
+///   pass, never memory; a walk of the stack fills as many of the questions
+///   it comes to next as there is room for at once
+///   (`heap::fill_missing_sets`), and so passes all of them before it fills
+///   again.
+///
+/// Both are counted as they are filled, and not given back when a body goes:
+/// that only makes a body share room, or the sharing ones lose their answers,
+/// sooner than it must, and costs a pass.
+#[derive(Default)]
+pub(crate) struct KeptSets {
+    /// How many ranges are held for good.
+    for_good: Cell<u64>,
+    /// How much of the shared room is taken.
+    taken: Cell<u64>,
+    /// The bodies that share it and took any, by their addresses.
+    sharing: RefCell<IdentityMap<usize, Weak<CompiledCode>>>,
+}
+
+/// One body's questions, ascending.
+pub(crate) type BodyAsks<'code> = (&'code Rc<CompiledCode>, Vec<(u32, Asked)>);
+
+impl KeptSets {
+    /// How much room the bodies that share it have.
+    pub(crate) fn shared_room() -> u64 {
+        #[cfg(test)]
+        if let Some(most) = tests::MOST_SETS_KEPT.get() {
+            return most as u64;
+        }
+        ANSWER_LIMIT
+    }
+
+    /// How much of the room one answer of `code` takes, however its
+    /// registers lie: its ranges are disjoint and apart, at most half the
+    /// registers and one.
+    pub(crate) fn room_of_a_set(code: &CompiledCode) -> u64 {
+        #[cfg(test)]
+        if tests::MOST_SETS_KEPT.get().is_some() {
+            return 1;
+        }
+        u64::from(code.register_count) / 2 + 1
+    }
+
+    fn room_of(code: &CompiledCode, sets: usize) -> u64 {
+        (sets as u64).saturating_mul(KeptSets::room_of_a_set(code))
+    }
+
+    /// Whether `code` shares room rather than keep its answers for good.
+    pub(crate) fn shares_room(code: &CompiledCode) -> bool {
+        code.register_sets.shares.get()
+            || KeptSets::room_of(
+                code,
+                code.instruction_count()
+                    .saturating_mul(QUESTIONS_AN_INSTRUCTION),
+            ) > KeptSets::shared_room()
+    }
+
+    /// The registers of `code` that `asked` answers at `program_counter`,
+    /// kept from the first time on.
+    pub(crate) fn registers_at<'code>(
+        &self,
+        code: &'code Rc<CompiledCode>,
+        program_counter: u32,
+        asked: Asked,
+    ) -> Ref<'code, [Range<u16>]> {
+        if let Some(kept) = code.kept_registers_at(program_counter, asked) {
+            return kept;
+        }
+        let asks = vec![(program_counter, asked)];
+        if !self.keep_for_good(code, &asks) {
+            self.keep_sharing(&[(code, asks)]);
+        }
+        let Some(kept) = code.kept_registers_at(program_counter, asked) else {
+            unreachable!("internal: a fill keeps what it was asked")
+        };
+        kept
+    }
+
+    /// Keeps the answers to `asks` for good; false, and nothing kept, for a
+    /// body that shares room, as `code` does from here on if what is held
+    /// for good leaves too little for the answers.
+    pub(crate) fn keep_for_good(&self, code: &Rc<CompiledCode>, asks: &[(u32, Asked)]) -> bool {
+        if KeptSets::shares_room(code) {
+            return false;
+        }
+        let for_good = self.for_good.get();
+        if for_good.saturating_add(KeptSets::room_of(code, asks.len())) > ANSWER_LIMIT {
+            // What it holds stays counted: it only makes others share sooner.
+            code.register_sets.shares.set(true);
+            self.lists(code);
+            return false;
+        }
+        let before = code.register_sets.ranges();
+        code.register_sets.fill_all(code, asks);
+        let more = code.register_sets.ranges() - before;
+        self.for_good.set(for_good + more);
+        true
+    }
+
+    /// Keeps the answers to `asks`, each of a body of its own that shares
+    /// room and together no more than there is room for: beside those kept
+    /// where they fit, in their place otherwise.
+    pub(crate) fn keep_sharing(&self, asks: &[BodyAsks<'_>]) {
+        let more: u64 = asks
+            .iter()
+            .map(|(code, asks)| KeptSets::room_of(code, asks.len()))
+            .sum();
+        debug_assert!(
+            more <= KeptSets::shared_room(),
+            "internal: a fill asks no more than there is room for"
+        );
+        if self.taken.get().saturating_add(more) > KeptSets::shared_room() {
+            let sharing = std::mem::take(&mut *self.sharing.borrow_mut());
+            for body in sharing.into_values().filter_map(|body| body.upgrade()) {
+                body.register_sets.clear();
+            }
+            self.taken.set(0);
+        }
+        for (code, asks) in asks {
+            let before = code.register_sets.len();
+            code.register_sets.fill_all(code, asks);
+            let more = KeptSets::room_of(code, code.register_sets.len() - before);
+            self.taken.set(self.taken.get() + more);
+            self.lists(code);
+        }
+    }
+
+    /// Lists `code` among the bodies that share room. Those gone meanwhile
+    /// are dropped before the list grows, since each keeps its memory while
+    /// it is listed.
+    fn lists(&self, code: &Rc<CompiledCode>) {
+        let mut sharing = self.sharing.borrow_mut();
+        if sharing.len() == sharing.capacity() {
+            sharing.retain(|_, body| body.strong_count() > 0);
+        }
+        sharing.insert(Rc::as_ptr(code).addr(), Rc::downgrade(code));
+    }
+
+    /// Forgets the answers `code` keeps: a debugger was attached, or the run
+    /// it was attached in is over, and other questions are asked from now
+    /// on.
+    pub(crate) fn forget(&self, code: &CompiledCode) {
+        if !KeptSets::shares_room(code) {
+            let held = code.register_sets.ranges();
+            self.for_good.set(self.for_good.get().saturating_sub(held));
+        }
+        code.register_sets.clear();
     }
 }
 
@@ -626,8 +752,8 @@ pub(crate) fn answer_all(
     Some((answers, spent))
 }
 
-/// The most ranges of registers a body's answers may come to, 32 MiB of
-/// them, in four places, each of which counts its own:
+/// The most ranges of registers answers may come to, 32 MiB of them, in
+/// five places, each of which counts its own:
 ///
 /// - the answers to one question of every instruction, for the body's
 ///   variables to die at their last read: each has at most one range more
@@ -636,7 +762,8 @@ pub(crate) fn answer_all(
 ///   optimized or inlined (`RegisterSets::answer`);
 /// - what the snapshots of one optimizing compile hold together, every
 ///   body, question and form (`snapshot::RangesLeft`);
-/// - the sets the body keeps for the collector (`most_sets_kept`).
+/// - the sets a heap's bodies keep for the collector for good, together, and
+/// - those the other bodies share the room of (`KeptSets`).
 ///
 /// The largest compiled body the tests know, of 619 instructions and 633
 /// registers, stays below a twentieth of it in each.
@@ -644,18 +771,6 @@ pub(crate) const ANSWER_LIMIT: u64 = 1 << 23;
 
 /// How many questions one instruction can be asked (`Asked`).
 const QUESTIONS_AN_INSTRUCTION: usize = 5;
-
-/// How many sets `code` may keep, at least one, so that they come to no
-/// more than `ANSWER_LIMIT` ranges however its registers lie: a set's
-/// ranges are disjoint and apart, at most half the registers and one.
-pub(crate) fn most_sets_kept(code: &CompiledCode) -> usize {
-    #[cfg(test)]
-    if let Some(most) = tests::MOST_SETS_KEPT.get() {
-        return most;
-    }
-    let widest = u64::from(code.register_count) / 2 + 1;
-    usize::try_from(ANSWER_LIMIT / widest).map_or(usize::MAX, |most| most.max(1))
-}
 
 /// The most stretches of inlined blocks times instructions for which an
 /// answer looks which evaluations have ended: each answer goes over every
