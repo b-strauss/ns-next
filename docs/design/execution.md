@@ -13660,9 +13660,10 @@ value's own: a simple node computes in the registers no value is
 allocated to (`Roles::integer_temporaries`), each taken through
 `MacroAssembler::temporary`, which a debug build checks against the
 registers `MacroAssembler::hold_values` names, a leaf call's
-clobbers included. A refused compile -- too many instructions, code
-the assembler cannot lay out, or code too large for the zone even
-empty -- leaves the body in baseline code, its budget parked and the
+clobbers included. A refused compile -- too many instructions, too many
+registers for its steps, too many ranges of dead registers, code the
+assembler cannot lay out, or code too large for the zone even empty --
+leaves the body in baseline code, its budget parked and the
 refusal recorded on its slot (`JitSlot::optimized_refused`), which no
 change of its baseline code's state clears: a recompile of the baseline
 code, after an abandonment or a compaction that freed it, arms a full
@@ -13677,15 +13678,20 @@ point where the register is and what is stored there
 a product: a method of 50,000 live locals with 10,000 sends would take
 over 8 GiB to compile. So `Flat::of_plan` refuses a graph whose highest
 register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as
-the steps are laid out and before a pass keeps anything of a register
-(`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the
+the steps are laid out and before a pass over the graph keeps anything
+of a register (`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the
 body stays in baseline code. The highest register counts at every step,
 whatever scope the step lies in, since a block's top has room for all of
 them: a small method that inlines one callee of 60,000 locals is refused
 for the callee's. A unit took at most 40 bytes in the bodies measured, a
 float operation's among many live registers, so a compile holds at most
 about 320 MiB of them. The most any body of the suites and the benchmark
-programs comes to is 264,384, about a thirty-second of the limit.
+programs comes to is 264,384, about a thirty-second of the limit. The
+plan is made before the steps are laid out, so the limit does not cover
+it: for each instruction it keeps the registers that hold a block made in
+the compile (`plan::holdings_of`), and goes over them once a block to
+decide which escape (`Planner::escapes`), so a body of 1,000 locals that
+each hold a block, with 1,000 sends, takes 17 s to plan.
 
 **An internal failure refuses the copy in a release build** (decided with
 the user on 2026-12-08). A check the optimizing pipeline makes of itself

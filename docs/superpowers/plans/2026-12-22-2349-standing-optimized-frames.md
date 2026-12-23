@@ -436,6 +436,7 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
 
 **Files:** Modify `jit/optimizing/plan.rs` (`copied_source_written` goes); `r[vm.machine.eliminated-block-made-once]`.
 
+- [ ] First, a commit of its own (found by Task 5's last review, the same on `master`): which blocks escape is decided in one pass over the instructions for all blocks together, not one a block (`Planner::escapes`, `decide_blocks`), and what `holdings_of` keeps, registers holding blocks times instructions, is bounded before it is kept, refused as `too-many-registers`. 1,000 locals holding a block and 1,000 sends take 17 s to plan, 4,000 and 6,000 over 6.5 GiB. The decisions stay equal to today's on every body of the suites; the test holds a body of 500 such locals to a count of steps. Correct `execution.md`, "The registers and steps of a compile". **Commit:** `fix(jit): which blocks escape is decided in one pass`.
 - [ ] Turn `a_block_whose_copied_source_is_written_while_it_lives_is_created` round, and add `a_block_made_late_has_the_value_it_captured`. FAIL, implement, PASS; stress DEOPT, LEAVE. Record how many blocks the inlining corpus eliminates. **Commit:** `perf(jit): a block is eliminated though its captured variable changes`.
 
 ### Task 26: Part C measured
