@@ -34,7 +34,7 @@ use crate::builtins::primitive::{
     AnyIntegerPrimitive, BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive,
     MIRROR, ObjectPrimitive, Primitive, StringPrimitive, ValuePrimitive,
 };
-use crate::bytecode::{CodeKind, HEADER_REGISTERS};
+use crate::bytecode::{CodeKind, HEADER_REGISTERS, leftovers};
 use crate::heap::{ApplicationIndex, CodeId};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::IntegerRowOperation;
@@ -893,7 +893,7 @@ fn transfer(
 /// compile eliminates it.
 fn dead_at(snapshot: &Snapshot, program_counter: usize, register: u16) -> bool {
     let dead = snapshot.dead.before(program_counter_u32(program_counter));
-    dead.iter().any(|range| range.contains(&register))
+    leftovers::holds(dead, register)
         && !snapshot.instructions.iter().any(|instruction| {
             matches!(
                 instruction,

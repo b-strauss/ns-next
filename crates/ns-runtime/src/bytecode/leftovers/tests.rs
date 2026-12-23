@@ -24,6 +24,9 @@ thread_local! {
     /// How many frames this thread looked at for what a fill asks
     /// (`heap::fill_missing_sets`).
     pub(crate) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    /// How many ranges and registers this thread compared to find one among
+    /// many (`super::holds`, `super::ranges_without`).
+    pub(crate) static COMPARED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// `super::tainted_at` without a limit.

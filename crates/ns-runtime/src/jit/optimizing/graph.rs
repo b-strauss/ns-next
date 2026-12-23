@@ -16,7 +16,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation, leftovers};
+use crate::bytecode::leftovers::{self, SortedRanges};
+use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
 use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
@@ -1424,15 +1425,15 @@ impl Graph {
     /// The physical registers nothing needs any more before the instruction
     /// at `program_counter` of `scope` (`dead_at`); none for a graph that
     /// knows no scope.
-    pub(crate) fn dead_at(&self, scope: ScopeId, program_counter: u32) -> Vec<Range<u16>> {
+    pub(crate) fn dead_at(&self, scope: ScopeId, program_counter: u32) -> SortedRanges {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return SortedRanges::default();
         }
         dead_at(&self.scopes, scope, program_counter)
     }
 
     /// `dead_at` at the top of `block`, at its `stands_at`.
-    pub(crate) fn dead_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+    pub(crate) fn dead_at_top(&self, block: BlockId) -> SortedRanges {
         let (scope, program_counter) = self.block(block).stands_at;
         self.dead_at(scope, program_counter)
     }
@@ -1446,9 +1447,9 @@ impl Graph {
         scope: ScopeId,
         program_counter: u32,
         standing: Standing,
-    ) -> Vec<Range<u16>> {
+    ) -> SortedRanges {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return SortedRanges::default();
         }
         nilled_at(&self.scopes, scope, program_counter, standing)
     }
@@ -1463,21 +1464,21 @@ impl Graph {
         scope: ScopeId,
         program_counter: u32,
         standing: Standing,
-    ) -> Vec<Range<u16>> {
+    ) -> SortedRanges {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return SortedRanges::default();
         }
         registers_at(&self.scopes, scope, program_counter, standing, Asked::Lost)
     }
 
     /// `lost_at` at the top of `block`, at its `stands_at`.
-    pub(crate) fn lost_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+    pub(crate) fn lost_at_top(&self, block: BlockId) -> SortedRanges {
         let (scope, program_counter) = self.block(block).stands_at;
         self.lost_at(scope, program_counter, Standing::Before)
     }
 
     /// `nilled_at` at the top of `block`, at its `stands_at`.
-    pub(crate) fn nilled_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+    pub(crate) fn nilled_at_top(&self, block: BlockId) -> SortedRanges {
         let (scope, program_counter) = self.block(block).stands_at;
         self.nilled_at(scope, program_counter, Standing::Before)
     }
@@ -1707,11 +1708,7 @@ enum Asked {
 /// eliminated block copied is not dead, whatever its home's instructions
 /// still read: the exit makes the closure from it, and a block that runs
 /// keeps every value it captured (`r[runtime.memory.variable-lifetime]`).
-pub(crate) fn dead_at(
-    scopes: &[GraphScope],
-    scope: ScopeId,
-    program_counter: u32,
-) -> Vec<Range<u16>> {
+pub(crate) fn dead_at(scopes: &[GraphScope], scope: ScopeId, program_counter: u32) -> SortedRanges {
     registers_at(
         scopes,
         scope,
@@ -1729,7 +1726,7 @@ pub(crate) fn nilled_at(
     scope: ScopeId,
     program_counter: u32,
     standing: Standing,
-) -> Vec<Range<u16>> {
+) -> SortedRanges {
     registers_at(scopes, scope, program_counter, standing, Asked::Nilled)
 }
 
@@ -1740,7 +1737,7 @@ fn registers_at(
     program_counter: u32,
     standing: Standing,
     asked: Asked,
-) -> Vec<Range<u16>> {
+) -> SortedRanges {
     // The chain, innermost first.
     let mut chain = vec![(scope, program_counter, standing)];
     while let Some((sender, call)) = scopes[chain[chain.len() - 1].0.0 as usize].parent {
@@ -1761,7 +1758,7 @@ fn registers_at(
                 .flatten()
                 .filter(|(register, _)| {
                     let physical = owner.offset.saturating_add(*register);
-                    !dead.iter().any(|range| range.contains(&physical))
+                    !leftovers::holds(dead, physical)
                 })
                 .map(|(_, block)| *block);
             for block in owner.block.into_iter().chain(held) {
@@ -1780,8 +1777,7 @@ fn registers_at(
             let owner = &scopes[id.0 as usize];
             registers.extend(
                 dead.into_iter()
-                    .map(|range| range.start..range.end.min(limit))
-                    .filter(|range| !range.is_empty()),
+                    .map(|range| range.start..range.end.min(limit)),
             );
             limit = owner.offset;
         }
@@ -1792,14 +1788,14 @@ fn registers_at(
                 .iter()
                 .map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
         );
-        registers.retain(|range| !range.is_empty());
-        return registers;
+        return SortedRanges::from_ranges(registers);
     }
 }
 
 /// Each scope of `chain`'s own registers `asked` asks for, in the physical
 /// numbering, the eliminated blocks of `live` being live: its arguments
-/// among them only where its sender needs them no more either.
+/// among them only where its sender needs them no more either. A scope's
+/// are ascending and disjoint.
 fn chain_registers_at(
     scopes: &[GraphScope],
     chain: &[(ScopeId, u32, Standing)],

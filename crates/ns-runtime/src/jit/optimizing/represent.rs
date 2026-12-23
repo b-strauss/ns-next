@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::Immediate;
 
 use super::Speculation;
@@ -614,7 +615,7 @@ fn walk_held(
                 let after = if held.iter().any(|slot| matches!(slot, Held::Float(_))) {
                     dead_after(graph, node)
                 } else {
-                    Vec::new()
+                    SortedRanges::default()
                 };
                 for (slot, number) in held.iter_mut().zip(&tracked.registers) {
                     let number = *number;
@@ -669,19 +670,19 @@ pub(crate) fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
 
 /// The registers the frame needs no more after the frame node
 /// `node`, nothing for any other node.
-fn dead_after(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+fn dead_after(graph: &Graph, node: &Node) -> SortedRanges {
     match node {
         Node::Frame {
             scope,
             program_counter,
             ..
         } => graph.dead_at(*scope, program_counter + 1),
-        _ => Vec::new(),
+        _ => SortedRanges::default(),
     }
 }
 
 /// `keeps`, given `after`, what `dead_after` answers for `node`.
-fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &[Range<u16>]) -> bool {
+fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &SortedRanges) -> bool {
     let Node::Frame {
         scope,
         instruction,
@@ -712,7 +713,7 @@ fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &[Range<u16>]) 
     {
         return false;
     }
-    !after.iter().any(|range| range.contains(&register))
+    !after.contains(register)
 }
 
 /// Removes every frame read `replaced` names, giving each of its uses the

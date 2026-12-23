@@ -256,17 +256,56 @@ pub(crate) fn with_ended_temporaries(
 /// `ranges` sorted and disjoint, overlapping and adjacent ones joined, with
 /// no room left for more: an answer is kept, and a crafted body's hold
 /// little of what they are joined from.
-fn joined(mut ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
-    ranges.sort_unstable_by_key(|range| range.start);
-    let mut joined: Vec<Range<u16>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match joined.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => joined.push(range),
-        }
-    }
+fn joined(ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
+    let SortedRanges(mut joined) = SortedRanges::from_ranges(ranges);
     joined.shrink_to_fit();
     joined
+}
+
+/// Registers as ranges, ascending and apart, which is what finds one of them
+/// by a binary search: a compile asks after every register at every point,
+/// and a crafted body has thousands of ranges at each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SortedRanges(Vec<Range<u16>>);
+
+impl SortedRanges {
+    /// The registers of `ranges`, which may lie in any order and overlap.
+    pub(crate) fn from_ranges(mut ranges: Vec<Range<u16>>) -> SortedRanges {
+        ranges.retain(|range| !range.is_empty());
+        ranges.sort_unstable_by_key(|range| range.start);
+        ranges.dedup_by(|next, last| {
+            let touches = next.start <= last.end;
+            if touches {
+                last.end = last.end.max(next.end);
+            }
+            touches
+        });
+        SortedRanges(ranges)
+    }
+
+    pub(crate) fn contains(&self, register: u16) -> bool {
+        holds(&self.0, register)
+    }
+}
+
+impl std::ops::Deref for SortedRanges {
+    type Target = [Range<u16>];
+
+    fn deref(&self) -> &[Range<u16>] {
+        &self.0
+    }
+}
+
+/// Whether one of `ranges`, ascending and disjoint, holds `register`.
+pub(crate) fn holds(ranges: &[Range<u16>], register: u16) -> bool {
+    let position = ranges.partition_point(|range| {
+        #[cfg(test)]
+        tests::COMPARED.set(tests::COMPARED.get() + 1);
+        range.end <= register
+    });
+    ranges
+        .get(position)
+        .is_some_and(|range| range.start <= register)
 }
 
 /// Which of a frame's registers one asks for.
@@ -996,7 +1035,16 @@ pub(crate) fn ranges_without(ranges: &[Range<u16>], kept: &[u16]) -> Vec<Range<u
     let mut left = Vec::with_capacity(ranges.len());
     for range in ranges {
         let mut start = range.start;
-        for register in kept.iter().copied().filter(|kept| range.contains(kept)) {
+        // The kept registers inside the range alone: a crafted body has
+        // thousands of both.
+        let from = kept.partition_point(|register| *register < range.start);
+        for register in kept[from..]
+            .iter()
+            .copied()
+            .take_while(|register| *register < range.end)
+        {
+            #[cfg(test)]
+            tests::COMPARED.set(tests::COMPARED.get() + 1);
             if start < register {
                 left.push(start..register);
             }

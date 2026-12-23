@@ -13,7 +13,6 @@
 //! there it is that block, which the exit makes (`jit::materialize`).
 
 use std::collections::HashMap;
-use std::ops::Range;
 
 use super::allocate::{Allocation, Location, Move, PointKind, RawSpot, Spot, allocate};
 use ns_assembler::{FloatRegister, Register};
@@ -23,6 +22,7 @@ use super::liveness::{
     Intervals, Positions, block_order, intervals_knowing, lost_at_frame, poll_target, word_of,
 };
 use super::verify::VerifyError;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::{ApplicationIndex, CodeId};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::macro_assembler::Roles;
@@ -182,10 +182,6 @@ fn point_of(graph: &Graph, block: BlockId, kind: PointKind) -> (ScopeId, u32, Re
     }
 }
 
-fn dead(ranges: &[Range<u16>], register: u16) -> bool {
-    ranges.iter().any(|range| range.contains(&register))
-}
-
 /// Where the value of `register` of `scope`, stopped before its
 /// instruction at `program_counter`, is: the block the compile eliminated
 /// that it holds on every way there, which its frame word holds `nil` for
@@ -255,7 +251,7 @@ fn chain_at(
             resumes,
             offset: owner.offset,
             locations: (owner.offset..end)
-                .filter(|register| !dead(&dead_here, *register))
+                .filter(|register| !dead_here.contains(*register))
                 .map(|register| {
                     let own = register - owner.offset;
                     let location = raw
@@ -525,7 +521,7 @@ fn replay(
         let dead_here = graph.dead_at_top(*block);
         for (register, binding) in entry.bindings.iter().enumerate() {
             replay.interpreter[register] = binding.value;
-            let dead_word = u16::try_from(register).is_ok_and(|number| dead(&dead_here, number));
+            let dead_word = u16::try_from(register).is_ok_and(|number| dead_here.contains(number));
             replay.words[register] = match (binding.clean, binding.value) {
                 (true, None) if dead_word => Word::Stale,
                 (true, None) => Word::Original,
@@ -604,7 +600,7 @@ fn replay(
                 let lost = lost_at_frame(graph, node);
                 for register in kept {
                     let index = usize::from(*register);
-                    if lost.iter().any(|range| range.contains(register))
+                    if lost.contains(*register)
                         && replay.interpreter[index].is_some_and(|value| graph.is_float(value))
                     {
                         replay.words[index] = Word::Stale;
@@ -972,7 +968,7 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
                             | Location::EliminatedBlock(_)
                             | Location::RawSlot(_)
                             | Location::ShadowOrRawSlot(_)
-                    ) && !dead(nilled, scope.offset + own)
+                    ) && !nilled.contains(scope.offset + own)
                 })
                 .map(move |(own, _)| scope.offset + own)
         })
@@ -1014,7 +1010,7 @@ fn retained_at(graph: &Graph, described: &InterruptPoint) -> Vec<(u16, RetainedB
         let argument_count = graph.scope(scope.scope).argument_count;
         for (own, _) in &scope.locations {
             let register = scope.offset + own;
-            if dead(&nilled, register) && !dead(&lost, register) {
+            if nilled.contains(register) && !lost.contains(register) {
                 let retained_by = RetainedBy {
                     scope: u16::try_from(index).expect("internal: a chain is short"),
                     shared: *own < argument_count && index + 1 < described.scopes.len(),
@@ -1916,7 +1912,7 @@ fn interrupt(
     )?;
     for register in 0..stopped.words.len() {
         let number = u16::try_from(register).expect("internal: a register number fits a u16");
-        if dead(&dead_here, number) {
+        if dead_here.contains(number) {
             continue;
         }
         // A `Float64` the metadata places in its raw slot is the
@@ -1955,7 +1951,7 @@ fn interrupt(
         };
         let shadowed = (0..stopped.words.len()).any(|other| {
             let number = u16::try_from(other).expect("internal: a register number fits a u16");
-            !dead(&dead_here, number)
+            !dead_here.contains(number)
                 && !raw.iter().any(|(physical, _, _)| *physical == number)
                 && stopped.interpreter[other].is_some_and(|held| stopped.same_word(held, value))
                 && stopped.in_sync(other)
@@ -2044,7 +2040,7 @@ fn described_chain(
     graph: &Graph,
     described: &InterruptPoint,
     stopped: (ScopeId, u32, Resumes),
-    (dead_here, mut callee_from): (&[Range<u16>], Option<u16>),
+    (dead_here, mut callee_from): (&SortedRanges, Option<u16>),
 ) -> Result<Vec<(u16, u16, bool)>, VerifyError> {
     let (_, program_counter, _) = stopped;
     let mut raw = Vec::new();
@@ -2066,7 +2062,7 @@ fn described_chain(
         }
         let mut listed = scope.locations.iter();
         for register in owner.offset..end {
-            if dead(dead_here, register) {
+            if dead_here.contains(register) {
                 continue;
             }
             let own = register - owner.offset;
@@ -2162,7 +2158,7 @@ fn enters(
     let nilled_there = if reentered_live.is_some() {
         graph.nilled_at_top(successor)
     } else {
-        Vec::new()
+        SortedRanges::default()
     };
     for (register, assumed) in entry.bindings.iter().enumerate() {
         let phi = block
@@ -2186,7 +2182,7 @@ fn enters(
         // The interpreter's word of a register dead there is what no
         // one reads, whatever it holds.
         let dead_word = u16::try_from(register)
-            .is_ok_and(|number| dead(&dead_there, number) || dead(&nilled_there, number));
+            .is_ok_and(|number| dead_there.contains(number) || nilled_there.contains(number));
         // Past a poll's entry a dead register's word may be the `nil`
         // the collector's pre-pass stored, whatever binding the head keeps
         // of it: no instruction reads it before writing it, and a value
@@ -2207,7 +2203,7 @@ fn enters(
         }
         if !assumed.clean
             && assumed.value.is_none()
-            && !u16::try_from(register).is_ok_and(|number| dead(&dead_there, number))
+            && !u16::try_from(register).is_ok_and(|number| dead_there.contains(number))
         {
             return Err(disagrees);
         }

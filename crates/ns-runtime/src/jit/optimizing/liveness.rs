@@ -40,6 +40,8 @@ use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::bytecode::leftovers::SortedRanges;
+
 use super::graph::{Block, BlockId, End, Graph, Node, Place, Standing, ValueId};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
@@ -391,7 +393,7 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
     let lost = lost_at_frame(graph, node);
     unmarked
         .into_iter()
-        .filter(|register| !lost.iter().any(|range| range.contains(register)))
+        .filter(|register| !lost.contains(*register))
         .collect()
 }
 
@@ -404,14 +406,14 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
 /// where no collection ran under it, since a collection finds every
 /// compiled frame materialized
 /// (`r[vm.machine.no-return-address-at-safepoint]`).
-pub(crate) fn lost_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+pub(crate) fn lost_at_frame(graph: &Graph, node: &Node) -> SortedRanges {
     let Node::Frame {
         scope,
         program_counter,
         ..
     } = node
     else {
-        return Vec::new();
+        return SortedRanges::default();
     };
     graph.lost_at(*scope, *program_counter, Standing::InSend)
 }
@@ -584,7 +586,7 @@ fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept
     let lost = if keeps_a_shadow {
         lost_at_frame(graph, node)
     } else {
-        Vec::new()
+        SortedRanges::default()
     };
     for (register, binding) in bindings.iter_mut().enumerate() {
         let number = u16::try_from(register).expect("internal: a register number fits a u16");
@@ -592,8 +594,7 @@ fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept
             *binding = Binding::FRAME_WORD;
         } else if marked.contains(&number) {
             *binding = binding.with_shadow(Shadow::OrMark);
-        } else if lost.iter().any(|range| range.contains(&number))
-            && binding.value.is_some_and(|value| graph.is_float(value))
+        } else if lost.contains(number) && binding.value.is_some_and(|value| graph.is_float(value))
         {
             *binding = binding.with_shadow(Shadow::None);
         }
@@ -887,8 +888,8 @@ fn join_registers<const FLOATS: bool>(
 /// joins at each top many times.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tops {
-    dead: Vec<Range<u16>>,
-    lost: Vec<Range<u16>>,
+    dead: SortedRanges,
+    lost: SortedRanges,
 }
 
 impl Tops {
@@ -899,19 +900,17 @@ impl Tops {
 
     /// Whether `register` is dead at the top.
     fn dead(&self, register: usize) -> bool {
-        u16::try_from(register)
-            .is_ok_and(|register| self.dead.iter().any(|range| range.contains(&register)))
+        u16::try_from(register).is_ok_and(|register| self.dead.contains(register))
     }
 
     /// Whether the collector's pre-pass may nil `register`'s word at the
     /// top: dead, or of an ended stretch.
     fn lost(&self, register: usize) -> bool {
-        u16::try_from(register)
-            .is_ok_and(|register| self.lost_ranges().any(|range| range.contains(&register)))
+        u16::try_from(register).is_ok_and(|register| self.lost.contains(register))
     }
 
     /// The registers whose words the collector's pre-pass may nil at the
-    /// top, as ranges that may overlap.
+    /// top.
     pub(crate) fn lost_ranges(&self) -> impl Iterator<Item = &Range<u16>> {
         self.lost.iter()
     }
@@ -927,7 +926,7 @@ impl Tops {
             lost: if floats {
                 graph.lost_at_top(block)
             } else {
-                Vec::new()
+                SortedRanges::default()
             },
         }
     }
@@ -1630,6 +1629,7 @@ pub(crate) mod tests {
             Binding, Intervals, Need, Positions, Shadow, bind, block_exits, brought_shadow,
             named_registers, poll_target,
         };
+        use crate::bytecode::leftovers::SortedRanges;
         use crate::jit::optimizing::graph::{BlockId, Graph, Node, ValueId};
         use std::ops::Range;
 
@@ -1672,11 +1672,11 @@ pub(crate) mod tests {
                             let lost = if floats {
                                 graph.lost_at_top(*block)
                             } else {
-                                Vec::new()
+                                SortedRanges::default()
                             };
                             (graph.dead_at_top(*block), lost)
                         } else {
-                            (Vec::new(), Vec::new())
+                            (SortedRanges::default(), SortedRanges::default())
                         };
                         plain_join(
                             graph,

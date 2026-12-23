@@ -60,6 +60,7 @@ use crate::builtins::primitive::{
     StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::IntegerOperation;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::Refusal;
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
@@ -898,7 +899,7 @@ struct Flat<'snapshot> {
     steps_of: Vec<Vec<usize>>,
     /// The physical registers the frame needs no more before each
     /// step (`graph::dead_at`).
-    dead: Vec<Vec<Range<u16>>>,
+    dead: Vec<SortedRanges>,
     register_count: usize,
     /// The applications the arms always inlined were decided for
     /// (`Graph::arm_applications`).
@@ -949,7 +950,7 @@ impl<'snapshot> Flat<'snapshot> {
             steps_of: vec![(0..snapshot.instructions.len()).collect()],
             dead: (0u32..)
                 .zip(&snapshot.instructions)
-                .map(|(index, _)| snapshot.dead.before(index).to_vec())
+                .map(|(index, _)| SortedRanges::from_ranges(snapshot.dead.before(index).to_vec()))
                 .collect(),
             register_count,
             arm_applications: Vec::new(),
@@ -3143,8 +3144,7 @@ impl<'flat> Builder<'flat> {
             // A register the frame needs no more at the head may hold
             // a word no way in writes back (`Binding::STALE`), so it keeps
             // its phi.
-            let dead = u16::try_from(register)
-                .is_ok_and(|register| dead_here.iter().any(|range| range.contains(&register)));
+            let dead = u16::try_from(register).is_ok_and(|register| dead_here.contains(register));
             if natural
                 && (frame_words || loop_changes)
                 && !dead
@@ -5498,13 +5498,15 @@ pub(crate) mod inlining_tests {
         BlockId, Definition, End, Graph, HeaderBinding, IndexedKind, Node, ScopeId, ValueId,
         ValueKind,
     };
-    use crate::jit::optimizing::plan::{ArmPlan, FallThrough, InliningPlan, plan, plan_with};
+    use crate::jit::optimizing::plan::{
+        ArmPlan, BlockPlan, FallThrough, InliningPlan, plan, plan_with,
+    };
     use crate::jit::optimizing::snapshot::{Snapshot, SnapshotInstruction};
     use crate::jit::optimizing::tree::{CalleeFacts, SnapshotTree};
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
         SWEEP_LIMITS, Speculation, inlining_corpus, ran_site, test_receiver,
-        test_snapshot_with_arguments, test_snapshot_within, test_tree, tree_of_run,
+        test_snapshot_with_arguments, test_tree, tree_of_run,
     };
 
     /// The plan of `tree` and its graph, speculating.
@@ -5731,71 +5733,156 @@ pub(crate) mod inlining_tests {
         }
     }
 
+    /// A class whose `run` has `locals` locals, one in two of which it reads
+    /// last after `sends` sends of `sent`, and every other one before them --
+    /// itself, or, where `in_a_block` says so, in a block it runs last through
+    /// a method that is inlined, as the block then is. So one register in two
+    /// is dead at every send, and the bytecode is the compiler's: with
+    /// thousands of locals it is what a program could hold, if none does.
+    fn striped(locals: usize, sends: usize, sent: &str, in_a_block: bool) -> String {
+        const ARGUMENTS: usize = 250;
+        assert!(locals.is_multiple_of(2 * ARGUMENTS));
+        let names: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
+        let reads = |names: Vec<&str>| -> String {
+            names
+                .chunks(ARGUMENTS)
+                .map(|names| format!("self take: {}.\n", names.join(" with: ")))
+                .collect()
+        };
+        let every_other = |first: usize| {
+            reads(
+                names
+                    .iter()
+                    .skip(first)
+                    .step_by(2)
+                    .map(String::as_str)
+                    .collect(),
+            )
+        };
+        let (before, after) = if in_a_block {
+            (
+                format!("held:: [{} 1].\n", every_other(0)),
+                "^self evaluate: held",
+            )
+        } else {
+            (every_other(0), "^1")
+        };
+        let parameters: Vec<String> = (0..ARGUMENTS)
+            .map(|index| format!("value{index}"))
+            .collect();
+        let declared: String = names.iter().map(|name| format!("{name} = 1.\n")).collect();
+        let heavy = vec!["1"; 60].join(" + ");
+        format!(
+            "class Striped = Object new () (
+              public take: {} = (^{heavy})
+              public heavy = (^{heavy})
+              public light = (^1 + 2)
+              public evaluate: block = (^block value)
+              public run = (
+                | {declared} held |
+                {before}{}{}{after}
+              )
+            )",
+            parameters.join(" with: "),
+            format!("self {sent}.\n").repeat(sends),
+            every_other(1),
+        )
+    }
+
+    /// The most ranges dead before a step of `flat`.
+    fn most_dead(flat: &super::Flat<'_>) -> usize {
+        flat.dead.iter().map(|dead| dead.len()).max().unwrap_or(0)
+    }
+
+    /// What a compile of `tree` compares to find registers among ranges of
+    /// dead ones, from its graph to the description of its interrupt points,
+    /// and how many it could ask after: its registers at each of its steps.
+    fn compared(tree: &SnapshotTree) -> (u64, u64, InliningPlan) {
+        use crate::bytecode::leftovers::tests::COMPARED;
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::metadata;
+
+        let plan = plan(tree, Speculation::Traps);
+        let flat = super::Flat::of_plan(tree, &plan, Speculation::Traps).expect("it fits");
+        assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+        let asked = (flat.steps.len() * flat.register_count) as u64;
+        let before = COMPARED.get();
+        let graph = build_inlined(tree, &plan, Speculation::Traps);
+        let allocation = allocate(
+            &graph,
+            &intervals_knowing(&graph, &block_order(&graph)),
+            &Roles::of_abi(Abi::Windows64),
+        );
+        assert!(!metadata(&graph, &allocation).points.is_empty());
+        (COMPARED.get() - before, asked, plan)
+    }
+
+    /// A compile looks a register up among the dead ones in the steps of a
+    /// binary search, however many ranges they lie in: at each of the sends
+    /// of a body with five hundred ranges, every register is asked after, and
+    /// going over the ranges for each took a compile of a body of this shape
+    /// seconds.
+    // spec: image.untrusted
+    #[test]
+    fn a_register_is_found_among_the_dead_ones_by_a_binary_search() {
+        let tree = tree_of_run(&striped(1_000, 60, "heavy", false), "run");
+        let (compared, asked, _) = compared(&tree);
+        assert!(
+            compared <= asked,
+            "{compared} comparisons for {asked} registers"
+        );
+    }
+
+    /// What an eliminated block copied is taken out of the dead ranges in
+    /// one pass over both, not each range against every register copied.
+    // spec: image.untrusted
+    #[test]
+    fn what_an_eliminated_block_copied_is_kept_in_one_pass_over_the_ranges() {
+        let tree = tree_of_run(&striped(500, 40, "heavy", true), "run");
+        let (compared, asked, plan) = compared(&tree);
+        assert!(
+            plan.blocks
+                .values()
+                .any(|block| matches!(block, BlockPlan::Eliminated(_))),
+            "the block is eliminated"
+        );
+        assert!(
+            compared <= asked,
+            "{compared} comparisons for {asked} registers"
+        );
+    }
+
     /// The graph's copies of dead registers count against what the snapshots
-    /// left the compile: a root of thousands of registers, every other one
-    /// dead, that inlines one callee at each of its sends has them copied for
-    /// each of the callee's steps, and is refused past the limit.
+    /// left the compile: a root with one register in two dead that inlines a
+    /// callee at each of its sends has them copied for each of the callee's
+    /// steps, and is refused where they come to one range more than is left.
     // spec: image.untrusted
     #[test]
     fn a_graph_past_what_the_snapshots_left_of_the_dead_registers_is_refused() {
-        use super::Flat;
-        use crate::bytecode::leftovers::ANSWER_LIMIT;
+        use super::{Flat, stretches_of_chains};
         use crate::jit::Refusal;
+        use crate::jit::optimizing::snapshot::RangesLeft;
 
-        /// The arguments, of which the last send reads one in two.
-        const ARGUMENTS: u16 = 40_000;
-        const RECEIVER: u16 = ARGUMENTS + 13;
-        const LAID: u16 = RECEIVER + 1;
-        let tree_of = |sends: usize| {
-            let read: Vec<u16> = (0..ARGUMENTS).step_by(2).collect();
-            let registers = LAID + ARGUMENTS / 2;
-            let mut instructions = vec![Instruction::LoadSelf {
-                destination: RECEIVER,
-            }];
-            instructions.extend((0..sends).map(|_| send("foo", RECEIVER, LAID, Vec::new(), LAID)));
-            instructions.push(send("bar:", RECEIVER, LAID, read, LAID));
-            instructions.push(Instruction::Return { register: LAID });
-            let mut root = test_snapshot_within(registers, instructions, ARGUMENTS);
-            for index in 1..=sends {
-                ran_site(&mut root, index, 0);
-            }
-            let mut callee = vec![Instruction::LoadSelf { destination: 13 }];
-            callee.extend((0..34).map(|_| literal(14, 1)));
-            callee.push(Instruction::Return { register: 14 });
-            let callee = method(1, 0, callee);
-            let code_id = root.code_id;
-            test_tree(
-                root,
-                vec![(
-                    code_id,
-                    0,
-                    vec![(
-                        test_receiver(1, 1, 0),
-                        CalleeFacts::Method {
-                            snapshot: Box::new(callee.clone()),
-                            level: 0,
-                        },
-                    )],
-                )],
-                vec![callee],
-            )
+        let mut tree = tree_of_run(&striped(500, 40, "light", false), "run");
+        let plan = plan(&tree, Speculation::Traps);
+        assert!(plan.scopes.len() > 40, "each send's callee is inlined");
+        let held: u64 = {
+            let flat = Flat::of_plan(&tree, &plan, Speculation::Traps).expect("it fits");
+            assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+            let stretches: u64 = stretches_of_chains(&flat.graph_scopes).iter().sum();
+            assert_eq!(stretches, 0, "no block is inlined as control flow");
+            flat.dead.iter().map(|dead| 4 * dead.len() as u64).sum()
         };
-        for (sends, fits) in [(2, true), (46, false)] {
-            let tree = tree_of(sends);
-            let plan = plan(&tree, Speculation::Traps);
-            assert_eq!(plan.scopes.len(), sends + 1, "each send's callee inlined");
-            let copied = Flat::of_plan(&tree, &plan, Speculation::Traps)
-                .map(|flat| flat.dead.iter().map(|dead| dead.len() as u64).sum::<u64>());
-            match copied {
-                Ok(copied) => assert!(
-                    fits && (1_000_000..=ANSWER_LIMIT).contains(&copied),
-                    "{sends} sends copy {copied} ranges"
-                ),
-                Err(refusal) => {
-                    assert!(!fits, "{sends} sends are refused");
-                    assert_eq!(refusal, Refusal::TooManyDeadRegisters);
-                }
-            }
+        for (left, fits) in [(held, true), (held - 1, false)] {
+            tree.left = RangesLeft::with(left);
+            let refusal = Flat::of_plan(&tree, &plan, Speculation::Traps).err();
+            assert_eq!(
+                refusal,
+                (!fits).then_some(Refusal::TooManyDeadRegisters),
+                "{left} ranges left, {held} held"
+            );
         }
     }
 
