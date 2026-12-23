@@ -3490,10 +3490,17 @@ mod polls {
 
     /// Hands `materialize_floats` a `Float64` two registers of a standing
     /// frame are bound to, the first of which the pre-pass dropped while
-    /// the second holds its `Float`, and leaves the frame as it was.
+    /// the second holds its `Float`, and leaves the frame as it was: the
+    /// first two registers above its header, wherever its arguments put it,
+    /// since a stress mode stops at the polls of any body.
     fn exit_with_a_dropped_shadow(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
         let base = mutator.heap.activation_register_base(stopped.physical);
-        let [dropped, holding] = [14, 15];
+        let code = mutator.heap.activation_code(stopped.physical);
+        let dropped = code.argument_count + crate::bytecode::HEADER_REGISTERS;
+        let holding = dropped + 1;
+        if holding >= code.register_count {
+            return;
+        }
         let before = [dropped, holding].map(|index| mutator.heap.frame_word_bits(base, index));
         let float = mutator.new_float(1.5);
         mutator
