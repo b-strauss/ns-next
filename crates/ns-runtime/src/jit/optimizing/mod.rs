@@ -594,9 +594,8 @@ fn laid_out_scopes(graph: &graph::Graph) -> Vec<bool> {
     laid_out
 }
 
-/// Every block `plan` eliminates, by its `EliminatedId`, as the exit makes
-/// it (`emit::EliminatedBlock`): its body, its home and the registers its
-/// `MakeClosure` copies.
+/// Every block `plan` eliminates, by its `EliminatedId`
+/// (`emit::EliminatedBlock`): its body and its home.
 #[cfg(ns_jit)]
 fn eliminated_blocks(
     plan: &plan::InliningPlan,
@@ -612,7 +611,7 @@ fn eliminated_blocks(
             let snapshot = tree
                 .snapshot_of(plan.scopes[home.0 as usize].code_id)
                 .expect("internal: the tree holds every planned scope's snapshot");
-            let snapshot::SnapshotInstruction::MakeClosure { block, copied, .. } =
+            let snapshot::SnapshotInstruction::MakeClosure { block, .. } =
                 &snapshot.instructions[*program_counter as usize]
             else {
                 panic!("internal: an eliminated block is a `MakeClosure`'s");
@@ -622,7 +621,6 @@ fn eliminated_blocks(
                 emit::EliminatedBlock {
                     code_id: *block,
                     home: *home,
-                    copied: copied.clone(),
                 },
             ))
         })

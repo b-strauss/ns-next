@@ -1331,8 +1331,9 @@ fn write_baseline_frame(
 /// `address`, rebuilt, its raw area `raw_area`: the callee `callee` places,
 /// or the stretch's entry frame. `refused` says whether it runs a send again
 /// whose push was refused, `defers_blocks` whether the blocks it holds stay
-/// unmade. Answers its physical frame's activation and how many scopes it
-/// stood for beside its own.
+/// unmade. Answers how many inlined scopes the frame stood for
+/// (`inlined_depth`), which the depth count lacks unless a call inside one
+/// of them counted them.
 fn rebuild_walked(
     mutator: &mut Mutator<'_>,
     (installed, address): (&Installed, usize),

@@ -200,15 +200,13 @@ pub(crate) struct LaidOutScope {
     pub(crate) class: Option<super::graph::ClassRecipe>,
 }
 
-/// A block the compile eliminated, as the exit makes it: its body, the
-/// scope whose `MakeClosure` it is -- the frame it captures -- and the
-/// registers of that scope its values are copied from, which the plan
-/// keeps unwritten while it lives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A block the compile eliminated: its body, and the scope whose
+/// `MakeClosure` it is -- the frame it captures. Where the values it
+/// copied lie is each point's to say (`description::VirtualObject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EliminatedBlock {
     pub(crate) code_id: CodeId,
     pub(crate) home: ScopeId,
-    pub(crate) copied: Vec<u16>,
 }
 
 /// What optimized code relied on beyond its own body and its key: what an

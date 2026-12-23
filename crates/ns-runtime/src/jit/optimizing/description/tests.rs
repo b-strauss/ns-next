@@ -19,7 +19,7 @@ use crate::jit::optimizing::emit::OptimizedBody;
 use crate::jit::optimizing::graph::{Graph, Node};
 use crate::jit::optimizing::liveness::{Intervals, block_order, intervals_knowing};
 use crate::jit::optimizing::metadata::{Metadata, metadata, verify_allocation};
-use crate::jit::optimizing::snapshot::{RangesLeft, Snapshot};
+use crate::jit::optimizing::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
 use crate::jit::optimizing::tree::SnapshotTree;
 use crate::jit::optimizing::verify::VerifyError;
 
@@ -663,8 +663,20 @@ fn a_running_block_s_captured_values_are_listed_at_its_home() {
             .find(|block| block.code_id == *code_id)
             .expect("an eliminated block");
         assert_eq!(u32::from(*home), eliminated.home.0);
-        assert_eq!(copied.len(), eliminated.copied.len());
-        let [captured] = eliminated.copied[..] else {
+        // Both blocks are `run`'s, the body's own scope's.
+        let captures = tree
+            .root
+            .instructions
+            .iter()
+            .find_map(|instruction| match instruction {
+                SnapshotInstruction::MakeClosure { block, copied, .. } if block == code_id => {
+                    Some(copied)
+                }
+                _ => None,
+            })
+            .expect("the home makes the block");
+        assert_eq!(copied.len(), captures.len());
+        let [captured] = captures[..] else {
             continue;
         };
         let at_home = point

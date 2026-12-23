@@ -2244,9 +2244,10 @@ impl MacroAssembler {
     /// the exit that runs the instruction at `program_counter` again in
     /// the interpreter, as `ExitKind::Reexecute` does, named as a trap of
     /// a speculation resting on `site`, which it leaves in the block's
-    /// `ExitTrapSite` for the run loop that counts it. The caller has
-    /// written the frame back, and bound the label a failed guard jumps
-    /// to before it.
+    /// `ExitTrapSite` for the run loop that counts it. Nothing is stored
+    /// into the frame on the way: the exit reads each value where the
+    /// point's description says it lies (`optimizing::description`). The
+    /// caller has bound the label a failed guard jumps to before it.
     pub(crate) fn trap(&mut self, program_counter: u32, site: u32) {
         let scratch = self.roles.idiom_scratch;
         let trap_site = self.block_word(BlockWord::ExitTrapSite);

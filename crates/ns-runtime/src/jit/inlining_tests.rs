@@ -3229,6 +3229,24 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
     if a_stress_mode_is_on() {
         return;
     }
+    run_making_a_block_or_not(record_the_mark);
+    let marks: Vec<(bool, bool, bool)> = MARKS.take().into_iter().collect();
+    assert_eq!(
+        marks,
+        [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, true)
+        ]
+    );
+}
+
+/// Runs `A_BLOCK_MADE_OR_NOT`'s methods, with and without the block, until
+/// their copies stand -- `heavily:until:`'s its own, `lightly:until:`'s
+/// inlined -- and then twice more with `hook` at every poll a frame left
+/// its copy at.
+fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPoll)) {
     let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
     interpreter.set_switch_stress(true);
     let run = |interpreter: &mut Interpreter| {
@@ -3265,20 +3283,10 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
     // From here on every frame enters its copy at the entry, and none at the
     // head of a loop, past it.
     interpreter.set_switch_stress(false);
-    interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(record_the_mark));
+    interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(hook));
     for _ in 0..2 {
         run(&mut interpreter);
     }
-    let marks: Vec<(bool, bool, bool)> = MARKS.take().into_iter().collect();
-    assert_eq!(
-        marks,
-        [
-            (false, false, false),
-            (false, true, true),
-            (true, false, false),
-            (true, true, true)
-        ]
-    );
 }
 
 /// A poll's light exit and the frame going back into its optimized code
@@ -4295,6 +4303,102 @@ mod polls {
         #[test]
         fn a_scope_keeps_its_registers_for_a_block_only_where_it_made_one() {
             rebuilding_at_polls(a_noted_block);
+        }
+
+        thread_local! {
+            /// Whether each root frame `the_root_s_noted_block` rebuilt had
+            /// made its block.
+            static ROOTS: std::cell::RefCell<std::collections::BTreeSet<bool>> =
+                const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+        }
+
+        fn the_root_s_noted_block(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+            if stopped.scopes != 1 {
+                return;
+            }
+            let (copy, offset, installed) = left_at(mutator, stopped).expect("the copy stands");
+            let point = copy.descriptions.point(offset).expect("described");
+            let Some(retained) = &point.scopes[0].retained else {
+                return;
+            };
+            assert!(!retained.registers.is_empty(), "the block reads `count`");
+            let argument_count = installed.code.argument_count;
+            let divorce = Heap::machine_divorce(argument_count);
+            assert_eq!(retained.noted.slot, FrameSlot(divorce.flags_register));
+            assert_eq!(1 << retained.noted.bit, divorce.retains_registers_bit);
+            let frame = Heap::physical_frame_of(stopped.physical);
+            let base = frame.register_base(argument_count);
+            // `bound`, the second argument, says which run it is
+            // (`A_BLOCK_MADE_OR_NOT`).
+            let registers = mutator.heap.activation_register_base(stopped.physical);
+            let bound = mutator.heap.register(registers, 1).as_small_integer();
+            let made = bound == Some(100_000);
+            let caller = mutator
+                .heap
+                .standing_scopes_from(ScopeCursor::standing(stopped.physical))
+                .nth(1)
+                .expect("a method sent it")
+                .standing_activation();
+            let words: Vec<u64> = (0..)
+                .map(|register| base.register(register))
+                .take_while(|slot| mutator.heap.activation_stack_top().is_above(*slot))
+                .map(|slot| mutator.heap.walked_word(slot))
+                .collect();
+            // The stack as the walk of an exit finds it, before the frame
+            // machine code pushed is the interpreter's.
+            mutator.heap.fold_inlined_scopes(caller, 1);
+            let left = LeftFrame {
+                frame,
+                installed: &installed,
+                copy: &copy,
+                header: FrameHeader::Unwritten {
+                    caller: Heap::physical_frame_of(caller),
+                },
+                raw_area: &[],
+                defers_blocks: false,
+            };
+            let Resumption::Interpreted { activation, .. } = rebuild(mutator, &left, &point, None)
+            else {
+                panic!("the interpreter goes on");
+            };
+            mutator.heap.adjust_counted_depth(1);
+            assert!(activation.same(stopped.physical));
+            assert_eq!(mutator.heap.retains_registers(activation), made);
+            for (register, place) in &retained.registers {
+                let DescribedPlace::Tagged(slot) = place else {
+                    panic!("`count` lies in its frame word: {place:?}");
+                };
+                let expected = if made {
+                    words[usize::from(slot.0)]
+                } else {
+                    Word::DEAD_REGISTER_BITS
+                };
+                let word = mutator
+                    .heap
+                    .walked_word(base.register(u32::from(*register)));
+                assert_eq!(word, expected);
+            }
+            for (register, bits) in (0..).zip(words) {
+                mutator.heap.set_walked_word(base.register(register), bits);
+            }
+            ROOTS.with_borrow_mut(|roots| roots.insert(made));
+        }
+
+        /// So does the frame's own scope, whose mark is a bit of the header
+        /// word its code noted it in, and which the rebuilt frame's header is
+        /// written from (`Heap::write_machine_frame`), where the walk of an
+        /// exit finds a frame machine code pushed.
+        // spec: runtime.memory.variable-lifetime
+        // spec: vm.activation.dead-registers-nilled
+        #[test]
+        fn a_frame_keeps_its_registers_for_a_block_only_where_it_made_one() {
+            // Each stress mode changes which code runs.
+            if a_stress_mode_is_on() {
+                return;
+            }
+            run_making_a_block_or_not(the_root_s_noted_block);
+            let roots: Vec<bool> = ROOTS.take().into_iter().collect();
+            assert_eq!(roots, [false, true]);
         }
 
         fn a_delivered_result(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
