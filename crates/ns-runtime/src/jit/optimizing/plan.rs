@@ -886,15 +886,20 @@ fn transfer(
     state
 }
 
-/// Whether the leftover analysis taints `register` of `snapshot`'s body
-/// before its instruction at `program_counter`: a register no instruction
-/// reads before it writes it, whose word an exit leaves to the collector's
-/// pre-pass. A snapshot a test made by hand may name no set for it.
-fn tainted_at(snapshot: &Snapshot, program_counter: usize, register: u16) -> bool {
-    snapshot
-        .tainted_before
-        .get(program_counter)
-        .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&register)))
+/// Whether nothing needs `register` of `snapshot`'s body before its
+/// instruction at `program_counter`, whose word an exit leaves to the
+/// collector's pre-pass (`graph::dead_at`): not one whose value a block of
+/// the body copies, which is needed as long as that block lives where the
+/// compile eliminates it.
+fn dead_at(snapshot: &Snapshot, program_counter: usize, register: u16) -> bool {
+    let dead = snapshot.dead.before(program_counter_u32(program_counter));
+    dead.iter().any(|range| range.contains(&register))
+        && !snapshot.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                SnapshotInstruction::MakeClosure { copied, .. } if copied.contains(&register)
+            )
+        })
 }
 
 fn program_counter_u32(program_counter: usize) -> u32 {
@@ -1971,8 +1976,7 @@ impl<'tree> Planner<'tree> {
                         // would be where an exit finds it only on some ways
                         // there: its register's word, which the exit leaves
                         // to the frame, is the interpreter's on every one.
-                        if blocks.len() > 1
-                            && !tainted_at(scope.snapshot, program_counter, *register)
+                        if blocks.len() > 1 && !dead_at(scope.snapshot, program_counter, *register)
                         {
                             return true;
                         }

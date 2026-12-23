@@ -1646,6 +1646,10 @@ struct InstalledBody {
     /// reserves below the frame's return address and the exit's walk
     /// steps over (`r[vm.machine.raw-area]`); 0 for baseline code.
     raw_words: u16,
+    /// Whether optimized code notes in its own frame's flags word that it
+    /// made an eliminated block naming the frame's registers by reference
+    /// (`optimizing::graph::Node::NoteRetained`).
+    notes_retained: bool,
     /// What optimized code relied on beyond its own body and its key,
     /// whose change frees it at once; nothing for baseline code.
     dependencies: CopyDependencies,
@@ -3779,6 +3783,8 @@ pub(crate) struct Installed {
     pub(crate) described: bool,
     /// The words of the code's raw area (`InstalledBody::raw_words`).
     pub(crate) raw_words: u16,
+    /// `InstalledBody::notes_retained`.
+    pub(crate) notes_retained: bool,
 }
 
 /// An address inside an inlined scope of an installed copy of optimized
@@ -3796,6 +3802,18 @@ impl InlinedAt {
     #[cfg(ns_jit)]
     pub(crate) fn chain(&self) -> &[optimizing::metadata::ScopeAtPoint] {
         &self.metadata.points[self.point].scopes
+    }
+
+    /// Whether a scope the point stops in notes that it made an eliminated
+    /// block naming its registers by reference.
+    #[cfg(ns_jit)]
+    pub(crate) fn notes_retained(&self) -> bool {
+        self.chain().iter().any(
+            |stopped| match &self.metadata.scopes[stopped.scope.0 as usize] {
+                Some(scope) => scope.notes_retained,
+                None => self.metadata.notes_retained,
+            },
+        )
     }
 
     /// Whether the point lies in an inlined scope: one of the body's own
@@ -3846,6 +3864,9 @@ pub(crate) struct OptimizedMetadata {
     /// Each block the copy eliminated, by its `EliminatedId`, which an
     /// exit that finds it live makes (`materialize::materialize_blocks`).
     pub(crate) blocks: Vec<EliminatedBlock>,
+    /// Whether the copy's own scope notes that it retains its registers
+    /// (`InlinedScope::notes_retained`).
+    pub(crate) notes_retained: bool,
 }
 
 /// A block a copy of optimized code eliminated, as an exit makes it: its
@@ -3952,6 +3973,10 @@ pub(crate) struct InlinedScope {
     /// How its current class is found, which the exit's walk computes and
     /// writes: optimized code computes it only before a frame node.
     pub(crate) class: optimizing::graph::ClassRecipe,
+    /// Whether its code notes in its flags word that it made an eliminated
+    /// block naming its registers by reference
+    /// (`optimizing::graph::Node::NoteRetained`).
+    pub(crate) notes_retained: bool,
 }
 
 /// How many bodies `BodyLookup` remembers: a power of two.
@@ -4026,6 +4051,7 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         index,
         described: body.metadata.is_some(),
         raw_words: body.raw_words,
+        notes_retained: body.notes_retained,
     })
 }
 
@@ -6025,6 +6051,12 @@ fn install_body(
         optimized_needed: 0,
         key: None,
         dispatching,
+        #[cfg(ns_jit)]
+        notes_retained: metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.notes_retained),
+        #[cfg(not(ns_jit))]
+        notes_retained: false,
         metadata,
         deepest_chain: optimized
             .as_ref()
@@ -7178,8 +7210,10 @@ fn sender_or_parent_of(
         let argument_count = heap.activation_code(activation).argument_count;
         let lowest = (0..argument_count)
             .filter_map(|index| {
+                // One the method needs no more may have been dropped, and
+                // its block then runs no more below the method.
                 let closure = heap
-                    .activation_local(activation, index)
+                    .activation_held(activation, index)?
                     .as_object()
                     .filter(|object| heap.is_closure(*object))?;
                 let home = heap
@@ -8589,13 +8623,21 @@ fn optimized_metadata(
             feedback_base: scope.feedback_base,
             block: scope.block,
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
+            notes_retained: false,
         }));
     }
+    let mut notes_retained = false;
     let blocks = optimized
         .eliminated
         .iter()
         .map(|block| {
             let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
+            if code.outer_reach > 0 {
+                match &mut scopes[block.home.0 as usize] {
+                    Some(home) => home.notes_retained = true,
+                    None => notes_retained |= block.home == optimizing::graph::ScopeId::ROOT,
+                }
+            }
             Ok(EliminatedBlock {
                 code,
                 home: block.home,
@@ -8612,6 +8654,7 @@ fn optimized_metadata(
             .collect(),
         scopes,
         blocks,
+        notes_retained,
     };
     #[cfg(debug_assertions)]
     verify_blocks_at_poll_entries(&metadata, &optimized.polls);
@@ -8620,13 +8663,12 @@ fn optimized_metadata(
 
 /// Holds every block a poll with an entry finds live to copied values
 /// the frame keeps there: a frame that does not go back in makes the
-/// block after the safepoint's collection, whose pre-pass nils every
-/// register the leftover analysis taints at the poll
-/// (`deoptimize_at_poll`), so that a copied value's source tainted there
-/// would make the closure over `nil`. The plan keeps the sources
-/// unwritten while the block lives, and its `MakeClosure` read them
-/// untainted (`plan`'s `copied_source_written`); this says so wherever
-/// the reliance is new.
+/// block after the safepoint's collection (`deoptimize_at_poll`), whose
+/// pre-pass nils every register the frame no longer needs at the poll but
+/// those its unmade blocks copied (`Heap::keep_for_blocks`), so that a
+/// source the frame does not hold there would make the closure over `nil`.
+/// The plan keeps the sources unwritten while the block lives (`plan`'s
+/// `copied_source_written`); this says so wherever the reliance is new.
 #[cfg(all(ns_jit, debug_assertions))]
 fn verify_blocks_at_poll_entries(
     metadata: &OptimizedMetadata,
@@ -9742,6 +9784,10 @@ fn stop_at_poll(
         deoptimize_at_poll(mutator, stopped);
         return;
     }
+    if let Some(blocks) = &stopped.blocks {
+        let kept = materialize::captured_of_the_home(blocks);
+        mutator.heap.keep_for_blocks(kept);
+    }
     mutator.jit.stopped_at_poll = Some(stopped);
 }
 
@@ -9793,6 +9839,7 @@ pub(crate) fn resumed_at_poll(
     mutator
         .heap
         .fold_inlined_scopes(stopped.physical, stopped.scopes - 1);
+    mutator.heap.forget_kept_for_blocks();
     mutator.jit.statistics.poll_reentries += 1;
     #[cfg(test)]
     {
@@ -9879,6 +9926,7 @@ fn deoptimize_at_poll(mutator: &mut Mutator<'_>, stopped: StoppedAtPoll) {
     if let Some(blocks) = stopped.blocks {
         materialize::materialize_blocks(mutator, std::slice::from_ref(&blocks));
     }
+    mutator.heap.forget_kept_for_blocks();
     mutator.jit.statistics.poll_deoptimizations += 1;
 }
 
@@ -14577,7 +14625,14 @@ mod tests {
         pub(in crate::jit) fn body_making_a_closure() -> Rc<CompiledCode> {
             let block = Rc::new(CompiledCode::new(
                 CodeKind::Block,
-                vec![Instruction::ImplicitReturn { register: 13 }],
+                vec![
+                    Instruction::LoadOuterLocal {
+                        destination: 13,
+                        depth: 1,
+                        index: 13,
+                    },
+                    Instruction::ImplicitReturn { register: 13 },
+                ],
                 0,
                 14,
                 0,
@@ -14606,7 +14661,8 @@ mod tests {
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
             );
-            // Register 13 is a named local, which a retained frame keeps.
+            // Register 13 is a named local the block names by reference,
+            // which a retained frame keeps.
             code.local_count = 14;
             Rc::new(code)
         }

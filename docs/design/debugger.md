@@ -429,6 +429,36 @@ a stopped frame, and may write its variables ("Evaluation"), a variable
 is set, and a frame restarted or forced to return ("Writing a frame",
 "Restart frame and force return").
 
+### Every variable is kept
+
+A variable keeps its object only until its last read
+(`r[runtime.memory.variable-lifetime]`), and a debugger shows every
+variable of a frame. So `attach_debugger` switches the interpreter to
+keeping every variable to its method's end
+(`debugger/mod.rs`'s `keep_every_variable`,
+`Interpreter::keeps_every_variable`), as HotSpot does where a debugger may
+read them:
+
+- every trace, suspension and divorce asks for the leftovers alone
+  (`leftovers::Asked::Tainted`), and every body's kept answers are cleared;
+- every optimized copy is freed, since it was compiled to keep no word of a
+  dead variable, and a stopped frame of one goes on in baseline code; the
+  trace says so (`invalidated cause=debugger`). A copy compiled from then
+  on keeps every variable.
+
+It holds until the end of the run in which the debugger went, a detach
+included, since a block an evaluation made may still read a frame of that
+run; then the same happens the other way round. A stress mode never
+switches it on, the step and pause modes included, so their stops read
+frames with dropped variables. An evaluation the pause mode runs keeps every
+variable while it runs, since its block reads the stopped frame by reference
+and no body says so (`Heap::set_evaluation_runs`).
+
+A debugger attached in the middle of a run finds what collections before
+dropped: such a variable is not available. A frame that lacks an argument, a
+captured value or its indirection vector refuses a restart
+(`interpreter/unwind.rs`'s `can_start_again`), since the body would read it.
+
 ### The attachment and the remote
 
 `Interpreter::attach_debugger` (`debugger/mod.rs`) attaches a debugger to
@@ -1261,12 +1291,11 @@ A register of the frame's own the leftover analysis finds tainted before
 the frame's stored program counter (`CompiledCode::tainted_before`;
 `bytecode::leftovers`) is not read -- a named one is not available, a
 numbered one left out (`r[vm.activation.debugger-reads-no-dead-register]`)
--- as the collector's pre-pass nils it
-(`Heap::trace_stack`) and a suspension nils it in the frame object: such
-a word may be one a callee or a popped frame left, a stale handle, or a
-debug build's poison, whose read a debug build refuses. The analysis taints
-no register below `local_count` today, since a push
-fills them all; the check keeps the reader to it should that change.
+-- since such a word may be one a callee or a popped frame left, a stale
+handle. A register that holds `Word::DEAD_REGISTER` is not available
+either (`Heap::activation_held`, `Heap::frame_held`): a collection before
+the attachment dropped a variable past its last read
+("Every variable is kept" below).
 
 Reading changes nothing: no compiled mark is cleared, and every frame goes
 on as it would have, but the one the stop deoptimized, in baseline code.
@@ -1686,7 +1715,10 @@ stop, before the chain was kept it parsed a long module for each
 evaluation, nearly all of a stressed run's time.
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
-safepoint. Every golden and the corpus run under it, so reading a stopped
+safepoint. A stop that falls due where a collection is asked for waits for
+the next safepoint: its evaluation keeps every variable ("Every variable is
+kept"), and the collection would keep what it drops without the mode. Every
+golden and the corpus run under it, so reading a stopped
 stack and evaluating its top frame's variables are shown never to change
 a program's outcome nor to read a register the leftover analysis calls
 dead, which a debug build refuses -- a variable table that named a dead
@@ -5374,7 +5406,9 @@ refused leaves the program stopped where it was, nothing begun.
   it, and the registers it keeps are the arguments, the header and a
   block's copied values, while it nils the named temporaries between the
   copied values and `local_count`; the scratch registers are tainted at
-  index 0 anyway. A block's copied values stay (Primordial Soup's restart,
+  index 0 anyway. It is refused where a collection before the attachment
+  dropped one of those arguments or copied values, or the frame's vector
+  ("Every variable is kept"). A block's copied values stay (Primordial Soup's restart,
   `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under the optimized
   lowering a body with vector variables makes its indirection vector at
   index 0, outside every statement's range; a restart there would make a

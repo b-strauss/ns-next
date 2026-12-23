@@ -16,7 +16,7 @@
 use super::Arguments;
 use super::breakpoint;
 use crate::Symbol;
-use crate::bytecode::{HEADER_REGISTERS, Instruction, UnwindMarker};
+use crate::bytecode::{CompiledCode, HEADER_REGISTERS, Instruction, UnwindMarker};
 use crate::heap::{ActivationHeader, ActivationReference, FrameReference, Heap};
 use crate::types::*;
 
@@ -568,6 +568,9 @@ fn arrive<'gc>(
 /// the second run's assignments only through it (`docs/design/debugger.md`,
 /// "Restart frame and force return"). The scratch registers are left as
 /// they are: the leftover analysis finds every one of them tainted there.
+/// Refused at the command for a frame that dropped something it would start
+/// with (`can_start_again`), and nothing is dropped after it, since a
+/// debugger keeps every variable.
 #[cold]
 #[inline(never)]
 fn restart_frame<'gc>(
@@ -575,17 +578,7 @@ fn restart_frame<'gc>(
     target: ActivationReference,
 ) -> UnwindOutcome<'gc> {
     let code = mutator.heap.activation_code(target);
-    // A frame stopped at its push has not made its vector yet, and makes
-    // it as it starts again.
-    let made = mutator.heap.activation_program_counter(target) > 0;
-    let vector = if made && code.instruction_count() > 1 {
-        match code.instruction(0) {
-            Instruction::MakeVector { destination, size } => Some((destination, size)),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let vector = made_vector(&code, mutator.heap.activation_program_counter(target));
     let named = code.argument_count + HEADER_REGISTERS + code.copied_count;
     for register in named..code.local_count {
         match vector {
@@ -609,6 +602,39 @@ fn restart_frame<'gc>(
         .heap
         .activation_set_program_counter(target, usize::from(vector.is_some()));
     UnwindOutcome::Restarted { target }
+}
+
+/// The register of the indirection vector a frame running `code`, stopped
+/// at `program_counter`, made with its first instruction, and the vector's
+/// size. A frame stopped at its push has not made its vector yet, and makes
+/// it as it starts again.
+fn made_vector(code: &CompiledCode, program_counter: usize) -> Option<(u16, u16)> {
+    if program_counter == 0 || code.instruction_count() < 2 {
+        return None;
+    }
+    match code.instruction(0) {
+        Instruction::MakeVector { destination, size } => Some((destination, size)),
+        _ => None,
+    }
+}
+
+/// Whether `restart_frame` finds in a frame running `code`, stopped at
+/// `program_counter`, everything it starts the frame with: its arguments,
+/// its copied values and the vector it made. `holds` says whether the frame
+/// still holds a register, which it may have dropped after its last read
+/// before the debugger was attached.
+pub(crate) fn can_start_again(
+    code: &CompiledCode,
+    program_counter: usize,
+    holds: impl Fn(u16) -> bool,
+) -> bool {
+    let copied = code.argument_count + HEADER_REGISTERS;
+    let copied = copied..copied + code.copied_count;
+    let vector = made_vector(code, program_counter).map(|(destination, _)| destination);
+    (0..code.argument_count)
+        .chain(copied)
+        .chain(vector)
+        .all(holds)
 }
 
 /// The signal `pending` was, raised again: how an unwind carries on once a

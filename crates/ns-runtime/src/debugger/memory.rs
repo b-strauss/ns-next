@@ -445,7 +445,8 @@ fn object_is_withheld<'gc>(
 /// numbers below the first scratch register -- holds `target`, read as
 /// the variables view reads a frame's: only a register the leftover
 /// analysis does not find tainted at the activation's program counter,
-/// since a tainted one may hold a word a callee or a popped frame left.
+/// since a tainted one may hold a word a callee or a popped frame left,
+/// and only one that was not dropped after its last read.
 fn registers_refer_to<'gc>(
     mutator: &Mutator<'gc>,
     holder: ObjectReference<'gc>,
@@ -467,8 +468,8 @@ fn registers_refer_to<'gc>(
         .filter(|register| is_named_register(&code, *register))
         .filter(|register| !tainted.iter().any(|range| range.contains(register)))
         .any(|register| {
-            heap.frame_local(frame, register)
-                .as_object()
+            heap.frame_held(frame, register)
+                .and_then(Value::as_object)
                 .is_some_and(|object| object.same(target))
         })
 }

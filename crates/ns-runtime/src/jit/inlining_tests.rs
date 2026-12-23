@@ -2443,7 +2443,8 @@ fn a_setter_arm_stores_through_the_barrier() {
 /// arm of the type-case takes: a trap inside the inlined scope where the
 /// block lies in two registers, `step:with:`'s local and
 /// `check:at:with:`'s parameter. `step:with:` then counts in a loop of its
-/// own, whose backward jumps take its frame back into machine code. `run`
+/// own, whose backward jumps take its frame back into machine code, and
+/// values the block once more, so that its local holds it until then. `run`
 /// answers three times the sum of 0 to 2,999.
 const A_BLOCK_IN_TWO_SCOPES: &str = indoc! {"
     class Subject = Object new (
@@ -2471,7 +2472,7 @@ const A_BLOCK_IN_TWO_SCOPES: &str = indoc! {"
           count ::= 0.
         |
         [count < 10] whileTrue: [count:: count + 1].
-        ^result
+        ^result + (double value: 0)
       )
       public run = (
         |
@@ -3436,7 +3437,7 @@ mod polls {
 
     /// A poll's entry writes a value the code holds back into a frame word
     /// the collector's pre-pass nils, where the code after the poll reads
-    /// it -- a clean binding of a register the leftover analysis taints at
+    /// it -- a clean binding of a register the frame no longer needs at
     /// the loop's head -- and the frame that goes back in there after the
     /// scavenge stress mode's scavenges answers the interpreter's count.
     // spec: vm.machine.back-into-optimized-code

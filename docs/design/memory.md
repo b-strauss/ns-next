@@ -859,71 +859,93 @@ check").
   (`forward_everything`: a compaction's, a stress move's, the bulk
   forward's) -- walks the frames from the top by their caller words and,
   in a pre-pass over each frame before it traces the frame's words,
-  writes `dead_register`'s word into every register the frame does not
-  read before writing it. That is
-  what `bytecode::leftovers` finds tainted before the program counter the
-  frame's header stores ([compiler.md](compiler.md), "What a callee
-  leaves"): for the top frame the instruction it runs next, which the run
-  loop writes back as it leaves for the safepoint; for every other the
-  instruction it stopped at, which stored its own index before it handed
-  control on -- a send, which the frame resumes after, an instruction
-  that met an unresolved future, which it runs again, or an instruction
-  that raised an error, below whose `signal` the frame stays while the
-  handler runs (`tainted_at`'s doc comment names each write). To that
-  set the registers of every inlined block whose temporaries live in no
-  stretch of the body's inlined lifetimes at that program counter are
-  added (`leftovers::with_ended_temporaries`;
-  `r[bytecode.register.inlined-lifetimes]`): an evaluation that ended
-  keeps nothing alive, as a real block's returned activation keeps
-  nothing ([compiler.md](compiler.md), "Control-flow inlining"). A frame
-  whose callee lies on its slots stopped at that send, which taints every
-  register from its slot end, so it loses as well every register from
-  there to its own window's end. A
-  word inside the window of a frame above is left to that frame, a word at
-  or past the top to none, and a frame's arguments and header are never
-  written: a callee's arguments are its sender's slots. Each body keeps
-  the sets the pre-pass asked of it, by program counter
-  (`leftovers::TaintedSets`), so a frame costs a lookup and its writes;
-  the analysis runs once per body and program counter, at the first
-  collection that finds a frame there, after a `check` of the body, since
-  the shipped code is decoded unverified and an answer for a body `check`
-  refuses would nil live registers. The stack is walked once: a frame
-  whose set is kept is nilled as the walk meets it and then traced --
-  its words but those of the windows above, which the frames above
-  traced and no frame below writes -- and one whose set is missing is
-  deferred with the windows above it that reach into its own; after the
-  walk the missing sets are filled body by body, each body's from one
-  pass, so a collection analyses a body once however many frames run
-  it, and the deferred frames are nilled against the windows recorded
-  for them and traced. Last, as a net, a word below the top in no
-  frame's window would be traced as it lies; none is, since the bottom
-  frame starts at 0 and the top is always some live frame's window end
-  -- a push raises it to its frame's, a pop gives back the top its frame
-  was pushed at -- and a debug build refuses one. A deferred frame costs
-  the walk a `DeferredFrame` of 72 bytes, its body and program counter
-  among the missing ones, 16, and at most one recorded claim, 16, since
-  at most one merged window above reaches into a frame -- one not laid
-  on its sender's slots starts at the top, at or past every window end
-  below it, so what reaches in lies on the slots, merged: at most 104
-  bytes, freed when the trace ends, no more than the 13 header words the
-  frame has of its own on the stack. The first collection of a
-  101,000-frame recursion, every frame deferred, holds about 10.5 MB of
-  it for the length of the trace. The walk keeps the set it looked up
-  last, so a frame of the same body at the same program counter as the
-  frame above it -- a deep recursion's frames -- costs the reads of its
-  header, its writes and its trace, no lookup. Nilling and tracing in
-  one walk loads each frame's header lines once per trace: a separate
-  pre-pass, a walk of its own before a linear trace of `[0, top)`,
-  loaded them twice and cost a 99,000-frame recursion under about 30
-  scavenges 3.4% of its run, which the one walk removes. It is the only
-  guard: no push or pop writes the registers it nils. A full collection
-  runs it twice, in its marking's trace and in its forwarding's, which
-  is idempotent on purpose. A frame object traced as
-  it lies takes no such register either: a suspension copies the frame's
-  registers less those the pre-pass would nil, a divorce its named ones
-  only. In a debug build the word it writes is `Word::DEAD_REGISTER`,
-  which every tracer passes over and an instruction's read refuses
-  ([execution.md](execution.md), "Representation").
+  writes `Word::DEAD_REGISTER` into every register the frame needs no
+  more: a variable past its last read
+  (`r[runtime.memory.variable-lifetime]`), what a callee or a popped frame
+  left, and an ended evaluation's temporary. `bytecode::leftovers` answers
+  which those are ([compiler.md](compiler.md), "What a body still needs"),
+  by the program counter the frame's header stores and by one of these
+  questions (`leftovers::Asked`, chosen by `ActivationStack::asks`):
+
+  - `Before`, for the top frame, whose program counter is the instruction
+    it runs next, which the run loop writes back as it leaves for the
+    safepoint, and for a frame below something that is no callee
+    delivering to it -- a future's `resolve`, after which the instruction
+    runs again, an unwind block, an evaluation: what the instruction reads
+    is kept.
+  - `InSend`, for a frame whose callee delivers to it (its continuation is
+    `Continuation::Deliver`, a nil word): the callee has the arguments, so
+    what the send alone read is dropped, and so is the destination.
+  - Each in a second form, `retaining`, for a frame whose
+    `retains_registers` flag is set, which keeps what the body's blocks
+    name by reference. The form is chosen per activation, since two frames
+    at one program counter can differ in it.
+  - `Tainted`, for every frame while a debugger keeps every variable
+    (`Heap::keeps_every_variable`) or an evaluation runs above one of them
+    (`Heap::set_evaluation_runs`), whose block reads the stopped frame by
+    reference without any body saying so: only leftovers and ended
+    temporaries are dropped.
+
+  A callee's arguments are its sender's slots, one word for two frames, so
+  neither can decide one alone: the walk leaves the arguments of the frame
+  it has just met to the next frame down (`CalleeArguments`), which drops
+  such a word only where both sets hold it. A frame whose callee lies on
+  its slots loses as well every register from the callee's header to its
+  own window's end. A word inside the window of a frame above is left to
+  that frame, and a frame's header is never written. The registers an
+  eliminated block copied are kept beside the sets while its frame waits at
+  a poll to go back into its code, since only they hold the block's values
+  (`Heap::keep_for_blocks`; [execution.md](execution.md), "Inlining").
+
+  Each body keeps the answers the pre-pass asked of it, by program counter
+  and question (`leftovers::RegisterSets`), so a frame costs a lookup and
+  its writes. A body the analysis refused, or found past its bounds, is
+  remembered as such and never weighed again. The answers are given only
+  after a `check` of the body, since the shipped code is decoded unverified
+  and an answer for a body `check` refuses would drop live registers. The
+  stack is walked once, each frame dropped and traced as the walk meets it
+  -- its words but those of the windows above, which the frames above
+  traced and no frame below writes. At the first frame whose answer is
+  missing, one look down the rest of the stack collects every missing
+  question, and each body is answered in one pass each way for all of its
+  own (`fill_missing_sets`), so a collection analyses a body once however
+  many frames run it. The look holds 16 bytes for
+  each run of frames that ask the same missing question, freed before the
+  walk goes on: at most 1.6 MB for 101,000 frames, less than a sixth of the
+  13 header words each of them has on the stack. Last, as a net, a word
+  below the top in no frame's window would be traced as it lies; none is,
+  since the bottom frame starts at 0 and the top is always some live
+  frame's window end -- a push raises it to its frame's, a pop gives back
+  the top its frame was pushed at -- and a debug build refuses one. The
+  walk keeps the answer it looked up last, so a frame of the same body at
+  the same program counter as the frame above it -- a deep recursion's
+  frames -- costs the reads of its header, its writes and its trace, no
+  lookup. Dropping and tracing in one walk loads each frame's header lines
+  once per trace: a separate pre-pass, a walk of its own before a linear
+  trace of `[0, top)`, loaded them twice and cost a 99,000-frame recursion
+  under about 30 scavenges 3.4% of its run, which the one walk removes. It
+  is the only guard: no push or pop writes the registers it drops. A full
+  collection runs it twice, in its marking's trace and in its
+  forwarding's, which is idempotent on purpose.
+
+  What a body keeps of answers is bounded: at most five questions an
+  instruction, each 24 bytes and 4 a range, and, where the answers of a
+  question together could pass `ANSWER_LIMIT`, 2^23 ranges, the tainted
+  registers alone, so at most 32 MiB of ranges a question for a crafted
+  body and a few hundred bytes for a compiled one
+  ([compiler.md](compiler.md), "What a body still needs").
+
+  A frame object traced as it lies takes no dropped register either: a
+  suspension copies the frame's registers less those the pre-pass would
+  drop, by the same questions, and a divorce those the body's blocks name
+  by reference (`Asked::Returned`), if the frame retains any.
+  `Word::DEAD_REGISTER` is a word no `Value` can be, in every build: every
+  tracer passes over it, whoever looks into a frame from outside -- the
+  debugger, a walk over the senders looking for a closure among arguments
+  -- asks `Heap::activation_held` or `Heap::frame_held`, which answer that
+  nothing is held, and a debug build refuses an instruction's read of it
+  ([execution.md](execution.md), "Representation"). An image's record of a
+  frame writes it as `nil`.
 - The side table of continuations (`Heap`'s `continuations`): each running
   activation's continuation other than `Deliver`, which its stack frame
   names by row (a frame that delivers names none), and the state it

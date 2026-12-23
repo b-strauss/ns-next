@@ -1179,7 +1179,7 @@ fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
 }
 
 // ---------------------------------------------------------------------
-// What a body still needs (`dead_before`).
+// What a body still needs (`answer_all`).
 // ---------------------------------------------------------------------
 
 /// The first register past the header of a body taking `arguments`.
@@ -1250,11 +1250,25 @@ fn give(register: u16) -> Instruction {
     Instruction::Return { register }
 }
 
+/// What `asked` answers of `code` before each of `program_counters`, and
+/// what the backward pass spent.
+fn answers(
+    code: &CompiledCode,
+    asked: Asked,
+    program_counters: &[u32],
+) -> (Vec<Vec<Range<u16>>>, Option<Spent>) {
+    let asks: Vec<(u32, Asked)> = program_counters
+        .iter()
+        .map(|program_counter| (*program_counter, asked))
+        .collect();
+    answer_all(code, &asks, Ended::Added, &Cell::new(false))
+}
+
 /// The registers dead before each instruction of `code`, from one ask.
 fn every_dead_set(code: &CompiledCode, retaining: bool) -> Vec<BTreeSet<u16>> {
     let program_counters: Vec<u32> = (0..code.instruction_count() as u32).collect();
-    dead_before(code, retaining)
-        .before_each(&program_counters)
+    answers(code, Asked::Before { retaining }, &program_counters)
+        .0
         .iter()
         .map(|ranges| {
             assert!(
@@ -1318,7 +1332,7 @@ fn reached_instructions(instructions: &[Instruction]) -> Vec<bool> {
 
 /// The registers each of `instructions`, `code`'s, reads, those it hands on
 /// or a block it makes names among them, and the registers needed
-/// throughout: the readers the register effects and `dead_before`'s list
+/// throughout: the readers the register effects and `answer_all`'s list
 /// name, and no other.
 fn what_reads(
     code: &CompiledCode,
@@ -1439,7 +1453,7 @@ fn broken_equations(
     broken
 }
 
-/// Holds what `dead_before` answers of `code`, in both forms, to the oracle
+/// Holds what `answer_all` answers of `code`, in both forms, to the oracle
 /// and to the equations.
 fn holds(code: &CompiledCode) -> Result<(), String> {
     for retaining in [false, true] {
@@ -1447,6 +1461,92 @@ fn holds(code: &CompiledCode) -> Result<(), String> {
         let broken = broken_equations(code, retaining, &every_dead_set(code, retaining));
         if let Some((_, message)) = broken.into_iter().next() {
             return Err(message);
+        }
+        dead_in_send_agrees(code, retaining)?;
+    }
+    returned_agrees(code)
+}
+
+/// Holds what is dead while an instruction's callee runs
+/// (`Asked::InSend`) to the walk, at every instruction: what a path needs
+/// after the instruction, whose destination the callee's answer overwrites,
+/// or, where nothing is delivered to the frame, what it needs before it.
+/// The ended temporaries are left out, which are another list's.
+fn dead_in_send_agrees(code: &CompiledCode, retaining: bool) -> Result<(), String> {
+    let ask = |asked: Asked| {
+        let asks: Vec<(u32, Asked)> = (0..code.instruction_count() as u32)
+            .map(|program_counter| (program_counter, asked))
+            .collect();
+        let sets = answer_all(code, &asks, Ended::LeftOut, &Cell::new(false)).0;
+        sets.iter()
+            .map(|ranges| flattened(ranges).into_iter().collect())
+            .collect::<Vec<BTreeSet<u16>>>()
+    };
+    let dead = ask(Asked::InSend { retaining });
+    let tainted = ask(Asked::Tainted);
+    let needed = needed_by_walking(code, retaining);
+    let needed_at = |index: usize| needed.get(index).cloned().flatten().unwrap_or_default();
+    let instructions = code.instructions();
+    let (_, always) = what_reads(code, &instructions, retaining);
+    for (index, instruction) in instructions.iter().enumerate() {
+        if needed[index].is_none() {
+            continue;
+        }
+        let mut after = BTreeSet::new();
+        if falls_through(instruction) {
+            after = needed_at(index + 1);
+            if let Some(written) = register_written(instruction) {
+                after.remove(&written);
+            }
+        }
+        if let Some(target) = jump_target(instruction) {
+            after.extend(needed_at(target as usize));
+        }
+        if !falls_through(instruction) && jump_target(instruction).is_none() {
+            after = needed_at(index);
+        }
+        after.extend(&always);
+        let expected: BTreeSet<u16> = (0..code.argument_count)
+            .chain(first_named(code.argument_count)..code.register_count)
+            .filter(|register| !after.contains(register) || tainted[index].contains(register))
+            .collect();
+        if dead[index] != expected {
+            let difference: Vec<&u16> = dead[index].symmetric_difference(&expected).collect();
+            return Err(format!(
+                "retaining {retaining}: in the send at {index}, {difference:?} differ"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Holds what a returned frame keeps (`Asked::Returned`) to what the blocks
+/// of `code` name by reference in it, but for scratch and the inlined
+/// blocks' registers, whose words are no variable's.
+fn returned_agrees(code: &CompiledCode) -> Result<(), String> {
+    // What the body itself reads of its frame, no block does after it.
+    let blocks: Vec<Instruction> = code
+        .instructions()
+        .iter()
+        .filter(|instruction| matches!(instruction, Instruction::MakeClosure { .. }))
+        .cloned()
+        .collect();
+    let mut named = BTreeSet::new();
+    named_from_blocks(&blocks, 0, code.kind != CodeKind::Block, &mut named);
+    let marker = code.unwind_marker.is_some() || code.is_kernel_does_not_understand;
+    let (sets, _) = answers(code, Asked::Returned, &[0]);
+    let dead: BTreeSet<u16> = flattened(&sets[0]).into_iter().collect();
+    for register in
+        (0..code.argument_count).chain(first_named(code.argument_count)..code.register_count)
+    {
+        let variable = register < code.local_count
+            && !code
+                .inlined_lifetimes
+                .iter()
+                .any(|lifetime| lifetime.registers.contains(&register));
+        let kept = variable && named.contains(&register);
+        if dead.contains(&register) == kept && !(marker && variable) {
+            return Err(format!("returned: r{register} is kept: {kept}"));
         }
     }
     Ok(())
@@ -1526,7 +1626,7 @@ fn needed_by_walking(code: &CompiledCode, retaining: bool) -> Vec<Option<BTreeSe
     needed
 }
 
-/// Holds `dead_before` to the oracle at every instruction of `code`: dead is
+/// Holds `answer_all` to the oracle at every instruction of `code`: dead is
 /// every register but the header's that no path reads before writing it,
 /// and every one the forward pass says holds nothing.
 fn dead_sets_agree(code: &CompiledCode, retaining: bool) -> Result<(), String> {
@@ -1567,7 +1667,7 @@ fn dead_sets_agree(code: &CompiledCode, retaining: bool) -> Result<(), String> {
     // One ask of one program counter answers what the ask of all does.
     if let Some(&last) = program_counters.last() {
         let middle = last / 2;
-        let single = dead_before(code, retaining).before_each(&[middle]);
+        let single = answers(code, Asked::Before { retaining }, &[middle]).0;
         if flattened(&single[0])
             .into_iter()
             .ne(found[middle as usize].iter().copied())
@@ -2097,7 +2197,7 @@ fn crafted_needs_agree(
         crafted.mirror_sends += has(|one| matches!(one, Instruction::SendMirror { .. }));
         crafted.initializers += has(|one| matches!(one, Instruction::InitializeInstance { .. }));
         crafted.two_stretches += u32::from(code.inlined_lifetimes.len() == 2);
-        let (_, spent) = dead_before(&code, false).answer_each(&[]);
+        let (_, spent) = answers(&code, Asked::Before { retaining: false }, &[0]);
         crafted.deepest = crafted.deepest.max(
             spent
                 .expect("a small body is within the bound")
@@ -2181,7 +2281,7 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
     // by reference. `check` holds only the registers an instruction names in
     // its own frame to the lifetimes, so it accepts the body, but the
     // collector nils r14 outside the stretch whatever a block may still
-    // read. The leftover wins in `dead_before` too, as the frame holds
+    // read. The leftover wins in `answer_all` too, as the frame holds
     // nothing there to keep. So the decoder refuses the name itself.
     let naming = block(vec![
         Instruction::LoadOuterLocal {
@@ -2301,7 +2401,7 @@ fn the_needed_registers_agree_with_the_oracle() {
 /// within the bound.
 fn measure_needs(code: &CompiledCode, label: &str) -> Spent {
     let program_counters: Vec<u32> = (0..code.instruction_count() as u32).collect();
-    let spent = match dead_before(code, true).answer_each(&program_counters) {
+    let spent = match answers(code, Asked::Before { retaining: true }, &program_counters) {
         (_, Some(spent)) => spent,
         (_, None) => panic!("{label}: past the bound"),
     };
@@ -2385,10 +2485,15 @@ fn a_crafted_body_s_cost_stays_within_the_bound() {
     // forward pass says.
     let long = deep_loops(LOOP_LIMIT as u32, &vec![load(20); 40_000]);
     assert_eq!(check_code(&long), Ok(()));
-    assert!(dead_before(&long, false).answer_each(&[0]).1.is_none());
+    assert!(
+        answers(&long, Asked::Before { retaining: false }, &[0])
+            .1
+            .is_none()
+    );
     assert_eq!(dead_sets_agree_with_forward(&long), Ok(true));
-    // As long a body without a loop is walked once.
-    let flat = deep_loops(0, &vec![load(20); 20_000]);
+    // A body without a loop is walked once. The bound counts every question
+    // of every one of its instructions, whichever are asked.
+    let flat = deep_loops(0, &vec![load(20); 7_000]);
     assert_eq!(
         measure_needs(&flat, "flat").walked,
         flat.instruction_count() as u64
@@ -2435,7 +2540,7 @@ fn dead_sets_agree_with_forward(code: &CompiledCode) -> Result<bool, String> {
         code.register_count,
         &program_counters,
     );
-    let dead = dead_before(code, false).before_each(&program_counters);
+    let dead = answers(code, Asked::Before { retaining: false }, &program_counters).0;
     for (left, dead) in forward.iter().zip(&dead) {
         let dead: BTreeSet<u16> = flattened(dead).into_iter().collect();
         if let Some(missing) = flattened(left).iter().find(|left| !dead.contains(left)) {
@@ -2447,7 +2552,7 @@ fn dead_sets_agree_with_forward(code: &CompiledCode) -> Result<bool, String> {
 
 #[test]
 fn many_blocks_cost_an_answer_no_more_than_one() {
-    // 2^18 blocks, each naming one register: a program counter's answer in
+    // 2^12 blocks, each naming one register: a program counter's answer in
     // the retaining form takes what they name together as one bitset.
     let named = 1900u16;
     let naming = |index: u16| {
@@ -2464,7 +2569,7 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
     let blocks: Vec<_> = (0..named / 2)
         .map(|index| naming(first_named(1) + 2 * index))
         .collect();
-    let mut body: Vec<Instruction> = (0..1usize << 18)
+    let mut body: Vec<Instruction> = (0..1usize << 12)
         .map(|index| {
             make_closure(
                 first_named(1) + named,
@@ -2475,8 +2580,8 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
         .collect();
     body.push(give(0));
     let code = method(1, named, 2, body);
-    let program_counters: Vec<u32> = (0..code.instruction_count() as u32).step_by(256).collect();
-    let (dead, spent) = dead_before(&code, true).answer_each(&program_counters);
+    let program_counters: Vec<u32> = (0..code.instruction_count() as u32).step_by(4).collect();
+    let (dead, spent) = answers(&code, Asked::Before { retaining: true }, &program_counters);
     let spent = spent.expect("within the bound");
     eprintln!(
         "{} word operations an answer, {} words, work {}",
@@ -2502,7 +2607,11 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
     body.push(give(0));
     let code = method(1, u16::MAX - 16, 2, body);
     assert_eq!(check_code(&code), Ok(()));
-    assert!(dead_before(&code, true).answer_each(&[0]).1.is_none());
+    assert!(
+        answers(&code, Asked::Before { retaining: true }, &[0])
+            .1
+            .is_none()
+    );
 }
 
 #[test]

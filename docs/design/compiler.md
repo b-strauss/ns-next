@@ -611,16 +611,16 @@ a loop's condition, the `Move` of a value that is no Boolean out of it on the
 path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
-to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
+to every set `CompiledCode::registers_at` answers, so the collector's pre-pass
 nils them, and a suspension's copy and the debugger's reads take nothing
 from them. A returned frame that keeps its registers keeps none of an inlined
 block's in its frame object, wherever it returned (`Heap::divorce`): every
 block made inside one holds a copy or the evaluation's vector, so nothing
 reads them by reference once the frame returned, and the program counter a
 return leaves in the header may be the last send's. The optimizing tier's snapshot keeps the leftover
-analysis alone (`snapshot::tainted_before_each`): its allocation is checked
-edge by edge against a dead set that follows control flow, which a
-stretch, ending where its evaluation's value was read, does not; there an
+analysis's answers without the stretches (`Ended::LeftOut`): its allocation
+is checked edge by edge against a dead set that follows control flow, which
+a stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
 writes it, whose frame word the pre-pass nils at the next collection all
 the same, and which a poll's entry therefore never reads back
@@ -1098,12 +1098,13 @@ hold a word the body did not write, at each instruction
   [image-format.md](image-format.md), "Verification");
 - a debug build, which checks every compiled body
   (`reference::check_leftovers`);
-- the collector's pre-pass (`Heap::trace_stack`), which nils those
-  registers before every trace of the stack, so that neither a push nor
-  a pop need write them. It asks `tainted_at`, answered as sorted
-  disjoint ranges from one pass, the first time it meets a frame of a
-  body at a program counter, and the body keeps the answer
-  (`leftovers::TaintedSets`; [memory.md](memory.md), "What the collector
+- the collector's pre-pass (`Heap::trace_stack`), which drops those
+  registers, among those the frame needs no more ("What a body still
+  needs" below), before every trace of the stack, so that neither a push
+  nor a pop need write them. `tainted_at` answers them as sorted disjoint
+  ranges from one pass, the first time a frame of a body stands at a
+  program counter, and the body keeps the answer
+  (`leftovers::RegisterSets`; [memory.md](memory.md), "What the collector
   traces").
 
 **The rule.**
@@ -1302,13 +1303,31 @@ Measured, the largest figures:
 
 ## What a body still needs
 
-`leftovers::dead_before(code, retaining)` answers, for the program counters
-it is asked, which registers of a frame hold nothing its body still needs:
-those no path reads before writing them, those a callee's leftover is in
-("What a callee leaves" above) and an inlined block's outside its
-stretches. Nothing asks it yet; it is what a trace, a divorce and a
-suspension of a frame need to give up a value the program is done with
-([execution.md](execution.md), decision 8 of "Standing optimized frames").
+`leftovers::answer_all` answers, for the program counters and questions it
+is asked (`leftovers::Asked`), which registers of a frame hold nothing its
+body still needs: those no path reads before writing them, those a
+callee's leftover is in ("What a callee leaves" above) and an inlined
+block's outside its stretches. So a variable keeps its object until its
+last read and no longer (`r[runtime.memory.variable-lifetime]`;
+[execution.md](execution.md), decision 8 of "Standing optimized frames").
+Its readers go through the body's kept answers
+(`CompiledCode::registers_at`):
+
+- a trace and a suspension of a frame ask `Before` where the frame may run
+  its instruction again and `InSend` where a callee delivers to it, which
+  leaves out what the send alone read and its destination
+  ([memory.md](memory.md), "What the collector traces");
+- a divorce asks `Returned`: all but what the body's blocks name by
+  reference, which is all anything reads of a returned frame;
+- the optimizing tier's snapshot asks at every instruction at once and
+  keeps nothing in the body (`CompiledCode::answer_registers_at`), its
+  answers without the stretches of the inlined blocks
+  ([execution.md](execution.md), "The snapshot");
+- while a debugger keeps every variable, all of them ask `Tainted`, which
+  is what a callee leaves and the ended evaluations' alone, and the
+  debugger's readers always do: they tell a register that holds no value
+  of the frame's from one a collection before the attachment dropped,
+  which the word itself says.
 
 **The rule.** A register is needed before an instruction that reads it, and
 before every instruction from which a path leads to one that does without
@@ -1364,9 +1383,18 @@ kept at once, each from its target down to its first source.
   once more, joined into one bitset for the form that keeps them
   throughout; and two bitset operations for each program counter asked. A
   step takes at most three bitset operations and the words its block's
-  names span. Past the limit nothing is dead but what the forward pass
-  says. A body can be asked again, so what bounds the work of many asks is
-  that whoever asks keeps the answers.
+  names span. It is counted as though every question of every instruction
+  were asked, so that the body alone decides whether it is past the limit
+  and all its readers follow one rule. Past it nothing is dead but what the
+  forward pass says, and a variable lives to its method's end; the body
+  remembers it, and is not weighed again. A body can be asked again, so
+  what bounds the work of many asks is that the body keeps the answers.
+- **Answers:** `ANSWER_LIMIT`, 2^23 ranges for one question of every
+  instruction, an answer having at most one range more than the body has
+  registers it reads or its blocks name; past it, as past the work's limit.
+  And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
+  past which an ended evaluation's temporary is kept as any register is,
+  since each answer goes over every stretch.
 - **The blocks** a body makes are read by a worklist, at most
   `INSTRUCTION_LIMIT` instructions of them in all; a block past those is
   taken to name every argument and named local.

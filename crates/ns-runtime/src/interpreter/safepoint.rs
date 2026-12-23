@@ -209,7 +209,13 @@ impl Interpreter {
                 // the stack's words beside the traced size.
                 let stack_words = self.enter(|mutator| mutator.heap.activation_stack_top());
                 let paced_size = size_with_stack(traced_size, stack_words, PAUSE_STACK_WEIGHT);
+                // While an evaluation runs every variable is kept, so a stop
+                // that evaluates ahead of a collection already asked for
+                // would have it keep what it would drop without the mode:
+                // such a stop waits for the next safepoint.
+                let collects = self.world.collection_requested() || self.world.scavenge_requested();
                 if !at_stress_evaluation
+                    && !collects
                     && self
                         .stress_pause
                         .as_mut()
@@ -376,7 +382,16 @@ impl Interpreter {
         if checked && (self.world.collection_requested() || self.world.scavenge_requested()) {
             return SafepointOutcome::Refused { rebuilt };
         }
+        #[cfg(debug_assertions)]
+        let attaches = self.world.collection_requested();
         self.serve_pending_collection();
+        #[cfg(debug_assertions)]
+        if attaches && let Some(remotes) = self.attach_after_collection.take() {
+            let remote = self.attach_debugger();
+            remotes
+                .send(remote)
+                .expect("the test waits for the remote it asked for");
+        }
         // What was served leaves the request standing only if serving it
         // raised another -- a collection that freed a quarter of the code
         // zone asks for its compaction, a scavenge that left the old space
@@ -920,6 +935,19 @@ impl Interpreter {
     pub fn set_stress_pause(&mut self, enabled: bool) {
         self.stress_pause = enabled.then(StressSchedule::default);
         self.hold_safepoints_for_stress();
+    }
+
+    /// Attaches a debugger in the middle of a run, right after the next
+    /// full collection the program asks for, and sends its remote to
+    /// `remotes`. For tests: a host attaches between two runs, where no
+    /// frame has dropped a variable yet, and what attaching finds in a
+    /// frame that did is decided whichever way it comes to be attached.
+    #[doc(hidden)]
+    pub fn attach_debugger_after_a_collection(
+        &mut self,
+        remotes: std::sync::mpsc::Sender<crate::debugger::DebugRemote>,
+    ) {
+        self.attach_after_collection = Some(remotes);
     }
 
     /// Turns the breakpoint stress mode on or off for this interpreter,

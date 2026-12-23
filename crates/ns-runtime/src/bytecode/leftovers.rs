@@ -46,14 +46,16 @@
 //! The decoder's refusal (`image::decode`'s `verify_body`) and a debug
 //! build's check of every compiled body call `check`; the collector's
 //! pre-pass (`Heap::trace_stack`) asks `tainted_at` through each body's
-//! `TaintedSets`, which keeps what it answered with the temporaries of the
+//! `RegisterSets`, which keeps what it answered with the temporaries of the
 //! inlined blocks whose evaluation the frame does not stand in added
 //! (`with_ended_temporaries`).
 //!
 //! The other question about a body's registers is answered here as well:
-//! which of them it still needs (`dead_before`), by a pass over the same
+//! which of them it still needs (`answer_all`), by a pass over the same
 //! instructions from the last to the first (`needs`), within the same
-//! limits.
+//! limits. The pre-pass asks it of every frame unless a debugger keeps
+//! every variable (`Heap::keeps_every_variable`), and so do a suspension,
+//! a divorce and the optimizing tier's snapshots.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
@@ -145,7 +147,7 @@ pub(crate) fn check(
 /// left there, just before each instruction of `program_counters`, which
 /// is ascending: sorted disjoint ranges, none for an instruction no path
 /// reaches, from one pass. What the collector's pre-pass asks of a body,
-/// through its `TaintedSets`, the first time it meets a frame running the
+/// through its `RegisterSets`, the first time it meets a frame running the
 /// body at a program counter.
 ///
 /// A frame is asked at the program counter its header stores. Every
@@ -168,7 +170,7 @@ pub(crate) fn check(
 ///
 /// It is asked only of a body `check` accepted, at program counters within
 /// it: the pre-pass nils what it answers, so an answer past the truth
-/// would nil a live register, and `TaintedSets` checks a body before it
+/// would nil a live register, and `RegisterSets` checks a body before it
 /// asks. Of any other body, and at a program counter past the body, which
 /// a debug build refuses, it answers every scratch register, what the
 /// decoder may assume.
@@ -254,87 +256,132 @@ fn joined(mut ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
     joined
 }
 
-/// The tainted sets the collector's pre-pass has asked of one body, each
-/// under the program counter it was asked at, filled from `tainted_at` the
-/// first time a frame stands there and kept for every collection after:
-/// a frame's cost is then a lookup and the writes of its nils. Only the
-/// sets are kept, never a pass's bitsets.
+/// Which of a frame's registers one asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Asked {
+    /// Those no instruction reads before it writes them because a callee, a
+    /// popped frame or an ended evaluation left something there, and no
+    /// more: every variable is kept to its method's end, for a debugger
+    /// (`Heap::keeps_every_variable`).
+    Tainted,
+    /// Those the frame needs no more as it runs the instruction, or runs it
+    /// again: the frame on top, and one below a future's `resolve`.
+    Before { retaining: bool },
+    /// Those the frame needs no more once the instruction's callee has the
+    /// arguments and will deliver: what is needed before the next
+    /// instruction, without the destination, which the callee's answer
+    /// overwrites. Never less than `Before` answers.
+    InSend { retaining: bool },
+    /// Those nothing reaches once the frame returned: all but what its
+    /// blocks name by reference. The same at every program counter.
+    Returned,
+}
+
+/// Whether an answer adds the registers of the inlined blocks whose
+/// evaluation has ended at its program counter (`with_ended_temporaries`),
+/// though the body names them: a stretch ends where its evaluation's value
+/// was read, not where control flow stops reading the registers, so that
+/// only without them is a register dead before an instruction dead after
+/// it too, unless the instruction writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Added,
+    LeftOut,
+}
+
+/// What has been asked of one body's registers, each set under the program
+/// counter and the question it was asked with, filled the first time and
+/// kept for every collection after: a frame's cost is then a lookup and the
+/// writes of its nils. Only the sets are kept, never a pass's bitsets.
 ///
-/// What it can reach, per body: one entry per program counter a frame was
-/// met at, so at most one per instruction, each 24 bytes and 4 per range
-/// of its set; a set's ranges are disjoint and apart, so it holds at most
-/// half the body's registers as ranges, plus one -- in practice one or
-/// two, and a range of each inlined block's temporaries the frame does not
-/// stand in. A body of `n` instructions and `s` registers thus keeps at
-/// most `n` entries of `24 + 4 (s / 2 + 1)` bytes, however many
-/// collections ask. It lives as long as its body, which a full collection
-/// gives back once nothing names it (`heap/tables.rs`).
+/// What it can reach, per body: one entry per program counter and question
+/// a frame was met with, each 24 bytes and 4 per range of its set. A set's
+/// ranges are disjoint and apart, so it holds at most half the body's
+/// registers as ranges, plus one -- in practice a handful. A body of `n`
+/// instructions and `s` registers has at most five questions an
+/// instruction (`Asked`), so it keeps at most `5 n` entries of
+/// `24 + 4 (s / 2 + 1)` bytes, however many collections ask. What a dead
+/// variable adds to that is bounded besides by `ANSWER_LIMIT`: a body past
+/// it answers the tainted registers alone, one or two ranges in every
+/// compiled body. The entries live as long as the body, which a full
+/// collection gives back once nothing names it (`heap/tables.rs`).
 #[derive(Default)]
-pub(crate) struct TaintedSets {
+pub(crate) struct RegisterSets {
     /// Whether `check` accepted the body, asked at the first fill: the
     /// shipped code is decoded from the embedded artifact unverified, and
     /// a set of a body `check` refuses would nil live registers.
     checked: Cell<bool>,
-    /// Each program counter asked, ascending, and the set before it.
-    sets: RefCell<Vec<TaintedSet>>,
+    /// Whether the body is past what the backward pass may cost, so that
+    /// no later fill weighs it again.
+    past_the_bound: Cell<bool>,
+    /// Each question asked, ascending, and its answer.
+    sets: RefCell<Vec<RegisterSet>>,
 }
 
-/// The registers tainted before one program counter.
-struct TaintedSet {
-    program_counter: u32,
+/// One question and its answer.
+struct RegisterSet {
+    asked: (u32, Asked),
     registers: Box<[Range<u16>]>,
 }
 
-impl TaintedSets {
-    /// The registers of `code` -- whose sets these are -- tainted before
-    /// `program_counter`, as `tainted_at` answers them.
-    pub(crate) fn before(
+impl RegisterSets {
+    /// The registers of `code` -- whose sets these are -- `asked` answers at
+    /// `program_counter`.
+    pub(crate) fn answers(
         &self,
         code: &CompiledCode,
         program_counter: u32,
+        asked: Asked,
     ) -> Ref<'_, [Range<u16>]> {
+        let asked = (program_counter, asked);
         let found = self
             .sets
             .borrow()
-            .binary_search_by_key(&program_counter, |set| set.program_counter);
+            .binary_search_by_key(&asked, |set| set.asked);
         let position = match found {
             Ok(position) => position,
             Err(position) => {
                 // The fill inserts exactly this set, where the search says.
-                self.fill_all(code, &[program_counter]);
+                self.fill_all(code, &[asked]);
                 position
             }
         };
         Ref::map(self.sets.borrow(), |sets| &*sets[position].registers)
     }
 
-    /// The set before `program_counter` if it is kept already, so that
-    /// asking it runs no pass; `None` if no fill has kept it.
-    pub(crate) fn kept(&self, program_counter: u32) -> Option<Ref<'_, [Range<u16>]>> {
+    /// The set `answers` would answer if it is kept already, so that asking it
+    /// runs no pass; `None` if no fill has kept it.
+    pub(crate) fn kept(&self, program_counter: u32, asked: Asked) -> Option<Ref<'_, [Range<u16>]>> {
+        let asked = (program_counter, asked);
         Ref::filter_map(self.sets.borrow(), |sets| {
-            sets.binary_search_by_key(&program_counter, |set| set.program_counter)
+            sets.binary_search_by_key(&asked, |set| set.asked)
                 .ok()
                 .map(|position| &*sets[position].registers)
         })
         .ok()
     }
 
-    /// Keeps the sets of `code` before each of `program_counters`, which
-    /// is ascending, from one pass over the body, checking the body first
-    /// if no fill has: what the collector's pre-pass asks for every
-    /// program counter its walk met a frame of the body at and found no
-    /// set for, so that a collection decodes and analyses a body once
-    /// however many frames run it. A set kept already stays as it is.
+    /// Forgets every set kept: a debugger was attached, or the run it was
+    /// attached in is over, and other questions are asked from now on.
+    pub(crate) fn clear(&self) {
+        *self.sets.borrow_mut() = Vec::new();
+    }
+
+    /// Keeps the answers to `asks`, which are ascending, from one pass over
+    /// the body each way, checking the body first if no fill has: what the
+    /// collector's pre-pass asks for every frame of the body its walk met
+    /// and found no set for, so that a collection decodes and analyses a
+    /// body once however many frames run it. A set kept already stays as it
+    /// is.
     #[cold]
     #[inline(never)]
-    pub(crate) fn fill_all(&self, code: &CompiledCode, program_counters: &[u32]) {
-        if program_counters.is_empty() {
+    pub(crate) fn fill_all(&self, code: &CompiledCode, asks: &[(u32, Asked)]) {
+        if asks.is_empty() {
             return;
         }
-        let instructions = code.instructions();
         if !self.checked.get() {
             if let Err(refusal) = check(
-                &instructions,
+                &code.instructions(),
                 code.local_count,
                 code.register_count,
                 &code.inlined_lifetimes,
@@ -346,54 +393,60 @@ impl TaintedSets {
             }
             self.checked.set(true);
         }
-        let answers = tainted_at(
-            &instructions,
-            code.local_count,
-            code.register_count,
-            program_counters,
-        );
+        let (answers, _) = answer_all(code, asks, Ended::Added, &self.past_the_bound);
         let mut sets = self.sets.borrow_mut();
-        for (program_counter, registers) in program_counters.iter().zip(answers) {
-            let registers =
-                with_ended_temporaries(registers, &code.inlined_lifetimes, *program_counter);
-            if let Err(position) =
-                sets.binary_search_by_key(program_counter, |set| set.program_counter)
-            {
+        for (asked, registers) in asks.iter().zip(answers) {
+            if let Err(position) = sets.binary_search_by_key(asked, |set| set.asked) {
                 sets.insert(
                     position,
-                    TaintedSet {
-                        program_counter: *program_counter,
+                    RegisterSet {
+                        asked: *asked,
                         registers: registers.into_boxed_slice(),
                     },
                 );
             }
         }
     }
+
+    /// The answers to `asks`, ascending, but for the ended temporaries
+    /// (`Ended::LeftOut`), keeping none of them: what a snapshot, which owns
+    /// its copy, asks at every instruction.
+    pub(crate) fn answer(
+        &self,
+        code: &CompiledCode,
+        asks: &[(u32, Asked)],
+    ) -> Vec<Vec<Range<u16>>> {
+        answer_all(code, asks, Ended::LeftOut, &self.past_the_bound).0
+    }
 }
 
 /// A copy of a body is asked afresh.
-impl Clone for TaintedSets {
-    fn clone(&self) -> TaintedSets {
-        TaintedSets::default()
+impl Clone for RegisterSets {
+    fn clone(&self) -> RegisterSets {
+        RegisterSets::default()
     }
 }
 
-impl std::fmt::Debug for TaintedSets {
+impl std::fmt::Debug for RegisterSets {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("TaintedSets")
+        formatter.write_str("RegisterSets")
     }
 }
 
-/// The registers of `code` that hold nothing its body still needs, before
-/// each of its instructions: a register is *dead* where no path reads it
-/// before writing it, where it is tainted (`tainted_at`), or where it is
-/// an inlined block's and the frame stands in none of the block's
-/// stretches (`with_ended_temporaries`).
+/// The registers of `code` that hold nothing its body still needs, for each
+/// of `asks`, which are ascending, as sorted disjoint ranges, from one pass
+/// each way, and what the backward pass spent, `None` where it did not run.
 ///
-/// `retaining` is the form for an activation whose `retains_registers`
-/// flag is set: it made a block that names registers of its frame by
-/// reference, and the block may read them at any later time, so every
-/// register such a block of the body names stays needed throughout.
+/// A register is *dead* where no path reads it before writing it, where it
+/// is tainted (`tainted_at`), or where it is an inlined block's and the
+/// frame stands in none of the block's stretches
+/// (`with_ended_temporaries`).
+///
+/// `retaining` (`Asked`) is the form for an activation whose
+/// `retains_registers` flag is set: it made a block that names registers of
+/// its frame by reference, and the block may read them at any later time,
+/// so every register such a block of the body names stays needed
+/// throughout.
 ///
 /// Kept in both forms, stated here once, because something other than the
 /// body's instructions reads them:
@@ -410,246 +463,328 @@ impl std::fmt::Debug for TaintedSets {
 ///
 /// The header's numbers, which no instruction names, are never dead.
 ///
-/// A set is the one *before* an instruction, so what the instruction itself
-/// reads is needed: an instruction that forces a future runs again and
-/// reads its sources again. A frame stopped inside a send whose callee has
-/// taken the arguments over needs less, namely what is needed before the
-/// next instruction, without the send's destination.
-// Nothing outside the tests asks yet, so the compiler takes this function
-// and `DeadSets::before_each` for dead code, and all they call with them:
-// the pre-pass, the optimizing tier and the debugger ask for the tainted
-// registers alone until they move to these, when both expectations fail
-// the build and go.
-#[cfg_attr(not(test), expect(dead_code, reason = "asked by the tests alone"))]
-pub(crate) fn dead_before(code: &CompiledCode, retaining: bool) -> DeadSets<'_> {
-    DeadSets { code, retaining }
+/// Past the backward pass's bound (`past_the_bound`), for a body `check`
+/// refuses and at an instruction no path reaches, nothing is dead but what
+/// the forward pass says: a variable then lives to its method's end.
+/// Whether a body is past it is decided by the body alone, never by what is
+/// asked, so that every reader of one body follows one rule.
+pub(crate) fn answer_all(
+    code: &CompiledCode,
+    asks: &[(u32, Asked)],
+    ended: Ended,
+    past_the_bound: &Cell<bool>,
+) -> (Vec<Vec<Range<u16>>>, Option<Spent>) {
+    debug_assert!(asks.windows(2).all(|pair| pair[0] <= pair[1]));
+    let instructions = code.instructions();
+    let mut program_counters: Vec<u32> = asks
+        .iter()
+        .filter(|(_, asked)| *asked != Asked::Returned)
+        .map(|(program_counter, _)| *program_counter)
+        .collect();
+    program_counters.dedup();
+    let forward = tainted_at(
+        &instructions,
+        code.local_count,
+        code.register_count,
+        &program_counters,
+    );
+    let wants_needs = asks.iter().any(|(_, asked)| *asked != Asked::Tainted);
+    let needs = if !wants_needs || past_the_bound.get() {
+        None
+    } else {
+        let needs = needs(code, &instructions, asks);
+        past_the_bound.set(needs.is_none());
+        needs
+    };
+    let (unneeded, spent) = match needs {
+        Some(needs) => (needs.unneeded, Some(needs.spent)),
+        None => (vec![None; asks.len()], None),
+    };
+    // Asking which evaluations have ended goes over every stretch.
+    let lifetimes: &[InlinedLifetime] = if ended == Ended::LeftOut
+        || code.inlined_lifetimes.len() as u64 * instructions.len() as u64 > ENDED_LIMIT
+    {
+        &[]
+    } else {
+        &code.inlined_lifetimes
+    };
+    let first_named = first_named(code);
+    let answers = asks
+        .iter()
+        .zip(unneeded)
+        .map(|((program_counter, asked), unneeded)| {
+            let mut dead = unneeded.unwrap_or_default();
+            // A kept register among them too: one that holds a leftover
+            // holds nothing it could be kept for. An argument never holds
+            // one, but a crafted body may count one as scratch.
+            let left = if *asked == Asked::Returned {
+                let scratch = std::iter::once(code.local_count..code.register_count);
+                let inlined = code
+                    .inlined_lifetimes
+                    .iter()
+                    .map(|lifetime| lifetime.registers.clone());
+                scratch.chain(inlined).collect()
+            } else {
+                let tainted = program_counters
+                    .binary_search(program_counter)
+                    .map(|position| forward[position].clone())
+                    .unwrap_or_default();
+                with_ended_temporaries(tainted, lifetimes, *program_counter)
+            };
+            dead.extend(
+                left.into_iter()
+                    .map(|range| range.start.max(first_named)..range.end.min(code.register_count))
+                    .filter(|range| range.start < range.end),
+            );
+            joined(dead)
+        })
+        .collect();
+    (answers, spent)
 }
 
-/// What `dead_before` answers: the question, asked at the program counters
-/// one wants (`before_each`), as `tainted_at` is, since the sets of every
-/// instruction of an untrusted body would take memory no limit bounds.
-#[derive(Clone, Copy)]
-pub(crate) struct DeadSets<'code> {
-    code: &'code CompiledCode,
-    retaining: bool,
+/// The most ranges a body's answers may hold together, one question of
+/// every instruction, for its variables to die at their last read: an
+/// answer has at most one range more than the body reads registers, so
+/// that a body asked at every instruction keeps at most 32 MiB of them a
+/// question. The largest compiled body the tests know, of 619 instructions
+/// and 633 registers, stays below a twentieth of it.
+const ANSWER_LIMIT: u64 = 1 << 23;
+
+/// The most stretches of inlined blocks times instructions for which an
+/// answer looks which evaluations have ended: each answer goes over every
+/// stretch. Past it, which no compiled body comes near, an ended
+/// evaluation's temporaries are kept like any variable nothing reads.
+const ENDED_LIMIT: u64 = 1 << 26;
+
+/// Whether the answers of a body that takes its registers in bitsets of
+/// `words` words are past `ANSWER_LIMIT`: what lies between two registers
+/// it reads, or two stretches of them its blocks name, is one range at
+/// most, however many of its blocks name the same.
+fn answers_past_the_limit(
+    instructions: &[Instruction],
+    named: &NamedByBlocks,
+    words: usize,
+) -> bool {
+    let mut read = vec![0u64; words];
+    for register in instructions.iter().flat_map(registers_read) {
+        insert(&mut read, register);
+    }
+    for range in named.values().flatten() {
+        insert(&mut read, range.start);
+    }
+    let separators = read
+        .iter()
+        .map(|word| u64::from(word.count_ones()))
+        .sum::<u64>();
+    (separators + 1).saturating_mul(instructions.len() as u64) > ANSWER_LIMIT
 }
 
-/// What the backward pass found: before each program counter asked, the
-/// registers nothing needs, `None` where no path leads, and what it spent.
+/// What the backward pass found: for each question, the registers nothing
+/// needs, `None` where no path leads, and what it spent.
 struct Needs {
     unneeded: Vec<Option<Vec<Range<u16>>>>,
     spent: Spent,
 }
 
-/// The most the backward pass may cost per ask -- one call of
-/// `DeadSets::before_each`, whatever number of program counters it asks --
-/// in words and registers touched (`needs_work`): a sixteenth of what the
-/// forward pass costs at most, since one ask is one pass and a body can be
-/// asked again and again. Every compiled body the tests know stays below a
-/// hundredth of it, asked at every instruction at once.
+/// The most the backward pass may cost per ask -- one fill, whatever number
+/// of program counters it asks -- in words and registers touched
+/// (`needs_work`): a sixteenth of what the forward pass costs at most,
+/// since one ask is one pass and a body can be asked again and again. Every
+/// compiled body the tests know stays below a hundredth of it.
 const NEEDS_WORK_LIMIT: u64 = 1 << 26;
 
-impl DeadSets<'_> {
-    /// The dead registers before each of `program_counters`, which is
-    /// ascending, as sorted disjoint ranges, from one pass each way. Past
-    /// the backward pass's bound, for a body `check` refuses and at an
-    /// instruction no path reaches, nothing is dead but what the forward
-    /// pass says.
-    #[cfg_attr(not(test), expect(dead_code, reason = "asked by the tests alone"))]
-    pub(crate) fn before_each(&self, program_counters: &[u32]) -> Vec<Vec<Range<u16>>> {
-        self.answer_each(program_counters).0
-    }
+/// How many questions of an instruction the backward pass answers at most:
+/// before it and in its send, each in both forms (`Asked`).
+const ANSWERS_AN_INSTRUCTION: u64 = 4;
 
-    /// `before_each`, and what the backward pass spent, `None` where it did
-    /// not run.
-    fn answer_each(&self, program_counters: &[u32]) -> (Vec<Vec<Range<u16>>>, Option<Spent>) {
-        let code = self.code;
-        let instructions = code.instructions();
-        let named = named_by_blocks(code, &instructions);
-        let forward = tainted_at(
-            &instructions,
-            code.local_count,
-            code.register_count,
-            program_counters,
-        );
-        let (unneeded, spent) = match self.needs(&instructions, &named, program_counters) {
-            Some(needs) => (needs.unneeded, Some(needs.spent)),
-            None => (vec![None; program_counters.len()], None),
-        };
-        let first_named = first_named(code);
-        let dead = program_counters
-            .iter()
-            .zip(forward)
-            .zip(unneeded)
-            .map(|((program_counter, tainted), unneeded)| {
-                let mut dead = unneeded.unwrap_or_default();
-                // A kept register among them too: one that holds a leftover
-                // holds nothing it could be kept for. An argument never
-                // holds one, but a crafted body may count one as scratch.
-                let left =
-                    with_ended_temporaries(tainted, &code.inlined_lifetimes, *program_counter);
-                dead.extend(
-                    left.into_iter()
-                        .map(|range| {
-                            range.start.max(first_named)..range.end.min(code.register_count)
-                        })
-                        .filter(|range| range.start < range.end),
-                );
-                joined(dead)
-            })
-            .collect();
-        (dead, spent)
-    }
-
-    /// The registers a body may do without where nothing reads them, as one
-    /// bitset, so that an answer takes one operation over it however many
-    /// blocks name registers: every register but the header's numbers and
-    /// those needed at every instruction, as `dead_before` lists them.
-    fn droppable(&self, named: &NamedByBlocks) -> Box<[u64]> {
-        let code = self.code;
-        let register_count = usize::from(code.register_count);
-        let mut droppable = vec![0u64; register_count.div_ceil(64)].into_boxed_slice();
-        set_range(
-            &mut droppable,
-            0,
-            usize::from(code.argument_count).min(register_count),
-        );
-        set_range(
-            &mut droppable,
-            usize::from(first_named(code)),
-            register_count,
-        );
-        if let Some(marker) = code.unwind_marker {
-            let local = match marker {
-                UnwindMarker::Handler {
-                    active_register, ..
-                } => active_register,
-                UnwindMarker::Ensure {
-                    complete_register, ..
-                }
-                | UnwindMarker::IfCurtailed {
-                    complete_register, ..
-                } => complete_register,
-            };
-            clear_range(&mut droppable, 0, usize::from(code.argument_count));
-            remove(&mut droppable, local);
-        }
-        if code.is_kernel_does_not_understand {
-            remove(&mut droppable, 0);
-        }
-        if self.retaining {
-            for range in named.values().flatten() {
-                clear_range(
-                    &mut droppable,
-                    usize::from(range.start),
-                    usize::from(range.end),
-                );
+/// The registers a body may do without where nothing reads them, as one
+/// bitset, so that an answer takes one operation over it however many
+/// blocks name registers: every register but the header's numbers and
+/// those needed at every instruction, as `answer_all` lists them.
+fn droppable(code: &CompiledCode, named: &NamedByBlocks, retaining: bool) -> Box<[u64]> {
+    let register_count = usize::from(code.register_count);
+    let mut droppable = vec![0u64; register_count.div_ceil(64)].into_boxed_slice();
+    set_range(
+        &mut droppable,
+        0,
+        usize::from(code.argument_count).min(register_count),
+    );
+    set_range(
+        &mut droppable,
+        usize::from(first_named(code)),
+        register_count,
+    );
+    if let Some(marker) = code.unwind_marker {
+        let local = match marker {
+            UnwindMarker::Handler {
+                active_register, ..
+            } => active_register,
+            UnwindMarker::Ensure {
+                complete_register, ..
             }
-        }
-        droppable
-    }
-
-    /// The backward pass: the registers some path reads before it writes them,
-    /// before each of `program_counters`, which is ascending, and so those it
-    /// can do without there. `None` for a body `check` refuses, whose loops may
-    /// have more than one entry, and past `NEEDS_WORK_LIMIT`, decided before
-    /// the pass starts.
-    ///
-    /// It walks the body from its end with one current bitset. A write takes
-    /// its register out on the path that falls through alone: an instruction
-    /// that jumps wrote nothing. A forward jump's target has been walked by
-    /// then and its set is kept until the target's first source is.
-    ///
-    /// A back edge's target has not, so a loop is walked twice: at its last
-    /// instruction once down to its head, its own back edges and those of the
-    /// loops inside it carrying nothing, and then for good, each of its back
-    /// edges carrying the set the first walk found at the head. That set is
-    /// exact: a path from the head that comes round to a head it passed before
-    /// can leave the round out, and writes no more by it. Two walks a nest
-    /// would not do: what an inner loop's back edge carries can come from the
-    /// outer loop's, so every loop has its own first walk, and an instruction
-    /// is walked once and once more for each loop around it.
-    fn needs(
-        &self,
-        instructions: &[Instruction],
-        named: &NamedByBlocks,
-        program_counters: &[u32],
-    ) -> Option<Needs> {
-        let code = self.code;
-        let regions = analyze(
-            instructions,
-            code.local_count,
-            code.register_count,
-            &[],
-            &code.inlined_lifetimes,
-        )
-        .and_then(|_| loops(instructions, code.local_count, code.register_count))
-        .ok()?;
-        let mut pass = Pass::new(code.register_count);
-        let work = needs_work(
-            instructions,
-            named,
-            &regions,
-            pass.words,
-            program_counters.len(),
-        );
-        if work > NEEDS_WORK_LIMIT {
-            return None;
-        }
-        pass.spent.work = work;
-        let droppable = self.droppable(named);
-        let mut unneeded_here = droppable.clone();
-        let count = instructions.len();
-        let mut walk = NeedsWalk {
-            code,
-            instructions,
-            named,
-            first_sources: first_sources(instructions),
-            pass,
-            current: Box::default(),
-            open_loops: Vec::new(),
+            | UnwindMarker::IfCurtailed {
+                complete_register, ..
+            } => complete_register,
         };
-        walk.current = walk.pass.allocate();
-        walk.current.fill(0);
-        let mut by_end: Vec<Region> = regions;
-        by_end.sort_unstable_by_key(|region| region.end);
-        let mut unneeded: Vec<Option<Vec<Range<u16>>>> = vec![None; program_counters.len()];
-        let mut unanswered = program_counters.partition_point(|asked| (*asked as usize) < count);
-        for index in (0..count).rev() {
-            let here = u32::try_from(index).expect(
-                "internal: analyze refuses a body past INSTRUCTION_LIMIT before it is walked",
+        clear_range(&mut droppable, 0, usize::from(code.argument_count));
+        remove(&mut droppable, local);
+    }
+    if code.is_kernel_does_not_understand {
+        remove(&mut droppable, 0);
+    }
+    if retaining {
+        for range in named.values().flatten() {
+            clear_range(
+                &mut droppable,
+                usize::from(range.start),
+                usize::from(range.end),
             );
-            // One instruction is the last back edge of one loop.
-            if let Some(region) = by_end.pop_if(|region| region.end == here) {
-                walk.open_loop(region);
-            }
-            let reached = walk.step(here, None);
-            while unanswered > 0 && program_counters[unanswered - 1] == here {
-                unanswered -= 1;
-                if reached {
-                    // Reading the ranges off goes over the words once more.
-                    let operations = without(&mut unneeded_here, &droppable, &walk.current)
-                        + unneeded_here.len() as u64;
-                    unneeded[unanswered] = Some(ranges(&unneeded_here));
-                    let spent = &mut walk.pass.spent;
-                    spent.most_answer_operations = spent.most_answer_operations.max(operations);
+        }
+    }
+    droppable
+}
+
+/// The backward pass: the registers some path reads before it writes them,
+/// for each of `asks`, which are ascending, and so those it can do without
+/// there. `None` for a body `check` refuses, whose loops may have more than
+/// one entry, and past `NEEDS_WORK_LIMIT` or `ANSWER_LIMIT`, decided before
+/// the pass starts and as though every question of every instruction were
+/// asked, so that the body alone decides it.
+///
+/// It walks the body from its end with one current bitset. A write takes
+/// its register out on the path that falls through alone: an instruction
+/// that jumps wrote nothing. A forward jump's target has been walked by
+/// then and its set is kept until the target's first source is.
+///
+/// A back edge's target has not, so a loop is walked twice: at its last
+/// instruction once down to its head, its own back edges and those of the
+/// loops inside it carrying nothing, and then for good, each of its back
+/// edges carrying the set the first walk found at the head. That set is
+/// exact: a path from the head that comes round to a head it passed before
+/// can leave the round out, and writes no more by it. Two walks a nest
+/// would not do: what an inner loop's back edge carries can come from the
+/// outer loop's, so every loop has its own first walk, and an instruction
+/// is walked once and once more for each loop around it.
+fn needs(
+    code: &CompiledCode,
+    instructions: &[Instruction],
+    asks: &[(u32, Asked)],
+) -> Option<Needs> {
+    let named = &named_by_blocks(code, instructions);
+    let regions = analyze(
+        instructions,
+        code.local_count,
+        code.register_count,
+        &[],
+        &code.inlined_lifetimes,
+    )
+    .and_then(|_| loops(instructions, code.local_count, code.register_count))
+    .ok()?;
+    let mut pass = Pass::new(code.register_count);
+    if answers_past_the_limit(instructions, named, pass.words) {
+        return None;
+    }
+    let work = needs_work(instructions, named, &regions, pass.words);
+    if work > NEEDS_WORK_LIMIT {
+        return None;
+    }
+    pass.spent.work = work;
+    // What a frame can do without where nothing reads it, without blocks
+    // that read it by reference and with them, each found once.
+    let droppable = [false, true].map(|retaining| droppable(code, named, retaining));
+    let mut unneeded_here = droppable[0].clone();
+    let count = instructions.len();
+    let mut walk = NeedsWalk {
+        code,
+        instructions,
+        named,
+        first_sources: first_sources(instructions),
+        pass,
+        current: Box::default(),
+        in_send: None,
+        open_loops: Vec::new(),
+    };
+    walk.current = walk.pass.allocate();
+    walk.current.fill(0);
+    let mut in_send = asks
+        .iter()
+        .any(|(_, asked)| matches!(asked, Asked::InSend { .. }))
+        .then(|| walk.pass.allocate());
+    let mut by_end: Vec<Region> = regions;
+    by_end.sort_unstable_by_key(|region| region.end);
+    let mut unneeded: Vec<Option<Vec<Range<u16>>>> = asks
+        .iter()
+        .map(|(_, asked)| (*asked == Asked::Returned).then(|| ranges(&droppable[1])))
+        .collect();
+    let mut unanswered = asks.partition_point(|(asked, _)| (*asked as usize) < count);
+    for index in (0..count).rev() {
+        let here = u32::try_from(index)
+            .expect("internal: analyze refuses a body past INSTRUCTION_LIMIT before it is walked");
+        // One instruction is the last back edge of one loop.
+        if let Some(region) = by_end.pop_if(|region| region.end == here) {
+            walk.open_loop(region);
+        }
+        if unanswered > 0 && asks[unanswered - 1].0 == here {
+            walk.in_send = in_send.take();
+        }
+        let reached = walk.step(here, None);
+        while unanswered > 0 && asks[unanswered - 1].0 == here {
+            unanswered -= 1;
+            let (needed, retaining) = match asks[unanswered].1 {
+                Asked::Tainted | Asked::Returned => continue,
+                Asked::Before { retaining } => (&walk.current, retaining),
+                Asked::InSend { retaining } => {
+                    (walk.in_send.as_ref().unwrap_or(&walk.current), retaining)
                 }
-            }
-            if let Some((_, exact)) = walk.open_loops.pop_if(|(head, _)| *head == here) {
-                debug_assert!(
-                    !reached || exact == walk.current,
-                    "internal: a loop's first walk found {:?} needed at its head {here}, its second {:?}",
-                    ranges(&exact),
-                    ranges(&walk.current)
-                );
-                walk.pass.free.push(exact);
+            };
+            if reached {
+                // Reading the ranges off goes over the words once more.
+                let operations = without(
+                    &mut unneeded_here,
+                    &droppable[usize::from(retaining)],
+                    needed,
+                ) + unneeded_here.len() as u64;
+                unneeded[unanswered] = Some(ranges(&unneeded_here));
+                let spent = &mut walk.pass.spent;
+                spent.most_answer_operations = spent.most_answer_operations.max(operations);
             }
         }
-        Some(Needs {
-            unneeded,
-            spent: walk.pass.spent,
-        })
+        if let Some(bits) = walk.in_send.take() {
+            in_send = Some(bits);
+        }
+        if let Some((_, exact)) = walk.open_loops.pop_if(|(head, _)| *head == here) {
+            debug_assert!(
+                !reached || exact == walk.current,
+                "internal: a loop's first walk found {:?} needed at its head {here}, its second {:?}",
+                ranges(&exact),
+                ranges(&walk.current)
+            );
+            walk.pass.free.push(exact);
+        }
     }
+    Some(Needs {
+        unneeded,
+        spent: walk.pass.spent,
+    })
+}
+
+/// `ranges`, sorted and disjoint, without the registers of `kept`,
+/// ascending.
+pub(crate) fn ranges_without(ranges: &[Range<u16>], kept: &[u16]) -> Vec<Range<u16>> {
+    let mut left = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let mut start = range.start;
+        for register in kept.iter().copied().filter(|kept| range.contains(kept)) {
+            if start < register {
+                left.push(start..register);
+            }
+            start = register + 1;
+        }
+        if start < range.end {
+            left.push(start..range.end);
+        }
+    }
+    left
 }
 
 /// The first register past the header's numbers.
@@ -744,16 +879,16 @@ const ANSWER_OPERATIONS: u64 = 2;
 /// What the backward pass costs: for each time it walks an instruction, a
 /// bitset's words, the registers the instruction reads and the words its
 /// block's names span; the words all blocks' names span once more, for the
-/// form that keeps them throughout; and each answer's operations.
+/// form that keeps them throughout; and each answer's operations, every
+/// question of every instruction counted.
 fn needs_work(
     instructions: &[Instruction],
     named: &NamedByBlocks,
     regions: &[Region],
     words: usize,
-    asked: usize,
 ) -> u64 {
-    let mut work = (asked as u64)
-        .saturating_mul(ANSWER_OPERATIONS)
+    let mut work = (instructions.len() as u64)
+        .saturating_mul(ANSWERS_AN_INSTRUCTION * ANSWER_OPERATIONS)
         .saturating_mul(words as u64);
     let mut open: Vec<u32> = Vec::new();
     let mut regions = regions.iter().peekable();
@@ -832,6 +967,9 @@ struct NeedsWalk<'body> {
     pass: Pass,
     /// The registers needed before the instruction walked last.
     current: Box<[u64]>,
+    /// Where an instruction asked about leaves the registers needed once its
+    /// callee has the arguments: those needed after it but its destination.
+    in_send: Option<Box<[u64]>>,
     /// The loops the walk is inside, innermost last, each its head and the
     /// registers needed there.
     open_loops: Vec<(u32, Box<[u64]>)>,
@@ -896,6 +1034,16 @@ impl NeedsWalk<'_> {
                 }
             }
         }
+        // What neither goes on nor jumps raises or returns: nothing is
+        // delivered to its frame, which keeps what the instruction reads.
+        let delivered_to = falls_through(instruction) || jump_target(instruction).is_some();
+        if delivered_to
+            && first_walk.is_none()
+            && let Some(in_send) = &mut self.in_send
+        {
+            in_send.copy_from_slice(&self.current);
+            operations += self.pass.words as u64;
+        }
         for register in registers_read(instruction) {
             insert(&mut self.current, register);
         }
@@ -924,6 +1072,13 @@ impl NeedsWalk<'_> {
                 }
             }
             _ => {}
+        }
+        if !delivered_to
+            && first_walk.is_none()
+            && let Some(in_send) = &mut self.in_send
+        {
+            in_send.copy_from_slice(&self.current);
+            operations += self.pass.words as u64;
         }
         // A loop's head is jumped to forward from outside the loop alone,
         // which only the second walk goes on to.

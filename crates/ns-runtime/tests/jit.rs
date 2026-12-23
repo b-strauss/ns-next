@@ -3011,6 +3011,226 @@ fn run_until_inlining(
     true
 }
 
+/// Questions about when a variable lets its object go, each answering in
+/// how many of `count` rounds the object was gone after a collection that
+/// followed the variable's last read in the method. A block that names a
+/// variable by reference keeps it from where it is made to the end of its
+/// home's activation: every block under the reference lowering, and under
+/// the optimized one the block of a conditional that assigns the variable,
+/// made only where the receiver is no Boolean.
+const LIFETIMES: &str = indoc! {"
+    class Lifetimes usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        weak = kernel WeakArray new: 1.
+      |
+    ) (
+      class NoBoolean = Object new () (
+        public ifTrue: block = (
+          ^nil.
+        )
+      )
+
+      private gone = (
+        ^(weak at: 1) isNil ifTrue: [1] ifFalse: [0].
+      )
+
+      private namedByABlock = (
+        |
+          object = Object new.
+          block = [:other | object == other].
+        |
+        weak at: 1 put: object.
+        block value: nil.
+        kernel garbageCollect.
+        ^gone.
+      )
+
+      private assignedUnless: receiver = (
+        |
+          object ::= Object new.
+          turns ::= 0.
+        |
+        weak at: 1 put: object.
+        receiver ifTrue: [object:: object].
+        [turns < 100] whileTrue: [
+          turns:: turns + 1.
+          turns \\\\ 90 = 1 ifTrue: [kernel garbageCollect].
+        ].
+        ^gone.
+      )
+
+      private assignedByABlock = (
+        |
+          object ::= nil.
+          assign = [:other | object:: other].
+        |
+        assign value: Object new.
+        weak at: 1 put: object.
+        kernel garbageCollect.
+        ^gone.
+      )
+
+      private heldByABlockOverTurns = (
+        |
+          object = Object new.
+          block = [:other | object == other].
+          turns ::= 0.
+        |
+        weak at: 1 put: object.
+        [turns < 3] whileTrue: [
+          turns:: turns + 1.
+          kernel garbageCollect.
+        ].
+        ^(block value: (weak at: 1)) ifTrue: [0] ifFalse: [1].
+      )
+
+      public named: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + namedByABlock].
+        ^sum.
+      )
+
+      public assignedUnderTrue: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + (assignedUnless: true)].
+        ^sum.
+      )
+
+      public assignedUnderNoBoolean: count = (
+        |
+          sum ::= 0.
+          receiver = NoBoolean new.
+        |
+        1 to: count do: [:round | sum:: sum + (assignedUnless: receiver)].
+        ^sum.
+      )
+
+      public assignedByABlock: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + assignedByABlock].
+        ^sum.
+      )
+
+      public held: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + heldByABlockOverTurns].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// When a variable lets its object go is decided by the bytecode and by
+    /// the blocks the activation made, never by the tier: optimized code,
+    /// which makes no closure for a block nothing lets escape, answers what
+    /// the interpreter does.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.dead-registers-nilled
+    fn a_variable_lives_as_long_in_optimized_code_as_interpreted(lowering) {
+        let by_reference = lowering == Lowering::Reference;
+        for (selector, kept) in [
+            ("named:", by_reference),
+            ("assignedUnderTrue:", by_reference),
+            ("assignedUnderNoBoolean:", true),
+            ("assignedByABlock:", by_reference),
+            ("held:", true),
+        ] {
+            for tier in [
+                "interpreted",
+                "baseline",
+                "optimized",
+                "optimized, then baseline",
+            ] {
+                let (mut interpreter, class) = load_with(LIFETIMES, lowering);
+                match tier {
+                    "interpreted" => interpreter.set_jit_enabled(false),
+                    "optimized" => interpreter.set_optimization_budget(2_000),
+                    // A frame that left the copy never goes back into it.
+                    "optimized, then baseline" => {
+                        interpreter.set_optimization_budget(2_000);
+                        interpreter.set_optimized_switch(false);
+                        interpreter.set_jit_stress(true);
+                    }
+                    _ => {}
+                }
+                let subject = subject_using_platform(&mut interpreter, &class);
+                assert_eq!(
+                    send_integer(&mut interpreter, &subject, selector, 200),
+                    if kept { 0 } else { 200 },
+                    "{selector} {tier}"
+                );
+            }
+        }
+    }
+}
+
+/// `run: count` adds, `count` times in each of two rounds, an element of an
+/// array only the block of `to:do:` holds, the round, to a sum, which is
+/// `count`: once `run:`'s copy inlines `to:do:` and the block, the block is
+/// made nowhere, the method's own register was read for the last time as
+/// the block was made, and the scavenges the arrays ask for stop the loop
+/// at its poll.
+#[cfg(debug_assertions)]
+const AN_ELIMINATED_BLOCK_S_VALUE: &str = indoc! {"
+    class Subject = Object new () (
+      public run: count = (
+        |
+          sum ::= 0.
+          round ::= 0.
+          last
+        |
+        [round < 2] whileTrue: [
+          | held = {round}. |
+          1 to: count do: [:step |
+            last:: {step. step. step. step. step. step. step. step}.
+            sum:: sum + (held at: 1).
+          ].
+          round:: round + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A value a block captured is kept while the block lives, though
+    /// optimized code made no closure that would hold it: a scavenge at a
+    /// poll, after which the frame goes back into the code with the block
+    /// still unmade, finds it in its home's register. Pinned only under no
+    /// stress mode. Debug builds only, where a test sets the scavenge
+    /// threshold.
+    #[cfg(debug_assertions)]
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.machine.back-into-optimized-code
+    fn a_scavenge_at_a_poll_keeps_what_an_eliminated_block_captured(lowering) {
+        let (mut interpreter, class) = load_customizing(AN_ELIMINATED_BLOCK_S_VALUE, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let pinned =
+            run_until_inlining(&mut interpreter, &class, &subject, lowering, ("run:", 100), 2);
+        interpreter.set_scavenge_threshold(64 * 1024);
+        let scavenges = interpreter.collector_statistics().scavenges;
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 20_000);
+        let done = since(interpreter.jit_statistics(), before);
+        let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+        if !pinned || a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 2, "{scavenges} scavenges");
+        assert!(done.poll_reentries >= 1, "{done:?}");
+        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
+    }
+}
+
 /// `run:` and `runLexical:`, summing `helper:` and `lexical:` of an `A`
 /// over `0` to `count - 1`, whose copies inline more than one scope deep:
 /// `A>>helper:` sends `super helper:`, taken without a test, and
@@ -6861,6 +7081,29 @@ fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
     assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
 }
 
+/// `array` is dead at the loop's head and named by the fallback closure of
+/// the conditional, which never runs: at the head's poll only a frame that
+/// made such a block keeps it, so a frame goes back into its copy there
+/// with the word a scavenge dropped, which no code reads.
+#[cfg(debug_assertions)]
+// spec: vm.machine.back-into-optimized-code
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
+    let scavenging = |interpreter: &mut Interpreter| interpreter.set_stress_scavenge(true);
+    let (compiled, statistics, _) = run_optimize_stressed_configured(
+        ARRAYS_ALLOCATED,
+        Lowering::Optimized,
+        true,
+        3,
+        scavenging,
+    );
+    assert_eq!(compiled, vec![1999 * 2000 / 2 + 3 * 2000; 3]);
+    if !a_stress_mode_is_on() {
+        assert!(statistics.poll_reentries > 0, "{statistics:?}");
+    }
+}
+
 /// An optimized `Float` sum stored into a slot -- the addition answers a
 /// raw `Float64`, which boxes nothing, and the tagging before the store
 /// (`Node::FloatToTagged`) boxes it -- with eden past its scavenge
@@ -9873,6 +10116,25 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.send_exits, 0, "every block is called in machine code");
         }
     }
+}
+
+/// An exit at one point after another of code that eliminated blocks
+/// naming their frame's registers by reference, one of them made inside
+/// another, whose scope then runs a block with no closure yet: the exit
+/// makes the closures and reifies the frames that made such blocks, and the
+/// answers are the interpreter's.
+#[cfg(debug_assertions)]
+// spec: vm.machine.optimized-frame-is-interpreters
+// spec: vm.machine.eliminated-block-made-once
+#[test]
+fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
+    let exiting = |interpreter: &mut Interpreter| interpreter.set_deopt_stress(true);
+    let (compiled, statistics, _) =
+        run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, true, 6, exiting);
+    let (interpreted, _, _) =
+        run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
+    assert_eq!(compiled, interpreted);
+    assert!(statistics.materialized_blocks > 0, "{statistics:?}");
 }
 
 /// A recursion whose base case returns from an inlined `ifTrue:`: under

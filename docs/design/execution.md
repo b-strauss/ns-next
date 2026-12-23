@@ -381,20 +381,21 @@ pub struct ActivationReference {
   caller's window end, or past it where the caller lies on a longer frame's
   slots -- or, for the bottom frame, to its start, and writes nothing: the
   caller's registers above its slots are its own again, dead, and whatever the
-  callee or a frame above it left there the collector's pre-pass nils before
+  callee or a frame above it left there the collector's pre-pass drops before
   the next trace, which would otherwise keep alive what nothing reaches -- a
   `WeakArray` would not forget it -- or meet a handle to an object a
   collection moved or reclaimed ([memory.md](memory.md), "What the collector
-  traces"). A debug build writes `Word::DEAD_REGISTER` -- under the tag no
-  value carries, so that it cannot be told from a program's number -- into
-  every scratch register a push hands out and every register a pop gives back
-  (`FrameStack::give_back_dead_registers`), and the pre-pass writes it into
-  what it nils; `Heap::register` and every other register read an instruction
-  makes refuse it, the dynamic net under the analysis that says nothing reads
-  such a register. Bulk copies -- a reification's, a suspension's, a
-  divorce's, a trace -- are no such reads: a suspension nils the registers the
-  pre-pass would, a divorce every scratch register, and the tracers pass over
-  the word as naming no object. The registers above the header are recorded in
+  traces"). The pre-pass writes `Word::DEAD_REGISTER` into what it drops --
+  under the tag no value carries, so that it cannot be taken for a program's
+  number -- and a debug build writes it as well into every scratch register a
+  push hands out and every register a pop gives back
+  (`FrameStack::give_back_dead_registers`). In a debug build `Heap::register`
+  and every other register read an instruction makes refuse it, the dynamic
+  net under the analysis that says nothing reads such a register. Bulk copies
+  -- a reification's, a suspension's, a divorce's, a trace -- are no such
+  reads: a suspension drops the registers the pre-pass would, a divorce all
+  but those the body's blocks name by reference, and the tracers pass over the
+  word as naming no object. The registers above the header are recorded in
   their own word rather than read off the code, and the arguments in the
   flags, since a factory is handed as many arguments as its send has keywords
   whatever its register count. An activation nothing reifies leaves nothing
@@ -680,10 +681,9 @@ activation above it is suspended, then works from the top down. It copies
 every register into the frame, whatever `retains_registers` says, since the
 frame is now their only copy -- a sender's only below the header of the
 callee that lay on its slots, the rest nil, so that no frame holds a word of
-another's header, and nil for every register the frame does not read
-before it writes it, the set the collector's pre-pass nils before the
-program counter the frame stores (`CompiledCode::tainted_before`), which
-may hold a word a callee or a popped frame left -- writes the program
+another's header, and none the frame needs no more, by the question the
+collector's pre-pass asks at the program counter the frame stores
+([memory.md](memory.md), "What the collector traces") -- writes the program
 counter and the sender; moves the
 rest of the header into a side-table row; and sets the stack's top as a
 pop does. The slots the callee shared come back in both: the callee never
@@ -11523,11 +11523,11 @@ pre-pass nils at a frame's program counter holds them
 every other reader of a frame's interpreted registers -- a frame
 object's copy, a suspension, the debugger, which shows such a temporary
 as unavailable -- reads that same set. The optimizing tier's snapshot
-does not (`snapshot::tainted_before_each`): the allocation's check holds
+leaves the stretches out (`Ended::LeftOut`): the allocation's check holds
 every edge's frame words to the dead set at the successor's top, and a
 stretch, which ends where its evaluation's value was read rather than
 where control flow leaves the registers unread, can name a register dead
-at a jump and not where it lands; with the leftover analysis alone the
+at a jump and not where it lands; without them the
 optimized code may write such a register's last value back at an
 interrupt point, and the pre-pass nils it at the next collection, the
 frame being the interpreter's word for word there. What a frame keeps
@@ -11541,7 +11541,7 @@ sees it, so one stretch rule serves the interpreter, baseline and
 optimized code alike. The stretches cost nothing at run time, where a
 nil at each evaluation's end would be a store per register at every
 conditional's join and every turn of a loop, and the dead set is computed
-once per program counter (`TaintedSets`). The leftover analysis holds every body to them, a debug build's
+once per program counter and question (`RegisterSets`). The leftover analysis holds every body to them, a debug build's
 compiled ones and every decoded one (`bytecode::leftovers::check`): no
 instruction reads such a block's register where the pre-pass may have
 nilled it ([compiler.md](compiler.md), "Control-flow inlining").
@@ -13483,8 +13483,9 @@ body (`Snapshot::take`): its instructions as `SnapshotInstruction`s --
 `Instruction` with `MakeClosure`'s `Rc` payloads replaced by the block's code
 id and its parameter count -- its `BodyFacts`, the plain numbers the templates
 read off a `CompiledCode` (`sends::prologue` and `sends::call_slots_of` take
-them, the baseline's arms as much as the optimizer's), the registers the
-leftover analysis taints before each instruction (`tainted_before`), and for
+them, the baseline's arms as much as the optimizer's), the registers a
+frame stopped at each instruction needs no more, before it and in its send
+(`DeadSets`; [compiler.md](compiler.md), "What a body still needs"), and for
 each `IntegerBinary` whether its fallback send's site has cached `Float`
 receivers and no other (`fallback_taken`). The snapshot holds no handle
 (`r[vm.machine.snapshot-holds-no-handle]`) and is `Send`.
@@ -13582,7 +13583,7 @@ before every interrupt point -- every frame node, every back edge's poll,
 the poll's stores on its cold path alone -- every dirty binding is
 written back (`DirtyPoint`), and where control meets and a register's
 binding does not carry on, it is written back on its way in, unless the
-leftover analysis taints the register there (`Binding::STALE`). So at
+frame no longer needs the register there (`Binding::STALE`). So at
 every interrupt point the frame is the interpreter's word for word
 (`r[vm.machine.optimized-frame-is-interpreters]`), and
 what the collector traces is what baseline code would have left: a store
@@ -13590,10 +13591,25 @@ left out would keep an object alive that a `WeakArray` shows gone
 (CLAUDE.md, "A register a frame does not read before it writes it is
 dead…").
 
+**A block that reads its frame by reference splits the dead set.** Which
+registers a frame needs depends on whether it made such a block
+(`r[runtime.memory.variable-lifetime]`), which the code cannot know at every
+point. So the snapshot carries two sets where a body can make one: `dead`,
+taking every such block as made, which says where a value is owed to the
+frame word, and `nilled`, taking none as made, which says what the
+collector's pre-pass may drop and a poll's entry must therefore not read
+back (`metadata::kept_at`) -- but for a value no code reads on, whose word it
+takes as it stands, dropped or not (`PollSource::Retained`), so that a store
+at the merge writes the same word again. A word in between is written as the interpreter
+writes it and read by the block alone. The frame's `retains_registers` flag
+tells the collector which form holds, so optimized code sets it where the
+interpreter would even if the compile eliminated the block
+(`Node::NoteRetained`), and an exit carries it into the frame it leaves.
+
 The **metadata** records, for each interrupt point, its program
 counter, whether a frame stopped there resumes by delivering a send's
 value or by running the instruction again (`Resumes`), and where the
-value of each register the leftover analysis does not taint is --
+value of each register the frame still needs is --
 always its frame word, or a block the compile eliminated ("Inlining").
 A debug build verifies the allocation
 against it (`metadata::verify_allocation`), replaying every move over
@@ -14514,7 +14530,7 @@ binding (`HeaderBinding`) written back like a register -- its current class,
 the other, is bound only where a frame node reads it (below) -- and ends,
 unwritten, every binding of the registers the callee is laid over
 (`Node::Overlay`; `r[vm.machine.inlined-callee-ends-sender-bindings]`): the
-leftover analysis taints them there. The frame register moves
+frame needs none of them there. The frame register moves
 only around a scope's frame nodes, to its register 0
 (`MacroAssembler::shift_frame`), so every baseline template runs unchanged and
 a scope without a frame node costs nothing; a simple node addresses a physical
@@ -14662,7 +14678,10 @@ hot later.
 would send a loop's frame into its baseline code until its next push. The
 poll's exit is light: the walk writes the scopes' headers as at every exit but
 defers the frame's eliminated blocks (`materialize::defer_the_poll_s_blocks`),
-and the run loop records the stop (`StoppedAtPoll`). `vm::after_safepoint`
+and the run loop records the stop (`StoppedAtPoll`). The values such a block
+copied then lie in its home's registers alone, which the home may need no
+more, so the collections of that safepoint keep those registers
+(`Heap::keep_for_blocks`). `vm::after_safepoint`
 asks `jit::resumed_at_poll` before it asks `back_edge_ready`, which re-enters
 only where nothing the safepoint did made it impossible: the inlined scopes
 still the stack's innermost chain and none of them reified
@@ -14688,7 +14707,7 @@ deoptimized at once.
 replay share): every value live at the poll back into its machine
 register and into every frame word the code reads it back from, each
 from a word the frame kept -- one the interrupt point's metadata names,
-which the leftover analysis leaves to the frame and the collector kept
+which the pre-pass leaves to the frame and the collector kept
 current -- or for a constant from its word, and a value the code past
 the poll never reads, live only for the stores of its dirty bindings,
 from a kept word one of them names or else as `nil`, written only into
@@ -15917,7 +15936,7 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for the first two steps of "The order of building it"
+**Not built** but for steps 1, 2 and 4 of "The order of building it"
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by
@@ -16082,8 +16101,10 @@ observer simple, and it costs:
    - A mirror on an activation
      ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
      would show a variable past its last read as not available.
-   - Today a named variable lives to its method's end, so this changes
-     what a program can observe.
+   - Built: `r[runtime.memory.variable-lifetime]`;
+     [compiler.md](compiler.md), "What a body still needs", the analysis;
+     [memory.md](memory.md), "What the collector traces", its readers;
+     [debugger.md](debugger.md), "Every variable is kept", the mode.
 
 9. **Invalid code is left at the return, and all code moves.** A
    standing frame whose code became invalid gets its return address
@@ -16399,9 +16420,9 @@ step is measured before the next.
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
 3. The one stack, and calls into callees without machine code that leave
    the caller standing.
-4. How long a variable keeps its object, in every tier. It is built
-   before step 3, since it needs nothing of it and decides what a
-   description lists.
+4. How long a variable keeps its object, in every tier. Built, before
+   step 3, since it needs nothing of it and decides what a description
+   lists.
 5. Descriptions, free slots, frames that survive a collection, the exit
    at the return, the compaction under standing frames, and decision 7's
    object for the blocks of the compiled method itself.

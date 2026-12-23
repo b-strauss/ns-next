@@ -311,6 +311,11 @@ pub(in crate::jit) fn emit(
     body.macro_assembler.assembler().bind(push_entry);
     body.macro_assembler.reserve_raw_area(raw_words);
     body.macro_assembler.assembler().bind(reserved);
+    // A lean copy's prologue writes no flags word in a build without debug
+    // assertions; a twin's frame came with its own.
+    if graph.scope(ScopeId::ROOT).notes_retained() && !body.reifies {
+        emitter.note_retained(body, ScopeId::ROOT, false);
+    }
     body.program_counter = first_program_counter;
     body.macro_assembler
         .set_program_counter(first_program_counter);
@@ -436,6 +441,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::ResetOwnSlotGuard
+        | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::Overlay { .. }
         | Node::FieldLoad { .. }
@@ -723,12 +729,14 @@ impl Emitter<'_> {
     /// The site the code of the interrupt point `point` records its
     /// addresses with: its index, for a point inside an inlined scope or
     /// where a block the compile eliminated is live, whose closure the exit
-    /// makes; none for any other point of the body's own scope, whose
+    /// makes, or a scope notes whether it made one (`Node::NoteRetained`),
+    /// which the exit reads; none for any other point of the body's own scope, whose
     /// addresses name the body.
     fn site_of(&self, point: usize) -> Option<u32> {
         let described = &self.metadata.points[point];
         (described.scopes.len() > 1
             || described.holds_eliminated_blocks()
+            || self.graph.scope(described.scopes[0].scope).notes_retained()
             || (!self.graph.float_free && described.holds_raw_slots()))
         .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
     }
@@ -1099,6 +1107,9 @@ impl Emitter<'_> {
             // is never stored.
             Node::Overlay { .. } => {}
             Node::ResetOwnSlotGuard => self.reset_own_slot_guard(body, block_id),
+            Node::NoteRetained { scope, retained } => {
+                self.note_retained(body, *scope, *retained);
+            }
             Node::StoreProgramCounter { program_counter } => {
                 Self::store_program_counter(body, *program_counter);
             }
@@ -1646,6 +1657,34 @@ impl Emitter<'_> {
             .store_physical_immediate(scope.offset + guard, none_word);
     }
 
+    /// `Node::NoteRetained`: the flag set or cleared in `scope`'s flags
+    /// word. The other bits of the body's own word stay, since its return
+    /// reads how far its call shifted it there; an inlined scope's, which
+    /// no prologue wrote and which may hold any word a popped frame left,
+    /// is written whole where the flag is cleared, at its entry.
+    fn note_retained(&self, body: &mut BodyAssembler, scope: ScopeId, retained: bool) {
+        let inlined = scope != ScopeId::ROOT;
+        let scope = self.scope(scope);
+        let divorce = Heap::machine_divorce(scope.facts.argument_count);
+        let flags = scope.offset + divorce.flags_register;
+        let macro_assembler = &mut body.macro_assembler;
+        let word = macro_assembler.roles().idiom_scratch;
+        if inlined && !retained {
+            macro_assembler
+                .assembler()
+                .move_immediate(word, divorce.no_flags);
+        } else {
+            macro_assembler.load_physical_header(word, flags);
+            let assembler = macro_assembler.assembler();
+            if retained {
+                assembler.or_immediate(word, divorce.retains_registers_bit);
+            } else {
+                assembler.and_immediate(word, !divorce.retains_registers_bit);
+            }
+        }
+        macro_assembler.store_physical_register(flags, word);
+    }
+
     /// `Node::StoreProgramCounter`: the program counter of the body's own
     /// instruction at `program_counter` -- a send or a `MakeClosure` the
     /// copy lowered without its template -- stored where the instruction's
@@ -1793,8 +1832,11 @@ impl Emitter<'_> {
         // reified, so its arm makes the closure over it, as the baseline
         // twin's does. A transfer writes nothing of the frame but its
         // header, so where a block the compile eliminated is live, whose
-        // registers hold `nil` for it, the exit makes it instead.
-        let eliminated = self.metadata.points[point_index].holds_eliminated_blocks();
+        // registers hold `nil` for it, the exit makes it instead, and so it
+        // does where the header may note that the frame retains its
+        // registers.
+        let eliminated = self.metadata.points[point_index].holds_eliminated_blocks()
+            || self.graph.scope(ScopeId::ROOT).notes_retained();
         let lowering = match instruction {
             SnapshotInstruction::MakeClosure { .. } if inlined || eliminated => Lowering::Exit,
             SnapshotInstruction::MakeClosure {
@@ -2051,7 +2093,7 @@ impl Emitter<'_> {
         );
         debug_assert!(
             self.metadata.points[point_index].scopes[0].program_counter
-                == self.graph.block(head).taint_point.1,
+                == self.graph.block(head).stands_at.1,
             "internal: a poll exits at its loop head"
         );
         let stores = point
@@ -2287,7 +2329,7 @@ impl Emitter<'_> {
                 .iter()
                 .filter(|restore| restore.machine.is_some())
                 .filter_map(|restore| match restore.source {
-                    PollSource::Frame(register) => Some(register),
+                    PollSource::Frame(register) | PollSource::Retained(register) => Some(register),
                     PollSource::Word(_) | PollSource::Nil => None,
                 })
                 .collect();
@@ -2324,6 +2366,9 @@ impl Emitter<'_> {
         };
         match restore.source {
             PollSource::Frame(register) => macro_assembler.load_physical_register(held, register),
+            PollSource::Retained(register) => {
+                macro_assembler.load_physical_written_word(held, register);
+            }
             PollSource::Word(word) => macro_assembler.assembler().move_immediate(held, word),
             PollSource::Nil => macro_assembler
                 .assembler()
@@ -2350,7 +2395,12 @@ impl Emitter<'_> {
         match restore.source {
             PollSource::Frame(register) => macro_assembler.load_physical_register(word, register),
             PollSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
-            PollSource::Nil => unreachable!("internal: a Float64 is restored from a Float's word"),
+            // No code reads the value, whose register and slot may hold
+            // anything.
+            PollSource::Retained(_) | PollSource::Nil => return,
+        }
+        for register in &restore.lost {
+            macro_assembler.store_physical_register(*register, word);
         }
         let target = restore
             .float

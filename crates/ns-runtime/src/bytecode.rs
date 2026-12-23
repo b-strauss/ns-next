@@ -668,9 +668,9 @@ pub struct CompiledCode {
     pub(crate) literal_base_cache: crate::heap::LiteralBaseCache,
     /// The registers the collector's pre-pass nils in a frame running this
     /// body, by program counter, filled the first time a frame stands
-    /// there (`leftovers::TaintedSets`). Never on any wire; a copy starts
+    /// there (`leftovers::RegisterSets`). Never on any wire; a copy starts
     /// empty.
-    tainted_sets: leftovers::TaintedSets,
+    register_sets: leftovers::RegisterSets,
     /// Whether this body is a body-less declaration's own code: its full
     /// initializer (`Mixin::has_body`), or a block created in it at any
     /// depth. Such code runs only at the declaration's class object, and
@@ -718,7 +718,7 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) literal_base_cache: &'code crate::heap::LiteralBaseCache,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
-    pub(crate) tainted_sets: &'code leftovers::TaintedSets,
+    pub(crate) register_sets: &'code leftovers::RegisterSets,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) declaration_code: &'code std::cell::Cell<bool>,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -818,7 +818,7 @@ impl CompiledCode {
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
             literal_base_cache: crate::heap::LiteralBaseCache::default(),
-            tainted_sets: leftovers::TaintedSets::default(),
+            register_sets: leftovers::RegisterSets::default(),
             declaration_code: std::cell::Cell::new(false),
             jit: crate::jit::JitSlot::default(),
         }
@@ -846,7 +846,7 @@ impl CompiledCode {
             source,
             code_id_cache,
             literal_base_cache,
-            tainted_sets,
+            register_sets,
             declaration_code,
             jit,
         } = self;
@@ -867,7 +867,7 @@ impl CompiledCode {
             source,
             code_id_cache,
             literal_base_cache,
-            tainted_sets,
+            register_sets,
             declaration_code,
             jit,
         }
@@ -897,25 +897,50 @@ impl CompiledCode {
     }
 
     /// The registers tainted before `program_counter` -- which a frame
-    /// running this body stores -- that the collector's pre-pass nils
-    /// (`leftovers::tainted_at`, kept by `leftovers::TaintedSets`).
+    /// running this body stores -- and those of inlined blocks whose
+    /// evaluation has ended there: all the collector's pre-pass nils while
+    /// a debugger keeps every variable (`leftovers::Asked::Tainted`).
     pub(crate) fn tainted_before(&self, program_counter: u32) -> std::cell::Ref<'_, [Range<u16>]> {
-        self.tainted_sets.before(self, program_counter)
+        self.registers_at(program_counter, leftovers::Asked::Tainted)
     }
 
-    /// The set before `program_counter` if it is kept already, which
-    /// `tainted_before` would answer without a pass; `None` otherwise.
-    pub(crate) fn kept_tainted_before(
+    /// What `asked` answers at `program_counter`, kept from the first time
+    /// on (`leftovers::RegisterSets`).
+    pub(crate) fn registers_at(
         &self,
         program_counter: u32,
-    ) -> Option<std::cell::Ref<'_, [Range<u16>]>> {
-        self.tainted_sets.kept(program_counter)
+        asked: leftovers::Asked,
+    ) -> std::cell::Ref<'_, [Range<u16>]> {
+        self.register_sets.answers(self, program_counter, asked)
     }
 
-    /// Keeps the sets before each of `program_counters`, ascending, from
-    /// one pass over the body (`leftovers::TaintedSets::fill_all`).
-    pub(crate) fn fill_tainted_before(&self, program_counters: &[u32]) {
-        self.tainted_sets.fill_all(self, program_counters);
+    /// The set `registers_at` would answer if it is kept already, which it
+    /// would answer without a pass; `None` otherwise.
+    pub(crate) fn kept_registers_at(
+        &self,
+        program_counter: u32,
+        asked: leftovers::Asked,
+    ) -> Option<std::cell::Ref<'_, [Range<u16>]>> {
+        self.register_sets.kept(program_counter, asked)
+    }
+
+    /// Keeps the answers to `asks`, ascending, from one pass over the body
+    /// each way (`leftovers::RegisterSets::fill_all`).
+    pub(crate) fn fill_registers_at(&self, asks: &[(u32, leftovers::Asked)]) {
+        self.register_sets.fill_all(self, asks);
+    }
+
+    /// The answers to `asks`, ascending, keeping none.
+    pub(crate) fn answer_registers_at(
+        &self,
+        asks: &[(u32, leftovers::Asked)],
+    ) -> Vec<Vec<Range<u16>>> {
+        self.register_sets.answer(self, asks)
+    }
+
+    /// Forgets every kept set of registers.
+    pub(crate) fn clear_register_sets(&self) {
+        self.register_sets.clear();
     }
 
     /// The instruction at `index`, decoded: what was emitted there.
@@ -1079,7 +1104,7 @@ impl PartialEq for CompiledCode {
             code_id_cache: _,
             literal_base_cache: _,
             // What the collector asked of the body, not the body.
-            tainted_sets: _,
+            register_sets: _,
             // Derived from the mixin the body is attached to, not from the
             // body: a body compiled alone and the same body attached to a
             // body-less mixin mean the same instructions.
@@ -1142,7 +1167,7 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         source: _,
         code_id_cache: _,
         literal_base_cache: _,
-        tainted_sets: _,
+        register_sets: _,
         declaration_code: _,
         jit: _,
     } = running;

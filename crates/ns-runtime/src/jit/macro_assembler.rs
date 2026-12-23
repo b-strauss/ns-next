@@ -1025,7 +1025,9 @@ impl MacroAssembler {
     /// `target :=` the frame word of the physical frame's register
     /// `physical`, which optimized code wrote itself -- a `Float64`'s
     /// shadow or the mark (`r[vm.machine.float-shadow]`) -- and so is never
-    /// dead, wherever the frame register stands. Unlike
+    /// dead, or which no code reads on, so that a dead word may stand there
+    /// (`metadata::PollSource::Retained`), wherever the frame register
+    /// stands. Unlike
     /// `load_physical_register` it may load into the idioms' scratch
     /// register. Keeps the flags.
     pub(crate) fn load_physical_written_word(&mut self, target: Register, physical: u16) {

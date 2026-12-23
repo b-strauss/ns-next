@@ -74,5 +74,7 @@ class AWeakArrayAnswersItsSizeAndElements = Object new () (
         show: ' ';
         show: (platform collections WeakArray == platform kernel WeakArray) printString;
         newLine.
+    /// The read that keeps `text` until every line is written.
+    text size.
   )
 )

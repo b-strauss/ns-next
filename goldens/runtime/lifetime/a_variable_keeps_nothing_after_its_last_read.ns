@@ -1,0 +1,87 @@
+/// A variable holds its object until its last read and no longer: a
+/// collection after it takes an object that only an argument, a
+/// temporary, a temporary assigned twice or a loop's own variable held,
+/// although the method that declares it still runs. Each object is stored
+/// in a WeakArray, which holds it weakly, and the slot is read right
+/// after `garbageCollect`. No block mentions any of these variables but
+/// the one that declares it, so nothing reads them by reference. Each
+/// question is asked fifty times, so that a method the tiers compile
+/// answers it as well.
+class AVariableKeepsNothingAfterItsLastRead = Object new () (
+  /// Whether the object `object` was is gone once this method read the
+  /// argument for the last time, though its sender waits with it.
+  argument: object weak: weak kernel: kernel = (
+    weak at: 1 put: object.
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+
+  loopVariableIn: weak kernel: kernel = (
+    |
+      gone ::= 0.
+    |
+    1 to: 3 do: [:turn |
+      |
+        each = Object new.
+      |
+      weak at: 1 put: each.
+      kernel garbageCollect.
+      (weak at: 1) isNil ifTrue: [gone:: gone + 1].
+    ].
+    ^gone = 3.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 1.
+      goneArguments ::= 0.
+      goneTemporaries ::= 0.
+      goneSecondValues ::= 0.
+      goneLoopVariables ::= 0.
+    |
+    1 to: 50 do: [:round |
+      (self argument: Object new weak: weak kernel: kernel) ifTrue: [
+        goneArguments:: goneArguments + 1.
+      ].
+      (self temporaryIn: weak kernel: kernel) ifTrue: [goneTemporaries:: goneTemporaries + 1].
+      (self secondValueIn: weak kernel: kernel) ifTrue: [goneSecondValues:: goneSecondValues + 1].
+      (self loopVariableIn: weak kernel: kernel) ifTrue: [
+        goneLoopVariables:: goneLoopVariables + 1.
+      ].
+    ].
+    transcript
+        show: 'arguments: ' , goneArguments printString;
+        newLine.
+    transcript
+        show: 'temporaries: ' , goneTemporaries printString;
+        newLine.
+    transcript
+        show: 'second values: ' , goneSecondValues printString;
+        newLine.
+    transcript
+        show: 'loop variables: ' , goneLoopVariables printString;
+        newLine.
+  )
+
+  secondValueIn: weak kernel: kernel = (
+    |
+      value ::= 7.
+    |
+    weak at: 1 put: value.
+    value:: Object new.
+    weak at: 1 put: value.
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+
+  temporaryIn: weak kernel: kernel = (
+    |
+      object = Object new.
+    |
+    weak at: 1 put: object.
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+)

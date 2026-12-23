@@ -13,12 +13,13 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
-    IntegerOperation, Literal, falls_through, jump_target, leftovers,
+    IntegerOperation, Literal, falls_through, jump_target, leftovers::Asked,
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -1041,12 +1042,16 @@ pub(crate) struct Snapshot {
     pub(crate) facts: BodyFacts,
     pub(crate) feedback_base: FeedbackBase,
     pub(crate) instructions: Vec<SnapshotInstruction>,
-    /// For each instruction, the registers the leftover analysis taints
-    /// before it (`CompiledCode::tainted_before`): those a frame stopped
-    /// there does not read before it writes, which the collector's
-    /// pre-pass nils. An interrupt point owes the frame word of every
-    /// other register its value (`metadata::verify_allocation`).
-    pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// For each instruction, the registers a frame stopped there needs no
+    /// more (`DeadSets`), in the form for a frame that retains its registers
+    /// if the body makes a block that names some by reference: an interrupt
+    /// point owes the frame word of every other register its value
+    /// (`metadata::verify_allocation`).
+    pub(crate) dead: Arc<DeadSets>,
+    /// Those the collector's pre-pass may nil in a frame that made no such
+    /// block, where they are more than `dead` says; `None` where they are
+    /// the same.
+    pub(crate) nilled: Option<Arc<DeadSets>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
     /// pre-pass nils those registers too, so a frame keeps no word of
@@ -1117,25 +1122,92 @@ fn super_sends_read_as_never_run() -> bool {
     }
 }
 
-/// The registers tainted before each instruction of `code` by the leftover
-/// analysis, from one pass and without keeping them on the body: a
-/// snapshot owns its copy. Not the inlined blocks' ended temporaries,
-/// which `CompiledCode::tainted_before` adds: the allocation's check holds
-/// every edge to the dead set at its successor's top, which a stretch --
-/// ending where its evaluation's value was read, not where control flow
-/// stops reading the registers -- does not follow; the collector's
-/// pre-pass nils those registers in the frame all the same
-/// (`r[vm.compiler.inlined-temporaries-fresh]`).
-pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
-    let instructions = code.instructions();
-    let program_counters: Vec<u32> = (0..instructions.len())
-        .map(|index| u32::try_from(index).expect("internal: an instruction index fits a u32"))
-        .collect();
-    leftovers::tainted_at(
-        &instructions,
-        code.local_count,
-        code.register_count,
-        &program_counters,
+/// For each instruction of a body, the registers a frame needs no more
+/// before it, and in its send (`leftovers::Asked`), from one pass and
+/// without keeping them on the body: a snapshot owns its copy. Not the
+/// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
+/// check holds every edge to the dead set at its successor's top, which a
+/// stretch does not follow; the collector's pre-pass nils those registers
+/// in the frame all the same (`graph::nilled_at`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct DeadSets {
+    pub(crate) before: Vec<Vec<Range<u16>>>,
+    /// Empty for an instruction that pushes no callee, and where nothing is
+    /// dead.
+    in_send: Vec<Vec<Range<u16>>>,
+}
+
+impl DeadSets {
+    /// The sets of `code`: as an activation that `retaining` says made a
+    /// block naming its registers by reference needs them, or, for `None`,
+    /// the tainted registers alone, while every variable is kept
+    /// (`Heap::keeps_every_variable`).
+    pub(crate) fn of_code(code: &CompiledCode, retaining: Option<bool>) -> DeadSets {
+        let mut asks = Vec::with_capacity(code.instruction_count() * 2);
+        for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
+            let Some(retaining) = retaining else {
+                asks.push((program_counter, Asked::Tainted));
+                continue;
+            };
+            asks.push((program_counter, Asked::Before { retaining }));
+            if instruction.argument_slots().is_some()
+                || matches!(instruction, Instruction::InitializeInstance { .. })
+            {
+                asks.push((program_counter, Asked::InSend { retaining }));
+            }
+        }
+        let mut sets = DeadSets {
+            before: vec![Vec::new(); code.instruction_count()],
+            in_send: vec![Vec::new(); code.instruction_count()],
+        };
+        for ((program_counter, asked), registers) in
+            asks.iter().zip(code.answer_registers_at(&asks))
+        {
+            let found = match asked {
+                Asked::InSend { .. } => &mut sets.in_send,
+                _ => &mut sets.before,
+            };
+            found[*program_counter as usize] = registers;
+        }
+        sets
+    }
+
+    /// The registers needed no more before the instruction at
+    /// `program_counter`; none for one a test's sets do not name.
+    pub(crate) fn before(&self, program_counter: u32) -> &[Range<u16>] {
+        self.before
+            .get(program_counter as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Those needed no more once the callee of the instruction at
+    /// `program_counter` runs, never fewer than before it.
+    pub(crate) fn in_send(&self, program_counter: u32) -> &[Range<u16>] {
+        match self.in_send.get(program_counter as usize) {
+            Some(registers) if !registers.is_empty() => registers,
+            _ => self.before(program_counter),
+        }
+    }
+}
+
+/// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
+/// as the heap says, whose every change frees all optimized code
+/// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
+/// follows the other rule.
+pub(crate) fn dead_sets_of(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+) -> (Arc<DeadSets>, Option<Arc<DeadSets>>) {
+    if keeps_every_variable {
+        return (Arc::new(DeadSets::of_code(code, None)), None);
+    }
+    let retaining = code
+        .body()
+        .created_blocks()
+        .any(|block| block.code.outer_reach > 0);
+    (
+        Arc::new(DeadSets::of_code(code, Some(retaining))),
+        retaining.then(|| Arc::new(DeadSets::of_code(code, Some(false)))),
     )
 }
 
@@ -1182,6 +1254,7 @@ impl Snapshot {
                 _ => false,
             })
             .collect();
+        let (dead, nilled) = dead_sets_of(code, heap.keeps_every_variable());
         Snapshot {
             code_id: heap.code_id(code),
             facts: BodyFacts::of_code(code),
@@ -1190,7 +1263,8 @@ impl Snapshot {
                 .iter()
                 .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
                 .collect(),
-            tainted_before: tainted_before_each(code),
+            dead,
+            nilled,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),
             fallback_taken,

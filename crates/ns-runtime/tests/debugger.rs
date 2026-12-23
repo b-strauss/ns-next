@@ -2152,6 +2152,172 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A method that collects after the last read of its argument, its
+/// temporary and its indirection vector, and then runs until it is
+/// stopped.
+const DROPPING: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work: (Array new: 3)
+      )
+      work: argument = (
+        | held total turns |
+        held:: Array new: argument size.
+        total:: held size.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// A `Dropping` of an interpreter that compiles with `lowering`.
+fn dropping(lowering: Lowering) -> (Interpreter, Root) {
+    let (mut interpreter, class) = load(DROPPING, lowering);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("on:"), &[platform]),
+        "on:",
+    );
+    (interpreter, instance)
+}
+
+/// What the stopped `work:` of a `Dropping` shows of its variables, and
+/// why its restart is refused, which it goes on with otherwise.
+fn dropping_shows(remote: &DebugRemote) -> (Vec<Variable>, Option<String>) {
+    let frames = stack_trace(remote);
+    let frame = frames
+        .iter()
+        .position(|frame| frame.name == "Dropping>>work:")
+        .expect("work: is on the stack");
+    let variables = variables(remote, Command::Variables { frame });
+    let refused = match request(remote, Command::RestartFrame { frame }) {
+        Event::Refused { reason, .. } => Some(reason),
+        _ => None,
+    };
+    (variables, refused)
+}
+
+ns_runtime::for_each_lowering! {
+    /// Under a debugger a variable past its last read is kept to its
+    /// method's end, and shown, though a collection ran since.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_variable_past_its_last_read_is_shown_under_a_debugger(lowering) {
+        let (interpreter, instance) = dropping(lowering);
+        let ((variables, refused), _, _) =
+            while_stopped_in(interpreter, &instance, PAUSE_DELAY, |remote| {
+                dropping_shows(remote)
+            });
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        assert_eq!(value_of(&variables, "argument").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "held").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "total").label, "4");
+        assert_eq!(refused, None);
+    }
+}
+
+/// A run of a few sends.
+const BRIEF: &str = indoc! {"
+    class Brief = Object new () (
+      public run = (
+        | sum |
+        sum:: 0.
+        1 to: 20 do: [:each | sum:: sum + each].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A debugger has every variable kept from its attachment to the end of
+    /// the run it leaves in, not to its leaving, since a block an evaluation
+    /// made may read a frame of that run; the step and pause stress modes,
+    /// which stop as a debugger does, have none kept.
+    // spec: runtime.memory.variable-lifetime
+    fn every_variable_is_kept_until_the_run_a_debugger_left_ends(lowering) {
+        let (mut interpreter, instance) = instance_of(BRIEF, lowering);
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress_step(true);
+            interpreter.set_stress_pause(true);
+            expect_ok(run(&mut interpreter, &instance), "run");
+            assert!(!interpreter.keeps_every_variable());
+            interpreter.set_stress_step(false);
+            interpreter.set_stress_pause(false);
+        }
+        let remote = interpreter.attach_debugger();
+        assert!(interpreter.keeps_every_variable());
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(interpreter.keeps_every_variable(), "the debugger is still there");
+        drop(remote);
+        assert!(interpreter.keeps_every_variable(), "no run has ended since");
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(!interpreter.keeps_every_variable());
+    }
+}
+
+/// `Dropping>>work:` stopped by a debugger that was attached right after
+/// the collection it asks for.
+#[cfg(debug_assertions)]
+fn attached_after_the_collection(lowering: Lowering) -> (Vec<Variable>, Option<String>) {
+    let (mut interpreter, instance) = dropping(lowering);
+    // Under it a collection comes before the one the program asks for.
+    interpreter.set_stress_collect(false);
+    let (remotes, attached) = std::sync::mpsc::channel();
+    interpreter.attach_debugger_after_a_collection(remotes);
+    let agent = thread::spawn(move || {
+        let remote = attached.recv().expect("the collection attaches");
+        remote.pause();
+        let answer = panic::catch_unwind(AssertUnwindSafe(|| {
+            expect_paused(&remote);
+            dropping_shows(&remote)
+        }));
+        remote.send(Command::Terminate);
+        (answer, remote)
+    });
+    let result = run(&mut interpreter, &instance);
+    let (answer, remote) = agent.join().expect("the remote's thread");
+    drop(remote);
+    assert_terminated(result);
+    answer.unwrap_or_else(|failure| panic::resume_unwind(failure))
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// What a collection dropped before the debugger came is shown as not
+    /// available, never as the `nil` that stands in its place; `self` and
+    /// what the frame still reads are shown.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_debugger_attached_in_a_run_shows_a_dropped_variable_as_not_available(lowering) {
+        let (variables, _) = attached_after_the_collection(lowering);
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        for name in ["argument", "held"] {
+            assert_eq!(named(&variables, name).value, VariableValue::Unavailable);
+        }
+        assert_eq!(value_of(&variables, "self").label, "an instance of Dropping");
+        shown(named(&variables, "turns"));
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A frame that dropped its argument is not restarted: it would start
+    /// with `nil` in its place.
+    // spec: runtime.memory.variable-lifetime
+    fn a_frame_without_an_argument_refuses_a_restart(lowering) {
+        let (_, refused) = attached_after_the_collection(lowering);
+        assert_eq!(
+            refused.as_deref(),
+            Some("the frame no longer holds the arguments it would start again with")
+        );
+    }
+}
+
 /// A block two deep, stopped in a loop inside it while the method that
 /// declares `unused` -- which no block reads -- still runs.
 const DEEP_RUNNING: &str = indoc! {"
@@ -2518,8 +2684,10 @@ ns_runtime::for_each_lowering! {
     /// A returned creator's frame an image decoded is read through the
     /// closure that reads it by reference -- the reference lowering's
     /// block -- since its record does not say whether it kept its
-    /// registers; the optimized lowering's block reads none of it, and
-    /// the variable it did not copy is not available (decision 10).
+    /// registers. The variable no block names was dropped as the creator
+    /// returned, no debugger being attached then, and is not available
+    /// under either lowering (decision 10).
+    // spec: runtime.memory.variable-lifetime
     fn a_decoded_creator_s_variable_is_read_through_a_closure_reading_it(lowering) {
         let (mut interpreter, class) = load(KEPT, lowering);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -2546,11 +2714,10 @@ ns_runtime::for_each_lowering! {
                 frame_and_variables(remote, "[] in Kept>>make:")
             });
         assert_eq!(value_of(&variables, "limit").label, "3");
-        let unused = named(&variables, "unused");
-        match lowering {
-            Lowering::Optimized => assert_eq!(unused.value, VariableValue::Unavailable),
-            Lowering::Reference => assert_eq!(shown(unused).label, "42"),
-        }
+        assert_eq!(
+            named(&variables, "unused").value,
+            VariableValue::Unavailable
+        );
     }
 }
 

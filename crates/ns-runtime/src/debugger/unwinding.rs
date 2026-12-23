@@ -21,6 +21,11 @@ use crate::{Root, Value};
 /// initializer answers its instance, as its end does.
 pub(crate) const INITIALIZER_RETURNS_SELF: &str = "an initializer returns self";
 
+/// Why a frame that dropped an argument, a copied value or its indirection
+/// vector is not restarted.
+pub(crate) const NOTHING_TO_START_WITH: &str =
+    "the frame no longer holds the arguments it would start again with";
+
 /// An unwind a stop started, held by the debugger from the command until
 /// the run loop raises it (`Interpreter::take_started_unwind`): its frame
 /// and what it does there, rooted, since the stop's handles do not outlive
@@ -130,8 +135,10 @@ impl StartedUnwind {
 /// library -- forcing `signal` or an `ensure:` marker to return would
 /// break the kernel's own invariants -- a value the stop did not hand
 /// out, a withheld one, which the frame's sender would hand the program
-/// (`docs/design/debugger.md`, "Marking objects"), and a value given for
-/// an initializer's frame.
+/// (`docs/design/debugger.md`, "Marking objects"), a value given for
+/// an initializer's frame, and the restart of a frame that dropped what it
+/// would start with before the debugger was attached
+/// (`interpreter::unwind::can_start_again`).
 pub(crate) fn start(
     mutator: &mut Mutator<'_>,
     stop: &mut Stop,
@@ -148,6 +155,9 @@ pub(crate) fn start(
         return Err(String::from(SHIPPED_FRAME));
     }
     let action = match forced {
+        None if !stack::can_start_again(&mutator.heap, stack_frame) => {
+            return Err(String::from(NOTHING_TO_START_WITH));
+        }
         None => StartedAction::Restart,
         Some(None) => StartedAction::ForceReturn(mutator.heap.stash(Value::nil())),
         Some(Some(_)) if stack::is_initializer(&mutator.heap, stack_frame) => {

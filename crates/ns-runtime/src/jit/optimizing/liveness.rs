@@ -20,7 +20,7 @@
 //! and a register's binding does not carry on -- the register is dead
 //! there, or bound differently without a phi -- the binding is written
 //! back on its way in, since no later write-back knows its value, unless
-//! the leftover analysis taints the register there (`Binding::STALE`).
+//! the frame no longer needs the register there (`Binding::STALE`).
 //! Each write-back is a use of its value, so the value lives until it.
 //!
 //! **A `Float64`'s shadow** (`r[vm.machine.float-shadow]`). The tagged
@@ -34,13 +34,13 @@
 //! latter -- and dirty where it holds nothing of the value. A tagging
 //! takes the shadow and stores the word it answers into every register
 //! bound to the value, a `Copy` of a value with a shadow copies the word,
-//! and a register the leftover analysis taints keeps no shadow, since the
+//! and a register the frame needs no more keeps no shadow, since the
 //! collector's pre-pass may nil its word.
 use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::graph::{Block, BlockId, End, Graph, Node, Place, ValueId};
+use super::graph::{Block, BlockId, End, Graph, Node, Place, Standing, ValueId};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
 /// after each predecessor it has that is not reached through it, so that
@@ -179,7 +179,7 @@ impl Binding {
     };
 
     /// A register whose frame word holds what no one may read: one the
-    /// leftover analysis taints where ways in that bind it differently
+    /// frame needs no more where ways in that bind it differently
     /// meet, whose bindings are therefore not written back -- the
     /// collector's pre-pass nils the word at every interrupt point until
     /// the register is written again, and no instruction reads it before.
@@ -368,8 +368,8 @@ pub(crate) fn copied_shadow(
 /// The registers a frame node's write-back marks: each it keeps that is
 /// bound to a `Float64` whose frame word holds nothing of it -- so that
 /// the collector, which may run under the node, reads no word the
-/// interpreter's frame no longer holds -- but for one the leftover
-/// analysis taints there, whose word the pre-pass nils.
+/// interpreter's frame no longer holds -- but for one the frame
+/// needs no more there, whose word the pre-pass nils.
 pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) -> Vec<u16> {
     let Node::Frame { kept, .. } = node else {
         return Vec::new();
@@ -388,18 +388,23 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
     if unmarked.is_empty() {
         return unmarked;
     }
-    let nilled = nilled_at_frame(graph, node);
+    let lost = lost_at_frame(graph, node);
     unmarked
         .into_iter()
-        .filter(|register| !nilled.iter().any(|range| range.contains(register)))
+        .filter(|register| !lost.iter().any(|range| range.contains(register)))
         .collect()
 }
 
-/// The registers whose frame words the collector's pre-pass may nil while
-/// the frame node `node` runs: those the leftover analysis taints at its
-/// instruction, and those of the inlined blocks whose stretches have
-/// ended there.
-pub(crate) fn nilled_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+/// The registers whose frame words hold nothing of a value past the frame
+/// node `node`: those its frame needs no more once a callee of the
+/// instruction has its arguments, and those of ended stretches
+/// (`Graph::lost_at`). A register only a block reading the frame by
+/// reference may still read is none of them, although the pre-pass nils it
+/// in a frame that made no such block: code goes on past the node only
+/// where no collection ran under it, since a collection finds every
+/// compiled frame materialized
+/// (`r[vm.machine.no-return-address-at-safepoint]`).
+pub(crate) fn lost_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
     let Node::Frame {
         scope,
         program_counter,
@@ -408,16 +413,7 @@ pub(crate) fn nilled_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
     else {
         return Vec::new();
     };
-    if graph.scopes.is_empty() {
-        return Vec::new();
-    }
-    let mut nilled = graph.tainted_at(*scope, *program_counter);
-    nilled.extend(super::graph::ended_at(
-        &graph.scopes,
-        *scope,
-        *program_counter,
-    ));
-    nilled
+    graph.lost_at(*scope, *program_counter, Standing::InSend)
 }
 
 /// The block a back edge's poll in `block` goes to, if `block` ends in
@@ -471,6 +467,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::CurrentClass { .. }
                 | Node::Overlay { .. }
                 | Node::ResetOwnSlotGuard
+                | Node::NoteRetained { .. }
                 | Node::StoreProgramCounter { .. }
                 | Node::FieldLoad { .. }
                 | Node::FieldStore { .. }
@@ -495,7 +492,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
 /// write-back and its leaving every register but those it keeps to its
 /// frame word -- one it keeps that is bound to a `Float64` marked where
 /// its word held nothing of it (`marked_at_frame`), and holding nothing of
-/// it where the leftover analysis taints it there -- a frame read's clean
+/// it where the frame needs it no more there -- a frame read's clean
 /// binding, a `Copy`'s and a fast path's dirty one -- a `Copy`'s clean
 /// where the destination's word is the source's already, and holding
 /// what a sibling holds of a `Float64`'s shadow where it copies the
@@ -584,8 +581,8 @@ fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept
             .get(usize::from(*register))
             .is_some_and(|binding| binding.value.is_some_and(|value| graph.is_float(value)))
     });
-    let nilled = if keeps_a_shadow {
-        nilled_at_frame(graph, node)
+    let lost = if keeps_a_shadow {
+        lost_at_frame(graph, node)
     } else {
         Vec::new()
     };
@@ -595,7 +592,7 @@ fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept
             *binding = Binding::FRAME_WORD;
         } else if marked.contains(&number) {
             *binding = binding.with_shadow(Shadow::OrMark);
-        } else if nilled.iter().any(|range| range.contains(&number))
+        } else if lost.iter().any(|range| range.contains(&number))
             && binding.value.is_some_and(|value| graph.is_float(value))
         {
             *binding = binding.with_shadow(Shadow::None);
@@ -672,6 +669,7 @@ pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::ResetOwnSlotGuard
+        | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
@@ -693,15 +691,14 @@ pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
 /// is bound to the phi, dirty unless every way in brings its input
 /// clean; a register every way in binds to one value stays bound to it;
 /// any other is its frame word, every dirty binding of it written back on
-/// its way in -- or, if `tainted` (the registers the leftover analysis
-/// taints at `successor`'s top) holds it, `Binding::STALE`, and nothing is
-/// written back. A `Float64`'s binding holds what every way's holds of
+/// its way in. A register the frame needs no more at `successor`'s top
+/// (`dead`) is `Binding::STALE` where several ways meet and one binds it,
+/// and nothing of it is written back. A `Float64`'s binding holds what every way's holds of
 /// its shadow where they agree, and otherwise the shadow or the mark
 /// (`Shadow::meet`) -- a way that brings a phi's input in another
 /// register holding nothing of it -- but nothing of it in a register
-/// `tainted` or `ended` holds, whose word the collector's pre-pass may
-/// nil (`ended`: the inlined blocks' registers whose stretches have ended
-/// there). `floats` says whether the graph holds a `Float64`
+/// `lost` holds, whose word holds nothing of a value there: a dead one's,
+/// and that of an inlined block whose stretch has ended. `floats` says whether the graph holds a `Float64`
 /// (`Graph::holds_float64`): without one, no binding has a shadow to meet,
 /// and a phi's is clean where every way brings its input clean.
 ///
@@ -736,6 +733,19 @@ pub(crate) fn join(
     } else {
         join_registers::<false>(graph, incoming, &mut joined, tops, switched_in);
     }
+    // A value bound to a register nobody needs at the merge is held there
+    // for no one: kept bound, a loop's head would keep it live round the
+    // loop, for write-backs nobody reads and a poll's entry to restore.
+    if incoming.len() > 1 {
+        for range in tops.get().dead_ranges() {
+            let end = usize::from(range.end).min(register_count);
+            for slot in joined.iter_mut().take(end).skip(usize::from(range.start)) {
+                if slot.value.is_some() {
+                    *slot = Binding::STALE;
+                }
+            }
+        }
+    }
     // The phis' registers, the first phi of a register deciding it.
     for phi in block.phis.iter().rev() {
         let register = usize::from(phi.register);
@@ -765,7 +775,7 @@ pub(crate) fn join(
                 .map_or(Shadow::Holds, |first| ways.fold(first, Shadow::meet)),
         );
         *slot = if graph.is_float(phi.value) {
-            Binding::dirty(phi.value).with_shadow(if tops.get().nilled(register) {
+            Binding::dirty(phi.value).with_shadow(if tops.get().lost(register) {
                 Shadow::None
             } else {
                 met
@@ -783,7 +793,7 @@ pub(crate) fn join(
 
 /// `join`'s registers but the phis': each holds what every way agrees on,
 /// a `Float64`'s binding met over the ways' shadows (`FLOATS`), and is
-/// stale where the ways disagree and the register is tainted. Instantiated
+/// stale where the ways disagree and the register is dead. Instantiated
 /// apart for a graph without a `Float64`, whose loop then meets no shadow
 /// and keeps its bindings in registers as it did before shadows were.
 fn join_registers<const FLOATS: bool>(
@@ -795,7 +805,7 @@ fn join_registers<const FLOATS: bool>(
 ) {
     // A block of one way in takes what the way brings, a `Float64`'s
     // binding but for its shadow: no register disagrees, so the top's
-    // taint is asked of a `Float64`'s registers alone.
+    // dead registers are asked of a `Float64`'s alone.
     let mut ways = incoming.iter().flatten();
     if let (Some(only), None) = (ways.next(), ways.next()) {
         joined.copy_from_slice(only);
@@ -807,7 +817,7 @@ fn join_registers<const FLOATS: bool>(
             // shadow its way brings, but in a register the pre-pass may
             // nil: only those are asked after, not every register.
             let count = joined.len();
-            for range in tops.get().nilled_ranges() {
+            for range in tops.get().lost_ranges() {
                 let end = usize::from(range.end).min(count);
                 for slot in joined.iter_mut().take(end).skip(usize::from(range.start)) {
                     if let Some(value) = slot.value
@@ -823,7 +833,7 @@ fn join_registers<const FLOATS: bool>(
             if let Some(value) = slot.value
                 && graph.is_float(value)
             {
-                *slot = slot.with_shadow(if tops.get().nilled(register) {
+                *slot = slot.with_shadow(if tops.get().lost(register) {
                     Shadow::None
                 } else {
                     slot.shadow().meet(entry)
@@ -854,9 +864,9 @@ fn join_registers<const FLOATS: bool>(
             *slot = match agreed.value {
                 // Asked only of a `Float64`'s binding: every other
                 // binding's shadow is its frame word's, which the
-                // pre-pass nils only where `tops.tainted` says.
+                // pre-pass nils only where `tops.dead` says.
                 Some(value) if FLOATS && graph.is_float(value) => {
-                    agreed.with_shadow(if tops.get().nilled(register) {
+                    agreed.with_shadow(if tops.get().lost(register) {
                         Shadow::None
                     } else {
                         switched_in.map_or(shadow, |entry| shadow.meet(entry))
@@ -864,46 +874,46 @@ fn join_registers<const FLOATS: bool>(
                 }
                 _ => agreed,
             };
-        } else if tops.get().tainted(register) {
+        } else if tops.get().dead(register) {
             *slot = Binding::STALE;
         }
     }
 }
 
 /// What the leftover analysis says of the registers at a block's top:
-/// the ranges it taints there, and those of the inlined blocks whose
-/// stretches have ended there (`Graph::ended_at_top`), which only a
+/// those the frame no longer needs, and those of the inlined blocks whose
+/// stretches have ended there (`Graph::lost_at_top`), which only a
 /// `Float64`'s shadow asks after. Found once a block: the fixed point
 /// joins at each top many times.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tops {
-    tainted: Vec<Range<u16>>,
-    ended: Vec<Range<u16>>,
+    dead: Vec<Range<u16>>,
+    lost: Vec<Range<u16>>,
 }
 
 impl Tops {
-    /// The registers the leftover analysis taints at the top.
-    pub(crate) fn tainted_ranges(&self) -> &[Range<u16>] {
-        &self.tainted
+    /// The registers the frame needs no more at the top.
+    pub(crate) fn dead_ranges(&self) -> &[Range<u16>] {
+        &self.dead
     }
 
-    /// Whether `register` is tainted at the top.
-    fn tainted(&self, register: usize) -> bool {
+    /// Whether `register` is dead at the top.
+    fn dead(&self, register: usize) -> bool {
         u16::try_from(register)
-            .is_ok_and(|register| self.tainted.iter().any(|range| range.contains(&register)))
+            .is_ok_and(|register| self.dead.iter().any(|range| range.contains(&register)))
     }
 
     /// Whether the collector's pre-pass may nil `register`'s word at the
-    /// top: tainted, or of an ended stretch.
-    fn nilled(&self, register: usize) -> bool {
+    /// top: dead, or of an ended stretch.
+    fn lost(&self, register: usize) -> bool {
         u16::try_from(register)
-            .is_ok_and(|register| self.nilled_ranges().any(|range| range.contains(&register)))
+            .is_ok_and(|register| self.lost_ranges().any(|range| range.contains(&register)))
     }
 
     /// The registers whose words the collector's pre-pass may nil at the
     /// top, as ranges that may overlap.
-    pub(crate) fn nilled_ranges(&self) -> impl Iterator<Item = &Range<u16>> {
-        self.tainted.iter().chain(&self.ended)
+    pub(crate) fn lost_ranges(&self) -> impl Iterator<Item = &Range<u16>> {
+        self.lost.iter()
     }
 
     /// The top of `block`, reading the leftover analysis only where
@@ -913,9 +923,9 @@ impl Tops {
             return Tops::default();
         }
         Tops {
-            tainted: graph.tainted_at_top(block),
-            ended: if floats {
-                graph.ended_at_top(block)
+            dead: graph.dead_at_top(block),
+            lost: if floats {
+                graph.lost_at_top(block)
             } else {
                 Vec::new()
             },
@@ -924,7 +934,7 @@ impl Tops {
 }
 
 /// The `Tops` of the blocks a pass has asked after, by the point the
-/// leftover analysis is read at (`Block::taint_point`) and whether the
+/// leftover analysis is read at (`Block::stands_at`) and whether the
 /// ended stretches were: what a top holds depends on that point and the
 /// graph's scopes alone, which no pass after the build changes, so that
 /// the fixed points a pass asks for one after another -- after each fold,
@@ -952,7 +962,7 @@ impl TopsCache {
         if !knowing {
             return Rc::new(Tops::default());
         }
-        let (scope, program_counter) = graph.block(block).taint_point;
+        let (scope, program_counter) = graph.block(block).stands_at;
         let (scope, program_counter) = (scope.0 as usize, program_counter as usize);
         let mut found = self.found.borrow_mut();
         if found.len() <= scope {
@@ -1331,10 +1341,10 @@ pub(crate) fn intervals(graph: &Graph, order: &[BlockId]) -> Intervals {
     intervals_with(graph, order, false)
 }
 
-/// `intervals`, with the registers the leftover analysis taints before
-/// each instruction of each of the graph's scopes (`Graph::tainted_at`):
+/// `intervals`, with the registers the frame needs no more before
+/// each instruction of each of the graph's scopes (`Graph::dead_at`):
 /// a binding a merge does not carry on is not written back if the
-/// merge's top taints it.
+/// frame no longer needs the register at the merge's top.
 pub(crate) fn intervals_knowing(graph: &Graph, order: &[BlockId]) -> Intervals {
     intervals_with(graph, order, true)
 }
@@ -1634,7 +1644,7 @@ pub(crate) mod tests {
             knowing: bool,
         ) -> Vec<Option<Vec<Binding>>> {
             let count = graph.blocks.len();
-            // Each block's top's tainted registers, and those of the inlined
+            // The registers dead at each block's top, and those of the inlined
             // blocks whose stretches have ended there, found once: the fixed
             // point joins at each top many times.
             let mut entries: Vec<Option<Vec<Binding>>> = vec![None; count];
@@ -1658,13 +1668,13 @@ pub(crate) mod tests {
                             })
                             .collect();
                         let floats = graph.holds_float64();
-                        let (tainted, ended) = if knowing {
-                            let ended = if floats {
-                                graph.ended_at_top(*block)
+                        let (dead, lost) = if knowing {
+                            let lost = if floats {
+                                graph.lost_at_top(*block)
                             } else {
                                 Vec::new()
                             };
-                            (graph.tainted_at_top(*block), ended)
+                            (graph.dead_at_top(*block), lost)
                         } else {
                             (Vec::new(), Vec::new())
                         };
@@ -1673,7 +1683,7 @@ pub(crate) mod tests {
                             *block,
                             &incoming,
                             register_count,
-                            (&tainted, &ended),
+                            (&dead, &lost),
                             floats,
                         )
                     };
@@ -1694,15 +1704,14 @@ pub(crate) mod tests {
         /// is bound to the phi, dirty unless every way in brings its input
         /// clean; a register every way in binds to one value stays bound to it;
         /// any other is its frame word, every dirty binding of it written back on
-        /// its way in -- or, if `tainted` (the registers the leftover analysis
-        /// taints at `successor`'s top) holds it, `Binding::STALE`, and nothing is
-        /// written back. A `Float64`'s binding holds what every way's holds of
+        /// its way in. A register the frame needs no more at `successor`'s top
+        /// (`dead`) is `Binding::STALE` where several ways meet and one binds it,
+        /// and nothing of it is written back. A `Float64`'s binding holds what every way's holds of
         /// its shadow where they agree, and otherwise the shadow or the mark
         /// (`Shadow::meet`) -- a way that brings a phi's input in another
         /// register holding nothing of it -- but nothing of it in a register
-        /// `tainted` or `ended` holds, whose word the collector's pre-pass may
-        /// nil (`ended`: the inlined blocks' registers whose stretches have ended
-        /// there). `floats` says whether the graph holds a `Float64`
+        /// `lost` holds, whose word holds nothing of a value there: a dead one's,
+        /// and that of an inlined block whose stretch has ended. `floats` says whether the graph holds a `Float64`
         /// (`Graph::holds_float64`): without one, no binding has a shadow to meet,
         /// and a phi's is clean where every way brings its input clean.
         fn plain_join(
@@ -1710,7 +1719,7 @@ pub(crate) mod tests {
             successor: BlockId,
             incoming: &[Option<&[Binding]>],
             register_count: usize,
-            (tainted, ended): (&[Range<u16>], &[Range<u16>]),
+            (dead, lost): (&[Range<u16>], &[Range<u16>]),
             floats: bool,
         ) -> Vec<Binding> {
             let block = graph.block(successor);
@@ -1732,12 +1741,11 @@ pub(crate) mod tests {
             for (register, slot) in joined.iter_mut().enumerate() {
                 // Asked only of a `Float64`'s binding: the ranges are many, the
                 // registers more, and every other binding's shadow is its frame
-                // word's, which the pre-pass nils only where `tainted` says.
-                let nilled = || {
+                // word's, which the pre-pass nils only where `dead` says.
+                let lost = || {
                     u16::try_from(register).is_ok_and(|register| {
-                        tainted
-                            .iter()
-                            .chain(ended)
+                        dead.iter()
+                            .chain(lost)
                             .any(|range| range.contains(&register))
                     })
                 };
@@ -1771,7 +1779,7 @@ pub(crate) mod tests {
                             .map_or(Shadow::Holds, |first| ways.fold(first, Shadow::meet)),
                     );
                     *slot = if graph.is_float(phi.value) {
-                        Binding::dirty(phi.value).with_shadow(if nilled() {
+                        Binding::dirty(phi.value).with_shadow(if lost() {
                             Shadow::None
                         } else {
                             met
@@ -1803,7 +1811,7 @@ pub(crate) mod tests {
                 if agree {
                     *slot = match agreed.value {
                         Some(value) if floats && graph.is_float(value) => {
-                            agreed.with_shadow(if nilled() {
+                            agreed.with_shadow(if lost() {
                                 Shadow::None
                             } else {
                                 with_switched_in(shadow)
@@ -1812,7 +1820,19 @@ pub(crate) mod tests {
                         _ => agreed,
                     };
                 } else if u16::try_from(register)
-                    .is_ok_and(|register| tainted.iter().any(|range| range.contains(&register)))
+                    .is_ok_and(|register| dead.iter().any(|range| range.contains(&register)))
+                {
+                    *slot = Binding::STALE;
+                }
+            }
+            // A value held in a dead register where several ways meet is held
+            // for no one.
+            for (register, slot) in joined.iter_mut().enumerate() {
+                let number = u16::try_from(register).expect("a register number fits a u16");
+                if incoming.len() > 1
+                    && slot.value.is_some()
+                    && dead.iter().any(|range| range.contains(&number))
+                    && !block.phis.iter().any(|phi| phi.register == number)
                 {
                     *slot = Binding::STALE;
                 }

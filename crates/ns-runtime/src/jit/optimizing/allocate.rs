@@ -1781,9 +1781,9 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 self.record(value, definition, Location::RawSlot(slot));
             }
             bind(graph, &mut self.state.bindings, node);
-            // The pre-pass nils only registers no instruction reads before
-            // it writes them, and a value the code reads on is read through
-            // a register bound to it: so the shadow a register drops at
+            // The shadow is lost only in registers nothing reads before it
+            // writes them, and a value the code reads on is read through a
+            // register bound to it: so the shadow a register drops at
             // the node is one another register keeps (`liveness::bind`).
             #[cfg(debug_assertions)]
             for value in shadowed_before {

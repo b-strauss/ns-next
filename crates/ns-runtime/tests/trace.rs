@@ -2045,7 +2045,7 @@ fn a_compile_the_exhausted_zone_holds_is_traced_once() {
 /// optimizing tier's lines do.
 #[test]
 fn a_freed_copy_is_traced_with_its_key() {
-    let mut remote: Option<DebugRemote> = None;
+    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
     let events = traced_made_by(
         HOT_LOOP,
         Factory::Plain,
@@ -2057,19 +2057,21 @@ fn a_freed_copy_is_traced_with_its_key() {
             // the breakpoint does.
             #[cfg(debug_assertions)]
             interpreter.set_stress_zone(false);
+            // Before the run: attaching frees every copy there is.
+            remote.replace(Some(interpreter.attach_debugger()));
         },
-        |interpreter| {
-            let attached = interpreter.attach_debugger();
+        |_| {
             let offset = HOT_LOOP
                 .find("^0].")
                 .expect("the statement no turn reaches");
+            let remote = remote.borrow();
+            let attached = remote.as_ref().expect("attached before the run");
             attached.send(Command::SetBreakpoints {
                 module: ModuleName::named("Test"),
                 breakpoints: vec![LineBreakpoint::at_offset(
                     u32::try_from(offset).expect("a small source"),
                 )],
             });
-            remote = Some(attached);
             true
         },
     );
@@ -2090,6 +2092,41 @@ fn a_freed_copy_is_traced_with_its_key() {
                 entered: None,
                 tier: CodeTier::Optimized,
                 cause: FreeCause::Breakpoint,
+            } if key == "Test"
+        )),
+        "{events:?}"
+    );
+}
+
+/// Attaching a debugger frees every optimized copy, whose frames would
+/// not keep what a debugger shows, and says so.
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
+    let mut remote: Option<DebugRemote> = None;
+    let events = traced_made_by(
+        HOT_LOOP,
+        Factory::Plain,
+        &[TraceCategory::Deoptimize],
+        TraceFilter::everything(),
+        |interpreter| {
+            hot_loop_stress_off(interpreter);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_zone(false);
+        },
+        |interpreter| {
+            remote = Some(interpreter.attach_debugger());
+            false
+        },
+    );
+    drop(remote);
+    assert!(
+        about(&events, "Test>>run").iter().any(|event| matches!(
+            &event.kind,
+            TraceEventKind::Invalidated {
+                key: Some(key),
+                cause: InvalidationCause::Debugger,
+                ..
             } if key == "Test"
         )),
         "{events:?}"
@@ -2124,7 +2161,7 @@ const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
 // spec: vm.machine.reify-only-in-twin
 #[test]
 fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
-    let mut remote: Option<DebugRemote> = None;
+    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
     let mut twins = 0;
     let events = traced_made_by(
         HOT_LOOP_MAKING_BLOCKS,
@@ -2135,20 +2172,22 @@ fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
             hot_loop_stress_off(interpreter);
             #[cfg(debug_assertions)]
             interpreter.set_stress_zone(false);
+            // Before the run: attaching frees every copy there is.
+            remote.replace(Some(interpreter.attach_debugger()));
         },
         |interpreter| {
             twins = interpreter.jit_statistics().optimized_twins;
-            let attached = interpreter.attach_debugger();
             let offset = HOT_LOOP_MAKING_BLOCKS
                 .find("^0].")
                 .expect("the statement no turn reaches");
+            let remote = remote.borrow();
+            let attached = remote.as_ref().expect("attached before the run");
             attached.send(Command::SetBreakpoints {
                 module: ModuleName::named("Test"),
                 breakpoints: vec![LineBreakpoint::at_offset(
                     u32::try_from(offset).expect("a small source"),
                 )],
             });
-            remote = Some(attached);
             true
         },
     );

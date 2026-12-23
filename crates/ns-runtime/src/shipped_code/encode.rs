@@ -407,7 +407,7 @@ impl Out {
             literal_base_cache: _,
             // What the collector asked of the body; the decoded body asks
             // afresh.
-            tainted_sets: _,
+            register_sets: _,
             // Derived from the mixin the body is attached to, as the
             // decoder attaches it (`Mixin::mark_declaration_code`).
             declaration_code: _,

@@ -19,6 +19,7 @@ use super::remote::{
 };
 use super::stepping::RecordedCall;
 use super::values::StopValues;
+use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
@@ -112,10 +113,12 @@ impl<'gc> Frame<'gc> {
         }
     }
 
-    fn register(self, heap: &Heap<'gc>, register: u16) -> Value<'gc> {
+    /// The register's value, `None` once it was dropped after its last read
+    /// (`Heap::activation_held`).
+    fn register(self, heap: &Heap<'gc>, register: u16) -> Option<Value<'gc>> {
         match self {
-            Frame::Running(activation) => heap.activation_local(activation, register),
-            Frame::Suspended(frame) => heap.frame_local(frame, register),
+            Frame::Running(activation) => heap.activation_held(activation, register),
+            Frame::Suspended(frame) => heap.frame_held(frame, register),
         }
     }
 }
@@ -1370,6 +1373,16 @@ pub(crate) fn available(
     })
 }
 
+/// Whether `stack_frame` still holds everything a restart begins it with
+/// (`interpreter::unwind::can_start_again`).
+pub(crate) fn can_start_again(heap: &Heap<'_>, stack_frame: &StackFrame) -> bool {
+    let code = code(heap, stack_frame);
+    let frame = stack_frame.read(heap);
+    crate::interpreter::unwind::can_start_again(&code, frame.program_counter(heap), |register| {
+        frame.register(heap, register).is_some()
+    })
+}
+
 /// Whether the body `code` belongs to a shipped module, decided by the
 /// code alone: by the registered mixin one of whose members' families
 /// holds it -- a method, an initializer or a superclass clause, or a
@@ -1429,7 +1442,10 @@ struct Reader<'reader, 'gc> {
 impl<'gc> Reader<'_, 'gc> {
     /// Register `register` of the frame itself, if it is a named one --
     /// an argument, or one past the header's numbers and below the first
-    /// scratch register -- that is not tainted: the collector's pre-pass
+    /// scratch register -- that is not tainted, and was not dropped after
+    /// its last read before a debugger kept every variable
+    /// (`Heap::keeps_every_variable`), or under a stress mode, which never
+    /// does: the collector's pre-pass
     /// nils such a register (`Heap::trace_stack`) and a suspension nils it
     /// in the frame object, since it may hold a word a callee or a popped
     /// frame left -- a stale handle, or a debug build's poison, whose read
@@ -1441,6 +1457,7 @@ impl<'gc> Reader<'_, 'gc> {
         let tainted = self.tainted.iter().any(|range| range.contains(&register));
         (is_named_register(self.code, register) && !tainted)
             .then(|| self.frame.register(self.heap, register))
+            .flatten()
     }
 
     /// Register `register` of the frame `hops` closures' captured frames
@@ -1449,7 +1466,9 @@ impl<'gc> Reader<'_, 'gc> {
     /// without keeping them (`Heap::frame_registers_kept`), unless the
     /// closure that hopped to it reads its registers by reference, whose
     /// creation made its activation keep them -- which also vouches for a
-    /// frame an image decoded, whose record says neither.
+    /// frame an image decoded, whose record says neither, and whose nil may
+    /// stand for a variable the return dropped, since the record has no word
+    /// for one: such a nil is taken for that where the return would drop it.
     fn outer(&self, hops: u16, register: u16) -> Option<Value<'gc>> {
         if hops == 0 {
             return None;
@@ -1489,7 +1508,15 @@ impl<'gc> Reader<'_, 'gc> {
                 return None;
             }
         }
-        Some(self.heap.frame_local(target, register))
+        let value = self.heap.frame_held(target, register)?;
+        let decoded = !self.heap.frame_registers_kept(target);
+        let dropped = decoded
+            && value.is_nil()
+            && code
+                .registers_at(0, Asked::Returned)
+                .iter()
+                .any(|range| range.contains(&register));
+        (!dropped).then_some(value)
     }
 
     /// The variable at `place`; `None` where it lives nowhere any more:

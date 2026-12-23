@@ -854,6 +854,9 @@ fn set_running(mutator: &mut Mutator<'_>, evaluation: Option<RunningEvaluation>,
         evaluation.is_some() || raise == 0,
         "only a running evaluation raises the limit"
     );
+    // Its block reads the frame it stands in by reference, which no body's
+    // analysis knows.
+    mutator.heap.set_evaluation_runs(evaluation.is_some());
     mutator.breakpoints.set_evaluation(evaluation);
     mutator.heap.raise_depth_limit_for_evaluation(raise);
 }

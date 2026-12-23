@@ -342,9 +342,9 @@ fn a_binding_a_merge_does_not_carry_is_stored_on_its_way_in() {
 }
 
 /// `r13 := self. r13 ifTrue: [r14 := 5] ifFalse: [r20 := r13]. r16 :=
-/// r13 new: r13. ^r16` -- r20 is tainted where the arms meet: the way
-/// that does not write it brings it tainted from the body's entry.
-fn a_tainted_register_where_two_arms_meet() -> Snapshot {
+/// r13 new: r13. ^r16` -- r20 is dead where the arms meet: nothing
+/// reads it any more.
+fn a_dead_register_where_two_arms_meet() -> Snapshot {
     test_snapshot(vec![
         Instruction::LoadSelf { destination: 13 },
         Instruction::BranchIfTrue {
@@ -366,10 +366,10 @@ fn a_tainted_register_where_two_arms_meet() -> Snapshot {
 }
 
 #[test]
-fn a_binding_the_leftover_analysis_taints_at_a_merge_is_not_stored() {
-    let snapshot = a_tainted_register_where_two_arms_meet();
+fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
+    let snapshot = a_dead_register_where_two_arms_meet();
     assert!(
-        snapshot.tainted_before[5]
+        snapshot.dead.before[5]
             .iter()
             .any(|range| range.contains(&20))
     );
@@ -867,16 +867,23 @@ fn a_trap_writes_back_every_dirty_binding() {
 /// instruction, its registers from its own register 0 -- its argument,
 /// receiver and current class, and none of the header words the exit
 /// writes -- then the root at the send it is inlined at, delivering, its
-/// registers below the send's slots alone.
+/// registers below the send's slots alone, and of those the ones it reads
+/// after the send alone: `r13`, the receiver, where it answers it.
 #[test]
 fn every_interrupt_point_names_its_chain_of_scopes() {
+    for answered in [13, 14] {
+        every_interrupt_point_names_its_chain(answered);
+    }
+}
+
+fn every_interrupt_point_names_its_chain(answered: u16) {
     use crate::jit::optimizing::Speculation;
     use crate::jit::optimizing::build::build_inlined;
-    use crate::jit::optimizing::build::inlining_tests::a_callee_with_a_frame_node;
+    use crate::jit::optimizing::build::inlining_tests::a_callee_with_a_frame_node_answering;
     use crate::jit::optimizing::graph::ScopeId;
     use crate::jit::optimizing::plan::plan;
 
-    let tree = a_callee_with_a_frame_node();
+    let tree = a_callee_with_a_frame_node_answering(answered);
     let plan = plan(&tree, Speculation::Traps);
     let graph = build_inlined(&tree, &plan, Speculation::Traps);
     for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
@@ -923,7 +930,10 @@ fn every_interrupt_point_names_its_chain_of_scopes() {
             (ScopeId::ROOT, 2, Resumes::Deliver, 0)
         );
         assert!(root.locations.iter().all(|(register, _)| *register < 20));
-        assert!(root.locations.iter().any(|(register, _)| *register == 13));
+        assert_eq!(
+            root.locations.iter().any(|(register, _)| *register == 13),
+            answered == 13
+        );
         assert!(
             inside
                 .scopes
@@ -1037,10 +1047,10 @@ fn an_unguarded_entry_where_two_ways_meet_allocates_and_verifies() {
 
 /// `r20 := self new: 0. r13 := r20.` then a counting loop over `r13`
 /// whose fallbacks never ran, the send's result held in `r20`, a scratch
-/// register the leftover analysis taints at the loop's head: the head
+/// register the frame needs no more at the loop's head: the head
 /// keeps `r20` bound clean to the send's result, a value no code past the
 /// head reads.
-fn a_send_result_kept_in_a_tainted_register() -> Snapshot {
+fn a_send_result_kept_in_a_dead_register() -> Snapshot {
     let mut snapshot = test_snapshot(vec![
         Instruction::LoadSelf { destination: 18 },
         Instruction::LoadLiteral {
@@ -1092,25 +1102,29 @@ fn a_send_result_kept_in_a_tainted_register() -> Snapshot {
     // and nothing in it writes `r20`.
     unrun_site(&mut snapshot, 5, 1);
     unrun_site(&mut snapshot, 10, 2);
-    for tainted in snapshot.tainted_before.iter_mut().skip(4) {
-        if !tainted.iter().any(|range| range.contains(&20)) {
-            tainted.push(20..21);
+    for dead in std::sync::Arc::make_mut(&mut snapshot.dead)
+        .before
+        .iter_mut()
+        .skip(4)
+    {
+        if !dead.iter().any(|range| range.contains(&20)) {
+            dead.push(20..21);
         }
     }
     snapshot
 }
 
 /// A frame that goes back into its code at the loop's poll finds `nil` in
-/// a register the leftover analysis taints at the head, where the
+/// a register the frame needs no more at the head, where the
 /// collector's pre-pass stored it: the head's clean binding of it is no
 /// disagreement while the value it names is read past the head by no one,
 /// and is one -- the way back in brings the head a word that does not
 /// hold its value -- once the value counts as read there.
 #[test]
-fn a_poll_s_re_entry_holds_a_tainted_register_to_its_binding_only_while_its_value_is_read() {
+fn a_poll_s_re_entry_holds_a_dead_register_to_its_binding_only_while_its_value_is_read() {
     use crate::jit::optimizing::metadata::EVERY_VALUE_LIVE_AT_A_HEAD;
 
-    let snapshot = a_send_result_kept_in_a_tainted_register();
+    let snapshot = a_send_result_kept_in_a_dead_register();
     let (graph, allocation) = allocated(&snapshot, Abi::Windows64);
     let head = graph.loop_heads().next().expect("the body loops");
     let entry = allocation.entries[head.index()]

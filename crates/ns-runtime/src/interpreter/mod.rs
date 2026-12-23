@@ -774,6 +774,11 @@ pub struct Interpreter {
     /// (`cache_invalidations`). Debug builds only.
     #[cfg(debug_assertions)]
     cache_invalidations: usize,
+    /// Where the remote of the debugger the next collection a safepoint
+    /// serves attaches goes (`attach_debugger_after_a_collection`). Debug
+    /// builds only.
+    #[cfg(debug_assertions)]
+    attach_after_collection: Option<std::sync::mpsc::Sender<crate::debugger::DebugRemote>>,
     /// The attached debugger, which the run loop's safepoint serves
     /// (`attach_debugger`, `serve_debugger`); `None` until a host attaches
     /// one, and again once its remote is gone.
@@ -858,6 +863,8 @@ impl Interpreter {
             stress_step: crate::debugger::StepStress::from_env(),
             #[cfg(debug_assertions)]
             cache_invalidations: 0,
+            #[cfg(debug_assertions)]
+            attach_after_collection: None,
             debugger: None,
             debugger_arming: crate::debugger::Arming::default(),
         };
@@ -1147,6 +1154,7 @@ impl Interpreter {
                 );
                 self.drop_kept_at_run_end();
                 self.serve_between_runs();
+                self.end_keeping_every_variable();
                 // Every activation of the run has been popped, so whatever
                 // held the reserve is gone: released here rather than left
                 // to the next check to find so. So is the activation a
@@ -1886,6 +1894,14 @@ impl Interpreter {
     /// measurement and a retention test both read.
     pub fn heap_statistics(&self) -> crate::HeapStatistics {
         self.world.heap_statistics()
+    }
+
+    /// Whether every variable is kept to its method's end rather than to
+    /// its last read (`r[runtime.memory.variable-lifetime]`): from
+    /// `attach_debugger` to the end of the run in which the debugger went.
+    /// No stress mode sets it.
+    pub fn keeps_every_variable(&self) -> bool {
+        self.world.keeps_every_variable()
     }
 
     /// The collector's counts and pauses since the process started, plus the

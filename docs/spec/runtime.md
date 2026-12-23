@@ -670,6 +670,39 @@ across every collection and every move, and from a replaced object to
 its replacement under ForwardIdentity. A value object's hash follows its
 `=`.
 
+r[runtime.memory.variable-lifetime]
+A variable -- an argument, a slot of a method or a block, a loop's or a
+conditional's temporary -- reaches its object until its last read: once no
+way on from where its activation stands reads the variable before it is
+assigned again, it keeps nothing alive. An argument of a send is read when
+the send takes it, and from then on only what the callee still needs of it
+keeps it. Where a variable's last read lies is decided by the body as it is
+compiled, never by whether, or how, the body was compiled to machine code.
+Kept beyond that are
+
+- the receiver, `self`, until its activation ends;
+- the values a block captured, a variable it shares with its activation
+  among them, while the block is reachable, and while it runs until it
+  returns;
+- a variable a block reads or writes in the activation itself -- the block
+  of a conditional whose receiver is no Boolean, where it assigns the
+  variable -- from the making of such a block to the activation's end, and
+  for as long as such a block is reachable;
+- the arguments of `on:do:`, `ensure:` and `ifCurtailed:`, and so what
+  `retry` runs again, until their activation ends;
+- every variable of every activation, to its activation's end, from the
+  attachment of a debugger to the end of the run in which it is detached:
+  what was dropped before the attachment is not available, and a frame that
+  lacks an argument, a captured value or the vector its variables share
+  refuses a restart;
+- every variable of an activation whose body is past the bounds of the
+  analysis, to its activation's end. The bounds are far past any body the
+  core library, the corpus or the benchmarks compile to, and the body alone
+  decides whether it is past them.
+
+What keeps nothing alive is seen through a `WeakArray` or an `Ephemeron`
+alone: no program reads a variable that was dropped.
+
 r[runtime.memory.weak]
 A `WeakArray` holds its elements weakly: an element nothing else reaches
 becomes `nil` at a collection, and until then it is answered as stored.

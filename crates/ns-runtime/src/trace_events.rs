@@ -933,6 +933,9 @@ pub enum InvalidationCause {
     /// A breakpoint patched or restored a body the copy inlined, or
     /// switched a method's fast path.
     Breakpoint,
+    /// A debugger was attached, or the run it was attached in ended: which
+    /// variables a frame keeps changed for every body.
+    Debugger,
     /// The invalidate stress mode's round.
     Stress,
 }
@@ -946,6 +949,7 @@ impl InvalidationCause {
             InvalidationCause::ReclaimedId => "reclaimed-id",
             InvalidationCause::MovedFeedbackBase => "moved-feedback-base",
             InvalidationCause::Breakpoint => "breakpoint",
+            InvalidationCause::Debugger => "debugger",
             InvalidationCause::Stress => "stress",
         }
     }

@@ -43,8 +43,8 @@ use std::rc::Rc;
 use crate::Value;
 use crate::bytecode::{CodeKind, CompiledCode};
 use crate::heap::{
-    ActivationReference, ClassReference, CodeId, Heap, MachineFrame, MachineKind, ObjectReference,
-    Word,
+    ActivationReference, ClassReference, CodeId, Heap, KeptForBlock, MachineFrame, MachineKind,
+    ObjectReference, Word,
 };
 use crate::interpreter::Mutator;
 use crate::mixin::MixinMethod;
@@ -567,6 +567,7 @@ pub(crate) fn machine_frame(
         index: _,
         described: _,
         raw_words: _,
+        notes_retained,
     } = installed;
     let kind = match (method, code.kind) {
         (Some(method), _) => MachineKind::method(method.selector),
@@ -586,6 +587,7 @@ pub(crate) fn machine_frame(
         addresses_own_slots: code.addresses_own_slots,
         reifies: *reifies,
         inlined: false,
+        notes_retained: *notes_retained,
         caller,
     }
 }
@@ -617,6 +619,7 @@ fn scope_frame(
         addresses_own_slots: scope.code.addresses_own_slots,
         reifies: false,
         inlined: true,
+        notes_retained: scope.notes_retained,
         caller,
     }
 }
@@ -638,7 +641,7 @@ fn materialize_scopes(
     below: bool,
     walk: &mut Walk,
 ) -> (u32, u32, Rc<CompiledCode>) {
-    if inlined.holds_eliminated_blocks() {
+    if inlined.holds_eliminated_blocks() || inlined.notes_retained() {
         walk.blocks.push(BlocksAt {
             offset,
             register_base,
@@ -1151,26 +1154,7 @@ pub(crate) fn materialize_blocks(mutator: &mut Mutator<'_>, points: &[BlocksAt])
             activations[stopped.scope.0 as usize] =
                 Some(mutator.heap.machine_activation_at(offset));
         }
-        // The blocks live at the point: held in a register, or run by a
-        // scope of the chain.
-        let mut live: Vec<EliminatedId> = Vec::new();
-        for stopped in chain {
-            let run = metadata.scopes[stopped.scope.0 as usize]
-                .as_ref()
-                .and_then(|scope| scope.block);
-            let held = stopped
-                .locations
-                .iter()
-                .filter_map(|(_, location)| match location {
-                    Location::EliminatedBlock(block) => Some(*block),
-                    _ => None,
-                });
-            for block in run.into_iter().chain(held) {
-                if !live.contains(&block) {
-                    live.push(block);
-                }
-            }
-        }
+        let live = live_blocks(&stopped_at.point);
         let mut made: Vec<(EliminatedId, ObjectReference<'_>)> = Vec::new();
         while made.len() < live.len() {
             let waiting = |block: EliminatedId| {
@@ -1232,7 +1216,80 @@ pub(crate) fn materialize_blocks(mutator: &mut Mutator<'_>, points: &[BlocksAt])
                 stopped_at.below,
             );
         }
+        // A frame that made a block naming its registers by reference is
+        // reified in the interpreter, whose `MakeClosure` made the closure
+        // over it, and so goes on in its body's twin, which keeps the flag. Last, since a
+        // frame that runs an eliminated block names its closure only now.
+        for stopped in chain {
+            let notes = match &metadata.scopes[stopped.scope.0 as usize] {
+                Some(scope) => scope.notes_retained,
+                None => metadata.notes_retained,
+            };
+            if notes
+                && let Some(activation) = activations[stopped.scope.0 as usize]
+                && mutator.heap.retains_registers(activation)
+            {
+                let _ = mutator.heap.reify(activation);
+            }
+        }
     }
+}
+
+/// The eliminated blocks live at `point`: held in a register, or run by a
+/// scope of its chain.
+fn live_blocks(point: &InlinedAt) -> Vec<EliminatedId> {
+    let mut live: Vec<EliminatedId> = Vec::new();
+    for stopped in point.chain() {
+        let run = point.metadata.scopes[stopped.scope.0 as usize]
+            .as_ref()
+            .and_then(|scope| scope.block);
+        let held = stopped
+            .locations
+            .iter()
+            .filter_map(|(_, location)| match location {
+                Location::EliminatedBlock(block) => Some(*block),
+                _ => None,
+            });
+        for block in run.into_iter().chain(held) {
+            if !live.contains(&block) {
+                live.push(block);
+            }
+        }
+    }
+    live
+}
+
+/// The registers the blocks live at `stopped_at` captured of each home's
+/// activation, while the exit has made none of them: the blocks a frame
+/// waiting at a poll holds, or runs, hold their values nowhere else
+/// (`Heap::keep_for_blocks`).
+pub(crate) fn captured_of_the_home(stopped_at: &BlocksAt) -> Vec<KeptForBlock> {
+    let metadata = &stopped_at.point.metadata;
+    let chain = stopped_at.point.chain();
+    live_blocks(&stopped_at.point)
+        .into_iter()
+        .map(|block| {
+            let facts = &metadata.blocks[block.0 as usize];
+            let home = match &metadata.scopes[facts.home.0 as usize] {
+                Some(scope) => {
+                    let Some(stopped) = chain.iter().find(|stopped| stopped.scope == facts.home)
+                    else {
+                        unreachable!(
+                            "internal: a live block's home is a scope of the point's chain"
+                        );
+                    };
+                    stopped_at.register_base
+                        + u32::from(stopped.offset)
+                        + u32::from(scope.code.argument_count)
+                }
+                None => stopped_at.offset,
+            };
+            KeptForBlock {
+                home,
+                registers: facts.copied.clone().into(),
+            }
+        })
+        .collect()
 }
 
 /// The closure of the eliminated block `facts` describes, over `home`, the

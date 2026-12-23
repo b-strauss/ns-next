@@ -795,6 +795,8 @@ mod tests {
     /// instance caches `Maker`, never an `A`. `drive` leaves `probe:`
     /// monomorphic on `A`, `poly:` polymorphic on `A`, `B` and `D`, and
     /// `mega:` megamorphic, so that the global cache holds `A`'s entry.
+    /// `drive` answers `a` so that `A` lives until it returns: a collection
+    /// inside it would free the guard, and a later class of it mint it.
     const GUARDS: &str = indoc! {"
         Newspeak3
         'Test'
@@ -863,6 +865,7 @@ mod tests {
             mega: D new.
             mega: E new.
             mega: F new.
+            ^a
           )
         )
     "};

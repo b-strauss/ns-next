@@ -738,7 +738,14 @@ impl Interpreter {
     /// cleared, so that the new remote meets no stop it never asked for.
     /// A pause the remote asks while no run executes stops the next run's
     /// first activation at its first statement start.
+    ///
+    /// From here to the end of the run in which the debugger goes, no
+    /// variable is dropped after its last read
+    /// (`Heap::keeps_every_variable`;
+    /// `r[runtime.memory.variable-lifetime]`), so that every one can be
+    /// shown.
     pub fn attach_debugger(&mut self) -> DebugRemote {
+        self.keep_every_variable(true);
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
         let words = self.enter(|mutator| mutator.heap.machine_words_handle());
@@ -776,6 +783,41 @@ impl Interpreter {
             attachments,
             attachment,
         )
+    }
+
+    /// Keeps every variable to its method's end from here on, or each to its
+    /// last read again. The optimized code there is follows the other rule
+    /// -- what it calls dead it may have written back nowhere, and what it
+    /// needs a collection may drop -- so that it goes first, with the frame
+    /// that waits at a poll to go back into it; and so do the sets every
+    /// body kept.
+    fn keep_every_variable(&mut self, keeps: bool) {
+        self.enter(|mutator| {
+            if mutator.heap.keeps_every_variable() == keeps {
+                return;
+            }
+            crate::jit::deoptimize_stopped_at_poll(mutator);
+            crate::jit::invalidate_all_optimized(
+                mutator,
+                crate::trace_events::InvalidationCause::Debugger,
+            );
+            mutator.heap.set_keeps_every_variable(keeps);
+            // Its events, recorded between runs, are delivered now rather
+            // than wait for a run that may never come.
+            if mutator.jit.tracer.flush_due() {
+                crate::trace_events::flush(mutator);
+            }
+        });
+    }
+
+    /// A host's run is over: once its debugger is gone, nothing keeps every
+    /// variable any more. Not before, since a block an evaluation made may
+    /// read a frame of that run by reference
+    /// (`docs/design/debugger.md`, "Evaluation").
+    pub(crate) fn end_keeping_every_variable(&mut self) {
+        if self.debugger.is_none() {
+            self.keep_every_variable(false);
+        }
     }
 
     /// Serves the debugger's bits at the run loop's safepoint, before

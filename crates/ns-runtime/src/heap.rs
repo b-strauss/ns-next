@@ -20,7 +20,8 @@
 
 use crate::Symbol;
 use crate::builtins::primitive::ElementKind;
-use crate::bytecode::CompiledCode;
+use crate::bytecode::leftovers::Asked;
+use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::IdentityMap;
 use crate::interpreter::inline_cache::SiteSlide;
 use crate::interpreter::instantiate::InitializerBody;
@@ -816,6 +817,29 @@ struct ActivationStack {
     machine_words: MachineWords,
     /// What each frame whose flags say `trapped` was thrown out of.
     trapped: TrappedFrames,
+    /// Whether every variable is kept to its method's end, rather than to
+    /// its last read (`Heap::keeps_every_variable`).
+    keeps_every_variable: bool,
+    /// Whether an expression the debugger, or the pause stress mode,
+    /// evaluates runs above one of the frames: its block reads that frame by
+    /// reference, which no body's analysis knows, so every variable is kept
+    /// meanwhile (`Heap::set_evaluation_runs`).
+    evaluation_runs: bool,
+    /// The registers of the activations on top that blocks optimized code
+    /// eliminated captured, while their frame waits to go back into that
+    /// code (`Heap::keep_for_blocks`).
+    #[cfg(ns_jit)]
+    kept_for_blocks: Vec<KeptForBlock>,
+}
+
+/// What a block that exists in no object captured of its home's activation
+/// (`Heap::keep_for_blocks`).
+#[cfg(ns_jit)]
+pub(crate) struct KeptForBlock {
+    /// The home's activation, by its header's offset.
+    pub(crate) home: u32,
+    /// The registers whose values the block was handed.
+    pub(crate) registers: Box<[u16]>,
 }
 
 /// The optimized copy a trap threw a frame out of, and when: what decides
@@ -1179,6 +1203,9 @@ pub(crate) struct MachineDivorce {
     pub(crate) program_counter_register: u16,
     /// `retains_registers`' bit in the flags word.
     pub(crate) retains_registers_bit: i32,
+    /// A flags word that says nothing, for a frame no push and no prologue
+    /// wrote one of.
+    pub(crate) no_flags: u64,
     pub(crate) program_counter_displacement: i32,
     pub(crate) sender_displacement: i32,
     pub(crate) uncontinuable_displacement: i32,
@@ -1223,6 +1250,11 @@ pub(crate) struct MachineFrame {
     /// level as the push records them, its flags word whole, with a
     /// generation of its own in a debug build.
     pub(crate) inlined: bool,
+    /// Whether its code, which reifies no frame, notes in the flags word
+    /// that it made a block naming the frame's registers by reference
+    /// (`jit::optimizing::graph::Node::NoteRetained`): the word's
+    /// `retains_registers` is then the code's, and kept.
+    pub(crate) notes_retained: bool,
     /// The caller's offset and the top the frame was pushed at; `None`
     /// for a leaf's view of its own frame, whose caller nothing reads.
     pub(crate) caller: Option<(u32, usize)>,
@@ -1353,33 +1385,11 @@ impl MachineFrame {
 /// since a frame's offset is below the reservation's 2^31 words.
 const NO_FRAME: u32 = u32::MAX;
 
-/// What the collector's pre-pass writes into every register no frame reads
-/// before it writes it (`Heap::trace_stack`), and what a frame object
-/// takes for such a register when an activation is suspended or divorced:
-/// nil in a release build, so that nothing a callee or a popped frame left
-/// there is traced again. A debug build writes `Word::DEAD_REGISTER`
-/// there instead, and into every scratch register a push hands out and
-/// every register a pop gives back above a callee
-/// (`FrameStack::give_back_dead_registers`), and refuses an instruction's
-/// read of it (`assert_live_register`): the dynamic net under the leftover
-/// analysis, which says nothing reads such a register before it writes
-/// it. The word is one no `Value` can be -- the tag no constructor makes
-/// -- since a number such as the `SmallInteger` `0x5EAD_5EAD` a program
-/// could compute as well, and a read of it would pass unseen; the
-/// tracers, which take a word naming no object as a number, pass over it.
-#[inline(always)]
-fn dead_register() -> Word {
-    #[cfg(debug_assertions)]
-    return Word::DEAD_REGISTER;
-    #[cfg(not(debug_assertions))]
-    return Word::NIL;
-}
-
 /// Refuses, in a debug build, an instruction's read of a register no
 /// instruction wrote: `bits`, register `index` of the frame at `offset`,
-/// must not be `dead_register`'s word. Bulk copies of a frame's registers
-/// -- a reification's, a suspension's, a divorce's, a trace -- are not
-/// reads of this kind: they nil such words instead.
+/// must not be `Word::DEAD_REGISTER`. A trace, a suspension and a divorce
+/// are no reads of this kind, and what looks into a frame that did not
+/// write the register asks `Heap::activation_held` or `Heap::frame_held`.
 #[cfg(debug_assertions)]
 #[inline(always)]
 fn assert_live_register(offset: u32, index: u16, bits: u64) {
@@ -1424,7 +1434,7 @@ fn debug_assert_arity(code: &crate::bytecode::CompiledCode, given: usize) {
 /// it writes it (`bytecode::leftovers`, which the lowerings check and the
 /// decoder holds an image to) and which the collector's pre-pass nils
 /// before a trace (`Heap::trace_stack`). A debug build writes
-/// `dead_register`'s word into the scratch, so that a read of one is
+/// `Word::DEAD_REGISTER` into the scratch, so that a read of one is
 /// refused. A `local_count` below the arguments and the header's numbers,
 /// which an image may carry, names no temporary.
 #[inline(always)]
@@ -1435,7 +1445,7 @@ fn fill_temporaries(temporaries: &mut [u64], local_count: u16, argument_count: u
     let (named_registers, scratch) = temporaries.split_at_mut(named);
     named_registers.fill(Word::NIL.bits());
     #[cfg(debug_assertions)]
-    scratch.fill(dead_register().bits());
+    scratch.fill(Word::DEAD_REGISTER.bits());
     #[cfg(not(debug_assertions))]
     let _ = scratch;
 }
@@ -1478,8 +1488,9 @@ fn nil_unclaimed(words: &mut [u64], claimed: &[Range<usize>], range: Range<usize
 struct FrameWindow {
     /// The stack word of the frame's register 0, its first argument.
     start: usize,
-    /// The stack word of the first register above the header: no word
-    /// below it is written.
+    /// The stack word of the frame's header, where its arguments end.
+    header: usize,
+    /// The stack word of the first register above the header.
     registers: usize,
     /// The window's end, or the top where that is lower: no word at or
     /// past it is written.
@@ -1492,14 +1503,15 @@ struct FrameWindow {
 
 impl FrameWindow {
     /// Whether `nil` would write nothing: every word it may write -- from
-    /// the lower of the first tainted register, `first_tainted`, and the
-    /// callee's header up -- lies in the lowest window of `claimed`, as a
-    /// deep recursion's frames, each covered by its callee's window, do.
+    /// the lower of the first dead register above the header, `first_dead`,
+    /// and the callee's header up -- lies in the lowest window of `claimed`,
+    /// as a deep recursion's frames, each covered by its callee's window,
+    /// do.
     #[inline(always)]
-    fn untouched(&self, claimed: &[Range<usize>], first_tainted: Option<u16>) -> bool {
-        let tainted = first_tainted.map(|register| self.start + usize::from(register));
-        let lowest = match (tainted, self.callee_header) {
-            (Some(tainted), Some(callee_header)) => tainted.min(callee_header),
+    fn untouched(&self, claimed: &[Range<usize>], first_dead: Option<u16>) -> bool {
+        let dead = first_dead.map(|register| self.start + usize::from(register));
+        let lowest = match (dead, self.callee_header) {
+            (Some(dead), Some(callee_header)) => dead.min(callee_header),
             (Some(lowest), None) | (None, Some(lowest)) => lowest,
             (None, None) => return true,
         };
@@ -1510,21 +1522,27 @@ impl FrameWindow {
                 .is_some_and(|window| window.start <= from && window.end >= self.until)
     }
 
-    /// Writes `filler` into the registers of `tainted` and, where a callee
-    /// lies on the slots, into every register from its header up, but
-    /// never into a word of `claimed`, the windows of the frames above
-    /// that reach into this one (`nil_unclaimed`).
+    /// Writes `filler` into the registers of `dead` above the header and,
+    /// where a callee lies on the slots, into every register from its
+    /// header up, but never into a word of `claimed`, the windows of the
+    /// frames above that reach into this one (`nil_unclaimed`), nor into one
+    /// of `arguments`, the arguments of the frame above, that it still
+    /// needs: such a word is the callee's argument and this frame's slot,
+    /// and dead only where neither needs it.
     fn nil(
         &self,
         words: &mut [u64],
         claimed: &[Range<usize>],
-        tainted: &[Range<u16>],
+        dead: &[Range<u16>],
+        arguments: &CalleeArguments,
         filler: u64,
     ) {
-        for range in tainted {
+        for range in dead {
             let from = (self.start + usize::from(range.start)).max(self.registers);
             let until = (self.start + usize::from(range.end)).min(self.until);
-            nil_unclaimed(words, claimed, from..until, filler);
+            arguments.for_each_unneeded(from..until, |run| {
+                nil_unclaimed(words, claimed, run, filler);
+            });
         }
         if let Some(callee_header) = self.callee_header {
             nil_unclaimed(
@@ -1536,11 +1554,12 @@ impl FrameWindow {
         }
     }
 
-    /// Hands `tracer` every word of the window below the top -- its
-    /// arguments, header and registers -- but those of `claimed`, which
-    /// the frames above trace: called once `nil` has run, after which no
-    /// frame writes these words, since a frame below writes only words its
-    /// frames above do not claim.
+    /// Hands `tracer` every word of the window below the top -- its header
+    /// and registers, the slots its callee's arguments are among them, but
+    /// not its own arguments, which its sender has too -- but those of
+    /// `claimed`, which the frames above trace: called once `nil` has run,
+    /// after which no frame writes these words, since a frame below writes
+    /// only words its frames above do not claim.
     #[inline(always)]
     fn trace<T: crate::trace::Tracer>(
         &self,
@@ -1548,40 +1567,99 @@ impl FrameWindow {
         claimed: &[Range<usize>],
         tracer: &mut T,
     ) {
-        for_each_unclaimed(claimed, self.start..self.until, |run| {
+        for_each_unclaimed(claimed, self.header..self.until, |run| {
             trace_words(&mut words[run], tracer)
         });
     }
 }
 
-/// A frame the pre-pass's walk met before its body kept the set the frame
-/// needs (`Heap::trace_stack`), nilled once the fill has kept it. 72
-/// bytes, which `docs/design/memory.md`'s bound of the walk's transient
-/// memory counts ("What the collector traces"), pinned by
-/// `a_deferred_frame_is_72_bytes`.
-struct DeferredFrame {
-    code_index: usize,
-    program_counter: u32,
-    window: FrameWindow,
-    /// Where the windows above that reached into this frame's when the
-    /// walk met it lie among the walk's recorded claims.
-    claims: Range<usize>,
+/// The arguments of the frame the pre-pass's walk met just before, which
+/// it left to the frame below: the words of a callee's arguments are its
+/// sender's slots, and only both together know whether one is dead.
+#[derive(Default)]
+struct CalleeArguments {
+    /// The stack words of the arguments.
+    words: Range<usize>,
+    /// Those of them the callee needs no more, ascending and disjoint.
+    dead: Vec<Range<usize>>,
 }
 
-/// The set the pre-pass looked up last, by body and program counter
-/// (`Heap::trace_stack`): a deep recursion's frames run one body at one
-/// program counter, so each but the first skips the lookup of its code
-/// row, the borrow of the body's sets and their search.
+impl CalleeArguments {
+    /// Takes the arguments of the frame of `window`, whose dead registers
+    /// are `dead`.
+    fn take(&mut self, window: &FrameWindow, dead: &[Range<u16>]) {
+        self.words = window.start..window.header;
+        self.dead.clear();
+        for range in dead {
+            let from = window.start + usize::from(range.start);
+            if from >= window.header {
+                break;
+            }
+            let until = (window.start + usize::from(range.end)).min(window.header);
+            self.dead.push(from..until);
+        }
+    }
+
+    /// Hands `visit` each run of the words of `range` but those of an
+    /// argument the callee needs.
+    #[inline(always)]
+    fn for_each_unneeded(&self, range: Range<usize>, mut visit: impl FnMut(Range<usize>)) {
+        let shared = self.words.start.max(range.start)..self.words.end.min(range.end);
+        if shared.is_empty() {
+            visit(range);
+            return;
+        }
+        if range.start < shared.start {
+            visit(range.start..shared.start);
+        }
+        for dead in &self.dead {
+            let run = dead.start.max(shared.start)..dead.end.min(shared.end);
+            if !run.is_empty() {
+                visit(run);
+            }
+        }
+        if shared.end < range.end {
+            visit(shared.end..range.end);
+        }
+    }
+
+    /// Decides the arguments alone that are no slots of the frame below,
+    /// whose window ends at `end` -- a callee pushed above its sender's
+    /// window, or the bottom frame, for which `end` is 0: writes `filler`
+    /// into the dead ones, traces every one and claims them.
+    fn settle<T: crate::trace::Tracer>(
+        &self,
+        end: usize,
+        words: &mut [u64],
+        claimed: &mut Vec<Range<usize>>,
+        filler: u64,
+        tracer: &mut T,
+    ) {
+        let own = self.words.start.max(end)..self.words.end;
+        if own.is_empty() {
+            return;
+        }
+        self.for_each_unneeded(own.clone(), |run| words[run].fill(filler));
+        trace_words(&mut words[own.clone()], tracer);
+        claim(claimed, own);
+    }
+}
+
+/// The set the pre-pass looked up last, by body, program counter and
+/// question (`Heap::trace_stack`): a deep recursion's frames run one body
+/// at one program counter, so each but the first skips the lookup of its
+/// code row, the borrow of the body's sets and their search.
 struct LastSet<'code> {
     code_index: usize,
     program_counter: u32,
+    asked: Asked,
     #[cfg(debug_assertions)]
     code: &'code CompiledCode,
-    /// The kept set, `None` if no fill has kept it yet.
-    tainted: Option<std::cell::Ref<'code, [Range<u16>]>>,
-    /// The first register of the kept set, `None` if it is empty or not
-    /// kept (`FrameWindow::untouched`).
-    first_tainted: Option<u16>,
+    /// The kept set.
+    dead: std::cell::Ref<'code, [Range<u16>]>,
+    /// The first dead register above the header, `None` if there is none
+    /// (`FrameWindow::untouched`).
+    first_dead: Option<u16>,
     /// Where the slots of the send at the program counter end, relative
     /// to a frame's start, `None` if the instruction there sends nothing;
     /// decoded the first time a callee on the slots asks.
@@ -1589,56 +1667,52 @@ struct LastSet<'code> {
     slot_end: Option<Option<usize>>,
 }
 
+/// The body of code row `code_index`, which a running frame names.
+fn running_code(tables: &Tables, code_index: usize) -> &CompiledCode {
+    let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
+        unreachable!("internal: a running frame names a live code row")
+    };
+    &entry.code
+}
+
 impl<'code> LastSet<'code> {
-    /// The set of the body in code row `code_index` before
-    /// `program_counter`, kept in `last` for the frame below.
+    /// Whether this is the set `asked` answers of the body in code row
+    /// `code_index` at `program_counter`.
     #[inline(always)]
-    fn of_body<'last>(
-        last: &'last mut Option<LastSet<'code>>,
-        tables: &'code Tables,
-        code_index: usize,
-        program_counter: u32,
-    ) -> &'last mut LastSet<'code> {
-        let hit = last.as_ref().is_some_and(|set| {
-            set.code_index == code_index && set.program_counter == program_counter
-        });
-        if !hit {
-            LastSet::look_up(last, tables, code_index, program_counter);
-        }
-        match last {
-            Some(set) => set,
-            None => unreachable!("internal: the set was just looked up"),
-        }
+    fn is_of(&self, code_index: usize, program_counter: u32, asked: Asked) -> bool {
+        self.code_index == code_index
+            && self.program_counter == program_counter
+            && self.asked == asked
     }
 
-    /// Looks the set up afresh: `of`'s miss, out of line so that a hit
-    /// stays a comparison.
+    /// Looks the set up; `None` where no fill has kept it yet. Out of line
+    /// so that a frame that asks what the frame above it asked stays a
+    /// comparison (`is_of`).
     #[inline(never)]
     fn look_up(
-        last: &mut Option<LastSet<'code>>,
         tables: &'code Tables,
         code_index: usize,
         program_counter: u32,
-    ) {
-        let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
-            unreachable!("internal: a running frame names a live code row")
-        };
-        let code: &'code CompiledCode = &entry.code;
-        let tainted = code.kept_tainted_before(program_counter);
-        let first_tainted = tainted
-            .as_ref()
-            .and_then(|tainted| tainted.first())
-            .map(|range| range.start);
-        *last = Some(LastSet {
+        asked: Asked,
+    ) -> Option<LastSet<'code>> {
+        let code = running_code(tables, code_index);
+        let dead = code.kept_registers_at(program_counter, asked)?;
+        let registers = code.argument_count.saturating_add(HEADER_REGISTERS);
+        let first_dead = dead
+            .iter()
+            .find(|range| range.end > registers)
+            .map(|range| range.start.max(registers));
+        Some(LastSet {
             code_index,
             program_counter,
+            asked,
             #[cfg(debug_assertions)]
             code,
-            tainted,
-            first_tainted,
+            dead,
+            first_dead,
             #[cfg(debug_assertions)]
             slot_end: None,
-        });
+        })
     }
 
     /// Checks that a callee lies on the frame's slots, where `callee`, its
@@ -1679,6 +1753,50 @@ impl<'code> LastSet<'code> {
             .map(|(base, sources)| usize::from(base) + sources.len());
         self.slot_end = Some(slot_end);
         slot_end
+    }
+}
+
+/// A set the pre-pass's walk needs and no fill has kept: the body's code
+/// row, and what is asked of it.
+type MissingSet = (usize, (u32, Asked));
+
+/// Fills the sets of registers every frame from the one at `offset` down
+/// asks for and no fill has kept yet, body by body, each body's from one
+/// pass over it each way (`CompiledCode::fill_registers_at`), so that a
+/// collection that meets a body at many new program counters -- a deep
+/// recursion through it, the first collection of a run -- decodes and
+/// analyses it once rather than once per program counter.
+/// `callee_delivers` says whether the frame above that one does.
+#[cold]
+#[inline(never)]
+fn fill_missing_sets(
+    stack: &ActivationStack,
+    tables: &Tables,
+    offset: u32,
+    mut callee_delivers: bool,
+) {
+    let mut missing: Vec<MissingSet> = Vec::new();
+    let mut next = Some(offset);
+    while let Some(offset) = next {
+        let (code_index, program_counter) = stack.stands_at(offset);
+        let asked = stack.asks(stack.flags(offset), callee_delivers);
+        let ask = (code_index, (program_counter, asked));
+        // A deep recursion's frames ask one question after another.
+        if missing.last() != Some(&ask)
+            && running_code(tables, code_index)
+                .kept_registers_at(program_counter, asked)
+                .is_none()
+        {
+            missing.push(ask);
+        }
+        callee_delivers = stack.continuation(offset).is_none();
+        next = stack.caller(offset);
+    }
+    missing.sort_unstable();
+    missing.dedup();
+    for body in missing.chunk_by(|first, second| first.0 == second.0) {
+        let asks: Vec<(u32, Asked)> = body.iter().map(|(_, ask)| *ask).collect();
+        running_code(tables, body[0].0).fill_registers_at(&asks);
     }
 }
 
@@ -1728,10 +1846,10 @@ fn claim_merging(claimed: &mut Vec<Range<usize>>, window: Range<usize>) {
 /// (`Heap::frame_field_of_register`): the arguments, then the registers
 /// above the header, the header itself left out; every field past `end`
 /// nil, and every field of a register of `dead` -- ranges of register
-/// numbers, which the frame does not read before it writes them -- nil
-/// as well, since such a register may hold a word a callee or a popped
-/// frame left, naming an object since moved or reclaimed, and a frame
-/// object is traced as it lies. Answers whether a copied word names a
+/// numbers, which the frame needs no more -- `Word::DEAD_REGISTER`, since
+/// such a register may hold a word a callee or a popped frame left, naming
+/// an object since moved or reclaimed, and a frame object is traced as it
+/// lies. Answers whether a copied word names a
 /// young object, which an old frame object must then be remembered for.
 fn copy_registers_out(
     stack_words: &[u64],
@@ -1765,7 +1883,7 @@ fn copy_registers_out(
         for fields_range in [arguments, registers] {
             let until = fields_range.end.min(fields.len());
             if fields_range.start < until {
-                fields[fields_range.start..until].fill(Word::NIL.bits());
+                fields[fields_range.start..until].fill(Word::DEAD_REGISTER.bits());
             }
         }
     }
@@ -1786,6 +1904,65 @@ fn copy_registers_out(
 }
 
 impl ActivationStack {
+    /// The code row of the frame at `offset` and the program counter its
+    /// header stores.
+    #[inline(always)]
+    fn stands_at(&self, offset: u32) -> (usize, u32) {
+        // A program counter is an instruction's index, and a body has at
+        // most `INSTRUCTION_LIMIT` of them.
+        (
+            frames::number_as_usize(self.header_word(offset, frame_header::CODE)),
+            frames::number_as_u32(self.header_word(offset, frame_header::PROGRAM_COUNTER)),
+        )
+    }
+
+    /// `dead`, the registers the body of the frame at `offset` says it needs
+    /// no more, without those a block that is no object yet was handed
+    /// (`Heap::keep_for_blocks`); `None` where it was handed none.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    fn dead_but_kept_for_blocks(
+        &self,
+        offset: u32,
+        dead: &[Range<u16>],
+    ) -> Option<Vec<Range<u16>>> {
+        if self.kept_for_blocks.is_empty() {
+            return None;
+        }
+        let mut kept: Vec<u16> = self
+            .kept_for_blocks
+            .iter()
+            .filter(|kept| kept.home == offset)
+            .flat_map(|kept| kept.registers.iter().copied())
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        kept.sort_unstable();
+        Some(crate::bytecode::leftovers::ranges_without(dead, &kept))
+    }
+
+    /// What is asked of the registers of a frame whose flags are `flags`,
+    /// at the program counter it stands at (`leftovers::Asked`).
+    /// `callee_delivers` says whether the frame above it is its callee and
+    /// delivers its value to it (`Continuation::Deliver`): the callee has
+    /// the arguments then, and the frame goes on after the send. Whatever
+    /// else may stand above -- a future's `resolve`, after which the
+    /// instruction runs again, a block an unwind runs, an evaluation -- the
+    /// frame is asked as it is on top, which never calls dead what the
+    /// other question keeps.
+    #[inline(always)]
+    fn asks(&self, flags: FrameFlags, callee_delivers: bool) -> Asked {
+        let retaining = flags.retains_registers;
+        if self.keeps_every_variable || self.evaluation_runs {
+            Asked::Tainted
+        } else if callee_delivers {
+            Asked::InSend { retaining }
+        } else {
+            Asked::Before { retaining }
+        }
+    }
+
     /// An empty stack in a reservation of its own, or running out of
     /// memory when the operating system grants no address space, as the
     /// object space does.
@@ -1797,6 +1974,10 @@ impl ActivationStack {
             live: 0,
             machine_words: machine_words.clone(),
             trapped: TrappedFrames::default(),
+            keeps_every_variable: false,
+            evaluation_runs: false,
+            #[cfg(ns_jit)]
+            kept_for_blocks: Vec::new(),
         }
     }
 
@@ -1942,7 +2123,7 @@ impl ActivationStack {
     /// registers a callee that lay on its slots gives back -- from the
     /// callee's header up -- are dead, and the collector's pre-pass nils
     /// them before any trace (`Heap::trace_stack`); a debug build writes
-    /// `dead_register`'s word there, so that a read of one is refused.
+    /// `Word::DEAD_REGISTER` there, so that a read of one is refused.
     #[inline(always)]
     fn take_off_words(&mut self, offset: u32, flags: FrameFlags, caller: Word) {
         debug_assert!(
@@ -1954,7 +2135,7 @@ impl ActivationStack {
         #[cfg(debug_assertions)]
         if (offset as usize) < top {
             self.frames
-                .give_back_dead_registers(offset as usize, top, dead_register().bits());
+                .give_back_dead_registers(offset as usize, top, Word::DEAD_REGISTER.bits());
             return;
         }
         self.frames.lower_top(top);
@@ -9032,7 +9213,8 @@ impl<'gc> Heap<'gc> {
     /// The whole of `frame`'s contents as values, its registers split at its
     /// code's argument count. `image::encode::encode_frame` writes a whole
     /// frame record and `GraphTable::visit_frame` walks a whole frame's
-    /// references; both need every field. Not for a hot path: it copies
+    /// references; both need every field. A register the divorce dropped is
+    /// nil, since nothing reads it and no record has a word for it. Not for a hot path: it copies
     /// every register out.
     ///
     /// Only for a dead frame, which is also the encoder's precondition: it
@@ -9046,7 +9228,14 @@ impl<'gc> Heap<'gc> {
         );
         let mut arguments: Vec<Value<'gc>> = self.frame_words(frame)[frame_field::COUNT..]
             .iter()
-            .map(|bits| self.load(Word::from_bits(*bits)))
+            .map(|bits| Word::from_bits(*bits))
+            .map(|word| {
+                self.load(if word.is_dead_register() {
+                    Word::NIL
+                } else {
+                    word
+                })
+            })
             .collect();
         let temporaries = arguments.split_off(self.frame_argument_count(frame));
         FrameRecord {
@@ -9603,6 +9792,83 @@ impl<'gc> Heap<'gc> {
         }
     }
 
+    /// Whether every variable is kept to its method's end rather than to its
+    /// last read (`r[runtime.memory.variable-lifetime]`): from the moment a
+    /// debugger is attached to the end of that run, so that it can show
+    /// every variable of a frame. A stress mode never says so.
+    pub(crate) fn keeps_every_variable(&self) -> bool {
+        self.stack.keeps_every_variable
+    }
+
+    /// Says whether an evaluation runs from here on
+    /// (`debugger::evaluation`).
+    pub(crate) fn set_evaluation_runs(&mut self, runs: bool) {
+        self.stack.evaluation_runs = runs;
+    }
+
+    /// Register `index` of `activation`, `None` where the pre-pass dropped
+    /// what it held (`trace_stack`): what looks into a frame from outside it
+    /// asks, a debugger or a walk over the senders. A tainted register may
+    /// hold a word that is no value of the frame's and is the caller's to
+    /// leave out (`CompiledCode::tainted_before`); an argument never is one.
+    pub(crate) fn activation_held(
+        &self,
+        activation: ActivationReference,
+        index: u16,
+    ) -> Option<Value<'gc>> {
+        self.check_activation(activation);
+        let slot = self.register_slot(activation.offset, index);
+        let word = Word::from_bits(self.stack.frames.word(slot));
+        (!word.is_dead_register()).then(|| self.load(word))
+    }
+
+    /// `activation_held` of the register `index` of `frame`, whose
+    /// activation runs, is suspended or returned: `None` as well where the
+    /// suspension or the divorce kept nothing.
+    pub(crate) fn frame_held(&self, frame: FrameReference<'gc>, index: u16) -> Option<Value<'gc>> {
+        let words = self.frame_words(frame);
+        let word = match self.married_offset(words) {
+            Some(offset) => self.stack.frames.word(self.register_slot(offset, index)),
+            None => self
+                .dead_frame_field(frame, index)
+                .and_then(|field| words.get(frame_field::COUNT + field))
+                .copied()
+                .unwrap_or(Word::NIL.bits()),
+        };
+        let word = Word::from_bits(word);
+        (!word.is_dead_register()).then(|| self.load(word))
+    }
+
+    /// Decides `keeps_every_variable` from here on, and forgets every set
+    /// of registers a body kept for the other answer.
+    pub(crate) fn set_keeps_every_variable(&mut self, keeps: bool) {
+        self.stack.keeps_every_variable = keeps;
+        for entry in self.tables.codes.iter().flatten() {
+            entry.code.clear_register_sets();
+        }
+    }
+
+    /// Keeps, until `forget_kept_for_blocks`, the registers `kept` names
+    /// whatever their frames' bodies say: a block optimized code eliminated
+    /// was handed their values, which only its home's registers hold, and
+    /// is made of them if its frame does not go back into that code
+    /// (`jit::StoppedAtPoll`).
+    #[cfg(ns_jit)]
+    pub(crate) fn keep_for_blocks(&mut self, kept: Vec<KeptForBlock>) {
+        debug_assert!(
+            self.stack.kept_for_blocks.is_empty(),
+            "internal: one frame at a time waits at a poll"
+        );
+        self.stack.kept_for_blocks = kept;
+    }
+
+    /// Ends `keep_for_blocks`: the blocks were made, or their frame is back
+    /// in its code.
+    #[cfg(ns_jit)]
+    pub(crate) fn forget_kept_for_blocks(&mut self) {
+        self.stack.kept_for_blocks.clear();
+    }
+
     /// Marks `activation` as one whose registers must survive its return: it
     /// created a closure that reads enclosing frames by reference. The VM's
     /// `MakeClosure` is the one caller, and it marks exactly when the block
@@ -9615,6 +9881,13 @@ impl<'gc> Heap<'gc> {
         };
         self.stack
             .set_header_word(activation.offset, frame_header::FLAGS, flags.word());
+    }
+
+    /// Whether `retain_registers` marked `activation`.
+    #[cfg(ns_jit)]
+    pub(crate) fn retains_registers(&self, activation: ActivationReference) -> bool {
+        self.check_activation(activation);
+        self.stack.flags(activation.offset).retains_registers
     }
 
     /// Pops the top activation. If it was reified, its frame is divorced:
@@ -9684,12 +9957,9 @@ impl<'gc> Heap<'gc> {
     /// The divorce of the frame object at `frame` from the popped frame at
     /// stack offset `offset`, whose flags are `flags` and whose last stored
     /// program counter is the word `program_counter`. A frame that keeps
-    /// its registers keeps those below its body's `local_count` only --
-    /// the arguments, the copied values and the named temporaries, all a
-    /// block reaching them by reference can name -- and nil for every
-    /// scratch register, which may hold a word a callee left, and for
-    /// every register of an inlined block's temporaries, which no block
-    /// reaches by reference. Inline into
+    /// its registers keeps those its blocks name by reference
+    /// (`Asked::Returned`), which is all anything still reads of it, and
+    /// nil for every other. Inline into
     /// both of its callers, the pop above all: outlined once machine
     /// code's return became its second caller, it cost every pop of a
     /// reified frame a call and its spills.
@@ -9716,20 +9986,27 @@ impl<'gc> Heap<'gc> {
             let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
                 unreachable!("internal: a running frame names a live code row")
             };
-            let scratch = entry.code.local_count..u16::MAX;
-            // An inlined block's temporaries too, wherever the frame
-            // returned: every block made inside one holds a copy or the
-            // evaluation's vector, so no closure reads them by reference
-            // once the frame returned, and a frame object that kept them
-            // would keep an ended evaluation's objects
+            // An inlined block's temporaries are never kept, wherever the
+            // frame returned: every block made inside one holds a copy or
+            // the evaluation's vector, so no closure reads them by
+            // reference once the frame returned, and a frame object that
+            // kept them would keep an ended evaluation's objects
             // (`r[vm.compiler.inlined-temporaries-fresh]`). Their stretches
             // are not asked, since the program counter a return leaves in
             // the header may be the last send's.
-            let inlined = entry
-                .code
-                .inlined_lifetimes
-                .iter()
-                .map(|lifetime| lifetime.registers.clone());
+            let kept_every_variable;
+            let needed_no_more;
+            let dead = if stack.keeps_every_variable || stack.evaluation_runs {
+                let scratch = entry.code.local_count..u16::MAX;
+                let inlined = entry.code.inlined_lifetimes.iter();
+                kept_every_variable = std::iter::once(scratch)
+                    .chain(inlined.map(|lifetime| lifetime.registers.clone()))
+                    .collect::<Vec<_>>();
+                kept_every_variable.as_slice()
+            } else {
+                needed_no_more = entry.code.registers_at(0, Asked::Returned);
+                &needed_no_more
+            };
             let stack_words = stack.frames.words();
             let space_words = space.words_mut();
             let range = block_range(space_words, header_index(frame));
@@ -9738,7 +10015,7 @@ impl<'gc> Heap<'gc> {
                 start,
                 offset,
                 end,
-                std::iter::once(scratch).chain(inlined),
+                dead.iter().cloned(),
                 &mut space_words[range][FIELDS + frame_field::COUNT..],
             )
         };
@@ -9920,6 +10197,8 @@ impl<'gc> Heap<'gc> {
         // one sent to: a callee that lay on this one's slots covers its
         // registers from there up, which are dead.
         let mut callee_header = usize::MAX;
+        // Whether that activation delivers its value to this one.
+        let mut callee_delivers = false;
         for (position, offset) in suspended.into_iter().enumerate() {
             debug_assert_eq!(
                 offset, self.stack.innermost,
@@ -9931,6 +10210,8 @@ impl<'gc> Heap<'gc> {
                 None => Continuation::Deliver,
                 Some(row) => self.continuations.take(row),
             };
+            let asked = self.stack.asks(flags, callee_delivers);
+            callee_delivers = matches!(then, Continuation::Deliver);
             let (then, sender) = match then {
                 Continuation::ReturnToSuspended(suspended) => {
                     // Its sender is the suspended frame, so its frame names
@@ -9987,13 +10268,15 @@ impl<'gc> Heap<'gc> {
             let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
                 unreachable!("internal: a running frame names a live code row")
             };
-            // The registers the frame does not read before it writes them,
-            // as the pre-pass decides them (`trace_stack`): what a callee
-            // or a popped frame left there, which the frame object, traced
-            // as it lies, must not keep.
-            let tainted = entry
-                .code
-                .tainted_before(frames::number_as_u32(Word::from_bits(program_counter)));
+            // The registers the frame needs no more, as the pre-pass
+            // decides them (`trace_stack`): a variable past its last read
+            // and what a callee or a popped frame left there, which the
+            // frame object, traced as it lies, must not keep. An argument
+            // the frame needs no more its sender copies for itself.
+            let dead = entry.code.registers_at(
+                frames::number_as_u32(Word::from_bits(program_counter)),
+                asked,
+            );
             let space_words = space.words_mut();
             let range = block_range(space_words, header_index(frame.offset));
             let words = &mut space_words[range][FIELDS..];
@@ -10002,10 +10285,10 @@ impl<'gc> Heap<'gc> {
                 start,
                 header,
                 end,
-                tainted.iter().cloned(),
+                dead.iter().cloned(),
                 &mut words[frame_field::COUNT..],
             );
-            drop(tainted);
+            drop(dead);
             words[frame_field::PROGRAM_COUNTER] = program_counter;
             words[frame_field::SENDER] = sender.bits();
             words[frame_field::MARRIED] = suspended_word(row).bits();
@@ -11284,6 +11567,10 @@ impl<'gc> Heap<'gc> {
                 .and_then(|field| words.get(frame_field::COUNT + field))
                 .map_or(Word::NIL, |bits| Word::from_bits(*bits)),
         };
+        debug_assert!(
+            !word.is_dead_register(),
+            "internal: r{index} is read of a frame object that dropped it"
+        );
         self.load(word)
     }
 
@@ -11983,7 +12270,8 @@ impl<'gc> Heap<'gc> {
                 written.retains_registers,
             )
         } else {
-            (Word::NIL, false)
+            // Its entry cleared the flag in whatever the word held.
+            (Word::NIL, frame.notes_retained && written.retains_registers)
         };
         let counted = if frame.reifies || frame.kind.is_closure() {
             written.counted
@@ -12064,7 +12352,14 @@ impl<'gc> Heap<'gc> {
         };
         let flags = FrameFlags {
             compiled: true,
-            ..FrameFlags::new(tag, frame.argument_count, true, false)
+            ..FrameFlags::new(
+                tag,
+                frame.argument_count,
+                true,
+                frame.notes_retained
+                    && FrameFlags::of_word(header_word(self, frame_header::FLAGS))
+                        .retains_registers,
+            )
         };
         // A generation of its own only where a stale handle could name the
         // offset, as a push takes one and a leaf's view of a prologue's
@@ -12370,6 +12665,7 @@ impl<'gc> Heap<'gc> {
             reified_register: register(frame_header::REIFIED),
             flags_register: register(frame_header::FLAGS),
             program_counter_register: register(frame_header::PROGRAM_COUNTER),
+            no_flags: frames::number_word(0).bits(),
             retains_registers_bit: small(
                 frames::number_word(frames::RETAINS_REGISTERS_BIT).bits()
                     - frames::number_word(0).bits(),
@@ -12957,60 +13253,61 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Traces the activation stack, every word below the top, through
-    /// `tracer`, and writes `dead_register`'s word first into every
-    /// register of every frame that its frame does not read before it
-    /// writes it -- what a callee left above a send's slots, a word a
-    /// popped frame left in scratch -- so that the trace keeps nothing
+    /// `tracer`, and writes `Word::DEAD_REGISTER` first into every
+    /// register of every frame that nothing needs any more -- a variable
+    /// past its last read, what a callee left above a send's slots, a word
+    /// a popped frame left in scratch -- so that the trace keeps nothing
     /// alive through a dead register, and meets no handle to an object a
     /// collection moved or reclaimed while the word lay above the top
-    /// (`docs/design/memory.md`, "What the collector traces"). Every trace
-    /// of the stack is this one: the scavenge's, marking's, and every
-    /// forward's (`forward_everything`). An associated function over the
-    /// heap's fields, since a tracer borrows others of them.
+    /// (`docs/design/memory.md`, "What the collector traces";
+    /// `r[runtime.memory.variable-lifetime]`). Every trace of the stack is
+    /// this one: the scavenge's, marking's, and every forward's
+    /// (`forward_everything`). An associated function over the heap's
+    /// fields, since a tracer borrows others of them.
     ///
     /// It walks the frames from the top by their caller words. Each frame
-    /// loses the registers its body's analysis says are tainted before the
-    /// program counter its header stores (`CompiledCode::tainted_before`;
-    /// which instruction that is, `leftovers::tainted_at` says): the top
-    /// frame the instruction it runs next, every other frame the one it
-    /// stopped at. A frame whose callee lies on its slots stopped at that
-    /// send, which it resumes after and never runs again, so it loses as
-    /// well every register from the slots' end -- the callee's header --
-    /// to its own window's end: a send taints all of them. A word inside
-    /// the window of a frame above is that frame's to decide, and one at or
-    /// past the top no frame's, so neither is written, nor a frame's
-    /// arguments and header, which no analysis taints: a callee's
-    /// arguments are its sender's slots.
+    /// loses the registers its body says it needs no more at the program
+    /// counter its header stores (`ActivationStack::asks`,
+    /// `CompiledCode::registers_at`): the top frame before the instruction
+    /// it runs next, a frame whose callee will deliver what it needs after
+    /// the send, every other frame before the one it stopped at. A frame
+    /// whose callee lies on its slots stopped at that send, which it
+    /// resumes after and never runs again, so it loses as well every
+    /// register from the slots' end -- the callee's header -- to its own
+    /// window's end: a send taints all of them. A word inside the header or
+    /// the registers of a frame above is that frame's to decide, and one at
+    /// or past the top no frame's.
+    ///
+    /// A callee's arguments are its sender's slots, one word for both, and
+    /// such a word is dead only where neither needs it. So a frame's
+    /// arguments are left to the frame below (`CalleeArguments`), which
+    /// writes and traces them with its own registers; the ones that are no
+    /// slots of it, and the bottom frame's, are decided by their frame
+    /// alone.
     ///
     /// The stack is walked once, and each frame's words are traced as the
     /// walk nils them, while its header's lines are still in the cache: a
     /// frame's words but those of the windows above, which the frames
-    /// above traced and no frame below writes. A frame whose body keeps
-    /// its set already is nilled and traced as the walk meets it; one
-    /// whose body keeps none yet is deferred, with the windows above it
-    /// that reach into its own. Once the walk is done, the missing sets
-    /// are filled body by body, each body's from one pass over it
-    /// (`CompiledCode::fill_tainted_before`), so that a collection that
-    /// meets a body at many new program counters -- a deep recursion
-    /// through it, the first collection of a run -- decodes and analyses
-    /// it once rather than once per program counter; then each deferred
-    /// frame is nilled against the windows recorded for it, exactly as the
-    /// walk would have nilled it, and traced. Last, as a net, a word below
-    /// the top in no frame's window would be traced as it lies. None is:
-    /// the bottom frame starts at 0, a push raises the top to its frame's
-    /// window end and a pop gives back the top its frame was pushed at,
-    /// so the top is always some live frame's window end and the windows
-    /// cover `[0, top)`; a debug build refuses such a word.
+    /// above traced and no frame below writes. Where the walk meets a frame
+    /// whose body keeps no set for it yet, it fills the missing sets of that
+    /// frame and every one below first (`fill_missing_sets`), so that it
+    /// does so at most once. Last, as a net, a word below the top in no
+    /// frame's window would be traced as it lies. None is: the bottom frame
+    /// starts at 0, a push raises the top to its frame's window end and a
+    /// pop gives back the top its frame was pushed at, so the top is always
+    /// some live frame's window end and the windows cover `[0, top)`; a
+    /// debug build refuses such a word.
     ///
     /// A frame costs the reads of its header, the writes of its nils and
-    /// the trace of its words, and a lookup of its set only where its body
-    /// or program counter differs from the frame's above (`LastSet`),
-    /// which a deep recursion's frames rarely do; one whose every word it
-    /// may write lies in the window above it, as such a frame's do, writes
-    /// nothing (`FrameWindow::untouched`). A walk that finds every set
-    /// kept, the common case once a program has run a while, allocates
-    /// nothing but the claimed windows, which merge as the walk goes down,
-    /// since a frame starts at or below every frame above it.
+    /// the trace of its words, and a lookup of its set only where its body,
+    /// its program counter or its question differs from the frame's above
+    /// (`LastSet`), which a deep recursion's frames rarely do; one whose
+    /// every word it may write lies in the window above it writes nothing
+    /// (`FrameWindow::untouched`). A walk that finds every set kept, the
+    /// common case once a program has run a while, allocates nothing but
+    /// the claimed windows, which merge as the walk goes down, since a frame
+    /// starts at or below every frame above it, and the ranges of dead
+    /// arguments.
     ///
     /// Out of line, once per tracer: inlined, it grew the scavenge by
     /// about four fifths and changed what the full collection inlines, and
@@ -13029,18 +13326,15 @@ impl<'gc> Heap<'gc> {
             return;
         }
         let top = stack.frames.top();
-        let filler = dead_register().bits();
-        // The windows of the frames walked so far, merged, ordered by
-        // start, the lowest last.
+        let filler = Word::DEAD_REGISTER.bits();
+        // The windows of the frames walked so far but for their arguments,
+        // merged, ordered by start, the lowest last.
         let mut claimed: Vec<Range<usize>> = Vec::new();
-        // The frames whose set no fill has kept yet, each with the part of
-        // `claimed` that reached into its window when the walk met it,
-        // recorded in `deferred_claims`.
-        let mut deferred: Vec<DeferredFrame> = Vec::new();
-        let mut deferred_claims: Vec<Range<usize>> = Vec::new();
+        let mut arguments = CalleeArguments::default();
         // The start and the header of the frame walked just before: the
         // callee of the frame walked now.
         let mut callee: Option<(usize, usize)> = None;
+        let mut callee_delivers = false;
         // Whether that callee runs a block, which a closure stub may lay
         // past its sender's slots.
         #[cfg(debug_assertions)]
@@ -13051,21 +13345,31 @@ impl<'gc> Heap<'gc> {
             let start = stack.frame_start(offset);
             let header = offset as usize;
             let end = stack.window_end(offset);
-            let code_index = frames::number_as_usize(stack.header_word(offset, frame_header::CODE));
-            // A program counter is an instruction's index, and a body has
-            // at most `INSTRUCTION_LIMIT` of them.
-            let program_counter =
-                frames::number_as_u32(stack.header_word(offset, frame_header::PROGRAM_COUNTER));
+            let (code_index, program_counter) = stack.stands_at(offset);
+            let asked = stack.asks(stack.flags(offset), callee_delivers);
             let caller = stack.caller(offset);
             let window = FrameWindow {
                 start,
+                header,
                 registers: header + frame_header::COUNT,
                 until: end.min(top),
                 callee_header: callee
                     .filter(|(callee_start, _)| *callee_start < end)
                     .map(|(_, callee_header)| callee_header),
             };
-            let set = LastSet::of_body(&mut last, tables, code_index, program_counter);
+            if !last
+                .as_ref()
+                .is_some_and(|set| set.is_of(code_index, program_counter, asked))
+            {
+                last = LastSet::look_up(tables, code_index, program_counter, asked);
+                if last.is_none() {
+                    fill_missing_sets(stack, tables, offset, callee_delivers);
+                    last = LastSet::look_up(tables, code_index, program_counter, asked);
+                }
+            }
+            let Some(set) = &mut last else {
+                unreachable!("internal: the fill keeps every set the walk asks for")
+            };
             #[cfg(debug_assertions)]
             set.check_callee(
                 start,
@@ -13073,30 +13377,26 @@ impl<'gc> Heap<'gc> {
                     |(callee_start, callee_header)| (callee_start, callee_header, callee_is_block),
                 ),
             );
-            match &set.tainted {
-                Some(tainted) => {
-                    let words = stack.frames.words_mut();
-                    if !window.untouched(&claimed, set.first_tainted) {
-                        window.nil(words, &claimed, tainted, filler);
-                    }
-                    window.trace(words, &claimed, tracer);
-                }
-                None => {
-                    // Every window above starts at or above this frame's
-                    // start, so those that reach into it are the lowest.
-                    let reaching = claimed.partition_point(|above| above.start >= end);
-                    let first_claim = deferred_claims.len();
-                    deferred_claims.extend_from_slice(&claimed[reaching..]);
-                    deferred.push(DeferredFrame {
-                        code_index,
-                        program_counter,
-                        window,
-                        claims: first_claim..deferred_claims.len(),
-                    });
-                }
+            arguments.settle(end, stack.frames.words_mut(), &mut claimed, filler, tracer);
+            #[cfg(ns_jit)]
+            let kept = stack.dead_but_kept_for_blocks(offset, &set.dead);
+            #[cfg(ns_jit)]
+            let (dead, first_dead) = match &kept {
+                // Registers of the header among them are none it writes.
+                Some(dead) => (dead.as_slice(), Some(0)),
+                None => (&*set.dead, set.first_dead),
+            };
+            #[cfg(not(ns_jit))]
+            let (dead, first_dead) = (&*set.dead, set.first_dead);
+            let words = stack.frames.words_mut();
+            if !window.untouched(&claimed, first_dead) {
+                window.nil(words, &claimed, dead, &arguments, filler);
             }
-            claim(&mut claimed, start..end);
+            window.trace(words, &claimed, tracer);
+            arguments.take(&window, dead);
+            claim(&mut claimed, header..end);
             callee = Some((start, header));
+            callee_delivers = stack.continuation(offset).is_none();
             #[cfg(debug_assertions)]
             {
                 callee_is_block = stack.flags(offset).kind_tag == frames::kind_tag::CLOSURE;
@@ -13106,42 +13406,11 @@ impl<'gc> Heap<'gc> {
                 None => break,
             }
         }
-        if !deferred.is_empty() {
-            // The fill changes the sets the last lookup borrowed.
-            last = None;
-            let mut missing: Vec<(usize, u32)> = deferred
-                .iter()
-                .map(|frame| (frame.code_index, frame.program_counter))
-                .collect();
-            missing.sort_unstable();
-            missing.dedup();
-            for body in missing.chunk_by(|first, second| first.0 == second.0) {
-                let program_counters: Vec<u32> = body
-                    .iter()
-                    .map(|(_, program_counter)| *program_counter)
-                    .collect();
-                if let Some(entry) = tables.codes.get(body[0].0).and_then(Option::as_ref) {
-                    entry.code.fill_tainted_before(&program_counters);
-                }
-            }
-            for frame in &deferred {
-                let set =
-                    LastSet::of_body(&mut last, tables, frame.code_index, frame.program_counter);
-                let Some(tainted) = &set.tainted else {
-                    unreachable!("internal: the fill keeps every set the walk deferred")
-                };
-                let claims = &deferred_claims[frame.claims.clone()];
-                let words = stack.frames.words_mut();
-                if !frame.window.untouched(claims, set.first_tainted) {
-                    frame.window.nil(words, claims, tainted, filler);
-                }
-                frame.window.trace(words, claims, tracer);
-            }
-        }
+        let words = stack.frames.words_mut();
+        arguments.settle(0, words, &mut claimed, filler, tracer);
         // The words no frame's window holds, which the windows' cover of
         // `[0, top)` says are none: `claimed` is now every window's,
         // merged.
-        let words = stack.frames.words_mut();
         for_each_unclaimed(&claimed, 0..top, |run| {
             debug_assert!(
                 run.is_empty(),
@@ -15014,20 +15283,62 @@ mod tests {
         )
     }
 
+    /// Instructions a frame may stand at any of the first fourteen of and
+    /// still need each of `needed`: they run on to a `MakeClosure` that
+    /// copies every one and whose block names every one by reference. So a
+    /// collection keeps what a test writes there, a suspension copies it,
+    /// and so does the divorce of a frame that retains its registers.
+    fn instructions_needing(needed: Vec<u16>) -> Vec<crate::bytecode::Instruction> {
+        use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS, Instruction};
+        let mut reads: Vec<Instruction> = needed
+            .iter()
+            .map(|register| Instruction::LoadOuterLocal {
+                destination: HEADER_REGISTERS,
+                depth: 1,
+                index: *register,
+            })
+            .collect();
+        reads.push(Instruction::ImplicitReturn {
+            register: HEADER_REGISTERS,
+        });
+        let block = CompiledCode::new(
+            CodeKind::Block,
+            reads,
+            0,
+            HEADER_REGISTERS + 1,
+            0,
+            Vec::new(),
+            ns_syntax::Span::new(0, 0),
+        );
+        (1..15)
+            .map(|target| Instruction::Jump { target })
+            .chain([
+                Instruction::MakeClosure {
+                    destination: 0,
+                    parameters: std::rc::Rc::new(Vec::new()),
+                    code: std::rc::Rc::new(block),
+                    copied: needed,
+                },
+                Instruction::Return { register: 0 },
+            ])
+            .collect()
+    }
+
     /// A body of `argument_count` arguments in `register_count` registers,
-    /// every one above the header a named temporary: what a test writes
-    /// there is the body's own, which no collection nils.
+    /// every one above the header a named temporary it reads at its end:
+    /// what a test writes there is the body's own, which no collection
+    /// nils.
     fn shaped_code(
         argument_count: u16,
         register_count: u16,
     ) -> std::rc::Rc<crate::bytecode::CompiledCode> {
-        // Sixteen instructions, so that a test may stop a frame of it at
-        // any program counter it names.
+        let above_header = argument_count.saturating_add(crate::bytecode::HEADER_REGISTERS);
+        let needed = (0..argument_count)
+            .chain(above_header..register_count)
+            .collect();
         let mut code = crate::bytecode::CompiledCode::new(
             crate::bytecode::CodeKind::Method,
-            (0..16)
-                .map(|_| crate::bytecode::Instruction::Return { register: 0 })
-                .collect(),
+            instructions_needing(needed),
             argument_count,
             register_count,
             0,
@@ -16711,19 +17022,25 @@ mod tests {
         }
     }
 
-    /// A body that returns its first register: no test here runs it. Every
-    /// register it has is a named local, so that a push of it fills every
-    /// temporary a test asks for with nil, and no collection takes one for
-    /// scratch; a test of the scratch builds its own body.
+    /// A body no test here runs. Every register it has is a named local, so
+    /// that a push of it fills every temporary a test asks for with nil,
+    /// and its arguments and first eight temporaries are read at its end,
+    /// so that no collection drops what a test writes there; a test of
+    /// what one drops builds its own body.
     fn trivial_code() -> std::rc::Rc<crate::bytecode::CompiledCode> {
         trivial_code_taking(0)
     }
 
     /// `trivial_code`, taking `argument_count` arguments.
     fn trivial_code_taking(argument_count: u16) -> std::rc::Rc<crate::bytecode::CompiledCode> {
+        let above_header = first_above_header(argument_count);
         let mut code = crate::bytecode::CompiledCode::new(
             crate::bytecode::CodeKind::Method,
-            vec![crate::bytecode::Instruction::Return { register: 0 }],
+            instructions_needing(
+                (0..argument_count)
+                    .chain(above_header..above_header + 8)
+                    .collect(),
+            ),
             argument_count,
             u16::MAX,
             0,
@@ -16993,7 +17310,7 @@ mod tests {
                 .frames
                 .word(base.index as usize + usize::from(register));
             if cfg!(debug_assertions) {
-                assert_eq!(word, dead_register().bits(), "r{register} is dead");
+                assert_eq!(word, Word::DEAD_REGISTER.bits(), "r{register} is dead");
             } else {
                 assert_eq!(word, before, "r{register} above the slots is untouched");
             }
@@ -17090,7 +17407,10 @@ mod tests {
         // The pre-pass nils the dead register, which the trace then finds
         // naming nothing.
         heap.collect_for_test(&mut []);
-        assert_eq!(heap.stack.frames.word(dead_word), dead_register().bits());
+        assert_eq!(
+            heap.stack.frames.word(dead_word),
+            Word::DEAD_REGISTER.bits()
+        );
         assert_eq!(
             heap.register(heap.activation_register_base(callee), 0)
                 .as_small_integer(),
@@ -17103,7 +17423,7 @@ mod tests {
         if cfg!(debug_assertions) {
             assert_eq!(
                 heap.stack.frames.word(dead_word),
-                dead_register().bits(),
+                Word::DEAD_REGISTER.bits(),
                 "a debug build's pop writes the dead register word"
             );
         } else {
@@ -17131,7 +17451,7 @@ mod tests {
         let mut heap = frame_heap();
         let expect_left = |heap: &Heap<'_>, word: usize, left: i64| {
             let expected = if cfg!(debug_assertions) {
-                dead_register().bits()
+                Word::DEAD_REGISTER.bits()
             } else {
                 Value::small_integer(left).word().bits()
             };
@@ -17439,6 +17759,7 @@ mod tests {
             addresses_own_slots: false,
             reifies,
             inlined: false,
+            notes_retained: false,
             caller,
         }
     }
@@ -17637,6 +17958,7 @@ mod tests {
             index: 0,
             described: false,
             raw_words: 0,
+            notes_retained: false,
         };
         let frame = crate::jit::materialize::machine_frame(
             &mut heap,
@@ -17876,7 +18198,7 @@ mod tests {
             // passes over as naming no object.
             let valid = word.is_small_integer()
                 || constants.contains(bits)
-                || *bits == dead_register().bits()
+                || *bits == Word::DEAD_REGISTER.bits()
                 || bits & 0b111 == 0b100
                 || word
                     .object_offset()
@@ -23653,7 +23975,7 @@ mod tests {
                 heap.stack
                     .frames
                     .word(base.index as usize + usize::from(FIRST + 3)),
-                dead_register().bits()
+                Word::DEAD_REGISTER.bits()
             );
             heap.pop_activation(sender);
         }
@@ -23694,11 +24016,11 @@ mod tests {
             heap.pop_activation(sender);
         }
 
-        /// A named temporary no inlined block declares is never tainted,
-        /// whatever the body has written: the push fills it, and only the
-        /// body writes it.
+        /// A named temporary is kept until the body has read it for the last
+        /// time, whatever it has written, and no longer.
+        // spec: runtime.memory.variable-lifetime
         #[test]
-        fn a_collection_keeps_the_named_locals() {
+        fn a_collection_keeps_a_named_local_until_its_last_read() {
             let mut heap = Heap::new();
             let code = body(
                 vec![
@@ -23706,7 +24028,7 @@ mod tests {
                         destination: FIRST + 2,
                     },
                     Instruction::Return {
-                        register: FIRST + 2,
+                        register: FIRST + 1,
                     },
                 ],
                 0,
@@ -23725,16 +24047,17 @@ mod tests {
 
             assert_eq!(
                 kept(&heap, weak),
-                [true, true, false],
-                "the named temporaries r13 and r14 are kept, the unwritten scratch r15 is not"
+                [false, true, false],
+                "the named temporary r14, still read, is kept; r13, read no more, and the \
+                 unwritten scratch r15 are not"
             );
             heap.pop_activation(activation);
         }
 
         /// A frame stopped at its send with the callee on its slots keeps
-        /// what it wrote below them and the slots themselves, which are
-        /// its callee's arguments; it loses a register below them it never
-        /// wrote. The callee loses its own unwritten scratch, and a frame
+        /// what it reads after the send below them and the slots
+        /// themselves, which are its callee's arguments; it loses the
+        /// register the send's value is delivered into. The callee loses its own unwritten scratch, and a frame
         /// pushed above the callee keeps its argument.
         #[test]
         fn a_frame_in_flight_keeps_its_registers_below_its_slots() {
@@ -23743,7 +24066,7 @@ mod tests {
                 vec![
                     Instruction::LoadSelf { destination: FIRST },
                     load(FIRST + 2),
-                    send(FIRST, FIRST + 2, vec![FIRST + 2], FIRST),
+                    send(FIRST, FIRST + 2, vec![FIRST + 2], FIRST + 1),
                     Instruction::Return { register: FIRST },
                 ],
                 0,
@@ -23795,7 +24118,7 @@ mod tests {
             assert_eq!(
                 kept(&heap, weak),
                 [true, false, true, false, true],
-                "the receiver and the slot are kept, the unwritten r14 and the callee's scratch \
+                "the receiver, read again, and the slot are kept, the send's destination r14 and the callee's scratch \
                  are not, and the frame above the callee keeps its argument"
             );
             heap.pop_activation(above);
@@ -23853,7 +24176,7 @@ mod tests {
             assert_eq!(kept(&heap, weak), [false]);
             assert!(
                 (callee_end..sender_end)
-                    .all(|word| heap.stack.frames.word(word) == dead_register().bits())
+                    .all(|word| heap.stack.frames.word(word) == Word::DEAD_REGISTER.bits())
             );
             heap.pop_activation(callee);
             heap.pop_activation(sender);
@@ -23923,8 +24246,12 @@ mod tests {
             heap.set_register(base, FIRST + 3, Value::object(held[1]));
             heap.set_register(base, FIRST + 2, Value::object(held[2]));
             heap.set_register(base, FIRST + 4, Value::object(held[3]));
+            let resolve = ActivationHeader {
+                then: Continuation::Reexecute,
+                ..header()
+            };
             let forcing = heap
-                .push_activation(header(), Arguments::NONE, 0)
+                .push_activation(resolve, Arguments::NONE, 0)
                 .expect("the stack holds the frame");
             let mut weak = weak_over(&mut heap, &held);
 
@@ -23988,19 +24315,22 @@ mod tests {
                     heap.stack
                         .frames
                         .word(base.index as usize + usize::from(*register))
-                        == dead_register().bits()
+                        == Word::DEAD_REGISTER.bits()
                 })
                 .collect()
         }
 
-        /// A frame whose body keeps no set yet is nilled once the walk is
-        /// done, against the windows above it as the walk met them: here
-        /// the sender is deferred below a callee on its slots whose set is
-        /// kept, and it loses exactly what it loses once its own set is
-        /// kept as well -- never a word of the callee's window, its
-        /// argument the sender's slot.
+        /// What the pre-pass asks of the frame on top.
+        const TOP: Asked = Asked::Before { retaining: false };
+        /// What it asks of a frame whose callee delivers.
+        const SENDING: Asked = Asked::InSend { retaining: false };
+
+        /// A frame whose body keeps no set yet, met below a callee on its
+        /// slots whose set is kept, loses exactly what it loses once its own
+        /// set is kept as well -- never a word of the callee's window, its
+        /// argument the sender's slot, which the callee still reads.
         #[test]
-        fn a_deferred_frame_below_a_claiming_frame_is_nilled_as_a_kept_one() {
+        fn a_frame_without_a_set_below_a_claiming_frame_is_nilled_as_one_with_it() {
             let mut heap = Heap::new();
             let sender_code = body(
                 vec![
@@ -24025,8 +24355,8 @@ mod tests {
             let warm = pushed(&mut heap, Rc::clone(&callee_code), &[Value::nil()]);
             heap.collect_for_test(&mut []);
             heap.pop_activation(warm);
-            assert!(callee_code.kept_tainted_before(0).is_some());
-            assert!(sender_code.kept_tainted_before(2).is_none());
+            assert!(callee_code.kept_registers_at(0, TOP).is_some());
+            assert!(sender_code.kept_registers_at(2, SENDING).is_none());
 
             let sender = pushed(&mut heap, Rc::clone(&sender_code), &[]);
             heap.activation_set_program_counter(sender, 2);
@@ -24055,7 +24385,8 @@ mod tests {
             let registers: Vec<u16> = (FIRST..FIRST + 3)
                 .chain(callee_registers..FIRST + 27)
                 .collect();
-            let expected: Vec<u16> = std::iter::once(FIRST + 1)
+            let expected: Vec<u16> = [FIRST, FIRST + 1]
+                .into_iter()
                 .chain(callee_registers..FIRST + 27)
                 .collect();
 
@@ -24064,10 +24395,11 @@ mod tests {
             assert_eq!(
                 dead_registers(&heap, sender, &registers),
                 expected,
-                "deferred: the unwritten r14, the callee's scratch and the sender's registers \
-                 above the callee are nilled; the receiver and the slot are kept"
+                "missing: the receiver the send read last, the unwritten r14, the callee's \
+                 scratch and the sender's registers above the callee are nilled; the slot is \
+                 kept"
             );
-            assert!(sender_code.kept_tainted_before(2).is_some());
+            assert!(sender_code.kept_registers_at(2, SENDING).is_some());
 
             write_integers(&mut heap, sender, &registers);
             heap.collect_for_test(&mut []);
@@ -24136,8 +24468,8 @@ mod tests {
             ];
             let expected = |code: &Rc<CompiledCode>, program_counter: usize| -> Vec<u16> {
                 match (Rc::ptr_eq(code, &sending), program_counter) {
-                    (true, 4) => vec![FIRST + 2, FIRST + 4, FIRST + 5],
-                    (true, 3) => vec![FIRST + 2, FIRST + 3, FIRST + 4, FIRST + 5],
+                    (true, 4) => vec![FIRST, FIRST + 1, FIRST + 2, FIRST + 4, FIRST + 5],
+                    (true, 3) => (FIRST + 1..FIRST + 6).collect(),
                     (false, 2) => vec![FIRST + 2, FIRST + 3, FIRST + 4],
                     (false, 4) => vec![FIRST + 3, FIRST + 4],
                     _ => unreachable!("a frame of the layout"),
@@ -24145,7 +24477,15 @@ mod tests {
             };
             let mut activations = Vec::new();
             for (code, program_counter) in layout {
-                let activation = pushed(&mut heap, Rc::clone(code), &[]);
+                // None delivers to the one below, which so is asked what it
+                // needs before the instruction it stands at.
+                let header = ActivationHeader {
+                    then: Continuation::Reexecute,
+                    ..running(Rc::clone(code))
+                };
+                let activation = heap
+                    .push_activation(header, Arguments::NONE, code.registers_above_header())
+                    .expect("the stack holds the frame");
                 heap.activation_set_program_counter(activation, program_counter);
                 activations.push(activation);
             }
@@ -24237,8 +24577,8 @@ mod tests {
         /// The scavenge's trace of the stack nils a frame's tainted
         /// register before it traces the frame, so the object only that
         /// register holds is not kept, and leaves the word a frame above
-        /// claims, whose object it keeps: when every set is missing and the
-        /// frames are deferred, and when every set is kept.
+        /// claims, whose object it keeps: when every set is missing,
+        /// and when every set is kept.
         #[test]
         fn the_scavenge_traces_no_tainted_register_and_keeps_a_claimed_one() {
             let mut heap = Heap::new();
@@ -24252,8 +24592,8 @@ mod tests {
                 scavenge_bare(&mut heap, false, &mut [&mut weak]);
 
                 assert_eq!(kept(&heap, weak), [false, true], "{round}");
-                assert_eq!(heap.stack.frames.word(tainted), dead_register().bits());
-                assert_ne!(heap.stack.frames.word(claimed), dead_register().bits());
+                assert_eq!(heap.stack.frames.word(tainted), Word::DEAD_REGISTER.bits());
+                assert_ne!(heap.stack.frames.word(claimed), Word::DEAD_REGISTER.bits());
             }
             heap.pop_activation(callee);
             heap.pop_activation(sender);
@@ -24274,8 +24614,8 @@ mod tests {
                 heap.collect_for_test(&mut [&mut weak]);
 
                 assert_eq!(kept(&heap, weak), [false, true], "{round}");
-                assert_eq!(heap.stack.frames.word(tainted), dead_register().bits());
-                assert_ne!(heap.stack.frames.word(claimed), dead_register().bits());
+                assert_eq!(heap.stack.frames.word(tainted), Word::DEAD_REGISTER.bits());
+                assert_ne!(heap.stack.frames.word(claimed), Word::DEAD_REGISTER.bits());
             }
             heap.pop_activation(callee);
             heap.pop_activation(sender);
@@ -24314,7 +24654,7 @@ mod tests {
                 forwarder.value(&mut weak);
 
                 assert_eq!(kept(&heap, weak), [false, true], "{round}");
-                assert_eq!(heap.stack.frames.word(tainted), dead_register().bits());
+                assert_eq!(heap.stack.frames.word(tainted), Word::DEAD_REGISTER.bits());
                 let elements = heap
                     .weak_array_elements(rooted(weak))
                     .expect("a weak array answers its elements");
@@ -24330,18 +24670,18 @@ mod tests {
 
         /// A forward that is the first trace of the stack -- the bulk
         /// forward behind `become:`, with no marking before it -- meets
-        /// every set missing and defers the frames: it nils their tainted
+        /// every set missing: it nils the frames' tainted
         /// registers all the same, and forwards the claimed word. Then
         /// again with every set kept.
         // spec: vm.activation.dead-registers-nilled
         #[test]
-        fn a_forward_with_every_set_missing_nils_the_deferred_frames() {
+        fn a_forward_with_every_set_missing_nils_the_dead_registers() {
             let mut heap = Heap::new();
             let (sender, callee, tainted, claimed) = sender_with_a_claiming_callee(&mut heap);
             let sender_code = heap.activation_code(sender);
             let callee_code = heap.activation_code(callee);
-            assert!(sender_code.kept_tainted_before(2).is_none());
-            assert!(callee_code.kept_tainted_before(1).is_none());
+            assert!(sender_code.kept_registers_at(2, SENDING).is_none());
+            assert!(callee_code.kept_registers_at(1, TOP).is_none());
             for round in ["every set missing", "every set kept"] {
                 let held = objects(&mut heap, 3);
                 write_word(&mut heap, tainted, held[0]);
@@ -24354,25 +24694,25 @@ mod tests {
 
                 assert_eq!(
                     heap.stack.frames.word(tainted),
-                    dead_register().bits(),
-                    "{round}: the deferred sender's tainted register is nilled"
+                    Word::DEAD_REGISTER.bits(),
+                    "{round}: the sender's tainted register is nilled"
                 );
                 assert_eq!(
                     heap.stack.frames.word(claimed),
                     heap.store(Value::object(held[2])).bits(),
                     "{round}: the claimed word names the forward's replacement"
                 );
-                assert!(sender_code.kept_tainted_before(2).is_some());
+                assert!(sender_code.kept_registers_at(2, SENDING).is_some());
             }
             heap.pop_activation(callee);
             heap.pop_activation(sender);
         }
 
-        /// The walk's transient memory per deferred frame, which
+        /// The walk's transient memory per set it finds missing, which
         /// `docs/design/memory.md` bounds ("What the collector traces").
         #[test]
-        fn a_deferred_frame_is_72_bytes() {
-            assert_eq!(std::mem::size_of::<DeferredFrame>(), 72);
+        fn a_missing_set_is_16_bytes() {
+            assert_eq!(std::mem::size_of::<MissingSet>(), 16);
         }
     }
 }

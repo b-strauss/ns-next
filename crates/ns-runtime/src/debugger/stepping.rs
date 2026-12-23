@@ -1044,7 +1044,9 @@ fn same_place<'gc>(mutator: &Mutator<'gc>, first: Place<'gc>, second: Place<'gc>
 /// is what it was given, but for a handler that stores into its own
 /// `Message`'s arguments. A closure handed on in a variable or computed by
 /// an expression is taken so as much as a literal; one run by another
-/// send -- a sibling closure, a slot's -- is not.
+/// send -- a sibling closure, a slot's -- is not. An argument the callee
+/// dropped after its last read, which only a stress mode's step meets, is
+/// none it could still run.
 fn took_closure<'gc>(
     mutator: &Mutator<'gc>,
     callee: Place<'gc>,
@@ -1068,7 +1070,7 @@ fn took_closure<'gc>(
         Place::Running(activation) => {
             let count = heap.activation_code(activation).argument_count;
             let parameters: Vec<Value<'gc>> = (0..count)
-                .map(|index| heap.activation_local(activation, index))
+                .filter_map(|index| heap.activation_held(activation, index))
                 .collect();
             (
                 heap.activation_receiver(activation),
@@ -1081,7 +1083,7 @@ fn took_closure<'gc>(
                 .frame_code(suspended)
                 .map_or(0, |code| code.argument_count);
             let parameters: Vec<Value<'gc>> = (0..count)
-                .map(|index| heap.frame_local(suspended, index))
+                .filter_map(|index| heap.frame_held(suspended, index))
                 .collect();
             (
                 heap.frame_receiver(suspended),
@@ -2419,6 +2421,10 @@ pub(crate) fn record(
     {
         return;
     }
+    // Dropped since, where a stress mode steps: the frame reads it no more.
+    let Some(value) = mutator.heap.activation_held(activation, register) else {
+        return;
+    };
     // Only the call is noted here, as cheaply as the value: its name is
     // read from the body's metadata at the stop, once, rather than at
     // every call a step over a loop runs past. The declaration a body
@@ -2436,7 +2442,6 @@ pub(crate) fn record(
         Some(returned) => returned.call.origin,
         None => stack::origin(mutator, &StackFrame::Running(activation)),
     };
-    let value = mutator.heap.activation_local(activation, register);
     let root = mutator.heap.stash(value);
     if let Some(stepping) = &mut mutator.stepping {
         stepping.returned = Some(Returned {

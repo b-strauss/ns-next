@@ -198,10 +198,10 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
     // What each way leaves its successor with, by the way's block and the
     // successor.
     let mut exits: Exits = vec![Vec::new(); count];
-    // What the leftover analysis taints at each block's top, which the
+    // What the frame needs no more at each block's top, which the
     // walks to the fixed point ask again and again.
     let floats = graph.holds_float64();
-    let tainted: Vec<_> = (0..count)
+    let dead: Vec<_> = (0..count)
         .map(|index| tops.of_block(graph, BlockId::of_index(index), true, floats))
         .collect();
     // Each frame read whose register holds a `Float64`, and that one.
@@ -237,13 +237,7 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
                 continue;
             }
             spent.walks += 1;
-            let entry = entry_held(
-                graph,
-                index,
-                &exits,
-                &tracked,
-                tainted[index].tainted_ranges(),
-            );
+            let entry = entry_held(graph, index, &exits, &tracked, dead[index].dead_ranges());
             if entries[index].as_ref() != Some(&entry) {
                 entries[index] = Some(entry.clone());
                 changed = true;
@@ -480,15 +474,15 @@ fn register_number(register: usize) -> u16 {
 /// What each register holds at the top of the block at `index`, from
 /// what its ways in leave it: a phi's register its phi, if a `Float64`; a
 /// register its ways in bring one `Float64` in, that one; different
-/// `Float64`s, the repair's phi; anything else, or a register the leftover
-/// analysis taints there (`tainted`), `Held::Other`. The entry block's
+/// `Float64`s, the repair's phi; anything else, or a register the frame
+/// needs no more there (`dead`), `Held::Other`. The entry block's
 /// registers are their frame words.
 fn entry_held(
     graph: &Graph,
     index: usize,
     exits: &Exits,
     tracked: &Tracked,
-    tainted: &[Range<u16>],
+    dead: &[Range<u16>],
 ) -> Vec<Held> {
     let count = tracked.registers.len();
     if index == 0 {
@@ -510,7 +504,7 @@ fn entry_held(
         }
     }
     // A phi decides its register whatever the ways bring, the first phi
-    // of a register deciding it; the taint decides over a phi.
+    // of a register deciding it; that decides over a phi.
     for phi in block.phis.iter().rev() {
         let Some(slot) = tracked.slot(phi.register) else {
             continue;
@@ -521,7 +515,7 @@ fn entry_held(
             Held::Other
         };
     }
-    for range in tainted {
+    for range in dead {
         let first = tracked
             .registers
             .partition_point(|register| *register < range.start);
@@ -618,7 +612,7 @@ fn walk_held(
                 // Asked once a node, and only where a register holds a
                 // `Float64`.
                 let after = if held.iter().any(|slot| matches!(slot, Held::Float(_))) {
-                    tainted_after(graph, node)
+                    dead_after(graph, node)
                 } else {
                     Vec::new()
                 };
@@ -658,7 +652,7 @@ fn walk_held(
 /// Whether the frame node `node` keeps `register`, bound to a `Float64`:
 /// whether nothing its instruction runs can write the register's frame
 /// word -- not the register it writes, none on or past its callee's
-/// argument slots, none the leftover analysis taints after it, where the
+/// argument slots, none the frame needs no more after it, where the
 /// frame may hold what a callee left, and none at a `MakeClosure`, whose
 /// lean copy goes on in the body's twin, which reads every register from
 /// its frame word -- nor reads it unnamed: no header binding of the node's
@@ -670,23 +664,23 @@ fn walk_held(
 /// value's tagging before it (`tag_float_uses`), which its frame word then
 /// holds.
 pub(crate) fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
-    keeps_given(graph, node, register, &tainted_after(graph, node))
+    keeps_given(graph, node, register, &dead_after(graph, node))
 }
 
-/// The registers the leftover analysis taints after the frame node
+/// The registers the frame needs no more after the frame node
 /// `node`, nothing for any other node.
-fn tainted_after(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+fn dead_after(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
     match node {
         Node::Frame {
             scope,
             program_counter,
             ..
-        } => graph.tainted_at(*scope, program_counter + 1),
+        } => graph.dead_at(*scope, program_counter + 1),
         _ => Vec::new(),
     }
 }
 
-/// `keeps`, given `after`, what `tainted_after` answers for `node`.
+/// `keeps`, given `after`, what `dead_after` answers for `node`.
 fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &[Range<u16>]) -> bool {
     let Node::Frame {
         scope,
@@ -1254,7 +1248,7 @@ fn may_read_unwritten(graph: &Graph, tops: &TopsCache) -> bool {
                     set(unwritten, register);
                 }
             }
-            for range in tops_of[index].iter().flat_map(|top| top.nilled_ranges()) {
+            for range in tops_of[index].iter().flat_map(|top| top.lost_ranges()) {
                 for register in usize::from(range.start)..usize::from(range.end).min(registers) {
                     if holds(bound, register) {
                         set(unwritten, register);
@@ -1588,9 +1582,9 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
     let count = splits.len();
     shift_blocks(graph, head, count);
     let moved_head = BlockId::of_index(head + count);
-    let (scope, program_counter, taint_point) = {
+    let (scope, program_counter, stands_at) = {
         let block = &graph.blocks[head];
-        (block.scope, block.program_counter, block.taint_point)
+        (block.scope, block.program_counter, block.stands_at)
     };
     let mut inserted = Vec::with_capacity(count);
     for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
@@ -1602,7 +1596,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
             Block {
                 scope,
                 program_counter,
-                taint_point,
+                stands_at,
                 phis: Vec::new(),
                 nodes,
                 end: End::Jump(moved_head),
@@ -1830,7 +1824,7 @@ struct Planned {
 /// its first instruction's, beginning at its first node.
 ///
 /// No point lies before a block's first step of its own scope but in an
-/// inlined scope's entry, whose taint point is its sender's send: no
+/// inlined scope's entry, whose standing point is its sender's send: no
 /// instruction of the block's scope runs there, its frame not laid yet.
 /// Nothing the entry lowers -- frame reads, constants, its bindings, which
 /// take a `Float64` as it is, and the overlay -- takes a value tagged, so
@@ -1845,7 +1839,7 @@ fn step_at(block: &Block, position: usize) -> (usize, u32) {
         return *found;
     }
     assert!(
-        block.step_starts.is_empty() && block.taint_point.0 == block.scope,
+        block.step_starts.is_empty() && block.stands_at.0 == block.scope,
         "internal: no conversion is placed in an inlined scope's entry, before its frame is laid"
     );
     (0, block.program_counter)
@@ -1866,7 +1860,7 @@ fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usi
     if block.end_is_step {
         return step_at(block, length);
     }
-    match successor.map(|successor| graph.block(successor).taint_point) {
+    match successor.map(|successor| graph.block(successor).stands_at) {
         Some((scope, program_counter)) if scope == block.scope => (length, program_counter),
         // A block falls into another scope's only where an inlined scope
         // returns: its last step is the return, which has done nothing
@@ -2190,7 +2184,7 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
 /// bound to the value's tagging right before the node, which its
 /// write-back stores; and one that a way into a merge does not carry on
 /// -- no phi of the merge, nor one binding there, takes it, and the
-/// leftover analysis does not taint it there -- is bound to the tagging at
+/// frame still needs it there -- is bound to the tagging at
 /// the end of the way's block, which the merge's write-back stores. Each
 /// conversion is placed at the start of the step its exit runs again, or
 /// past the value's definition. Repeated until no binding needs one: a
@@ -2855,7 +2849,7 @@ mod tests {
         let block = |nodes: Vec<Node>, end: End, predecessors: Vec<u32>| Block {
             scope: ScopeId::ROOT,
             program_counter: 0,
-            taint_point: (ScopeId::ROOT, 0),
+            stands_at: (ScopeId::ROOT, 0),
             phis: Vec::new(),
             nodes,
             end,
@@ -3152,8 +3146,8 @@ mod tests {
         /// What each register holds at the top of the block at `index`, from
         /// what its ways in leave it: a phi's register its phi, if a `Float64`; a
         /// register its ways in bring one `Float64` in, that one; different
-        /// `Float64`s, the repair's phi; anything else, or a register the leftover
-        /// analysis taints there, `Held::Other`. The entry block's registers are
+        /// `Float64`s, the repair's phi; anything else, or a register the frame
+        /// needs no more there, `Held::Other`. The entry block's registers are
         /// their frame words.
         fn entry_held(
             graph: &Graph,
@@ -3165,11 +3159,11 @@ mod tests {
                 return vec![Held::Other; register_count];
             }
             let block = &graph.blocks[index];
-            let tainted = graph.tainted_at_top(BlockId::of_index(index));
+            let dead = graph.dead_at_top(BlockId::of_index(index));
             let mut entry = vec![Held::Unseen; register_count];
             for (register, held) in entry.iter_mut().enumerate() {
                 let number = register_number(register);
-                if tainted.iter().any(|range| range.contains(&number)) {
+                if dead.iter().any(|range| range.contains(&number)) {
                     *held = Held::Other;
                     continue;
                 }
@@ -3829,7 +3823,7 @@ mod tests {
         /// bound to the value's tagging right before the node, which its
         /// write-back stores; and one that a way into a merge does not carry on
         /// -- no phi of the merge, nor one binding there, takes it, and the
-        /// leftover analysis does not taint it there -- is bound to the tagging at
+        /// frame still needs it there -- is bound to the tagging at
         /// the end of the way's block, which the merge's write-back stores. Each
         /// conversion is placed at the start of the step its exit runs again, or
         /// past the value's definition. Repeated until no binding needs one: a
@@ -4563,7 +4557,7 @@ mod tests {
         crate::jit::optimizing::graph::Block {
             scope: ScopeId::ROOT,
             program_counter: step_starts.first().map_or(0, |(_, counter)| *counter),
-            taint_point: (ScopeId::ROOT, 0),
+            stands_at: (ScopeId::ROOT, 0),
             phis: Vec::new(),
             nodes,
             end,
@@ -4740,7 +4734,7 @@ mod tests {
             value: ValueId(5),
             inputs: vec![ValueId(1), ValueId(4)],
         }];
-        join.taint_point = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
+        join.stands_at = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
         let graph = Graph::from_blocks(vec![fast_path, fallback, join]);
         assert_eq!(verify(&graph), Ok(()));
         graph

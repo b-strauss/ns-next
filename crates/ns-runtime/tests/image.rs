@@ -3819,9 +3819,9 @@ const WEAK_HOLDER: &str = indoc! {"
       public fillMourned: platform = (
         first:: platform kernel Ephemeron new.
         first
-            key: Object new;
             value: 'the' , ' value';
-            finalizer: 'the' , ' finalizer'.
+            finalizer: 'the' , ' finalizer';
+            key: Object new.
       )
 
       public fillWeakFirst: platform = (
@@ -3996,7 +3996,9 @@ fn an_ephemeron_round_trips_with_its_value_while_its_key_is_reached() {
 }
 
 /// A key nothing but the ephemeron reaches is one a collection would
-/// mourn: the ephemeron is written with all three fields `nil`.
+/// mourn: the ephemeron is written with all three fields `nil`. The key is
+/// stored last, since a collection may mourn it from then on, and a value
+/// stored after that would stay.
 // spec: image.write.weak
 #[test]
 fn an_ephemeron_whose_key_is_not_reached_is_written_mourned() {

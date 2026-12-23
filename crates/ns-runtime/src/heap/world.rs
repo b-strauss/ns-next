@@ -566,6 +566,12 @@ impl World {
         self.mutator.caches.set_site_floor(floors.sites);
     }
 
+    /// Whether every variable is kept to its method's end
+    /// (`Interpreter::keeps_every_variable`).
+    pub(crate) fn keeps_every_variable(&self) -> bool {
+        self.mutator.heap.keeps_every_variable()
+    }
+
     /// The collector's counts and pauses (`Interpreter::collector_statistics`).
     pub(crate) fn collector_statistics(&self) -> crate::CollectorStatistics {
         self.mutator.heap.collector_statistics()

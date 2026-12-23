@@ -78,7 +78,8 @@ suspension table of suspended activations, and the rows that hold what a
 frame's header does not. The **leftover analysis** computes, for each
 program counter of a body, the registers the frame has not written since
 its push, which may hold a word a callee or a popped frame left: those
-registers are **tainted**, and a tainted register is dead. A block's
+registers are **tainted**. A register the frame **needs no more** is one
+it reads on no way on before it writes it, or a tainted one. A block's
 **home** is the activation of the method it was made in, which its
 non-local return returns from; an **unwind marker** marks an activation
 an unwind stops at -- an `on:do:`, `ensure:` or `ifCurtailed:`. The
@@ -1027,17 +1028,34 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 
 r[vm.activation.dead-registers-nilled]
 Before any trace of the activation stack reads a frame's words, every
-register the frame does not read before writing it, as of the program
-counter its header stores, is overwritten with nil, and so is every
-register of an inlined block whose temporaries live in no stretch of the
-body's inlined lifetimes there; the analysis is answered only for a body
-that passed the body check, since an answer for a malformed one would nil
-live registers.
+register the frame needs no more is overwritten with a word that names no
+object: one that no path on from the program counter its header stores reads
+before writing it, one that holds what a callee or a popped frame left, and
+one of an inlined block whose temporaries live in no stretch of the body's
+inlined lifetimes there. Where the frame's callee delivers to it, the way on
+starts at the next instruction, and the destination the answer overwrites is
+needed no more; wherever else a frame stands it is asked before the
+instruction it stands at, which it may run again. A callee's arguments are
+its sender's slots, so such a word is dead only where neither needs it.
+
+Needed although no instruction reads them are the receiver and the header,
+what the unwinder, the handler search and `retry` read of an activation with
+an unwind marker, the factory's arguments until its instance is initialized,
+what an overrun of the depth limit's reserve reads, the registers the blocks
+an activation made name in it by reference, once it is marked to retain
+them, and the values an eliminated block copied while its frame waits at a
+poll. The analysis is answered only for a body that passed the body check,
+since an answer for a malformed one would drop live registers; past its
+bounds, and while a debugger is attached or an evaluation runs, only a
+leftover and an ended evaluation's temporary is dropped. Whoever reads
+another frame's register without an instruction of that frame's asks first
+whether it was dropped.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
 [`bytecode.register.inlined-lifetimes`](bytecode.md#r-bytecode.register.inlined-lifetimes),
 [`bytecode.verify.leftovers`](bytecode.md#r-bytecode.verify.leftovers),
+[`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
 
 r[vm.activation.top-at-window-end]
@@ -1204,8 +1222,10 @@ Protects:
 r[vm.activation.divorce-on-pop]
 Popping a reified activation divorces its frame object: the object takes
 the activation's last stored program counter, becomes uncontinuable,
-loses its sender, and keeps the registers below its body's named locals
-only when the frame asked to retain them, every other register nil; a
+loses its sender, and keeps, only when the frame asked to retain its
+registers, those the blocks of its body name by reference, every other
+register dropped; while a debugger keeps every variable it keeps all below
+the body's named locals but an inlined block's; a
 divorced frame is married to nothing afterwards.
 
 Protects:
@@ -1245,8 +1265,8 @@ Protects:
 r[vm.activation.suspension-copies-registers]
 Suspending reifies every frame at or above the floor and, from the top
 down, copies every register into its frame -- a sender's only below the
-header of the callee on its slots, nil for every register the frame does
-not read before writing it -- writes its program counter and sender and
+header of the callee on its slots, none the frame needs no more, as the
+collector's pre-pass decides it -- writes its program counter and sender and
 moves the rest of its header into a side-table row; a frame object holds
 a frame's registers without the header's numbers, so no frame object or
 image record holds a stale header word; resuming copies them back and
@@ -1405,12 +1425,18 @@ Protects:
 r[vm.activation.debugger-reads-no-dead-register]
 Every debugger read of a frame's register -- a variable at a stop, the
 last call's value, a referrer from the stack -- reads only a register
-the leftover analysis calls live at the frame's stored program counter,
-and another frame's register only below its body's local count; a
-tainted register is not available, never read.
+the leftover analysis calls untainted at the frame's stored program
+counter, and another frame's register only below its body's local count; a
+tainted register, and one a collection before the attachment dropped, is
+not available, never read, and a restart that would need a dropped one is
+refused. From the attachment to the end of the run the debugger leaves in,
+no variable is dropped, no optimized code compiled for the other rule is
+left, and no set of registers kept for it is asked; a stress mode that
+stops a run, or evaluates in it, attaches nothing.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
+[`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
 [`semantics.object`](language/semantics.md#r-semantics.object)
 
 r[vm.activation.evaluation-above-every-window]
@@ -1669,8 +1695,8 @@ reference, keeps none of an inlined block's registers in its frame
 object, wherever it returned: every block made inside an inlined block
 holds a copy of its temporaries or the evaluation's vector, so nothing
 reads them by reference once the frame returned. Optimized code may hold such a register's last value in its frame
-word at an interrupt point, since its allocation follows the leftover
-analysis alone, which the pre-pass nils all the same; a frame entering
+word at an interrupt point, since its allocation leaves the stretches
+out, which the pre-pass nils all the same; a frame entering
 optimized code at a poll reads none of them back. The leftover analysis
 holds every body to the stretches, a debug build's compiled ones and
 every decoded one: no instruction reads such a block's register where
@@ -2442,11 +2468,15 @@ the interpreter's: before it every value not yet stored into its frame
 word is stored, its receiver and current class written back like
 registers, where control meets a binding that does not carry on is
 stored on its way in unless the register is dead there, and the point's
-metadata names, for every register the leftover analysis does not taint,
+metadata names, for every register the frame still needs, a block that
+reads it by reference taken as made where the body can make one,
 its frame word, an eliminated block or a raw slot -- a `Float64` the
 point stored into its frame's raw area (`vm.machine.raw-area`), which an
 exit writes into its frame word, boxed where it is no `SmallFloat64`,
-before anything reads the frame -- a tainted register becoming nil.
+before anything reads the frame -- and every other register becomes one
+nothing reads. A frame is marked to retain its registers exactly where the
+interpreter would have marked it, by a store in the code where the block
+that names them was eliminated.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2464,7 +2494,7 @@ nothing writes a register a value is held in but that value's own. The
 one exception is a `Float64` a frame node keeps: a raw double, which no
 object move reaches, bound to a register the node cannot write -- not
 its destination, not on or past its callee's argument slots, not one
-the leftover analysis taints after it, at a node that falls through and
+the frame needs no more after it, at a node that falls through and
 is no `MakeClosure`, whose frame goes on in the reifying twin, nor one
 the node reads without naming it: no header binding of the node's
 inlined scope, its receiver or its current class, which a template
@@ -3028,9 +3058,12 @@ frame of optimized code it walks, a point no site describes among them;
 a frame of baseline code holds none in a register it reads before it
 writes it, a mark a popped frame left in a dead register being nilled
 by the collector's pre-pass and by a divorce's copy. A
-register the collector's pre-pass may nil -- one no instruction reads
-before it writes it -- holds nothing of its value from there on, and
-every other register keeps its shadow: since the code reads a value
+register the frame needs no more, taken as one that made every block its
+body can make, holds nothing of its value from there on. One only such a
+block may still read keeps its shadow, which the collector's pre-pass drops
+in a frame that made none: there nobody reads it, and a poll's entry
+restores nothing from it that the code reads on. Every other register keeps
+its shadow: since the code reads a value
 only through a register bound to it, a `Float64` live past a frame node
 whose shadow a frame word held before the node keeps a frame word that
 holds it after. A debug build asserts that in the allocation and its
@@ -3789,7 +3822,7 @@ rules whose breach it finds.
 | STEP | stress | At the safepoints its schedule picks, stops the run and takes a burst of steps into, over and out, reading the stack at every stop. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.rewound-push-ran-nothing`, `vm.compiler.patched-slot-runs-original-once`, `vm.machine.safepoint-request-bits` |
 | SWITCH | stress | Implies OPTIMIZE; keeps the budget of every body with an optimized copy installed armed at 0, and every run-out leaves for the interpreter, so that every backward jump a frame of such a body or of a body a caller's copy inlined makes tries the switch into the copy at the poll of its loop's head, its facts checked against the frames. | `vm.machine.switch-into-optimized-code`, `vm.machine.entered-only-at-entries`, `vm.machine.registers-held-between-frame-nodes` |
 | INSTALL | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
-| dead-register poison | debug | A push hands out and a pop gives back dead registers holding a poison word no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
+| dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
 | leftover check of both lowerings | debug | Both lowerings assert on every body they emit that no instruction reads a register the leftover analysis taints and that every register above a send's slots is dead. | `vm.activation.dead-registers-nilled`, `vm.compiler.argument-slots-top-live-registers`, `vm.compiler.register-effects-declared` |
 | activation generation | debug | An activation handle and a register base carry the generation of the frame they were minted for, in its flags word; every access checks it, and checks the index against the top, the frame's window and its header. | `vm.handle.space-relative`, `vm.handle.activation-never-stored`, `vm.activation.register-in-window`, `vm.activation.unwind-target-is-frame` |
 | origin guard and move epoch | debug | Every handle carries the heap that minted it and the move epoch it was minted in; storing, comparing or reading one of another heap or an older epoch aborts. | `vm.heap.collection-only-at-safepoint`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.space-relative`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.handle.debugger-holds-no-bare-handle` |

@@ -53,6 +53,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
@@ -68,8 +69,8 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, StepStarts, ValueId,
-    ValueKind, tainted_at,
+    IndexedKind, KeptRegisters, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind, StepStarts,
+    ValueId, ValueKind, dead_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -891,9 +892,9 @@ struct Flat<'snapshot> {
     /// Each scope's step of each of its instructions, `usize::MAX` for one
     /// not laid out.
     steps_of: Vec<Vec<usize>>,
-    /// The physical registers the leftover analysis taints before each
-    /// step (`graph::tainted_at`).
-    tainted: Vec<Vec<Range<u16>>>,
+    /// The physical registers the frame needs no more before each
+    /// step (`graph::dead_at`).
+    dead: Vec<Vec<Range<u16>>>,
     register_count: usize,
     /// The applications the arms always inlined were decided for
     /// (`Graph::arm_applications`).
@@ -942,16 +943,9 @@ impl<'snapshot> Flat<'snapshot> {
             }],
             graph_scopes: vec![graph_scope_of(snapshot, None, 0, None, Vec::new())],
             steps_of: vec![(0..snapshot.instructions.len()).collect()],
-            // A test's snapshot may name fewer sets than instructions: the
-            // rest taint nothing.
-            tainted: (0..snapshot.instructions.len())
-                .map(|index| {
-                    snapshot
-                        .tainted_before
-                        .get(index)
-                        .cloned()
-                        .unwrap_or_default()
-                })
+            dead: (0u32..)
+                .zip(&snapshot.instructions)
+                .map(|(index, _)| snapshot.dead.before(index).to_vec())
                 .collect(),
             register_count,
             arm_applications: Vec::new(),
@@ -979,7 +973,7 @@ impl<'snapshot> Flat<'snapshot> {
                     .expect("internal: the tree holds every planned scope's snapshot")
             })
             .collect();
-        let graph_scopes: Vec<GraphScope> = plan
+        let mut graph_scopes: Vec<GraphScope> = plan
             .scopes
             .iter()
             .zip(&snapshots)
@@ -993,6 +987,23 @@ impl<'snapshot> Flat<'snapshot> {
                 )
             })
             .collect();
+        for ((home, program_counter), planned) in &plan.blocks {
+            let BlockPlan::Eliminated(block) = planned else {
+                continue;
+            };
+            let home = home.0 as usize;
+            let SnapshotInstruction::MakeClosure {
+                copied, retains, ..
+            } = &snapshots[home].instructions[*program_counter as usize]
+            else {
+                unreachable!("internal: an eliminated block is a `MakeClosure`'s");
+            };
+            graph_scopes[home].makes.push(MadeBlock {
+                block: *block,
+                copied: copied.clone().into(),
+                retains: *retains,
+            });
+        }
         let mut laying = Laying {
             tree,
             plan,
@@ -1019,7 +1030,6 @@ impl<'snapshot> Flat<'snapshot> {
             inlined_sites,
             ..
         } = laying;
-        let mut graph_scopes = graph_scopes;
         for (scope, _, pending) in &steps {
             if let Pending::Enter(entry) = pending {
                 graph_scopes[scope.0 as usize].class = Some(ClassRecipe {
@@ -1091,11 +1101,11 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             })
             .collect();
-        let tainted = steps
+        let dead = steps
             .iter()
             .map(|step| {
-                let (scope, program_counter) = taint_point_of(&graph_scopes, step);
-                tainted_at(&graph_scopes, scope, program_counter)
+                let (scope, program_counter) = stands_at_of(&graph_scopes, step);
+                dead_at(&graph_scopes, scope, program_counter)
             })
             .collect();
         let register_count = graph_scopes
@@ -1116,7 +1126,7 @@ impl<'snapshot> Flat<'snapshot> {
                 .collect(),
             graph_scopes,
             steps_of,
-            tainted,
+            dead,
             register_count,
             arm_applications,
             inlined_sites,
@@ -1145,10 +1155,10 @@ impl<'snapshot> Flat<'snapshot> {
     }
 
     /// The scope and instruction whose leftover analysis holds before the
-    /// step at `index` (`Block::taint_point`): an inlined scope's entry's
+    /// step at `index` (`Block::stands_at`): an inlined scope's entry's
     /// is its sender's send, its frame not laid yet.
-    fn taint_point(&self, index: usize) -> (ScopeId, u32) {
-        taint_point_of(&self.graph_scopes, &self.steps[index])
+    fn stands_at(&self, index: usize) -> (ScopeId, u32) {
+        stands_at_of(&self.graph_scopes, &self.steps[index])
     }
 
     /// The instruction of a scope's body whose lowering begins at the step
@@ -1206,8 +1216,8 @@ fn physical(offset: u16, register: u16) -> u16 {
     offset.checked_add(register).expect(FRAME_BOUND)
 }
 
-/// `Flat::taint_point` of `step`, among `scopes`.
-fn taint_point_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
+/// `Flat::stands_at` of `step`, among `scopes`.
+fn stands_at_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
     match (&step.step, scopes[step.scope.0 as usize].parent) {
         (Step::Enter(_), Some(sent_at)) => sent_at,
         _ => (step.scope, step.program_counter),
@@ -1231,11 +1241,13 @@ fn graph_scope_of(
         argument_count: snapshot.facts.argument_count,
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
-        tainted_before: snapshot.tainted_before.clone(),
+        dead: Arc::clone(&snapshot.dead),
+        nilled: snapshot.nilled.clone(),
         inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
         entries_trapped: snapshot.entries_trapped.clone(),
         block,
         eliminated_before,
+        makes: Vec::new(),
         class: None,
     }
 }
@@ -2729,7 +2741,7 @@ impl<'flat> Builder<'flat> {
                 .step_starts
                 .iter()
                 .filter_map(|&(block, start, index)| {
-                    let (step_scope, program_counter) = self.flat.taint_point(index);
+                    let (step_scope, program_counter) = self.flat.stands_at(index);
                     (step_scope == graph.blocks[block].scope).then_some((
                         block,
                         start,
@@ -2758,7 +2770,7 @@ impl<'flat> Builder<'flat> {
             self.blocks.push(Block {
                 scope: shape.scope,
                 program_counter: shape.program_counter,
-                taint_point: self.flat.taint_point(shape.top),
+                stands_at: self.flat.stands_at(shape.top),
                 phis: Vec::new(),
                 nodes: Vec::new(),
                 end: End::Frame,
@@ -3056,7 +3068,7 @@ impl<'flat> Builder<'flat> {
         let live: Vec<usize> = self.live_in[block].registers().collect();
         let loop_head = self.loops[block].is_some();
         let flat = self.flat;
-        let tainted_here = &flat.tainted[self.shapes[block].top];
+        let dead_here = &flat.dead[self.shapes[block].top];
         for register in live {
             let bindings: Vec<Option<ValueId>> = forward
                 .iter()
@@ -3094,14 +3106,14 @@ impl<'flat> Builder<'flat> {
             let natural = self.loops[block]
                 .as_ref()
                 .is_some_and(|facts| facts.natural);
-            // A register the leftover analysis taints at the head may hold
+            // A register the frame needs no more at the head may hold
             // a word no way in writes back (`Binding::STALE`), so it keeps
             // its phi.
-            let tainted = u16::try_from(register)
-                .is_ok_and(|register| tainted_here.iter().any(|range| range.contains(&register)));
+            let dead = u16::try_from(register)
+                .is_ok_and(|register| dead_here.iter().any(|range| range.contains(&register)));
             if natural
                 && (frame_words || loop_changes)
-                && !tainted
+                && !dead
                 && !self.forced_phis[block].contains(register)
             {
                 self.unbound_at_head[block].insert(register);
@@ -3540,6 +3552,17 @@ impl<'flat> Builder<'flat> {
                     source: value,
                 });
                 self.bind(state, destination, value);
+                let scope = step.scope;
+                let retains = self.flat.graph_scopes[scope.0 as usize]
+                    .makes
+                    .iter()
+                    .any(|made| made.block == eliminated && made.retains);
+                if retains {
+                    self.blocks[block].nodes.push(Node::NoteRetained {
+                        scope,
+                        retained: true,
+                    });
+                }
                 None
             }
         }
@@ -3779,6 +3802,13 @@ impl<'flat> Builder<'flat> {
             .addresses_own_slots
         {
             self.blocks[block].nodes.push(Node::ResetOwnSlotGuard);
+        }
+        let scope = self.blocks[block].scope;
+        if self.flat.graph_scopes[scope.0 as usize].notes_retained() {
+            self.blocks[block].nodes.push(Node::NoteRetained {
+                scope,
+                retained: false,
+            });
         }
         let mut bindings = arguments;
         bindings.push((entry.receiver_register, receiver));
@@ -4182,7 +4212,7 @@ fn shapes_of(flat: &Flat<'_>, edges: &[Edges]) -> (Vec<Shape>, HashMap<usize, us
                     // An edge block holds nothing of the block it leads
                     // to: on the way into an inlined scope's entry it is
                     // still its sender's, at the send.
-                    let (scope, program_counter) = flat.taint_point(runs[to_run].0.start);
+                    let (scope, program_counter) = flat.stands_at(runs[to_run].0.start);
                     edges.push(Shape {
                         scope,
                         program_counter,
@@ -4217,7 +4247,7 @@ mod tests {
     use crate::jit::CustomizationKey;
     use crate::jit::optimizing::graph::{BlockId, Definition, End, Graph, Node, ValueKind};
     use crate::jit::optimizing::snapshot::{
-        BodyFacts, Customization, SiteFacts, Snapshot, SnapshotInstruction, tainted_before_each,
+        BodyFacts, Customization, SiteFacts, Snapshot, SnapshotInstruction, dead_sets_of,
     };
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
@@ -4237,6 +4267,7 @@ mod tests {
             Vec::new(),
             Span::new(0, 0),
         );
+        let (dead, nilled) = dead_sets_of(&code, false);
         Snapshot {
             code_id: CodeId::from_raw(0),
             facts: BodyFacts::of_code(&code),
@@ -4248,7 +4279,8 @@ mod tests {
                     SnapshotInstruction::of_unclosed(instruction).expect("no closure")
                 })
                 .collect(),
-            tainted_before: tainted_before_each(&code),
+            dead,
+            nilled,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: Vec::new(),
             fallback_taken: vec![false; code.instructions().len()],
@@ -4488,13 +4520,13 @@ mod tests {
         assert_eq!(registers, vec![3]);
     }
 
-    /// `a_loop_that_writes_a_register_only_by_a_send` with r3 tainted at
+    /// `a_loop_that_writes_a_register_only_by_a_send` with r3 dead at
     /// the head: its word may be one no way in writes back, so the head
-    /// takes r3's phi, and leaves r5, untainted, its frame word.
+    /// takes r3's phi, and leaves r5, which is not, its frame word.
     #[test]
-    fn a_register_tainted_at_a_loop_head_keeps_its_phi() {
+    fn a_register_dead_at_a_loop_head_keeps_its_phi() {
         let mut snapshot = snapshot_of(a_loop_that_writes_a_register_only_by_a_send());
-        snapshot.tainted_before[2] = std::iter::once(3..4).collect();
+        std::sync::Arc::make_mut(&mut snapshot.dead).before[2] = std::iter::once(3..4).collect();
         let graph = build(&snapshot);
         assert_eq!(verify(&graph), Ok(()));
         let head = graph.loop_heads().next().expect("the body loops");
@@ -5665,8 +5697,8 @@ pub(crate) mod inlining_tests {
 
     /// `r14 := 2. r25 := 7. r21 := r13 foo: 5`, the argument laid at
     /// r20, `r15 := r14. r16 := r25. ^r21`: the callee answers its
-    /// argument. No compiler reads r25 after the send -- the leftover
-    /// analysis taints every register past the send's slots there, and a
+    /// argument. No compiler reads r25 after the send -- the frame no
+    /// longer needs any register past the send's slots there, and a
     /// send's slots keep the arguments, which the callee never writes -- so
     /// the body is one no lowering makes, written to pin what the builder
     /// does with the sender's registers the callee's frame lays over: it
@@ -5868,6 +5900,11 @@ pub(crate) mod inlining_tests {
     /// `r13 := self. r20 := 5. r14 := r13 foo: r20. ^r14`, its `foo:` a
     /// callee that makes an array of its argument.
     pub(crate) fn a_callee_with_a_frame_node() -> SnapshotTree {
+        a_callee_with_a_frame_node_answering(14)
+    }
+
+    /// `a_callee_with_a_frame_node`, whose root answers `answered`.
+    pub(crate) fn a_callee_with_a_frame_node_answering(answered: u16) -> SnapshotTree {
         let root = method(
             0,
             0,
@@ -5875,7 +5912,7 @@ pub(crate) mod inlining_tests {
                 Instruction::LoadSelf { destination: 13 },
                 literal(20, 5),
                 send("foo:", 13, 20, vec![20], 14),
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: answered },
             ],
         );
         let callee = method(
@@ -6098,7 +6135,7 @@ pub(crate) mod inlining_tests {
             FallThrough::Unguarded
         );
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).taint_point, (ScopeId::ROOT, 1));
+        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 1));
         let polls: Vec<BlockId> = (0..graph.blocks.len())
             .map(BlockId::of_index)
             .filter(|block| {
@@ -6119,13 +6156,13 @@ pub(crate) mod inlining_tests {
         let tree = an_unguarded_send_where_two_ways_meet();
         let (_, graph) = built(&tree);
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).taint_point, (ScopeId::ROOT, 2));
+        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 2));
         let edges: Vec<&crate::jit::optimizing::graph::Block> = graph
             .block(entry)
             .predecessors
             .iter()
             .map(|predecessor| graph.block(*predecessor))
-            .filter(|block| block.taint_point == (ScopeId::ROOT, 2))
+            .filter(|block| block.stands_at == (ScopeId::ROOT, 2))
             .collect();
         assert!(!edges.is_empty(), "{graph:#?}");
         for edge in edges {

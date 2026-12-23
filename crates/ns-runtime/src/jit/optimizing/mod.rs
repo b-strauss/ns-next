@@ -707,6 +707,7 @@ pub(crate) fn test_snapshot_with_arguments(
         Vec::new(),
         ns_syntax::Span::new(0, 0),
     );
+    let (dead, nilled) = snapshot::dead_sets_of(&code, false);
     snapshot::Snapshot {
         code_id: crate::heap::CodeId::from_raw(0),
         facts: snapshot::BodyFacts::of_code(&code),
@@ -718,7 +719,8 @@ pub(crate) fn test_snapshot_with_arguments(
                 snapshot::SnapshotInstruction::of_unclosed(instruction).expect("no closure")
             })
             .collect(),
-        tainted_before: snapshot::tainted_before_each(&code),
+        dead,
+        nilled,
         inlined_lifetimes: code.inlined_lifetimes.clone(),
         entries_trapped: Vec::new(),
         fallback_taken: vec![false; code.instructions().len()],

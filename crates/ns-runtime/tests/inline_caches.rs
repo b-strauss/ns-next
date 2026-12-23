@@ -98,7 +98,8 @@ fn method(selector: &str) -> CachedTarget {
 }
 
 /// Two `Inner` instances from two `Outer` instances share one monomorphic
-/// entry: the cache guards on the application, not on the class object.
+/// entry: the cache guards on the application, not on the class object. The
+/// last read of `inners` keeps the application until the run ends.
 // spec: vm.dispatch.guard-names-dependency
 // spec: vm.dispatch.application-cache-key
 #[test]
@@ -109,10 +110,11 @@ fn nested_class_instances_of_two_enclosing_objects_share_one_entry() {
             public class Inner = Object new () ( public describe = ( ^1 ) )
           )
           public run = (
-            | sum |
+            | sum inners |
             sum:: 0.
-            {Outer new Inner new. Outer new Inner new. Outer new Inner new}
-              do: [:each | sum:: sum + each describe].
+            inners:: {Outer new Inner new. Outer new Inner new. Outer new Inner new}.
+            inners do: [:each | sum:: sum + each describe].
+            inners isNil.
             ^sum
           )
         ) : ()
@@ -886,7 +888,8 @@ ns_runtime::for_each_lowering! {
     /// answer is 121 when each hit instantiates the class object it was sent to
     /// and 111 if a hit ever handed back the class object the entry was recorded
     /// for. The site stays monomorphic, which is what proves the two later sends
-    /// were hits and not misses that re-ran the lookup.
+    /// were hits and not misses that re-ran the lookup. The read of `first`
+    /// keeps the class the entry names until the run ends.
     fn a_cached_factory_instantiates_the_receiver_it_is_sent_to(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
@@ -901,6 +904,7 @@ ns_runtime::for_each_lowering! {
                 sum:: 0.
                 {first item. second item. first item}
                   do: [:each | sum:: sum * 10 + each new describe].
+                first isNil.
                 ^sum
               )
             ) : ()
