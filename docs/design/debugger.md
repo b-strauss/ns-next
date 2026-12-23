@@ -4857,7 +4857,10 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   user asked them to.
 
 Open: [issue 177](../issues/0177-an-evaluation-abort-names-no-evaluation.md),
-an evaluation abort names no evaluation.
+an evaluation abort names no evaluation;
+[issue 447](../issues/0447-a-stored-evaluation-block-reads-an-inlined-temporary-after-its-end.md),
+a block an evaluation stores reads an inlined block's temporary after its
+end.
 
 ### Assigning a captured variable
 

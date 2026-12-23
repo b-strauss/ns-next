@@ -37,6 +37,7 @@ copy.
 | [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
 | [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
 | [432](0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md) | `parse` takes about a mebibyte of a debug build's stack for 128 nested classes in open methods | bug | syntax | P1 |
+| [447](0447-a-stored-evaluation-block-reads-an-inlined-temporary-after-its-end.md) | A block an evaluation stores reads an inlined block's temporary after its end | bug, wrong-output | debugger, compiler | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [3](0003-optimized-code-makes-no-frame-object-for-an.md) | Optimized code makes no frame object for an inlined activation and no non-local return into an inlined home | enhancement | jit | P2 |
