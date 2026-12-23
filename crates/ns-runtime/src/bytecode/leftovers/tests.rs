@@ -2845,9 +2845,36 @@ pub(crate) fn tainted_ranges(code: &CompiledCode) -> u64 {
 /// two of the registers, and then read once, so that the last is needed
 /// longest.
 pub(crate) fn dead_in_stripes(kind: CodeKind, stripes: u16) -> CompiledCode {
+    dead_in_stripes_after(kind, stripes, Vec::new())
+}
+
+/// `dead_in_stripes`' block, which first makes a block that reads one of its
+/// registers by reference, so that it asks for its registers both as an
+/// activation that made that block and as one that has not
+/// (`Snapshot::nilled`).
+pub(crate) fn retaining_in_stripes(stripes: u16) -> CompiledCode {
+    let first = first_named(0);
+    let reading = block(vec![
+        Instruction::LoadOuterLocal {
+            destination: first,
+            depth: 1,
+            index: 0,
+        },
+        give(first),
+    ]);
+    assert!(reading.outer_reach > 0);
+    let makes = make_closure(first, reading, Vec::new());
+    dead_in_stripes_after(CodeKind::Block, stripes, vec![makes])
+}
+
+fn dead_in_stripes_after(
+    kind: CodeKind,
+    stripes: u16,
+    mut instructions: Vec<Instruction>,
+) -> CompiledCode {
     let first = first_named(0);
     let striped = || (0..stripes).map(move |index| first + 1 + 2 * index);
-    let mut instructions: Vec<Instruction> = striped().map(load).collect();
+    instructions.extend(striped().map(load));
     instructions.extend(striped().map(|source| Instruction::Move {
         destination: first,
         source,

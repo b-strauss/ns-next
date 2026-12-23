@@ -1460,9 +1460,10 @@ pub(crate) enum Refusal {
     /// backward jump (`JitStatistics::bodies_exiting_at_once`).
     ExitsAtOnce,
     /// The registers dead at each of the body's instructions, which an
-    /// optimizing compile takes at once, come to more ranges than it may
-    /// hold (`leftovers::RegisterSets::answer`): a crafted body's, and for
-    /// good, since the body alone decides it.
+    /// optimizing compile takes at once, or at each step of the graph with
+    /// what it inlines, come to more ranges than it may hold
+    /// (`leftovers::RegisterSets::answer`, `snapshot::RangesLeft`): a crafted
+    /// image's alone, and for good.
     TooManyDeadRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions answers with a refusal rather than a

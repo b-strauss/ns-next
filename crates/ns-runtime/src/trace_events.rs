@@ -560,8 +560,9 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
-    /// The registers dead at each of the body's instructions come to more
-    /// than an optimizing compile takes, which only a crafted image holds.
+    /// The registers dead at each instruction of the body and of what it
+    /// inlines come to more than an optimizing compile takes, which only a
+    /// crafted image makes them.
     TooManyDeadRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:

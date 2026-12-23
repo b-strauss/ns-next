@@ -313,7 +313,7 @@ fn compile_planned(
     let plan = &plan;
     body.deepest_chain = plan.deepest_chain;
     body.deepest_extent = plan.deepest_extent;
-    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
+    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin)?;
     // A twin's frame is reified, and a closure it makes reads every
     // register of it from its frame word, so it keeps no `Float64` across
     // a frame node (`Graph::reifying`, `represent::repair_across_frames`).
@@ -698,11 +698,21 @@ pub(crate) fn test_snapshot_with_arguments(
     instructions: Vec<crate::bytecode::Instruction>,
     argument_count: u16,
 ) -> snapshot::Snapshot {
+    test_snapshot_within(30, instructions, argument_count)
+}
+
+/// `test_snapshot_with_arguments` of a body of `register_count` registers.
+#[cfg(test)]
+pub(crate) fn test_snapshot_within(
+    register_count: u16,
+    instructions: Vec<crate::bytecode::Instruction>,
+    argument_count: u16,
+) -> snapshot::Snapshot {
     let code = crate::bytecode::CompiledCode::new(
         crate::bytecode::CodeKind::Method,
         instructions,
         argument_count,
-        30,
+        register_count,
         0,
         Vec::new(),
         ns_syntax::Span::new(0, 0),
@@ -855,6 +865,7 @@ pub(crate) fn test_tree(
         budgets: std::collections::HashMap::new(),
         root_receiver: None,
         root_entered: None,
+        left: snapshot::RangesLeft::of_a_compile(),
     }
 }
 
@@ -1507,7 +1518,8 @@ mod tests {
         let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
         let plan = super::plan::plan(&tree, super::Speculation::Traps);
         let mut graph =
-            super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps, false);
+            super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps, false)
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         super::represent::choose_representations(&mut graph, super::Speculation::Traps);
         let (allocation, metadata) =
             super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()));
@@ -1805,7 +1817,8 @@ mod tests {
     fn keeps_none_across_frames(tree: &super::tree::SnapshotTree) -> bool {
         let plan = super::plan::plan(tree, super::Speculation::Traps);
         let mut graph =
-            super::build::build_inlined_copy(tree, &plan, super::Speculation::Traps, false);
+            super::build::build_inlined_copy(tree, &plan, super::Speculation::Traps, false)
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         super::represent::choose_representations(&mut graph, super::Speculation::Traps);
         graph.blocks.iter().all(|block| {
             block.nodes.iter().all(|node| match node {

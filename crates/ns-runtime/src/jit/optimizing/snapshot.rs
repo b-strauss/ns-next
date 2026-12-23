@@ -1138,11 +1138,13 @@ pub(crate) struct DeadSets {
     in_send: Vec<Vec<Range<u16>>>,
 }
 
-/// How many ranges of dead registers the snapshots of one optimizing
-/// compile may still take: together they hold no more than one body may
+/// How many ranges of dead registers one optimizing compile may still take:
+/// its snapshots, and what its passes copy of them for each step of the
+/// graph (`build::Flat::of_plan`), together hold no more than one body may
 /// (`leftovers::ANSWER_LIMIT`), however many bodies a crafted image has the
-/// compile look at. A body that finds too few takes none of them.
-#[derive(Debug)]
+/// compile look at and however often it has one inlined. A body that finds
+/// too few takes none of them.
+#[derive(Debug, Clone)]
 pub(crate) struct RangesLeft(u64);
 
 impl RangesLeft {
@@ -1151,12 +1153,25 @@ impl RangesLeft {
         RangesLeft(ANSWER_LIMIT)
     }
 
+    /// `ranges`, for a test of a compile with less.
+    #[cfg(test)]
+    pub(crate) fn with(ranges: u64) -> RangesLeft {
+        RangesLeft(ranges)
+    }
+
+    /// Takes `ranges`; false, and nothing taken, where fewer are left.
+    pub(crate) fn take(&mut self, ranges: u64) -> bool {
+        let left = self.0.checked_sub(ranges);
+        self.0 = left.unwrap_or(self.0);
+        left.is_some()
+    }
+
     /// Takes what `sets` hold.
     fn charge(&mut self, sets: &DeadSets) {
-        self.0 = self
-            .0
-            .checked_sub(sets.range_count())
-            .expect("internal: a body's sets were held to the ranges left");
+        assert!(
+            self.take(sets.range_count()),
+            "internal: a body's sets were held to the ranges left"
+        );
     }
 }
 

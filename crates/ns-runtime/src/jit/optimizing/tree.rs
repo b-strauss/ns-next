@@ -132,6 +132,8 @@ pub(crate) struct SnapshotTree {
     pub(crate) budgets: HashMap<CodeId, f64>,
     pub(crate) root_receiver: Option<ReceiverFacts>,
     pub(crate) root_entered: Option<ReceiverFacts>,
+    /// What the snapshots left of the ranges the compile may hold.
+    pub(crate) left: RangesLeft,
 }
 
 impl SnapshotTree {
@@ -147,6 +149,7 @@ impl SnapshotTree {
             budgets: HashMap::new(),
             root_receiver: None,
             root_entered: None,
+            left: RangesLeft::of_a_compile(),
         }
     }
 
@@ -189,8 +192,7 @@ struct Pending {
 
 /// The walk's state: the tree so far, the bodies still to walk, lightest
 /// chain first, the code ids of the bodies walked or queued, the method
-/// callees met so far (`Met`), and how many ranges of dead registers the
-/// snapshots may still take.
+/// callees met so far (`Met`).
 struct Walk<'caches> {
     caches: &'caches InlineCaches,
     limits: Limits,
@@ -200,7 +202,6 @@ struct Walk<'caches> {
     queued: u64,
     walked: HashSet<CodeId>,
     met: HashMap<CodeId, Met>,
-    left: RangesLeft,
 }
 
 /// A method callee the walk has met.
@@ -232,7 +233,28 @@ impl SnapshotTree {
         customization: Option<Customization>,
         limits: &Limits,
     ) -> Option<SnapshotTree> {
-        let mut left = RangesLeft::of_a_compile();
+        let left = RangesLeft::of_a_compile();
+        SnapshotTree::take_within(
+            left,
+            code,
+            heap,
+            caches,
+            feedback_base,
+            customization,
+            limits,
+        )
+    }
+
+    /// `take` with `left` for its ranges of dead registers.
+    fn take_within(
+        mut left: RangesLeft,
+        code: &Rc<CompiledCode>,
+        heap: &mut Heap,
+        caches: &InlineCaches,
+        feedback_base: FeedbackBase,
+        customization: Option<Customization>,
+        limits: &Limits,
+    ) -> Option<SnapshotTree> {
         let root = Snapshot::take(code, heap, caches, feedback_base, customization, &mut left)?;
         let root_weight = cached_weight(caches, &root);
         let root_receiver = customization
@@ -244,7 +266,6 @@ impl SnapshotTree {
             limits: *limits,
             walked: HashSet::from([root.code_id]),
             met: HashMap::new(),
-            left,
             tree: SnapshotTree {
                 root,
                 sites: HashMap::new(),
@@ -253,6 +274,7 @@ impl SnapshotTree {
                 budgets: HashMap::new(),
                 root_receiver,
                 root_entered,
+                left,
             },
             work: BinaryHeap::new(),
             pending: HashMap::new(),
@@ -314,7 +336,7 @@ impl Walk<'_> {
                 if self.walked.insert(block_id) {
                     // A block's sends are sites of its home's family.
                     let Some(snapshot) =
-                        Snapshot::take(block, heap, self.caches, base, None, &mut self.left)
+                        Snapshot::take(block, heap, self.caches, base, None, &mut self.tree.left)
                     else {
                         continue;
                     };
@@ -469,7 +491,7 @@ impl Walk<'_> {
             return CalleeFacts::Other;
         }
         if let Some(mut snapshot) = met.waiting.take()
-            && snapshot.take_dead_sets(code, heap, &mut self.left)
+            && snapshot.take_dead_sets(code, heap, &mut self.tree.left)
         {
             self.tree.callees.insert(code_id, *snapshot);
         }
@@ -662,6 +684,19 @@ mod tests {
         selector: &str,
         weight_limit: u32,
     ) -> SnapshotTree {
+        let left = super::RangesLeft::of_a_compile();
+        tree_within(left, interpreter, class, selector, weight_limit)
+            .expect("a compiled body is snapshotted")
+    }
+
+    /// `tree_of` with `left` for its ranges of dead registers.
+    fn tree_within(
+        left: super::RangesLeft,
+        interpreter: &mut Interpreter,
+        class: &Root,
+        selector: &str,
+        weight_limit: u32,
+    ) -> Option<SnapshotTree> {
         interpreter.enter(|mutator| {
             let code = crate::interpreter::method_code(
                 mutator,
@@ -671,7 +706,8 @@ mod tests {
             )
             .expect("the method");
             let base = mutator.caches.known_base(&code).expect("it ran");
-            SnapshotTree::take(
+            SnapshotTree::take_within(
+                left,
                 &code,
                 &mut mutator.heap,
                 &mutator.caches,
@@ -682,7 +718,6 @@ mod tests {
                     ..Limits::STANDARD
                 },
             )
-            .expect("a compiled body is snapshotted")
         })
     }
 
@@ -767,6 +802,83 @@ mod tests {
         assert!(held as u64 <= ANSWER_LIMIT, "{blocks} blocks hold {held}");
         let fit = usize::try_from(ANSWER_LIMIT).expect("a small limit") / one;
         assert_eq!(blocks, fit, "as many as fit");
+    }
+
+    /// What a compile's bodies hold counts both forms of a body that makes a
+    /// block reading its registers by reference, and the limit holds over
+    /// them.
+    // spec: image.untrusted
+    #[test]
+    fn both_forms_of_a_body_s_dead_registers_count_against_the_compile() {
+        use std::rc::Rc;
+
+        use crate::bytecode::leftovers::ANSWER_LIMIT;
+        use crate::bytecode::leftovers::tests::{a_method_making, retaining_in_stripes};
+        use crate::interpreter::inline_cache::FeedbackBase;
+
+        let root = Rc::new(a_method_making(
+            (0..6)
+                .map(|_| Rc::new(retaining_in_stripes(1_400)))
+                .collect(),
+        ));
+        Interpreter::bootstrap_with(Lowering::Optimized).enter(|mutator| {
+            let tree = SnapshotTree::take(
+                &root,
+                &mut mutator.heap,
+                &mutator.caches,
+                FeedbackBase::NOT_ASSIGNED,
+                None,
+                &Limits::STANDARD,
+            )
+            .expect("the root's own registers are few");
+            let (mut wide, mut nilled) = (0, 0);
+            for block in tree.blocks.values() {
+                if let Some(form) = &block.nilled {
+                    wide += 1;
+                    nilled += form.range_count();
+                }
+            }
+            assert!(wide > 0, "a wide block fits");
+            assert!(nilled > 500_000, "the second form holds {nilled} ranges");
+            let held = room_held(&tree);
+            assert!(held as u64 <= ANSWER_LIMIT, "{wide} blocks hold {held}");
+        });
+    }
+
+    /// A cached callee whose dead registers are more than the bodies before
+    /// it left the compile is no callee of the tree: its site sends to it.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_past_what_is_left_of_the_compile_is_called() {
+        let (mut interpreter, class) = run(MONOMORPHIC);
+        let whole = tree_of(&mut interpreter, &class, "run", 1_000);
+        let ranges = |snapshot: &super::Snapshot| -> u64 {
+            snapshot.dead.range_count()
+                + snapshot
+                    .nilled
+                    .as_ref()
+                    .map_or(0, |nilled| nilled.range_count())
+        };
+        let root = ranges(&whole.root);
+        let callee: u64 = whole.callees.values().map(ranges).sum();
+        assert!(callee > 0, "the callee has dead registers");
+        for (left, fits) in [(root + callee, true), (root + callee - 1, false)] {
+            let left = super::RangesLeft::with(left);
+            let tree =
+                tree_within(left, &mut interpreter, &class, "run", 1_000).expect("the root fits");
+            assert_eq!(tree.callees.len(), usize::from(fits));
+            let sites = root_sites_with_arms(&tree);
+            let [candidates] = sites.as_slice() else {
+                panic!("one site of the root cached its callee");
+            };
+            let (_, facts) = &candidates.arms[0];
+            assert_eq!(
+                matches!(facts, CalleeFacts::Method { .. }),
+                fits,
+                "{facts:?}"
+            );
+            assert_eq!(matches!(facts, CalleeFacts::Other), !fits, "{facts:?}");
+        }
     }
 
     /// A method no plan could inline for its weight is asked for no dead

@@ -61,6 +61,7 @@ use crate::builtins::primitive::{
 };
 use crate::bytecode::IntegerOperation;
 use crate::heap::{ApplicationIndex, Immediate};
+use crate::jit::Refusal;
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
@@ -132,6 +133,7 @@ pub(crate) fn build_inlined(
     speculation: Speculation,
 ) -> Graph {
     build_inlined_copy(tree, plan, speculation, false)
+        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
 }
 
 /// `build_inlined` with every value's representation chosen
@@ -173,12 +175,14 @@ pub(crate) fn build_represented(
 /// in one place: a send tested by a type-case, always inlined or entered
 /// without a test, and a `MakeClosure` whose block the copy eliminated --
 /// so that the frame object holds the one the interpreter's would.
+/// Refused where the steps' dead registers are more than the snapshots left
+/// the compile (`Flat::of_plan`).
 pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
     speculation: Speculation,
     reifying: bool,
-) -> Graph {
+) -> Result<Graph, Refusal> {
     debug_assert!(
         speculation == Speculation::Traps
             || plan
@@ -187,12 +191,12 @@ pub(crate) fn build_inlined_copy(
                 .all(|site| site.fall_through != FallThrough::Trap),
         "internal: a copy that speculates nothing is planned with no trap"
     );
-    let mut flat = Flat::of_plan(tree, plan, speculation);
+    let mut flat = Flat::of_plan(tree, plan, speculation)?;
     flat.reifying = reifying;
     let mut graph = build_flat(&flat, speculation);
     graph.float_guard = tree.float_guard();
     graph.reifying = reifying;
-    graph
+    Ok(graph)
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -960,11 +964,15 @@ impl<'snapshot> Flat<'snapshot> {
     /// type-case falls through to it, and then the instruction after the
     /// send, where every return of every arm goes on. A send taken
     /// without a test lays its one callee out right where it stands.
+    ///
+    /// Refused where the registers dead before the steps come to more ranges
+    /// than the snapshots left the compile (`RangesLeft`): each step of an
+    /// inlined scope repeats those of every scope it is inlined into.
     fn of_plan(
         tree: &'snapshot SnapshotTree,
         plan: &InliningPlan,
         speculation: Speculation,
-    ) -> Flat<'snapshot> {
+    ) -> Result<Flat<'snapshot>, Refusal> {
         let snapshots: Vec<&Snapshot> = plan
             .scopes
             .iter()
@@ -1101,13 +1109,22 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             })
             .collect();
+        let stretches = stretches_of_chains(&graph_scopes);
+        let mut left = tree.left.clone();
         let dead = steps
             .iter()
             .map(|step| {
                 let (scope, program_counter) = stands_at_of(&graph_scopes, step);
-                dead_at(&graph_scopes, scope, program_counter)
+                let dead = dead_at(&graph_scopes, scope, program_counter);
+                // The step's own copy, and the three the passes after the
+                // build keep at most of a block's top, one of them with the
+                // stretches that have ended (`liveness::TopsCache`).
+                let held = (dead.len() as u64) * 4 + stretches[scope.0 as usize];
+                left.take(held)
+                    .then_some(dead)
+                    .ok_or(Refusal::TooManyDeadRegisters)
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let register_count = graph_scopes
             .iter()
             .map(|scope| usize::from(scope.top()))
@@ -1151,7 +1168,7 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             }
         }
-        flat
+        Ok(flat)
     }
 
     /// The scope and instruction whose leftover analysis holds before the
@@ -1222,6 +1239,23 @@ fn stands_at_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
         (Step::Enter(_), Some(sent_at)) => sent_at,
         _ => (step.scope, step.program_counter),
     }
+}
+
+/// How many stretches of inlined blocks each of `scopes` and the scopes it
+/// is inlined into have together.
+fn stretches_of_chains(scopes: &[GraphScope]) -> Vec<u64> {
+    scopes
+        .iter()
+        .map(|scope| {
+            let mut stretches = 0;
+            let mut next = Some(scope);
+            while let Some(scope) = next {
+                stretches += scope.inlined_lifetimes.len() as u64;
+                next = scope.parent.map(|(sender, _)| &scopes[sender.0 as usize]);
+            }
+            stretches
+        })
+        .collect()
 }
 
 /// The graph's scope of `snapshot`'s body at `offset`, sent from `parent`,
@@ -5470,7 +5504,7 @@ pub(crate) mod inlining_tests {
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
         SWEEP_LIMITS, Speculation, inlining_corpus, ran_site, test_receiver,
-        test_snapshot_with_arguments, test_tree, tree_of_run,
+        test_snapshot_with_arguments, test_snapshot_within, test_tree, tree_of_run,
     };
 
     /// The plan of `tree` and its graph, speculating.
@@ -5694,6 +5728,74 @@ pub(crate) mod inlining_tests {
         Instruction::LoadLiteral {
             destination,
             literal: Literal::SmallInteger(value),
+        }
+    }
+
+    /// The graph's copies of dead registers count against what the snapshots
+    /// left the compile: a root of thousands of registers, every other one
+    /// dead, that inlines one callee at each of its sends has them copied for
+    /// each of the callee's steps, and is refused past the limit.
+    // spec: image.untrusted
+    #[test]
+    fn a_graph_past_what_the_snapshots_left_of_the_dead_registers_is_refused() {
+        use super::Flat;
+        use crate::bytecode::leftovers::ANSWER_LIMIT;
+        use crate::jit::Refusal;
+
+        /// The arguments, of which the last send reads one in two.
+        const ARGUMENTS: u16 = 40_000;
+        const RECEIVER: u16 = ARGUMENTS + 13;
+        const LAID: u16 = RECEIVER + 1;
+        let tree_of = |sends: usize| {
+            let read: Vec<u16> = (0..ARGUMENTS).step_by(2).collect();
+            let registers = LAID + ARGUMENTS / 2;
+            let mut instructions = vec![Instruction::LoadSelf {
+                destination: RECEIVER,
+            }];
+            instructions.extend((0..sends).map(|_| send("foo", RECEIVER, LAID, Vec::new(), LAID)));
+            instructions.push(send("bar:", RECEIVER, LAID, read, LAID));
+            instructions.push(Instruction::Return { register: LAID });
+            let mut root = test_snapshot_within(registers, instructions, ARGUMENTS);
+            for index in 1..=sends {
+                ran_site(&mut root, index, 0);
+            }
+            let mut callee = vec![Instruction::LoadSelf { destination: 13 }];
+            callee.extend((0..34).map(|_| literal(14, 1)));
+            callee.push(Instruction::Return { register: 14 });
+            let callee = method(1, 0, callee);
+            let code_id = root.code_id;
+            test_tree(
+                root,
+                vec![(
+                    code_id,
+                    0,
+                    vec![(
+                        test_receiver(1, 1, 0),
+                        CalleeFacts::Method {
+                            snapshot: Box::new(callee.clone()),
+                            level: 0,
+                        },
+                    )],
+                )],
+                vec![callee],
+            )
+        };
+        for (sends, fits) in [(2, true), (46, false)] {
+            let tree = tree_of(sends);
+            let plan = plan(&tree, Speculation::Traps);
+            assert_eq!(plan.scopes.len(), sends + 1, "each send's callee inlined");
+            let copied = Flat::of_plan(&tree, &plan, Speculation::Traps)
+                .map(|flat| flat.dead.iter().map(|dead| dead.len() as u64).sum::<u64>());
+            match copied {
+                Ok(copied) => assert!(
+                    fits && (1_000_000..=ANSWER_LIMIT).contains(&copied),
+                    "{sends} sends copy {copied} ranges"
+                ),
+                Err(refusal) => {
+                    assert!(!fits, "{sends} sends are refused");
+                    assert_eq!(refusal, Refusal::TooManyDeadRegisters);
+                }
+            }
         }
     }
 

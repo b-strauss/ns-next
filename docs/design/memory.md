@@ -929,7 +929,7 @@ check").
   forwarding's, which is idempotent on purpose.
 
   What an optimizing compile holds of answers over all the bodies it
-  snapshots is bounded as one body's are
+  snapshots and every step of its graph is bounded as one body's are
   ([compiler.md](compiler.md), "What a body still needs"). What the bodies
   of a heap keep of them is bounded over all of them (`leftovers::KeptSets`),
   at most five questions an instruction, each 24 bytes and 4 a range. A body

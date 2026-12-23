@@ -760,8 +760,8 @@ pub(crate) fn answer_all(
 ///   than the body reads registers (`answers_past_the_limit`);
 /// - what the forward pass says at every instruction, for the body to be
 ///   optimized or inlined (`RegisterSets::answer`);
-/// - what the snapshots of one optimizing compile hold together, every
-///   body, question and form (`snapshot::RangesLeft`);
+/// - what one optimizing compile holds, the snapshots of every body,
+///   question and form and the graph's copies (`snapshot::RangesLeft`);
 /// - the sets a heap's bodies keep for the collector for good, together, and
 /// - those the other bodies share the room of (`KeptSets`).
 ///

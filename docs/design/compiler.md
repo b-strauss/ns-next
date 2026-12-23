@@ -1402,11 +1402,17 @@ kept at once, each from its target down to its first source.
   and every callee it snapshots, both forms of each, come to no more than
   one `ANSWER_LIMIT` together (`snapshot::RangesLeft`), a body that finds
   too little of it left being called, or its closure made, and a callee too
-  heavy to inline asked nothing. Every body of the goldens, the corpus,
+  heavy to inline asked nothing. The graph takes from the same limit what it
+  copies of them: before each step the registers dead in every scope of its
+  chain, an inlined callee's steps repeating those of all its senders, four
+  times over and with the stretches that have ended, for the copies the
+  later passes keep at a block's top (`liveness::TopsCache`); a compile
+  whose steps come to more is refused (`Flat::of_plan`). Every body of the goldens, the corpus,
   `benchmarks/` and the core library under both lowerings, 124,991 of them
   in one compile, would hold 3,590,822 ranges
-  (`every_body_there_is_fits_one_compile`), so no program's compile depends
-  on it. The collector keeps only as many sets as fit, over all the
+  (`every_body_there_is_fits_one_compile`), and the graphs of the suites and
+  of the benchmark programs take at most 110,564, so no program's compile
+  depends on it. The collector keeps only as many sets as fit, over all the
   bodies of a heap (memory.md, "What the collector traces").
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
