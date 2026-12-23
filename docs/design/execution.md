@@ -16209,8 +16209,8 @@ What a program observes stays as it is but for decision 8.
   between, called from code entered below the standing frames and from
   the frames themselves. Nothing of the first entry is needed: the code
   leaves by the stack pointer the second one stored. Decision 3's return
-  to the run loop rests on this. It has run on Windows on x64; the test is
-  written for every system with a JIT.
+  to the run loop rests on this. It has run on Windows and Linux on x64
+  and on macOS on Apple silicon.
 - **Windows accepts the stack of our own, so decision 3 stands**, if
   every call into Rust or C runs on the thread's stack and the own stack
   keeps room below its deepest frame (the next point). A trial on
@@ -16326,17 +16326,18 @@ What a program observes stays as it is but for decision 8.
   has tests of this for both (`own_stack/posix.rs`): on x64 a signal with
   `SA_ONSTACK`, which has to leave the own stack untouched, and one
   without, which prints how far below the stack pointer it wrote and is
-  held under 64 KiB; on AArch64 a signal without `SA_ONSTACK`, which has
-  to leave the own stack untouched too; and on both a read of address 0
-  and a push past the stack's end, each of which has to end the process by
-  SIGSEGV or SIGBUS.
-- **What the trial covers on Linux and macOS.** Calls into Rust, panics,
-  nested entries and a rewritten return address have run on Linux on x64.
-  The return into a standing frame, the backtrace, the signals and the
-  faults run there first in the pull request's checks. Everything on
-  AArch64 does so too, in the code that keeps `sp` on the thread's stack
-  (`own_stack/aarch64.rs`): AArch64 is covered once the macOS job has
-  passed.
+  held under 64 KiB -- on the CI's Linux runner of 2026-12-23 the
+  handler's local lay 3,089 bytes below it and the lowest byte written
+  3,096, a measurement of that processor's saved state and no bound; on
+  AArch64 a signal without `SA_ONSTACK`, which has to leave the own stack
+  untouched too; and on both a read of address 0 and a push past the
+  stack's end, each of which has to end the process by SIGSEGV or SIGBUS.
+- **What the trial covers on Linux and macOS.** Every test of it passes
+  on Linux on x64 and on macOS on Apple silicon: calls into Rust, panics,
+  nested entries, a rewritten return address, the return into a standing
+  frame, the backtrace, the signals and the faults. On Apple silicon the
+  code keeps `sp` on the thread's stack (`own_stack/aarch64.rs`). On
+  Linux on AArch64 the trial has run nowhere.
 - **Under a shadow stack that is strictly in force ns-next runs
   interpreted.** On Linux any active one refuses a rewritten return
   address, x64's and AArch64's; on Windows the strict mode does. The
