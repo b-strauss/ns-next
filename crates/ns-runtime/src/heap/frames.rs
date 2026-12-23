@@ -94,8 +94,8 @@ pub(super) mod frame_header {
     pub const CURRENT_CLASS: usize = 1;
     /// The closure object of a block frame, the class of a class-carrying
     /// kind, its current class again
-    /// (`kind_tag::runs_for_its_current_class`), the selector as a `SmallInteger` of a method frame, nil
-    /// otherwise.
+    /// (`kind_tag::runs_for_its_current_class`), the selector as a
+    /// `SmallInteger` of a method frame, nil otherwise.
     pub const OPERAND: usize = 2;
     /// The married frame object, or nil.
     pub const REIFIED: usize = 3;

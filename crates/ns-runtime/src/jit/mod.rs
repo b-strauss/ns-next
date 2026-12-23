@@ -7881,7 +7881,7 @@ fn optimize(
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
     #[cfg(test)]
-    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Vec::new));
+    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Default::default));
     let role = baseline::BodyRole::of_code(code, method.is_some());
     // What the copy inlined -- its scopes, type-case arms, eliminated
     // blocks and sites -- counted once it is installed.
@@ -8474,7 +8474,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
     #[cfg(test)]
-    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Vec::new));
+    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Default::default));
     let started = std::time::Instant::now();
     let tree = optimizing::tree::SnapshotTree::take(
         &code,

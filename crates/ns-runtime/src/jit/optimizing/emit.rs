@@ -257,8 +257,9 @@ pub(in crate::jit) fn emit(
     #[cfg(test)]
     if body.macro_assembler.fills_unlisted_words() {
         let words = super::metadata::unlisted_header_words(graph, metadata, body.role);
-        crate::jit::inlining_tests::record_filled(body.role, graph.reifying, &words);
-        body.macro_assembler.set_unlisted_words(Some(words));
+        let count = crate::jit::inlining_tests::count_of_fills(body.role, graph.reifying);
+        body.macro_assembler
+            .set_unlisted_words(Some((words, Some(count))));
     }
     let mut positions = body.macro_assembler.is_annotating().then(|| Positions {
         recorded: Vec::new(),

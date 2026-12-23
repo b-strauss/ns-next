@@ -765,6 +765,12 @@ fn raw_area_bytes(words: u16) -> i32 {
     i32::from(words) * WORD_BYTES
 }
 
+/// The header words optimized code fills after each call, by the point, and
+/// the count its code keeps of them, `None` until the code is emitted
+/// (`MacroAssembler::set_unlisted_words`).
+#[cfg(test)]
+pub(crate) type UnlistedWords = (Vec<Vec<u16>>, Option<&'static std::sync::atomic::AtomicU64>);
+
 /// The assembler of one piece of machine code, speaking in the VM's idioms.
 ///
 /// A template reaches the frame's registers, the entry block, a leaf, the
@@ -792,7 +798,7 @@ pub(crate) struct MacroAssembler {
     /// description leaves out, which a test fills after the point's call
     /// (`set_unlisted_words`); `None` where none asks.
     #[cfg(test)]
-    unlisted_words: Option<Vec<Vec<u16>>>,
+    unlisted_words: Option<UnlistedWords>,
     /// Whether optimized code counts its interrupt points down to a
     /// forced exit (`count_down_to_deoptimize`), as under
     /// `NS_NEXT_STRESS_DEOPT` -- and under `NS_NEXT_STRESS_INVALIDATE`,
@@ -1234,9 +1240,9 @@ impl MacroAssembler {
     /// frame that the call's description leaves out -- `words`, by the
     /// point -- with a word no reader of them can take for its own: what
     /// code goes on to read there, a collection under the call would have
-    /// left stale.
+    /// left stale. The code counts each word it fills.
     #[cfg(test)]
-    pub(crate) fn set_unlisted_words(&mut self, words: Option<Vec<Vec<u16>>>) {
+    pub(crate) fn set_unlisted_words(&mut self, words: Option<UnlistedWords>) {
         self.unlisted_words = words;
     }
 
@@ -1255,16 +1261,22 @@ impl MacroAssembler {
         let Site::Point(point) = self.site else {
             return;
         };
-        let words = self
-            .unlisted_words
-            .as_ref()
-            .and_then(|words| words.get(point as usize))
-            .cloned()
-            .unwrap_or_default();
+        let Some((words, Some(count))) = &self.unlisted_words else {
+            return;
+        };
+        let count = count.as_ptr().expose_provenance() as u64;
+        let words = words.get(point as usize).cloned().unwrap_or_default();
         let filler = i32::try_from(crate::heap::Immediate::boolean(true).bits())
             .expect("internal: a Boolean is a small word");
         for word in words {
             self.store_physical_immediate(word, filler);
+            let base = self.roles.idiom_scratch;
+            self.assembler.move_immediate(base, count);
+            let count = Memory {
+                base,
+                displacement: 0,
+            };
+            self.assembler.subtract_from_memory(count, -1);
         }
     }
 

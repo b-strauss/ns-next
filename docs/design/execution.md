@@ -624,10 +624,14 @@ level it was entered at and which of its mixin's three bodies it runs
 on, whose metaclass's factory entry holds its body. A stack frame's kind
 is an `ActivationKind` (`types.rs`, `Heap::activation_kind`), which names
 a method by its selector alone and so holds no `Rc`: the flags word's
-kind tag says which kind, and the operand word holds its closure, class
-or selector. A frame object and an image hold a `FrameKind`, whose
-`Method` holds the `MixinMethod`; `reify` rebuilds it from the tag, the
-operand and the method the frame's code row recorded at the push. An
+kind tag says which kind, and the operand word holds its closure or its
+selector. A frame that runs for a class -- an initializer's, a factory's
+or a superclass clause's (`kind_tag::runs_for_its_current_class`) -- is
+named by its current class, read from that word and never from the
+operand, which repeats it for the collector alone ("The descriptions").
+A frame object and an image hold a `FrameKind`, whose `Method` holds the
+`MixinMethod`; `reify` makes it of what `activation_kind` answers and,
+for a method, of the one the frame's code row recorded at the push. An
 initializer activation must be
 able to name the code it is executing so that `program_counter` is interpretable, since the
 statement→program-counter table is reached through its kind. A stack frame

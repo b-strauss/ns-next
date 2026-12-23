@@ -2710,8 +2710,9 @@ its body, instruction, register position, feedback base and delivering
 continuation -- none of the activations inlined is reified, none, the copy's
 own frame among them, is marked to retain its registers where the scope's code
 makes no block that names them, the copy's own frame enters the copy's
-optimized twin where it is reified and the copy itself where it is not, each scope's receiver, entered application and
-current class are those the copy was compiled for, the copy is the one the
+optimized twin where it is reified and the copy itself where it is not, each
+scope's receiver, entered application and current class are those the copy was
+compiled for, the copy is the one the
 outermost frame's key names, or the uncustomized one where the body has no
 customized copy installed for any key, every frame word bound to a value the
 copy took for a `SmallInteger`, a Boolean or a constant holds one, every frame

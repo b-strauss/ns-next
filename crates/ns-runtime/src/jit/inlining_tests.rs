@@ -6676,8 +6676,9 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
 /// outlives it, or sends `collected`, at whose return a full collection
 /// finds every frame of the run as an exit left it; or, where it may, ends
 /// by a `return` out of a block a callee evaluates. A block made before the
-/// loop reifies the frame, which then enters the copy's twin. `blockOfClause` and its neighbours answer the block the last
-/// body of the kind made.
+/// loop reifies the frame, which then enters the copy's twin.
+/// `blockOfClause` and its neighbours answer the block the last body of the
+/// kind made.
 const EVERY_KIND_OF_BODY: &str = indoc! {"
     NewspeakNext
     class Subject usingPlatform: platform {
@@ -6826,18 +6827,25 @@ const EVERY_KIND_OF_BODY: &str = indoc! {"
     }
 "};
 
+/// A copy's role, whether it is a twin, and how often its code filled a
+/// header word.
+type FillCount = (String, bool, &'static std::sync::atomic::AtomicU64);
+
 thread_local! {
-    /// Each role optimized code was compiled in, in the lean copy or the
-    /// twin, with a call after which some header word was filled.
-    static FILLED: std::cell::RefCell<std::collections::BTreeSet<(String, bool)>> =
-        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    /// The count of each copy compiled to fill header words.
+    static FILLS: std::cell::RefCell<Vec<FillCount>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Records that a copy of `role`, a twin where `twin` says, fills `words`.
-pub(crate) fn record_filled(role: crate::jit::baseline::BodyRole, twin: bool, words: &[Vec<u16>]) {
-    if words.iter().any(|words| !words.is_empty()) {
-        FILLED.with_borrow_mut(|filled| filled.insert((format!("{role:?}"), twin)));
-    }
+/// The count a copy of `role`, a twin where `twin` says, keeps of the words
+/// it fills. Its code counts by address, so it lives as long as the process.
+pub(crate) fn count_of_fills(
+    role: crate::jit::baseline::BodyRole,
+    twin: bool,
+) -> &'static std::sync::atomic::AtomicU64 {
+    let count: &'static std::sync::atomic::AtomicU64 = Box::leak(Box::default());
+    FILLS.with_borrow_mut(|fills| fills.push((format!("{role:?}"), twin, count)));
+    count
 }
 
 /// What a frame's description leaves out of its header is read by no one
@@ -6891,9 +6899,14 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
     };
     let interpreted = run(None);
     assert_eq!(run(Some(false)), interpreted);
-    FILLED.take();
+    FILLS.take();
     assert_eq!(run(Some(true)), interpreted);
-    let filled = FILLED.take();
+    let filled: std::collections::BTreeSet<(String, bool)> = FILLS
+        .take()
+        .into_iter()
+        .filter(|(_, _, count)| count.load(std::sync::atomic::Ordering::Relaxed) > 0)
+        .map(|(role, twin, _)| (role, twin))
+        .collect();
     if a_stress_mode_is_on() {
         return;
     }
