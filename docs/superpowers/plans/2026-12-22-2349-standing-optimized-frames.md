@@ -383,7 +383,7 @@ struct LeavingFrame {
 **The mechanism:**
 
 - *A poll is a call.* A poll that finds a request, a budget that ran out and an allocation that finds eden full spill what lives in registers, call a stub that returns to the run loop with every frame standing, and reload. The loop serves the safepoint and goes back in through the return stub.
-- *The collector* takes a standing frame's code from its callee's return word: a baseline frame's program counter from the return site, an optimized frame's tagged slots from `tagged_slots`. It touches no other slot. A debug build fills every slot a map leaves out with a poison word.
+- *The collector* takes a standing frame's code from its callee's return word: a baseline frame's program counter from the return site, an optimized frame's tagged slots from `tagged_slots`. It touches no other slot. A debug build fills every slot a map leaves out with a poison word. No word the code reads after a call may be missing from its map: `liveness::lost_at_frame` keeps a `Float`'s shadow in a register only a by-reference block still reads, on the ground that no collection runs under a call, which ends here. It asks what a frame that made no such block needs instead, and where the run decides, code relies on no such shadow (found by Task 7).
 - *Leaving at the return.* `leave_at_return` swaps the return word for the exit stub's address and records the original. The stub hands the value to the loop, which calls `rebuild` with the record and goes on in baseline code, or interpreted where the debugger wrote. It serves invalidation, a debugger's write, a restart, a forced return, and an object the runtime makes for a scope of a frame whose code does not test for it.
 - *Before* an install re-parents and before a bulk forward, the classes of every standing scope that the change can reach are recorded.
 - *The compaction* remaps each standing frame's return word, or the record's original. A body with a standing frame is unlinked, never reclaimed; `free_by_usage` plans around it. `verify_code_zone_holders` walks the stack too.
@@ -441,7 +441,7 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
 
 ### Task 26: Part C measured
 
-- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Then the review of the part.
+- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Count the switches at a loop's head refused as `RegistersRetained` over the suites and the benchmarks: a frame that made a by-reference block and left its copy stays in baseline code for the rest of its loop where the next copy does not note such blocks. If any occurs, such a frame is reified and enters the copy's optimized twin, whose run decides, in this part (Task 7's ruling). Then the review of the part.
 
 ---
 
