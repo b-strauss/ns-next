@@ -209,19 +209,19 @@ impl Interpreter {
                 // the stack's words beside the traced size.
                 let stack_words = self.enter(|mutator| mutator.heap.activation_stack_top());
                 let paced_size = size_with_stack(traced_size, stack_words, PAUSE_STACK_WEIGHT);
-                // While an evaluation runs every variable is kept, so a stop
-                // that evaluates ahead of a collection already asked for
-                // would have it keep what it would drop without the mode:
-                // such a stop waits for the next safepoint.
+                // While an evaluation runs every variable is kept, so one
+                // begun ahead of a collection already asked for would have
+                // it keep what it would drop without the mode: such a stop
+                // reads the stack and evaluates nothing.
                 let collects = self.world.collection_requested() || self.world.scavenge_requested();
                 if !at_stress_evaluation
-                    && !collects
                     && self
                         .stress_pause
                         .as_mut()
                         .is_some_and(|stress| stress.due(paced_size))
                 {
-                    stress_evaluates = self.stop_for_stress(floor);
+                    self.pauses_ahead_of_a_collection += usize::from(collects);
+                    stress_evaluates = self.stop_for_stress(floor, !collects);
                 }
                 stressed = true;
             }
@@ -1018,6 +1018,12 @@ impl Interpreter {
     /// was turned on or the boot ended; 0 while it is off.
     pub fn stress_pauses(&self) -> usize {
         self.stress_pause.as_ref().map_or(0, |stress| stress.fired)
+    }
+
+    /// How many of the pause stress mode's stops came where a collection
+    /// was asked for, which read the stack and evaluated nothing. For tests.
+    pub fn stress_pauses_ahead_of_a_collection(&self) -> usize {
+        self.pauses_ahead_of_a_collection
     }
 
     /// How many compactions the zone stress mode has made since it was

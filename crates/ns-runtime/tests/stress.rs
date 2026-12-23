@@ -802,6 +802,51 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A loop that asks for a collection at every turn, so that one is pending
+/// at the safepoint of its back edge.
+const COLLECTING_PROGRAM: &str = indoc! {"
+    class Collecting usingPlatform: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        | turn ::= 0. |
+        [turn < 100] whileTrue: [
+          kernel garbageCollect.
+          turn:: turn + 1].
+        ^turn
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop that falls due where a collection is pending is made there:
+    /// the stack is read as at any other, and only the evaluation, which
+    /// would have the collection keep every variable, is left out.
+    // spec: vm.heap.stop-runs-no-code
+    // spec: runtime.memory.variable-lifetime
+    fn the_pause_stress_mode_stops_where_a_collection_is_pending(lowering) {
+        let module = ns_syntax::parse(COLLECTING_PROGRAM).expect("parse");
+        let resolved = ns_runtime::resolve(
+            module,
+            COLLECTING_PROGRAM.into(),
+            ns_runtime::SourceOrigin::File("test.ns".into()),
+        )
+        .expect("resolve");
+        let mut interpreter = Interpreter::bootstrap_with(lowering);
+        let class = interpreter.load_module(&resolved);
+        let platform = interpreter.platform();
+        let instance = expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        );
+        interpreter.set_stress_pause(true);
+        let before = interpreter.stress_pauses_ahead_of_a_collection();
+        expect_ok(interpreter.send(&instance, Symbol::intern("run"), &[]), "run");
+        let stopped = interpreter.stress_pauses_ahead_of_a_collection() - before;
+        assert!(stopped > 0, "no stop where a collection is pending");
+    }
+}
+
 /// A split inlined block (`vm.compiler.inlined-temporaries-split`): each
 /// turn's `total` and `inner` live in their registers until the
 /// conditional's receiver is no Boolean, and from there in their vector,

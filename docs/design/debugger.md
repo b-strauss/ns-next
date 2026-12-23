@@ -1230,7 +1230,12 @@ name, the body's own coming first -- each read where it lives:
   closure that hopped to it reads its creator by reference, whose creation
   marked it, which covers a frame an image decoded; otherwise the variable
   lives nowhere any more and has no value, shown as not available
-  (decision 10);
+  (decision 10). An image has no word for a register a return dropped and
+  writes `nil` for it, so a decoded frame's `nil` is shown as not available
+  too where its return would have dropped the register
+  (`leftovers::Asked::Returned`). That is wrong of one frame alone: one that
+  returned while a debugger had every variable kept and was written to an
+  image after, where the `nil` was the variable's value;
 - in a slot of an indirection vector, read through the register that
   holds it, its own frame's or one `hops` out; a vector variable read
   before its vector is made, a register still `nil`, reads `nil`, as
@@ -1295,7 +1300,7 @@ numbered one left out (`r[vm.activation.debugger-reads-no-dead-register]`)
 handle. A register that holds `Word::DEAD_REGISTER` is not available
 either (`Heap::activation_held`, `Heap::frame_held`): a collection before
 the attachment dropped a variable past its last read
-("Every variable is kept" below).
+("Every variable is kept" above).
 
 Reading changes nothing: no compiled mark is cleared, and every frame goes
 on as it would have, but the one the stop deoptimized, in baseline code.
@@ -1715,9 +1720,10 @@ stop, before the chain was kept it parsed a long module for each
 evaluation, nearly all of a stressed run's time.
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
-safepoint. A stop that falls due where a collection is asked for waits for
-the next safepoint: its evaluation keeps every variable ("Every variable is
-kept"), and the collection would keep what it drops without the mode. Every
+safepoint. A stop that falls due where a collection is asked for reads the
+stack and evaluates nothing: an evaluation keeps every variable ("Every
+variable is kept"), and the collection would keep what it drops without the
+mode. Every
 golden and the corpus run under it, so reading a stopped
 stack and evaluating its top frame's variables are shown never to change
 a program's outcome nor to read a register the leftover analysis calls
@@ -5408,8 +5414,9 @@ refused leaves the program stopped where it was, nothing begun.
   copied values and `local_count`; the scratch registers are tainted at
   index 0 anyway. It is refused where a collection before the attachment
   dropped one of those arguments or copied values, or the frame's vector
-  ("Every variable is kept"). A block's copied values stay (Primordial Soup's restart,
-  `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under the optimized
+  ("Every variable is kept"). A block's copied values stay (Primordial
+  Soup's restart, `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under
+  the optimized
   lowering a body with vector variables makes its indirection vector at
   index 0, outside every statement's range; a restart there would make a
   fresh vector, and blocks made in the first run would keep the old one

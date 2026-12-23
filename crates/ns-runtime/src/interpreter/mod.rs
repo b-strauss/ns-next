@@ -742,6 +742,10 @@ pub struct Interpreter {
     /// since a stop reads the whole run's stack. Debug builds only.
     #[cfg(debug_assertions)]
     stress_pause: Option<safepoint::StressSchedule>,
+    /// How many of its stops found a collection asked for
+    /// (`stress_pauses_ahead_of_a_collection`).
+    #[cfg(debug_assertions)]
+    pauses_ahead_of_a_collection: usize,
     /// The pause stress mode's stop an evaluation its reader began left to
     /// run, kept, as the attached debugger keeps its own
     /// (`Debugger::stop`), until the safepoint the evaluation's end asks
@@ -853,6 +857,8 @@ impl Interpreter {
             stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
             #[cfg(debug_assertions)]
             stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
+            #[cfg(debug_assertions)]
+            pauses_ahead_of_a_collection: 0,
             #[cfg(debug_assertions)]
             stress_stop: None,
             #[cfg(debug_assertions)]
