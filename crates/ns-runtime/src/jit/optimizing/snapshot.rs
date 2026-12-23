@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(ns_jit)]
 use super::evidence::BodyEvidence;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
@@ -1153,6 +1154,7 @@ pub(crate) struct Snapshot {
     /// What the body's code says of its frames, read by no pass, for the
     /// replay to check the compile's descriptions by; `None` where the
     /// compile replays nothing (`internal_failures::replays_allocation`).
+    #[cfg(ns_jit)]
     pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
@@ -1402,16 +1404,14 @@ pub(crate) fn dead_sets_of(
 
 /// `Snapshot::evidence` of `code`, taken in a unit test in every build,
 /// since one may replay an allocation itself.
+#[cfg(ns_jit)]
 pub(crate) fn evidence_of(
     code: &CompiledCode,
     keeps_every_variable: bool,
 ) -> Option<Arc<BodyEvidence>> {
-    #[cfg(ns_jit)]
     if cfg!(test) || super::internal_failures::replays_allocation() {
         return BodyEvidence::of_code(code, keeps_every_variable).map(Arc::new);
     }
-    #[cfg(not(ns_jit))]
-    let _ = (code, keeps_every_variable);
     None
 }
 
@@ -1466,7 +1466,10 @@ impl Snapshot {
             return false;
         };
         (self.dead, self.nilled) = (dead, nilled);
-        self.evidence = evidence_of(code, heap.keeps_every_variable());
+        #[cfg(ns_jit)]
+        {
+            self.evidence = evidence_of(code, heap.keeps_every_variable());
+        }
         true
     }
 
@@ -1505,6 +1508,7 @@ impl Snapshot {
                 .collect(),
             dead: Arc::default(),
             nilled: None,
+            #[cfg(ns_jit)]
             evidence: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),

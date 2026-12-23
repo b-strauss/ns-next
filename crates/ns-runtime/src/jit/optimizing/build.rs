@@ -1313,6 +1313,7 @@ fn graph_scope_of(
             .instructions
             .iter()
             .any(SnapshotInstruction::retains),
+        #[cfg(ns_jit)]
         evidence: snapshot.evidence.clone(),
         class: None,
     }
@@ -4348,6 +4349,7 @@ mod tests {
                 .collect(),
             dead,
             nilled,
+            #[cfg(ns_jit)]
             evidence: crate::jit::optimizing::snapshot::evidence_of(&code, false),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: Vec::new(),

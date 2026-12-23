@@ -10,6 +10,7 @@ pub(crate) mod build;
 pub(crate) mod description;
 #[cfg(ns_jit)]
 pub(crate) mod emit;
+#[cfg(ns_jit)]
 pub(crate) mod evidence;
 pub(crate) mod graph;
 #[cfg(ns_jit)]
@@ -752,6 +753,7 @@ pub(crate) fn test_snapshot_within(
             .collect(),
         dead,
         nilled,
+        #[cfg(ns_jit)]
         evidence: snapshot::evidence_of(&code, false),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
         entries_trapped: Vec::new(),

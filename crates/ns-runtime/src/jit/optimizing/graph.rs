@@ -24,6 +24,7 @@ use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
 use crate::types::BuiltinClass;
 
+#[cfg(ns_jit)]
 use super::evidence::BodyEvidence;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::{DeadSets, SnapshotInstruction};
@@ -163,6 +164,7 @@ pub(crate) struct GraphScope {
     pub(crate) makes_retaining_block: bool,
     /// What the body's own code says of its frames, by which the replay
     /// checks a compile's descriptions (`Snapshot::evidence`).
+    #[cfg(ns_jit)]
     pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// How an inlined scope's current class is found, `None` for the root,
     /// whose header its call wrote: computed before each of its frame
@@ -233,6 +235,7 @@ impl GraphScope {
             eliminated_before: Vec::new(),
             makes: Vec::new(),
             makes_retaining_block: false,
+            #[cfg(ns_jit)]
             evidence: None,
             class: None,
         }
