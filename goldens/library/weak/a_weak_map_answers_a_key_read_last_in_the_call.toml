@@ -1,0 +1,5 @@
+rules = ["runtime.memory.ephemeron"]
+stdout = '''
+100
+100
+'''

@@ -6938,9 +6938,17 @@ class Kernel vmMirror: mirror = Value (
     public at: key = (
       |
         entry = self entryAt: key.
+        stored
       |
       entry isNil ifTrue: [^nil].
-      ^entry value.
+      stored:: entry value.
+      /// This activation may be all that reaches `key`, and a collection
+      /// clears the entry once nothing does. Reading `key` here, after the
+      /// value, keeps the entry until the value is out. The leaf's answer
+      /// is of no use; unlike `==`, which a key's class may declare, it
+      /// runs none of the program's code.
+      vmMirror object: key identicalTo: key ifFail: [false].
+      ^stored.
     )
 
     /// Tells whether the receiver holds an entry under `key`.
@@ -6964,6 +6972,9 @@ class Kernel vmMirror: mirror = Value (
       |
       entry isNil ifTrue: [^nil].
       removed:: entry value.
+      /// `key` is read after the value, as in `at:`, so that no collection
+      /// clears the entry before its value is out.
+      vmMirror object: key identicalTo: key ifFail: [false].
       entry
           key: nil;
           value: nil.
