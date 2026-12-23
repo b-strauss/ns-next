@@ -986,21 +986,33 @@ output at exit status 0 (`r[vm.compiler.value-register]`,
 `r[vm.compiler.fallback-closure-by-reference]`; `execution.md`, "Fewer
 protective copies").
 
-**A register a frame does not read before it writes it is dead, and only
-the collector's pre-pass makes it safe to trace.** Neither a push nor a pop
-writes a scratch register or the slots a callee gives back, so the pre-pass
-every trace of the stack makes (`Heap::trace_stack`) nils what
-`bytecode::leftovers` finds tainted -- an inlined block's registers outside
-the body's inlined lifetimes among them -- a suspension the same in its copy
-and a divorce every scratch register and every inlined block's; a miss is a
-stale handle traced or an object nothing reaches kept alive. A new
-instruction declares its register effects
+**A register a frame needs no more is dead, a variable past its last read
+included, and only the collector's pre-pass makes it safe to trace.**
+Neither a push nor a pop writes a scratch register or the slots a callee
+gives back, so the pre-pass every trace of the stack makes
+(`Heap::trace_stack`) writes `Word::DEAD_REGISTER`, in every build, into
+each register `bytecode::leftovers` answers. A suspension drops the same in
+its copy; a divorce asks `Returned` and drops only in the object of a frame
+that retains its registers, any other keeping `nil`; and an exit of
+optimized code writes the dead word into every register its point does not
+list. A register wrongly called dead is a wrong value at
+exit status 0, one wrongly kept an object held longer or a stale handle
+traced. What is asked is `leftovers::Asked`: `Before` the instruction the
+frame stands at; `InSend` where its callee delivers; `Returned` at a
+divorce; `Tainted`, the leftovers alone, while a debugger or an evaluation
+keeps every variable. A callee's argument is its sender's slot, dead only
+where the sender needs it no more either. Whatever looks into a frame from
+outside asks `Heap::activation_held` or `Heap::frame_held`; what the runtime
+reads of a frame without an instruction naming it goes into the list at
+`leftovers::answer_all`. A new instruction declares its register effects
 in `bytecode.rs`'s exhaustive matches (`registers_read`, `register_written`,
 `jump_target`, `falls_through`, `successors`, `Instruction::argument_slots`,
 `Instruction::sent_message`), and a lowering that inlines a block with
 temporaries records the stretches its registers live over, or the analysis
 misjudges it
-(`r[vm.activation.dead-registers-nilled]`, `r[vm.activation.top-at-window-end]`,
+(`r[vm.activation.dead-registers-nilled]`, `r[runtime.memory.variable-lifetime]`,
+`r[vm.activation.debugger-reads-no-dead-register]`,
+`r[vm.activation.top-at-window-end]`,
 `r[vm.activation.suspension-copies-registers]`,
 `r[vm.compiler.register-effects-declared]`,
 `r[vm.compiler.argument-slots-top-live-registers]`,
@@ -1008,8 +1020,8 @@ misjudges it
 `r[bytecode.register.leftovers]`, `r[bytecode.register-effects]`,
 `r[bytecode.register.inlined-lifetimes]`,
 `r[bytecode.verify.leftovers]`, `r[bytecode.verify.inlined-lifetimes]`;
-`compiler.md`, "What a callee leaves", "Control-flow inlining";
-`memory.md`, "What the collector traces").
+`compiler.md`, "What a callee leaves", "What a body still needs",
+"Control-flow inlining"; `memory.md`, "What the collector traces").
 
 **An image is untrusted input.** No byte sequence may panic or abort the
 process: validate every id, tag, count and length before it indexes, allocates
