@@ -947,3 +947,31 @@ fn a_module_named_like_an_object_member_is_reachable() {
     );
     assert_eq!(succeeded(&run(directory.path())), "from the module\n");
 }
+
+/// `WeakMap>>at:put:` holds its key until the value is stored, under a key
+/// it has as under a new one: here a collection at every safepoint falls
+/// between the two, the methods of `Ephemeron` pushed as any other's and
+/// the program interpreted, since a primitive method's leaf and machine
+/// code pass no safepoint there. An entry cleared there would hold the
+/// value stored after for good.
+#[cfg(debug_assertions)]
+// spec: runtime.memory.variable-lifetime
+// spec: runtime.memory.ephemeron
+#[test]
+fn a_weak_map_holds_its_key_until_the_value_is_stored() {
+    let golden =
+        common::golden("library/weak/a_weak_map_keeps_no_value_whose_key_dies_in_the_call");
+    let output = ns_next()
+        .env("NS_NEXT_NO_JIT", "1")
+        .env("NS_NEXT_NO_PRIMITIVE_METHODS", "1")
+        .env("NS_NEXT_STRESS_COLLECT", "1")
+        .arg("run")
+        .arg(&golden)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        common::normalize_newlines(&String::from_utf8_lossy(&output.stdout)),
+        "0\n0\n0\n"
+    );
+}

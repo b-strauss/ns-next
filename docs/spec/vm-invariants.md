@@ -1046,10 +1046,10 @@ an activation made name in it by reference, once it is marked to retain
 them, and the values an eliminated block copied while its frame waits at a
 poll. The analysis is answered only for a body that passed the body check,
 since an answer for a malformed one would drop live registers; past its
-bounds, and while a debugger is attached or an evaluation runs, only a
-leftover and an ended evaluation's temporary is dropped. Whoever reads
-another frame's register without an instruction of that frame's asks first
-whether it was dropped.
+bounds, from the moment a debugger is attached to the end of the run in which
+it is detached, and while an evaluation runs, only a leftover and an ended
+evaluation's temporary is dropped. Whoever reads another frame's register
+without an instruction of that frame's asks first whether it was dropped.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
