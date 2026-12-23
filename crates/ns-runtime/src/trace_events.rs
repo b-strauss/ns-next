@@ -667,9 +667,9 @@ pub enum OptimizedSwitchRefusal {
     /// A frame among the poll's scopes is reified, which optimized code
     /// keeps no word for.
     FrameReified,
-    /// A frame a caller's copy would inline made a block that reads its
-    /// registers by reference, which the copy's code never does there and
-    /// keeps no mark of.
+    /// A frame -- the copy's own, or one a caller's copy would inline --
+    /// made a block that reads its registers by reference, which the
+    /// copy's code never does there and does not describe.
     RegistersRetained,
     /// An activation is not the scope the poll stops in: another body,
     /// instruction, position, feedback base or continuation.

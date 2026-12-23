@@ -2707,10 +2707,10 @@ that head only if every fact the code past the poll assumes holds of it,
 read off the graph and allocation the code was emitted from rather than
 listed by hand: each activation between is the scope the poll stops in --
 its body, instruction, register position, feedback base and delivering
-continuation -- none of the activations inlined is reified, nor marked to
-retain its registers where the copy's code makes no block that names them, the
-copy's own frame enters the copy's optimized twin where it is reified and the
-copy itself where it is not, each scope's receiver, entered application and
+continuation -- none of the activations inlined is reified, none, the copy's
+own frame among them, is marked to retain its registers where the scope's code
+makes no block that names them, the copy's own frame enters the copy's
+optimized twin where it is reified and the copy itself where it is not, each scope's receiver, entered application and
 current class are those the copy was compiled for, the copy is the one the
 outermost frame's key names, or the uncustomized one where the body has no
 customized copy installed for any key, every frame word bound to a value the

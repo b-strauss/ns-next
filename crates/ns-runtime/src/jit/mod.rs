@@ -9629,9 +9629,10 @@ fn switch_into_optimized(
 /// activation the scope the poll stops in, at its instruction, its
 /// registers where the copy lays the scope, its feedback base the one its
 /// body was compiled against and, but for the copy's own, delivering to
-/// the next as an inlined scope's return does; its receiver's and its
-/// entered application and its current class those the copy was compiled
-/// for; every word of a value the copy took to be of a kind, a `Float`
+/// the next as an inlined scope's return does; marked to retain its
+/// registers only where the scope's code decides the mark; its receiver's
+/// and its entered application and its current class those the copy was
+/// compiled for; every word of a value the copy took to be of a kind, a `Float`
 /// it decodes, a constant or another word's, so; and the room the copy's
 /// frame needs.
 #[cfg(ns_jit)]
@@ -9661,21 +9662,18 @@ fn switch_refusal<'gc>(
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
-    // An inlined scope's header is written afresh at every exit and leaf
-    // call, keeping whether the frame made a block that reads its registers
-    // by reference only for a scope whose code may note it: a frame that
-    // made one before would lose the mark in any other, and the collector
-    // drop what the block still reads.
-    let notes_retained = |scope: &optimizing::metadata::ScopeFact| {
-        body.metadata
-            .as_ref()
-            .and_then(|metadata| metadata.scopes[scope.scope.0 as usize].as_ref())
-            .is_some_and(|scope| scope.notes_retained)
-    };
-    if inner
+    // A description lists what a block reading its frame's registers by
+    // reference still reads only for a scope whose code decides whether the
+    // frame made one, and only there does an inlined scope's header, written
+    // afresh at every exit and leaf call, keep the mark: for a frame marked
+    // before it came, any other scope's would leave out registers the block
+    // still reads. The copy's own frame comes marked and not reified where
+    // another copy eliminated the block; a reified one enters the twin,
+    // which decides the mark wherever its body makes such a block.
+    if chain
         .iter()
         .zip(&facts.scopes)
-        .any(|(activation, scope)| heap.retains_registers(*activation) && !notes_retained(scope))
+        .any(|(activation, scope)| heap.retains_registers(*activation) && !scope.decides_retention)
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
     }

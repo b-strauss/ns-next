@@ -1542,7 +1542,8 @@ impl Graph {
     /// eliminated, and in an optimized twin's own scope, whose
     /// `MakeClosure`s make theirs. In any other scope a `MakeClosure`
     /// leaves the copy, and the frame that made a block is reified and
-    /// enters a twin.
+    /// enters a twin; one marked but not reified, whose block another copy
+    /// eliminated, is refused at a loop's head (`jit::switch_refusal`).
     pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
         let owner = self.scope(scope);
         owner.notes_retained()

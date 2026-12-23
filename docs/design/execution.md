@@ -14731,8 +14731,11 @@ the registers it names from its making to its frame's end
 (`r[runtime.memory.variable-lifetime]`), which the code alone does not
 say of a frame. For most copies it does: a lean copy's `MakeClosure`
 leaves the copy, and a frame that made the block is reified and enters a
-twin only, so that a conditional whose receiver was a Boolean keeps
-nothing for the blocks in its text. Where the run decides -- a scope that
+twin only, while a frame marked but not reified -- another copy
+eliminated the block, and the frame left that copy -- is refused at a
+loop's head (`registers-retained`; "On-stack replacement into optimized
+code"), so that a conditional whose receiver was a Boolean keeps nothing
+for the blocks in its text. Where the run decides -- a scope that
 notes a block the compile eliminated (`Node::NoteRetained`), and a twin's
 own scope, whose `MakeClosure`s make theirs
 (`Graph::run_decides_retention`) -- the scope also lists the registers
@@ -15233,12 +15236,15 @@ only in four ways, and each is derived where the compile has it:
    and their snapshots), checked against the activations from the
    frame at the jump up to the copy's frame -- each delivering to the
    next, none of those inlined reified, `Heap::inlined_scopes_stand` as
-   at a poll's re-entry, none that made a block reading its registers by
-   reference where the scope's code notes none (`registers-retained`:
-   every exit writes a scope's header afresh, and keeps the mark only
-   where the code may set it), and the copy's own reified exactly where
-   the code is the copy's optimized twin -- and the root's key guaranteed
-   by the lookup through the frame's own key.
+   at a poll's re-entry, none, the copy's own among them, that made a
+   block reading its registers by reference where the scope's code does
+   not decide whether its frame did (`ScopeFact::decides_retention`;
+   `registers-retained`: a description lists what the block reads, and an
+   inlined scope's header, which every exit writes afresh, keeps the
+   mark, only where the code may set it), and the copy's own reified
+   exactly where the code is the copy's optimized twin, which decides it
+   for every frame of a body that makes such a block -- and the root's
+   key guaranteed by the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 

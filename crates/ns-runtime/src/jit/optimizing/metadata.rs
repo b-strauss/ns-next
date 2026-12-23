@@ -1653,7 +1653,8 @@ pub(crate) struct EntryFacts {
 /// receiver's and the entered application, where the plan knew them and
 /// so the code relies on them; and for an inlined scope how its current
 /// class is found, which the exit's walk computes and the code's frame
-/// nodes compute again.
+/// nodes compute again; and whether it may have made a block that reads
+/// its registers by reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeFact {
     pub(crate) scope: ScopeId,
@@ -1664,6 +1665,11 @@ pub(crate) struct ScopeFact {
     pub(crate) receiver: Option<ApplicationIndex>,
     pub(crate) entered: Option<ApplicationIndex>,
     pub(crate) class: Option<super::graph::ClassRecipe>,
+    /// Whether the code decides as it runs whether the scope's frame
+    /// retains its registers (`Graph::run_decides_retention`): only there
+    /// do its descriptions list what a block reading them by reference
+    /// still reads.
+    pub(crate) decides_retention: bool,
 }
 
 /// What one frame word must hold (`EntryFacts::words`).
@@ -1755,6 +1761,7 @@ pub(crate) fn entry_facts(
                 receiver,
                 entered,
                 class: graph.scope(stopped.scope).class,
+                decides_retention: graph.run_decides_retention(stopped.scope),
             }
         })
         .collect();
