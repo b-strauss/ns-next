@@ -94,12 +94,12 @@ impl StackFrame {
 pub(crate) fn frames(mutator: &Mutator<'_>, floor: StackPosition) -> Vec<StackFrame> {
     let heap = &mutator.heap;
     let mut frames = Vec::new();
-    for activation in heap.standing_activations() {
-        if !heap.lies_above(activation, floor) {
+    for scope in heap.standing_scopes() {
+        if !scope.lies_above(heap, floor) {
             break;
         }
-        frames.push(StackFrame::Running(activation));
-        let mut sender = ScopeCursor::standing(activation).sender(heap);
+        frames.push(StackFrame::of_scope(heap, scope));
+        let mut sender = scope.sender(heap);
         while let Some(cursor) = sender
             && let Scope::Suspended(frame) = cursor.scope()
         {

@@ -94,7 +94,9 @@ pub use value::{
     fits_small_integer,
 };
 use value::{at_rest, branded};
-use walk::StackPosition;
+#[cfg(ns_jit)]
+use walk::PhysicalFrame;
+use walk::{ScopeCursor, StackPosition};
 pub(crate) use world::{Invalidation, World, forward_identity};
 
 /// The header an ordinary instance of an application is born with --
@@ -834,12 +836,20 @@ struct ActivationStack {
     kept_for_blocks: Vec<KeptForBlock>,
 }
 
+/// The stack's top and innermost frame as `Heap::stack_extent` read them,
+/// for `Heap::restore_stack_extent` to put back and nobody else to read.
+#[cfg(ns_jit)]
+pub(crate) struct StackExtent {
+    top: usize,
+    innermost: u32,
+}
+
 /// What a block that exists in no object captured of its home's activation
 /// (`Heap::keep_for_blocks`).
 #[cfg(ns_jit)]
 pub(crate) struct KeptForBlock {
-    /// The home's activation, by its header's offset.
-    pub(crate) home: u32,
+    /// The frame of the home's activation.
+    pub(crate) home: PhysicalFrame,
     /// The registers whose values the block was handed.
     pub(crate) registers: Box<[u16]>,
 }
@@ -1221,8 +1231,8 @@ pub(crate) struct MachineDivorce {
 /// stands, and its caller.
 #[cfg(ns_jit)]
 pub(crate) struct MachineFrame {
-    /// Its header's word offset.
-    pub(crate) offset: u32,
+    /// The frame, by its header.
+    pub(crate) header: PhysicalFrame,
     pub(crate) argument_count: u16,
     pub(crate) code: CodeId,
     /// Its kind and operand.
@@ -1257,9 +1267,9 @@ pub(crate) struct MachineFrame {
     /// (`jit::optimizing::graph::Node::NoteRetained`): the word's
     /// `retains_registers` is then the code's, and kept.
     pub(crate) notes_retained: bool,
-    /// The caller's offset and the top the frame was pushed at; `None`
+    /// The caller and the top the frame was pushed at; `None`
     /// for a leaf's view of its own frame, whose caller nothing reads.
-    pub(crate) caller: Option<(u32, StackPosition)>,
+    pub(crate) caller: Option<(PhysicalFrame, StackPosition)>,
 }
 
 /// The kind of a frame machine code pushed and its operand, as its header
@@ -1373,13 +1383,15 @@ impl MachineKind {
 #[cfg(ns_jit)]
 impl MachineFrame {
     /// Its first argument's word offset.
-    pub(crate) fn start(&self) -> usize {
-        self.offset as usize - usize::from(self.argument_count)
+    fn start(&self) -> usize {
+        self.header.register_base(self.argument_count).words()
     }
 
     /// Where its registers end.
     pub(crate) fn window_end(&self) -> StackPosition {
-        StackPosition::of_words(self.offset as usize + frame_header::COUNT + self.register_count)
+        StackPosition::of_words(
+            self.header.offset() as usize + frame_header::COUNT + self.register_count,
+        )
     }
 }
 
@@ -1987,10 +1999,11 @@ impl ActivationStack {
         if self.kept_for_blocks.is_empty() {
             return None;
         }
+        let home = PhysicalFrame::of_header(offset);
         let mut kept: Vec<u16> = self
             .kept_for_blocks
             .iter()
-            .filter(|kept| kept.home == offset)
+            .filter(|kept| kept.home == home)
             .flat_map(|kept| kept.registers.iter().copied())
             .collect();
         if kept.is_empty() {
@@ -10755,15 +10768,15 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Drops the register in the stack word `slot`, of a frame an exit of
+    /// Drops the register at `slot`, of a frame an exit of
     /// optimized code materializes: the code stores nothing in a register
     /// the frame needs no more, whose word may be another frame's that lay
     /// there before (`jit::materialize`).
     #[cfg(ns_jit)]
-    pub(crate) fn drop_walked_register(&mut self, slot: u32) {
+    pub(crate) fn drop_walked_register(&mut self, slot: StackPosition) {
         self.stack
             .frames
-            .set_committed_word(slot as usize, Word::DEAD_REGISTER.bits());
+            .set_committed_word(slot.words(), Word::DEAD_REGISTER.bits());
     }
 
     /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the
@@ -10920,18 +10933,16 @@ impl<'gc> Heap<'gc> {
         self.activation_entered_level_of(activation.offset)
     }
 
-    /// The receiver and the current class the header at `offset` holds,
-    /// of a frame the exit's walk is writing above the stack's top, which
-    /// it adopts once the walk is done (`jit::materialize`): no handle
-    /// names it yet.
+    /// The receiver and the current class `frame`'s header holds, a frame
+    /// the exit's walk is writing above the stack's top, which it adopts
+    /// once the walk is done (`jit::materialize`): no handle names it yet.
     #[cfg(ns_jit)]
     pub(crate) fn walked_receiver_and_current_class(
         &self,
-        offset: u32,
+        frame: PhysicalFrame,
     ) -> (Value<'gc>, Option<ClassReference<'gc>>) {
-        let word = |field: usize| {
-            Word::from_bits(self.stack.frames.committed_word(offset as usize + field))
-        };
+        let offset = frame.offset() as usize;
+        let word = |field: usize| Word::from_bits(self.stack.frames.committed_word(offset + field));
         let (receiver, current_class) = (
             word(frame_header::RECEIVER),
             word(frame_header::CURRENT_CLASS),
@@ -10944,24 +10955,29 @@ impl<'gc> Heap<'gc> {
         )
     }
 
-    /// The application the header at `offset` records its frame entered
-    /// at, of a frame the exit's walk is writing
+    /// The application `frame`'s header records it entered at, a frame the
+    /// exit's walk is writing
     /// (`walked_receiver_and_current_class`).
     #[cfg(all(ns_jit, debug_assertions))]
-    pub(crate) fn walked_entered_level(&self, offset: u32) -> ApplicationIndex {
-        self.activation_entered_level_of(offset)
+    pub(crate) fn walked_entered_level(&self, frame: PhysicalFrame) -> ApplicationIndex {
+        self.activation_entered_level_of(frame.offset())
     }
 
-    /// Writes `class` as the current class of the header at `offset`, a
-    /// frame the exit's walk is writing (`walked_receiver_and_current_class`):
-    /// the walk computes an inlined scope's, which optimized code computes
-    /// only before a frame node of the scope.
+    /// Writes `class` as the current class in `frame`'s header, a frame the
+    /// exit's walk is writing (`walked_receiver_and_current_class`): the
+    /// walk computes an inlined scope's, which optimized code computes only
+    /// before a frame node of the scope.
     #[cfg(ns_jit)]
-    pub(crate) fn set_walked_current_class(&mut self, offset: u32, class: ClassReference<'gc>) {
+    pub(crate) fn set_walked_current_class(
+        &mut self,
+        frame: PhysicalFrame,
+        class: ClassReference<'gc>,
+    ) {
         let word = self.store(Value::object(class));
-        self.stack
-            .frames
-            .set_committed_word(offset as usize + frame_header::CURRENT_CLASS, word.bits());
+        self.stack.frames.set_committed_word(
+            frame.offset() as usize + frame_header::CURRENT_CLASS,
+            word.bits(),
+        );
     }
 
     /// Records `guard` as the one `activation`'s own-slot instructions
@@ -11328,8 +11344,11 @@ impl<'gc> Heap<'gc> {
         };
         let start = self.stack.frame_start(activation.offset);
         let end = self.stack.window_end(activation.offset).min(
-            self.activation_above(activation)
-                .map_or(usize::MAX, |above| self.position_of(above).words()),
+            ScopeCursor::standing(activation)
+                .above(self)
+                .map_or(usize::MAX, |above| {
+                    self.position_of(above.standing_activation()).words()
+                }),
         );
         let header = activation.offset as usize..activation.offset as usize + frame_header::COUNT;
         let tainted = self.tainted_before(&code, program_counter).to_vec();
@@ -11852,26 +11871,32 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.base_address()
     }
 
-    /// Where `base`'s registers start, in words from the activation
-    /// stack's base (`jit::stubs::BlockWord::RegisterBase`).
-    pub(crate) fn register_base_words(base: RegisterBase) -> u64 {
-        u64::from(base.index)
+    /// Where `base`'s register 0 lies.
+    pub(crate) fn register_base_position(base: RegisterBase) -> StackPosition {
+        StackPosition::of_words(base.index as usize)
     }
 
-    /// Whether the frame whose registers start `register_base` words into
-    /// the stack, pushed
+    /// Whether the frame whose registers start at `register_base`, pushed
     /// and counted, has room for `chain` more counted activations within
     /// the depth limit word, and its registers up to `extent` within the
     /// ordinary stack's end: what optimized code whose inlined scopes nest
     /// `chain` deep and reach `extent` needs of the frame it is entered
     /// for (`jit::entered`), as its prologue compares them for a call.
-    pub(crate) fn machine_frame_fits(&self, register_base: u64, chain: u16, extent: u32) -> bool {
+    pub(crate) fn machine_frame_fits(
+        &self,
+        register_base: StackPosition,
+        chain: u16,
+        extent: u32,
+    ) -> bool {
         let words = &self.machine_words;
         let depth = words.get(MachineWord::DepthCount);
         let limit = words.get(MachineWord::DepthLimit);
         let end = words.get(MachineWord::OrdinaryStackEnd);
         depth.saturating_add(u64::from(chain)) <= limit
-            && register_base.saturating_add(u64::from(extent)) <= end
+            && register_base
+                .as_machine_words()
+                .saturating_add(u64::from(extent))
+                <= end
     }
 
     /// The register number machine code reads a frame's current class at:
@@ -12093,23 +12118,24 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// The word offset from the activation stack's base of the address
-    /// `address` machine code holds a frame's register 0 at (its frame
-    /// role's register), or `None` for one outside the stack's committed
-    /// words.
+    /// The position of the address `address` machine code holds a frame's
+    /// register 0 at (its frame role's register), or `None` for one outside
+    /// the stack's committed words.
     #[cfg(ns_jit)]
-    pub(crate) fn machine_register_base_index(&self, address: u64) -> Option<u32> {
+    pub(crate) fn position_of_machine_address(&self, address: u64) -> Option<StackPosition> {
         let base = self.stack.frames.base_address() as u64;
         let bytes = address.checked_sub(base)?;
         let index = usize::try_from(bytes / 8).ok()?;
         (bytes % 8 == 0 && index < self.stack.frames.committed_words())
-            .then(|| frames::stack_offset(index))
+            .then(|| StackPosition::of_words(index))
     }
 
-    /// The word offset of `base`'s register 0 from the stack's base.
+    /// The address machine code holds for `position`, a frame's register 0
+    /// (`position_of_machine_address`).
     #[cfg(ns_jit)]
-    pub(crate) fn register_base_index(base: RegisterBase) -> u32 {
-        base.index
+    #[inline(always)]
+    pub(crate) fn machine_address_of(&self, position: StackPosition) -> u64 {
+        self.stack.frames.base_address() as u64 + position.as_machine_words() * 8
     }
 
     /// The flags word of a counted method activation of a body taking
@@ -12212,10 +12238,11 @@ impl<'gc> Heap<'gc> {
         )
     }
 
-    /// The word offset of `activation`'s header from the stack's base.
+    /// The frame `activation` runs in, by its header, for whoever means the
+    /// frame and not what runs in it.
     #[cfg(ns_jit)]
-    pub(crate) fn activation_offset(activation: ActivationReference) -> u32 {
-        activation.offset
+    pub(crate) fn physical_frame_of(activation: ActivationReference) -> PhysicalFrame {
+        PhysicalFrame::of_header(activation.offset)
     }
 
     /// The method `activation` runs the body of, when it is a method's
@@ -12254,7 +12281,7 @@ impl<'gc> Heap<'gc> {
         if frame.inlined {
             return self.write_inlined_scope_frame(frame);
         }
-        let offset = frame.offset as usize;
+        let offset = frame.header.offset() as usize;
         let header_word = |heap: &Self, field: usize| {
             Word::from_bits(heap.stack.frames.committed_word(offset + field))
         };
@@ -12325,7 +12352,7 @@ impl<'gc> Heap<'gc> {
                 ApplicationIndex::UNREGISTERED,
             );
         }
-        self.activation_handle_at(frame.offset)
+        self.activation_handle_at(frame.header.offset())
     }
 
     /// `write_machine_frame` of an inlined scope of optimized code
@@ -12344,7 +12371,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     #[inline(never)]
     fn write_inlined_scope_frame(&mut self, frame: &MachineFrame) -> ActivationReference {
-        let offset = frame.offset as usize;
+        let offset = frame.header.offset() as usize;
         let header_word = |heap: &Self, field: usize| {
             Word::from_bits(heap.stack.frames.committed_word(offset + field))
         };
@@ -12421,7 +12448,7 @@ impl<'gc> Heap<'gc> {
                 ApplicationIndex::UNREGISTERED,
             );
         }
-        self.activation_handle_at(frame.offset)
+        self.activation_handle_at(frame.header.offset())
     }
 
     /// The header words of machine code's frame `frame` its two writers
@@ -12438,12 +12465,14 @@ impl<'gc> Heap<'gc> {
         flags_word: Word,
         program_counter: Word,
     ) {
-        let offset = frame.offset as usize;
+        let offset = frame.header.offset() as usize;
         let header_word = |heap: &Self, field: usize| {
             Word::from_bits(heap.stack.frames.committed_word(offset + field))
         };
         let caller = match frame.caller {
-            Some((caller, top)) => frames::caller_link_word(caller, frame.start(), top.words()),
+            Some((caller, top)) => {
+                frames::caller_link_word(caller.offset(), frame.start(), top.words())
+            }
             None => Word::NIL,
         };
         let operand = match frame.kind.operand {
@@ -12540,13 +12569,12 @@ impl<'gc> Heap<'gc> {
             .map(|object| self.object_handle(object))
     }
 
-    /// The activation whose header lies at `offset`: a frame the exit's
-    /// walk wrote and made the stack's (`adopt_machine_frames`), an
-    /// inlined scope's among them, which no push made and so no handle
-    /// names yet.
+    /// The activation of `frame`: a frame the exit's walk wrote and made the
+    /// stack's (`adopt_machine_frames`), an inlined scope's among them,
+    /// which no push made and so no handle names yet.
     #[cfg(ns_jit)]
-    pub(crate) fn machine_activation_at(&self, offset: u32) -> ActivationReference {
-        let activation = self.activation_handle_at(offset);
+    pub(crate) fn machine_activation_at(&self, frame: PhysicalFrame) -> ActivationReference {
+        let activation = self.activation_handle_at(frame.offset());
         self.check_activation(activation);
         activation
     }
@@ -12740,12 +12768,12 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn adopt_machine_frames(
         &mut self,
-        innermost: u32,
+        innermost: PhysicalFrame,
         top: StackPosition,
         added: usize,
     ) {
         self.stack.frames.set_top(top.words());
-        self.stack.innermost = innermost;
+        self.stack.innermost = innermost.offset();
         self.stack.live += added;
     }
 
@@ -12824,7 +12852,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn machine_frame_fits_without(
         &self,
-        register_base: u64,
+        register_base: StackPosition,
         (chain, extent): (u16, u32),
         inlined: u16,
     ) -> bool {
@@ -12834,14 +12862,20 @@ impl<'gc> Heap<'gc> {
             .saturating_sub(u64::from(inlined));
         let end = words.get(MachineWord::OrdinaryStackEnd);
         depth.saturating_add(u64::from(chain)) <= self.raised_depth_limit() as u64
-            && register_base.saturating_add(u64::from(extent)) <= end
+            && register_base
+                .as_machine_words()
+                .saturating_add(u64::from(extent))
+                <= end
     }
 
     /// The stack's top and innermost frame, which a leaf's view of its own
     /// machine frame changes for the leaf's while (`view_machine_frame`).
     #[cfg(ns_jit)]
-    pub(crate) fn stack_extent(&self) -> (usize, u32) {
-        (self.stack.frames.top(), self.stack.innermost)
+    pub(crate) fn stack_extent(&self) -> StackExtent {
+        StackExtent {
+            top: self.stack.frames.top(),
+            innermost: self.stack.innermost,
+        }
     }
 
     /// Lets the frame `activation`, written by `write_machine_frame`, read
@@ -12859,9 +12893,9 @@ impl<'gc> Heap<'gc> {
     /// Puts back the stack's top and innermost frame `stack_extent`
     /// answered.
     #[cfg(ns_jit)]
-    pub(crate) fn restore_stack_extent(&mut self, (top, innermost): (usize, u32)) {
-        self.stack.frames.set_top(top);
-        self.stack.innermost = innermost;
+    pub(crate) fn restore_stack_extent(&mut self, extent: StackExtent) {
+        self.stack.frames.set_top(extent.top);
+        self.stack.innermost = extent.innermost;
     }
 
     /// Hands machine code the receiver of the send the miss leaf decided
@@ -17257,12 +17291,14 @@ mod tests {
             callee.offset as usize + frame_header::COUNT + 1
         );
         assert!(
-            heap.activation_below(callee)
-                .is_some_and(|below| below.same(sender))
+            ScopeCursor::standing(callee)
+                .below(&heap)
+                .is_some_and(|below| below.is_at(ScopeCursor::standing(sender)))
         );
         assert!(
-            heap.activation_above(sender)
-                .is_some_and(|above| above.same(callee))
+            ScopeCursor::standing(sender)
+                .above(&heap)
+                .is_some_and(|above| above.is_at(ScopeCursor::standing(callee)))
         );
 
         let top = heap.stack.frames.top();
@@ -17756,10 +17792,10 @@ mod tests {
         heap: &mut Heap<'gc>,
         activation: ActivationReference,
         reifies: bool,
-        caller: Option<(u32, StackPosition)>,
+        caller: Option<(PhysicalFrame, StackPosition)>,
     ) -> MachineFrame {
         MachineFrame {
-            offset: activation.offset,
+            header: PhysicalFrame::of_header(activation.offset),
             argument_count: 1,
             code: heap.activation_code_id(activation),
             kind: MachineKind::initializer(),
@@ -17811,7 +17847,10 @@ mod tests {
                 .header_word(activation.offset, frame_header::REIFIED),
         );
 
-        for caller in [None, Some((0, StackPosition::OUTERMOST))] {
+        for caller in [
+            None,
+            Some((PhysicalFrame::default(), StackPosition::OUTERMOST)),
+        ] {
             let reifying = machine_frame_of(&mut heap, activation, true, caller);
             let written = heap.write_machine_frame(&reifying);
             assert!(written.same(activation));
@@ -17876,7 +17915,13 @@ mod tests {
                 .bits()
                 & shift_bits
         };
-        for (caller, kept) in [(None, true), (Some((0, StackPosition::OUTERMOST)), false)] {
+        for (caller, kept) in [
+            (None, true),
+            (
+                Some((PhysicalFrame::default(), StackPosition::OUTERMOST)),
+                false,
+            ),
+        ] {
             // The prologue's flags word, its call shift the most two bits
             // hold.
             heap.stack.set_header_word(
@@ -17972,7 +18017,7 @@ mod tests {
         };
         let frame = crate::jit::materialize::machine_frame(
             &mut heap,
-            activation.offset,
+            PhysicalFrame::of_header(activation.offset),
             &installed,
             0,
             None,
@@ -23275,7 +23320,7 @@ mod tests {
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_withheld_arming_hides_no_suspended_sender() {
-        use walk::{Scope, ScopeCursor};
+        use walk::Scope;
 
         fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
             heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
@@ -23454,14 +23499,20 @@ mod tests {
         heap.machine_words.set(MachineWord::DepthCount, 10);
         heap.machine_words.set(MachineWord::DepthLimit, 13);
         heap.machine_words.set(MachineWord::OrdinaryStackEnd, 1000);
-        assert!(heap.machine_frame_fits(900, 3, 100), "both at their bounds");
-        assert!(!heap.machine_frame_fits(900, 4, 100), "one scope too deep");
         assert!(
-            !heap.machine_frame_fits(900, 3, 101),
+            heap.machine_frame_fits(StackPosition::of_words(900), 3, 100),
+            "both at their bounds"
+        );
+        assert!(
+            !heap.machine_frame_fits(StackPosition::of_words(900), 4, 100),
+            "one scope too deep"
+        );
+        assert!(
+            !heap.machine_frame_fits(StackPosition::of_words(900), 3, 101),
             "one register past the room"
         );
         assert!(
-            !heap.machine_frame_fits(901, 3, 100),
+            !heap.machine_frame_fits(StackPosition::of_words(901), 3, 100),
             "the frame one word higher"
         );
     }

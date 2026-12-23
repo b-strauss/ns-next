@@ -10,6 +10,17 @@
 //! (`activation_position`, `married_offset`) or orders two stack offsets (`.offset <`, and
 //! its kin). Two offsets compared for equality ask whether two names are
 //! one frame, which no direction decides.
+//!
+//! What a local holds the scan cannot see, so the types carry the rule: a
+//! frame's offset and its register 0 leave `heap` as a `PhysicalFrame` and
+//! a `StackPosition`, which have no order. The one conversion to a bare
+//! number, `as_machine_words`, for the entry block's word, may be written
+//! in `CONVERTING_FILES` alone.
+//!
+//! The limit: a machine address (`frame_address`, a `u64` machine code
+//! hands over, and `Heap::machine_address_of`'s answer) is not typed, and neither is the number the
+//! conversion answered; whoever compares two of those is not found. Nor is
+//! an order machine code itself decides, by the instructions it emits.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +36,13 @@ const FORBIDDEN: [&str; 6] = [
     ".offset <",
     ".offset >",
 ];
+
+/// The conversion of a stack position to a bare number.
+const CONVERSION: &str = "as_machine_words";
+
+/// The files beside the deciding ones that may write it: the entry block's
+/// register base is written in `jit/mod.rs`.
+const CONVERTING_FILES: [&str; 1] = ["jit/mod.rs"];
 
 /// Every `.rs` file under `directory`, subdirectories included.
 fn sources(directory: &Path) -> Vec<PathBuf> {
@@ -43,10 +61,13 @@ fn sources(directory: &Path) -> Vec<PathBuf> {
 }
 
 /// What `line` writes that only a deciding file may, its `//` comment left
-/// out.
-fn forbidden_in(line: &str) -> Option<&'static str> {
+/// out; `converts` says whether its file may take a position's number.
+fn forbidden_in(line: &str, converts: bool) -> Option<&'static str> {
     let code = line.find("//").map_or(line, |start| &line[..start]);
-    FORBIDDEN.into_iter().find(|name| code.contains(name))
+    FORBIDDEN
+        .into_iter()
+        .chain((!converts).then_some(CONVERSION))
+        .find(|name| code.contains(name))
 }
 
 // spec: vm.activation.offset-fixed
@@ -54,6 +75,7 @@ fn forbidden_in(line: &str) -> Option<&'static str> {
 fn only_the_walk_compares_stack_offsets() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let deciding = DECIDING_FILES.map(|file| directory.join(file));
+    let converting = CONVERTING_FILES.map(|file| directory.join(file));
     let mut violations = Vec::new();
     let mut passed_over = 0;
     for path in sources(&directory) {
@@ -62,8 +84,9 @@ fn only_the_walk_compares_stack_offsets() {
             continue;
         }
         let source = std::fs::read_to_string(&path).expect("a source is readable");
+        let converts = converting.contains(&path);
         for (index, line) in source.lines().enumerate() {
-            if let Some(name) = forbidden_in(line) {
+            if let Some(name) = forbidden_in(line, converts) {
                 violations.push(format!(
                     "{}:{}: `{name}` in {}",
                     path.display(),
@@ -94,16 +117,18 @@ fn the_scan_finds_a_comparison_but_not_prose_or_an_equality() {
         "    if heap.activation_position(activation) < floor {",
         "    walked.offset < home.offset",
         "    innermost.offset >= activation.offset",
+        "    let words = base.as_machine_words();",
     ] {
-        assert!(forbidden_in(refused).is_some(), "{refused}");
+        assert!(forbidden_in(refused, false).is_some(), "{refused}");
     }
     for accepted in [
         "    // `caller_offset_of` follows a caller word",
         "    walked.offset == home.offset",
         "    heap.lies_above(activation, floor)",
     ] {
-        assert!(forbidden_in(accepted).is_none(), "{accepted}");
+        assert!(forbidden_in(accepted, false).is_none(), "{accepted}");
     }
+    assert!(forbidden_in("    let words = base.as_machine_words();", true).is_none());
 }
 
 mod support;

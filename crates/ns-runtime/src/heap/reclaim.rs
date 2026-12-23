@@ -249,17 +249,11 @@ impl Heap<'_> {
     /// vectors afresh. Holds numbers only, no handle.
     pub(crate) fn stack_roots_into(&self, roots: &mut StackRoots) {
         roots.clear();
-        for activation in self.standing_activations() {
-            roots
-                .entered_levels
-                .push(self.activation_entered_level(activation));
-            roots
-                .recorded_guards
-                .push(self.activation_receiver_and_recorded_guard(activation).1);
-            roots
-                .feedback_bases
-                .push(self.activation_feedback_base(activation));
-            roots.codes.push(self.activation_code_id(activation));
+        for scope in self.standing_scopes() {
+            roots.entered_levels.push(scope.entered_level(self));
+            roots.recorded_guards.push(scope.recorded_guard(self));
+            roots.feedback_bases.push(scope.feedback_base(self));
+            roots.codes.push(scope.code_id(self));
         }
         roots.entered_levels.extend(
             self.suspensions

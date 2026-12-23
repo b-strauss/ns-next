@@ -6,6 +6,7 @@
 
 use indoc::indoc;
 
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
@@ -203,7 +204,9 @@ pub(crate) fn record_exit(
     }
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();
-    for activation in mutator.heap.standing_from(innermost) {
+    let innermost = ScopeCursor::standing(innermost);
+    for scope in mutator.heap.standing_scopes_from(innermost) {
+        let activation = scope.standing_activation();
         frames.push(describe(&mutator.heap, activation));
         let takes_one = mutator.heap.activation_code(activation).argument_count > 0;
         first_arguments.push(takes_one.then(|| {
@@ -3512,7 +3515,7 @@ mod polls {
             .set_frame_word_bits(base, dropped, crate::heap::Word::DEAD_REGISTER_BITS);
         crate::jit::materialize::materialize_one_float(
             mutator,
-            crate::heap::Heap::activation_offset(stopped.physical),
+            crate::heap::Heap::physical_frame_of(stopped.physical),
             &[dropped, holding],
             1.5_f64.to_bits(),
         );

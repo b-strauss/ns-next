@@ -6663,8 +6663,8 @@ fn is_held(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
 #[cfg(ns_jit)]
 fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
     mutator.heap.top_activation().is_some_and(|entry| {
-        let base = Heap::register_base_index(mutator.heap.activation_register_base(entry));
-        mutator.heap.machine_register_base_index(frame_address) == Some(base)
+        let base = Heap::register_base_position(mutator.heap.activation_register_base(entry));
+        mutator.heap.position_of_machine_address(frame_address) == Some(base)
             && is_held(mutator, entry)
     })
 }
@@ -6693,7 +6693,7 @@ fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCod
     };
     mutator.heap.withhold_arming_until_return(entry);
     let owed = materialize::OwedAfterExit::Arming {
-        offset: Heap::activation_offset(entry),
+        frame: Heap::physical_frame_of(entry),
     };
     mutator.jit.owed_after_exit.push(owed);
 }
@@ -6746,7 +6746,7 @@ fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
         if frame.installation != installation {
             continue;
         }
-        let activation = mutator.heap.machine_activation_at(frame.offset);
+        let activation = mutator.heap.machine_activation_at(frame.frame);
         let stands = copy_of_activation(&mutator.jit, &mutator.heap, activation)
             .is_some_and(|(_, copy)| copy.installation == installation);
         if !stands {
@@ -6890,9 +6890,9 @@ fn arm_the_stopped_frame(mutator: &mut Mutator<'_>, physical: ActivationReferenc
     let heap = &mutator.heap;
     let mut scopes = Vec::new();
     let mut stands = false;
-    for activation in heap.standing_activations().take(usize::from(inlined) + 1) {
-        scopes.push(heap.activation_code(activation));
-        if Heap::activation_offset(activation) == Heap::activation_offset(physical) {
+    for scope in heap.standing_scopes().take(usize::from(inlined) + 1) {
+        scopes.push(scope.code(heap));
+        if scope.is_at(ScopeCursor::standing(physical)) {
             stands = true;
             break;
         }
@@ -6959,8 +6959,8 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             return false;
         }
-        match heap.activation_below(activation) {
-            Some(sender) => chain.push(sender),
+        match ScopeCursor::standing(activation).below(heap) {
+            Some(sender) => chain.push(sender.standing_activation()),
             None => return false,
         }
     }
@@ -7159,12 +7159,12 @@ fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationRefere
     let heap = &mutator.heap;
     let mut bodies = vec![heap.activation_code_id(activation)];
     for sender in heap
-        .standing_from(activation)
+        .standing_scopes_from(ScopeCursor::standing(activation))
         .skip(1)
         .take(RECOMPILEE_SEARCH_LENGTH)
     {
-        let code = heap.activation_code(sender);
-        let key = activation_key(heap, &code, sender);
+        let code = sender.code(heap);
+        let key = activation_key(heap, &code, sender.standing_activation());
         if let Some(copy) = mutator.jit.optimized_for(&code, key)
             && bodies
                 .iter()
@@ -7172,7 +7172,7 @@ fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationRefere
         {
             return true;
         }
-        bodies.push(heap.activation_code_id(sender));
+        bodies.push(sender.code_id(heap));
     }
     false
 }
@@ -7227,8 +7227,9 @@ fn sender_or_parent_of(
             return Some((home, Step::Home));
         }
     }
-    heap.activation_below(activation)
-        .map(|sender| (sender, Step::Sender))
+    ScopeCursor::standing(activation)
+        .below(heap)
+        .map(|sender| (sender.standing_activation(), Step::Sender))
 }
 
 /// How many frames `lower` lies below `upper` on the stack, counted by
@@ -7239,10 +7240,11 @@ fn frames_between(
     upper: ActivationReference,
     lower: ActivationReference,
 ) -> Option<usize> {
-    heap.standing_from(upper)
+    let lower = ScopeCursor::standing(lower);
+    heap.standing_scopes_from(ScopeCursor::standing(upper))
         .take(RECOMPILEE_SEARCH_LENGTH + 2)
         .skip(1)
-        .position(|frame| Heap::activation_offset(frame) == Heap::activation_offset(lower))
+        .position(|scope| scope.is_at(lower))
         .map(|between| between + 1)
 }
 
@@ -7481,7 +7483,7 @@ fn request_recompilee(
     walk_end: RecompileWalkEnd,
 ) {
     let spent_by = mutator.heap.activation_code(triggering);
-    if Heap::activation_offset(recompilee) != Heap::activation_offset(triggering) {
+    if Heap::physical_frame_of(recompilee) != Heap::physical_frame_of(triggering) {
         mutator.jit.statistics.recompilees_above += 1;
         let key = frame_of(mutator, &spent_by, triggering).and_then(|(receiver, current_class)| {
             CustomizationKey::of_activation(&mutator.heap, receiver, current_class)
@@ -8936,7 +8938,7 @@ pub(crate) fn entered(
         .filter(|(_, chain, extent)| {
             *chain == 0
                 || mutator.heap.machine_frame_fits(
-                    Heap::register_base_words(register_base),
+                    Heap::register_base_position(register_base),
                     *chain,
                     *extent,
                 )
@@ -9368,7 +9370,9 @@ fn twin_wanted(
 ) -> Option<u32> {
     let heap = &mutator.heap;
     let code_id = heap.activation_code_id(innermost);
-    for (length, activation) in (1..=SWITCH_SEARCH_LENGTH + 1).zip(heap.standing_from(innermost)) {
+    let scopes = heap.standing_scopes_from(ScopeCursor::standing(innermost));
+    for (length, scope) in (1..=SWITCH_SEARCH_LENGTH + 1).zip(scopes) {
+        let activation = scope.standing_activation();
         if !heap.lies_above(activation, floor) {
             return None;
         }
@@ -9577,8 +9581,8 @@ fn switch_into_optimized(
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             break;
         }
-        match heap.activation_below(physical) {
-            Some(sender) => chain.push(sender),
+        match ScopeCursor::standing(physical).below(heap) {
+            Some(sender) => chain.push(sender.standing_activation()),
             None => break,
         }
     }
@@ -9648,14 +9652,14 @@ fn switch_refusal<'gc>(
         return Some(OptimizedSwitchRefusal::FeedbackBase);
     }
     let physical_base = heap.activation_register_base(physical);
-    let physical_words = Heap::register_base_words(physical_base);
+    let physical_position = Heap::register_base_position(physical_base);
     for (index, (activation, scope)) in chain.iter().zip(&facts.scopes).enumerate() {
         let own = index + 1 == chain.len();
         let at_scope = heap.activation_code_id(*activation) == scope.code_id
             && (index == 0
                 || heap.activation_program_counter(*activation) == scope.program_counter as usize)
-            && Heap::register_base_words(heap.activation_register_base(*activation))
-                == physical_words + u64::from(scope.offset)
+            && Heap::register_base_position(heap.activation_register_base(*activation))
+                == physical_position.register(u32::from(scope.offset))
             && heap.activation_feedback_base(*activation) == scope.feedback_base
             && (own
                 || (heap.activation_delivers(*activation)
@@ -9684,7 +9688,7 @@ fn switch_refusal<'gc>(
     }
     if !native_stack_has_room_for(body.raw_words)
         || !heap.machine_frame_fits_without(
-            physical_words,
+            physical_position,
             (body.deepest_chain, body.deepest_extent),
             inlined,
         )
@@ -9938,7 +9942,8 @@ fn poll_reentry(
         .polls
         .iter()
         .find(|poll| poll.point as usize == stopped.point)?;
-    let register_base = Heap::register_base_words(heap.activation_register_base(stopped.physical));
+    let register_base =
+        Heap::register_base_position(heap.activation_register_base(stopped.physical));
     let enters = body.installation == stopped.installation
         && body.feedback_base == heap.activation_feedback_base(stopped.physical)
         && native_stack_has_room_for(body.raw_words)
@@ -10059,7 +10064,7 @@ fn enter_machine_code(
     let entry_stub = zone.entry_stub;
     let block = prepared_block(
         mutator,
-        Heap::register_base_words(register_base),
+        Heap::register_base_position(register_base),
         code.executable_address(entry) as u64,
     );
     mutator.jit.statistics.machine_entries += 1;
@@ -10261,10 +10266,10 @@ fn call_through(
     };
     let zone_code = Rc::clone(zone.writer.zone());
     let call_stub = stub(zone);
-    let sender_registers = Heap::register_base_index(register_base);
+    let sender_registers = Heap::register_base_position(register_base);
     let top = mutator.heap.activation_stack_top();
     mutator.jit.walk.seed_call(
-        Heap::activation_offset(sender),
+        Heap::physical_frame_of(sender),
         sender_registers,
         argument_base,
         slots,
@@ -10272,7 +10277,7 @@ fn call_through(
     );
     let block = prepared_block(
         mutator,
-        Heap::register_base_words(register_base) + u64::from(argument_base),
+        sender_registers.register(u32::from(argument_base)),
         machine_entry,
     );
     mutator.jit.statistics.called_entries += 1;
@@ -10290,9 +10295,9 @@ fn call_through(
         // as `vm::machine_code_switch` holds the entry's frame.
         #[cfg(debug_assertions)]
         {
-            let frame_address = mutator.heap.activation_stack_base_address() as u64
-                + (Heap::register_base_words(register_base) + u64::from(argument_base))
-                    * u64::from(sends::REGISTER_BYTES.unsigned_abs());
+            let frame_address = mutator
+                .heap
+                .machine_address_of(sender_registers.register(u32::from(argument_base)));
             debug_assert!(
                 !mutator.heap.machine_frame_reified(frame_address, slots),
                 "internal: machine code returned from a called frame it left reified"
@@ -10311,7 +10316,7 @@ fn call_through(
     // callee's own prologue: the interpreter pushes the callee rather than
     // run the send again, which would only call it again.
     if kind == ExitKind::PushRefused as u64
-        && Heap::activation_offset(innermost) == Heap::activation_offset(sender)
+        && Heap::physical_frame_of(innermost) == Heap::physical_frame_of(sender)
     {
         // An exit all the same, which `resumption_after_exit` would have
         // counted.
@@ -10411,18 +10416,17 @@ pub(crate) fn note_block_entry(mutator: &mut Mutator<'_>, id: CodeId, code: &Com
         .record_machine_entry(id, entry, feedback_base, code.argument_count);
 }
 
-/// The entry block for an entry into the frame whose registers start
-/// `register_base_words` words into the activation stack, at
-/// `machine_entry`. The words that name the frame and the code are
-/// written at every entry; the others name what does not move between
-/// entries -- reservations, the stubs, the global cache's mask -- and are
-/// written afresh only once something marked the block stale
+/// The entry block for an entry into the frame whose registers start at
+/// `register_base`, at `machine_entry`. The words that name the frame and
+/// the code are written at every entry; the others name what does not move
+/// between entries -- reservations, the stubs, the global cache's mask --
+/// and are written afresh only once something marked the block stale
 /// (`JitState::mark_block_stale`), which a debug build checks at every
 /// entry.
 #[cfg(ns_jit)]
 fn prepared_block(
     mutator: &mut Mutator<'_>,
-    register_base_words: u64,
+    register_base: StackPosition,
     machine_entry: u64,
 ) -> EntryBlock {
     use stubs::BlockWord;
@@ -10446,7 +10450,10 @@ fn prepared_block(
             "internal: a word of the entry block changed and nothing marked it stale"
         );
     }
-    block.set(BlockWord::RegisterBase.index(), register_base_words);
+    block.set(
+        BlockWord::RegisterBase.index(),
+        register_base.as_machine_words(),
+    );
     block.set(BlockWord::MachineEntry.index(), machine_entry);
     if mutator.jit.counting {
         block.set(BlockWord::BackEdges.index(), 0);
@@ -10659,13 +10666,14 @@ fn resumption_after_exit(
         MachineExit::DeadRegister { register, .. } => {
             let (frame, register) = match physical {
                 Some(physical) => {
-                    let scope_start =
-                        Heap::register_base_index(mutator.heap.activation_register_base(innermost))
-                            - Heap::register_base_index(
-                                mutator.heap.activation_register_base(physical),
-                            );
-                    match u16::try_from(scope_start)
-                        .ok()
+                    let position = |activation| {
+                        Heap::register_base_position(
+                            mutator.heap.activation_register_base(activation),
+                        )
+                    };
+                    let scope_start = position(physical).register_at(position(innermost));
+                    match scope_start
+                        .and_then(|start| u16::try_from(start).ok())
                         .and_then(|start| register.checked_sub(start))
                     {
                         Some(register) => (innermost, register),
@@ -10705,7 +10713,7 @@ fn resumption_after_exit(
             } else {
                 let (recompilee, walk_end) = find_recompilee(mutator, innermost);
                 if asked
-                    && Heap::activation_offset(recompilee) == Heap::activation_offset(innermost)
+                    && Heap::physical_frame_of(recompilee) == Heap::physical_frame_of(innermost)
                 {
                     rearm_without_switch(mutator, &code);
                 } else {
@@ -10740,22 +10748,22 @@ fn settle_after_exit(mutator: &mut Mutator<'_>) {
     for owed in std::mem::take(&mut mutator.jit.owed_after_exit) {
         let thrown_out = match owed {
             materialize::OwedAfterExit::SwitchBack(thrown_out) => thrown_out,
-            materialize::OwedAfterExit::Arming { offset } => {
-                withheld_by = Some(offset);
+            materialize::OwedAfterExit::Arming { frame } => {
+                withheld_by = Some(frame);
                 continue;
             }
         };
-        let physical = mutator.heap.machine_activation_at(thrown_out.offset);
+        let physical = mutator.heap.machine_activation_at(thrown_out.frame);
         let goes_back_in =
             mutator.jit.stopped_at_poll.as_ref().is_some_and(|stopped| {
-                Heap::activation_offset(stopped.physical) == thrown_out.offset
+                Heap::physical_frame_of(stopped.physical) == thrown_out.frame
             });
         if !goes_back_in {
             arm_for_switch_back(mutator, physical, &thrown_out.scopes);
         }
     }
-    if let Some(offset) = withheld_by {
-        let entry = mutator.heap.machine_activation_at(offset);
+    if let Some(frame) = withheld_by {
+        let entry = mutator.heap.machine_activation_at(frame);
         let code = mutator.heap.end_withholding_continuation(entry);
         budgets::end_withholding(mutator, &code);
     }

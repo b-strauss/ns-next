@@ -2570,10 +2570,7 @@ impl<'gc> Mutator<'gc> {
     /// just before it (`ScopeCursor::sender`), which reifies nothing.
     fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
         if let Some(activation) = self.heap.frame_activation(frame) {
-            return self
-                .heap
-                .activation_above(activation)
-                .map(ScopeCursor::standing);
+            return ScopeCursor::standing(activation).above(&self.heap);
         }
         let mut above = None;
         let mut current = ScopeCursor::innermost(&self.heap);

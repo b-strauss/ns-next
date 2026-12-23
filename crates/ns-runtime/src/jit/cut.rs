@@ -25,7 +25,7 @@
 
 use crate::bytecode::{CodeKind, Instruction};
 use crate::heap::Heap;
-use crate::heap::walk::PhysicalFrame;
+use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::interpreter::Mutator;
 
 use super::Installed;
@@ -56,11 +56,11 @@ pub(crate) struct CutAnswer {
     pub(crate) frame_register: u64,
 }
 
-/// A frame above the home the walk passed: its header's word offset, its
+/// A frame above the home the walk passed: the frame by its header, its
 /// body, and the program counter it stopped at -- the `NonLocalReturn` for
 /// the innermost, a send for every other.
 struct PassedFrame {
-    offset: u32,
+    header: PhysicalFrame,
     installed: Installed,
     program_counter: u32,
 }
@@ -70,17 +70,17 @@ struct PassedFrame {
 #[derive(Default)]
 pub(crate) struct CutWalk {
     /// The frame whose return address the stub hands over next: its
-    /// register 0's word offset from the stack's base, and its body.
-    current: Option<(u32, Installed)>,
+    /// register 0's position, and its body.
+    current: Option<(StackPosition, Installed)>,
     /// Every frame above the home passed so far, innermost first.
     passed: Vec<PassedFrame>,
     /// The frame of the home's activation, set where the walk is set out.
     home: PhysicalFrame,
     /// The stretch's entry frame, which the run loop pushed or resumed --
     /// or, for a stretch an interpreter's send began, that send's sender:
-    /// its register 0's word offset and its header's.
-    entry_base: u32,
-    entry_offset: u32,
+    /// its register 0's position, and the frame.
+    entry_base: StackPosition,
+    entry: PhysicalFrame,
     /// The value the `^` returns, as a frame register holds it.
     value: u64,
 }
@@ -143,14 +143,14 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         "internal: no block's body carries an unwind marker"
     );
     let heap = &mutator.heap;
-    let Some(register_base) = heap.machine_register_base_index(frame_address) else {
+    let Some(register_base) = heap.position_of_machine_address(frame_address) else {
         unreachable!("internal: a frame's registers lie in the activation stack");
     };
     let Some(entry) = heap.top_activation() else {
         unreachable!("internal: machine code runs above its entry's frame");
     };
-    let entry_base = Heap::register_base_index(heap.activation_register_base(entry));
-    let entry_offset = Heap::activation_offset(entry);
+    let entry_base = Heap::register_base_position(heap.activation_register_base(entry));
+    let entry = Heap::physical_frame_of(entry);
     if register_base == entry_base {
         return u64::from(EXIT);
     }
@@ -170,21 +170,21 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(home) = heap.married_physical_frame(home) else {
         return u64::from(EXIT);
     };
-    if PhysicalFrame::of_header(entry_offset).is_above(home) {
+    if entry.is_above(home) {
         return u64::from(EXIT);
     }
     let Some(value) = heap.machine_frame_value(register_address(register)) else {
         unreachable!("internal: a NonLocalReturn's register lies in its frame");
     };
     let value = heap.machine_word_of(value);
-    let offset = register_base + u32::from(code.argument_count);
+    let header = register_base.header(code.argument_count);
     let walk = &mut mutator.jit.cut;
     walk.home = home;
     walk.entry_base = entry_base;
-    walk.entry_offset = entry_offset;
+    walk.entry = entry;
     walk.value = value;
     walk.passed.push(PassedFrame {
-        offset,
+        header,
         installed: installed.clone(),
         program_counter,
     });
@@ -262,18 +262,18 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     } else {
         0
     };
-    let Some(caller_base) = current_base.checked_sub(shift + u32::from(slots.argument_base)) else {
+    let Some(caller_base) = current_base.base_of_register(shift + u32::from(slots.argument_base))
+    else {
         unreachable!("internal: a callee lies above its caller's slots");
     };
     let walk = &mut mutator.jit.cut;
-    let (home, entry_base, entry_offset) = (walk.home, walk.entry_base, walk.entry_offset);
-    let at_entry = caller_base == entry_base;
-    let caller_offset = if at_entry {
-        entry_offset
+    let (home, entry) = (walk.home, walk.entry);
+    let at_entry = caller_base == walk.entry_base;
+    let caller_frame = if at_entry {
+        entry
     } else {
-        caller_base + u32::from(caller.code.argument_count)
+        caller_base.header(caller.code.argument_count)
     };
-    let caller_frame = PhysicalFrame::of_header(caller_offset);
     if caller_frame == home {
         let catches = if at_entry {
             let Some(entry) = mutator.heap.top_activation() else {
@@ -296,24 +296,21 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         let answer = CutAnswer {
             resume_address: home_return_address,
             stack_pointer: home_slot + return_address_bytes(),
-            frame_register: mutator.heap.activation_stack_base_address() as u64
-                + u64::from(caller_base) * register_bytes(),
+            frame_register: mutator.heap.machine_address_of(caller_base),
         };
         let home = (!at_entry).then_some(PassedFrame {
-            offset: caller_offset,
+            header: caller_frame,
             installed: caller,
             program_counter,
         });
         return pop_to_the_home(mutator, home, answer);
     }
-    if !caller_frame.is_above(PhysicalFrame::of_header(entry_offset))
-        || caller.code.unwind_marker.is_some()
-    {
+    if !caller_frame.is_above(entry) || caller.code.unwind_marker.is_some() {
         walk.reset();
         return u64::from(EXIT);
     }
     walk.passed.push(PassedFrame {
-        offset: caller_offset,
+        header: caller_frame,
         installed: caller.clone(),
         program_counter,
     });
@@ -376,7 +373,7 @@ fn divorce(heap: &mut Heap<'_>, frame: &PassedFrame) {
     }
     let written = machine_frame(
         heap,
-        frame.offset,
+        frame.header,
         &frame.installed,
         frame.program_counter,
         None,

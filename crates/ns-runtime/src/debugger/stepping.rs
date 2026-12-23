@@ -1632,8 +1632,8 @@ pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
     let on_the_stack = |held: ActivationReference| {
         mutator
             .heap
-            .standing_activations()
-            .any(|live| held.names(live))
+            .standing_scopes()
+            .any(|live| ScopeCursor::standing(held).is_at(live))
     };
     let frame_there = match stepping.frame {
         Holder::Running(held) => on_the_stack(held) || at_return_point(mutator),
@@ -1669,8 +1669,8 @@ pub(crate) fn still_waiting_for_a_handler(mutator: &Mutator<'_>) -> bool {
     }
     mutator
         .heap
-        .standing_activations()
-        .any(|live| waiting_on.names(live))
+        .standing_scopes()
+        .any(|live| ScopeCursor::standing(waiting_on).is_at(live))
 }
 
 /// Whether the step's frame has returned to its caller, which stands on

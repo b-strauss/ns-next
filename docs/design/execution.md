@@ -439,17 +439,29 @@ pub struct ActivationReference {
 - **One walk.** Whoever reads a frame other than the running one reaches it
   by a `ScopeCursor` (`heap/walk.rs`), which stands at one scope of the run
   -- an activation on the stack, or one suspended into its frame object --
-  steps to the scope it returns to (`ScopeCursor::sender`), and answers what
-  the scope runs, where it stands, and a register's value or where the
-  register lies (`Place`). How two frames lie to one another, and to a run's
+  steps to the scope it returns to (`ScopeCursor::sender`) or to the one
+  below it on the stack (`ScopeCursor::below`, which goes on where the
+  sender is suspended), and answers what the scope runs, where it stands,
+  and a register's value or where the register lies (`Place`). Whoever
+  walks every frame on the stack, whatever run it belongs to, gets the
+  same cursors (`Heap::standing_scopes`): scopes, not activations, so that
+  a frame may stand for several. How two frames lie to one another, and to a run's
   floor, is asked of `Heap::lies_above`, `Heap::lies_above_the_top` and
   `PhysicalFrame::is_above`; a `StackPosition` is a type without an order of
   its own, and no file but `heap.rs`, `heap/frames.rs` and `heap/walk.rs`
   compares two stack offsets or follows a caller word, which
-  `tests/frame_walk_split.rs` holds. The collector's pass over the stack,
-  suspension, reification and a frame's push and pop keep their direct
-  access in `heap.rs`: they are the stack's own work, and run on every
-  collection or every return.
+  `tests/frame_walk_split.rs` holds. A `PhysicalFrame` names the frame
+  itself, for the exit's walk, the cut and the code's bookkeeping, which
+  mean the frame and not what runs in it. These readers stay direct: the
+  collector's pass over the stack (`Heap::trace_stack`) and the slide of
+  the feedback bases, a frame's push and pop, suspension, resumption,
+  reification and divorce, which are the stack's own work and run on every
+  collection or every return; the folding of the scopes a poll's exit
+  wrote (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`) and a
+  leaf's view of its own frame (`Heap::view_machine_frame`); an outer
+  local's access, which goes to the captured frame and walks nothing
+  (`interpreter/locals.rs`); and the running activation the run loop holds
+  (`Heap::top_activation`).
 - **Two handle types, not one tagged handle**
   (`r[vm.handle.activation-never-stored]`). `ActivationReference` names a live
   stack frame; `FrameReference` names a frame object and is the only
@@ -10906,7 +10918,7 @@ could only end the run as L, uncatchable and under the wrong name.
   above it is the error's `signal`, marked by
   `Continuation::VmErrorSignalled`, or the kernel's `doesNotUnderstand:`
   (`Mutator::holds_the_depth_reserve`): above a married frame
-  `Heap::activation_above`, above a suspended one the activation a walk down
+  `ScopeCursor::above`, above a suspended one the activation a walk down
   from the top finds returning to it (`ScopeCursor`, "Suspending and
   resuming" above). A frame and not a stack offset: a
   frame is divorced on its activation's pop and married to nothing again,
