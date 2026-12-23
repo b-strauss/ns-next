@@ -430,6 +430,7 @@ impl JitState {
         // reuses the row. A frame stopped at one of its polls holds the
         // metadata of its own.
         body.metadata = None;
+        body.described = false;
         body.dependencies = CopyDependencies::default();
         #[cfg(ns_jit)]
         body.polls.clear();

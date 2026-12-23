@@ -1646,9 +1646,12 @@ struct InstalledBody {
     /// A method's lean body's dispatching entry and its data words
     /// (`targets::emit_dispatching_entry`); `None` for every other code.
     dispatching: Option<InstalledDispatching>,
-    /// Optimized code's interrupt points inside its inlined scopes; `None`
-    /// for code that inlines nothing, baseline code among it.
+    /// What optimized code keeps of its interrupt points; `None` for
+    /// baseline code.
     metadata: Option<Rc<OptimizedMetadata>>,
+    /// `Installed::described`, beside the row's other words, since a leaf
+    /// asks it of every body.
+    described: bool,
     /// Optimized code's deepest chain of inlined scopes and one past the
     /// highest physical register they reach, which a push into it holds
     /// the depth limit and the stack's room to (`entered`); 0 for code
@@ -3787,9 +3790,8 @@ pub(crate) struct Installed {
     pub(crate) optimized: bool,
     /// The body's index in `JitState::bodies`.
     pub(crate) index: u32,
-    /// Whether the code is optimized code that keeps the metadata of its
-    /// points inside inlined scopes or holding eliminated blocks
-    /// (`InstalledBody::metadata`): the only code a leaf's frame is looked
+    /// Whether the code is optimized code with a point the exit's walk
+    /// needs its metadata at (`InterruptPoint::needs_a_walk`): the only code a leaf's frame is looked
     /// up in the metadata for, found with the body, so that every other
     /// leaf call pays nothing for it and this one one probe of the
     /// metadata's table.
@@ -3845,19 +3847,33 @@ impl InlinedAt {
     }
 }
 
-/// What an installed copy of optimized code that inlines keeps of its
-/// interrupt points (`docs/design/execution.md`, "Inlining"): each point's
-/// chain of scopes, the point every address inside an inlined scope's
-/// code belongs to -- or in the body's own where a block the copy
-/// eliminated is live -- an exit's, a leaf call's and a call's return
-/// address, by its offset from the copy's start, which a compaction
-/// keeps, the body each inlined scope runs and what each eliminated block
-/// is made from. An exit there leaves the physical frame standing for
-/// every scope of the chain, each of whose headers the exit's walk writes
-/// in place, and makes every block the point holds (`jit::materialize`).
+/// What an installed copy of optimized code keeps of its interrupt points
+/// (`docs/design/execution.md`, "The descriptions", "Inlining"): what its
+/// frame is at every address of its code, and for a copy with a point the
+/// exit's walk writes more than the frame's header at
+/// (`InterruptPoint::needs_a_walk`), or that eliminated a block, each
+/// point's chain of scopes, the point every address of such a point
+/// belongs to -- an exit's, a leaf call's and a call's return address, by
+/// its offset from the copy's start, which a compaction keeps --, the body
+/// each inlined scope runs and what each eliminated block is made from.
+/// An exit there leaves the physical frame standing for every scope of the
+/// chain, each of whose headers the exit's walk writes in place, and makes
+/// every block the point holds (`jit::materialize`).
 #[cfg(ns_jit)]
 pub(crate) struct OptimizedMetadata {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the exit's walk rebuilds the frames from the points beside it, and no \
+                      frame of optimized code stands at a collection"
+        )
+    )]
+    pub(crate) descriptions: optimizing::description::Descriptions,
+    /// Empty for a copy without such a point that eliminated no block.
     pub(crate) points: Vec<optimizing::metadata::InterruptPoint>,
+    /// The addresses of the points that need the walk alone, so that a leaf
+    /// of a copy without one asks nothing (`Installed::described`).
     pub(crate) by_address: IdentityMap<u32, usize>,
     /// Each scope's body, by its `ScopeId`; `None` for the copy's own,
     /// which its installed body names.
@@ -3881,7 +3897,7 @@ pub(crate) struct EliminatedBlock {
     pub(crate) copied: Vec<u16>,
 }
 
-/// Without a JIT no copy inlines.
+/// Without a JIT there is no copy.
 #[cfg(not(ns_jit))]
 pub(crate) struct OptimizedMetadata;
 
@@ -4050,7 +4066,7 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         reifies: body.reifies,
         optimized: body.tier == Tier::Optimized,
         index,
-        described: body.metadata.is_some(),
+        described: body.described,
         raw_words: body.raw_words,
         notes_retained: body.notes_retained,
     })
@@ -5925,7 +5941,10 @@ fn install_body(
     let baseline = optimized.as_ref().map(|optimized| optimized.baseline);
     let metadata = optimized
         .as_ref()
-        .and_then(|optimized| optimized.metadata.clone());
+        .map(|optimized| Rc::clone(&optimized.metadata));
+    let described = metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.by_address.is_empty());
     let Some(zone) = state.zone.as_mut() else {
         panic!("internal: the JIT is on without a zone");
     };
@@ -6061,6 +6080,7 @@ fn install_body(
         #[cfg(not(ns_jit))]
         notes_retained: false,
         metadata,
+        described,
         deepest_chain: optimized
             .as_ref()
             .map_or(0, |optimized| optimized.deepest_chain),
@@ -8295,7 +8315,7 @@ fn install_optimized(
         Option<CustomizationKey>,
     ),
     optimized: optimizing::emit::OptimizedBody,
-    (metadata, dependencies): (Option<Rc<OptimizedMetadata>>, CopyDependencies),
+    (metadata, dependencies): (Rc<OptimizedMetadata>, CopyDependencies),
     twin_of_copy: Option<u32>,
 ) -> Result<(u32, Option<PendingCode>), Refusal> {
     let optimizing::emit::OptimizedBody {
@@ -8583,7 +8603,7 @@ struct TwinCompile {
 #[cfg(ns_jit)]
 struct OptimizedInstall {
     baseline: u32,
-    metadata: Option<Rc<OptimizedMetadata>>,
+    metadata: Rc<OptimizedMetadata>,
     deepest_chain: u16,
     deepest_extent: u32,
     raw_words: u16,
@@ -8591,25 +8611,40 @@ struct OptimizedInstall {
     polls: Vec<optimizing::emit::PollEntry>,
 }
 
-/// What a copy of `optimized` keeps of its interrupt points inside
-/// inlined scopes or where a block it eliminated is live
+/// What a copy of `optimized` keeps of its interrupt points
 /// (`OptimizedMetadata`), each scope's body and each eliminated block's
 /// found in `heap`, which registered them -- a method's body with its
 /// method -- when the tree was taken, at a copy's safepoint or a twin's
 /// switch, right before the compile, and `None` for each scope the graph
-/// laid no code out for (`optimizing::laid_out_scopes`); `None` for code
-/// that has no such point and eliminated none, and for one whose body
-/// `heap` no longer names, which no compile right after its tree meets.
+/// laid no code out for (`optimizing::laid_out_scopes`). Refused where
+/// `heap` no longer names a body, which no compile right after its tree
+/// meets.
 #[cfg(ns_jit)]
 fn optimized_metadata(
     heap: &Heap<'_>,
     optimized: &mut optimizing::emit::OptimizedBody,
-) -> Result<Option<Rc<OptimizedMetadata>>, Refusal> {
+) -> Result<Rc<OptimizedMetadata>, Refusal> {
+    let by_address: IdentityMap<u32, usize> = optimized
+        .sites
+        .iter()
+        .map(|(offset, point)| (*offset, *point as usize))
+        .filter(|(_, point)| {
+            // The entry's exit is no interrupt point: its frame is the
+            // interpreter's.
+            optimized
+                .metadata
+                .points
+                .get(*point)
+                .is_some_and(optimizing::metadata::InterruptPoint::needs_a_walk)
+        })
+        .collect();
     // A block eliminated where no point finds it live still has its home
     // note that it made it, which an exit's walk asks the metadata.
-    if optimized.sites.is_empty() && optimized.eliminated.is_empty() {
-        return Ok(None);
-    }
+    let points = if by_address.is_empty() && optimized.eliminated.is_empty() {
+        Vec::new()
+    } else {
+        std::mem::take(&mut optimized.metadata.points)
+    };
     let mut scopes = vec![None];
     for scope in optimized.scopes.iter().skip(1) {
         // A scope the graph laid no code out for has no point to name it,
@@ -8658,19 +8693,18 @@ fn optimized_metadata(
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let metadata = OptimizedMetadata {
-        points: std::mem::take(&mut optimized.metadata.points),
-        by_address: optimized
-            .sites
-            .iter()
-            .map(|(offset, point)| (*offset, *point as usize))
-            .collect(),
+        descriptions: std::mem::take(&mut optimized.descriptions),
+        points,
+        by_address,
         scopes,
         blocks,
         notes_retained,
     };
     #[cfg(debug_assertions)]
-    verify_blocks_at_poll_entries(&metadata, &optimized.polls);
-    Ok(Some(Rc::new(metadata)))
+    if !metadata.points.is_empty() {
+        verify_blocks_at_poll_entries(&metadata, &optimized.polls);
+    }
+    Ok(Rc::new(metadata))
 }
 
 /// Holds every block a poll with an entry finds live to copied values
@@ -15629,7 +15663,7 @@ mod cross_assembly_tests {
 
     /// Every body of the shipped core library and of the programs under
     /// `goldens/language/` that resolve, compiled under `lowering`.
-    fn golden_bodies(lowering: Lowering) -> Vec<Body> {
+    pub(super) fn golden_bodies(lowering: Lowering) -> Vec<Body> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         sources_under(&root.join("goldens/language"), &mut files);

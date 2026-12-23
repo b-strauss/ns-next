@@ -7,6 +7,8 @@
 pub(crate) mod allocate;
 pub(crate) mod build;
 #[cfg(ns_jit)]
+pub(crate) mod description;
+#[cfg(ns_jit)]
 pub(crate) mod emit;
 pub(crate) mod graph;
 #[cfg(ns_jit)]
@@ -340,7 +342,7 @@ fn compile_planned(
         arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
     });
-    let (allocation, metadata) = metadata::allocate_and_describe(&graph, &roles);
+    let (allocation, mut metadata) = metadata::allocate_and_describe(&graph, &roles);
     body.raw_words = allocation.raw_slots;
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
@@ -410,7 +412,7 @@ fn compile_planned(
         .map(|start| start..start + word_bytes);
     let push_entry =
         code.label_offsets[push_entry.index()].expect("internal: the first block is bound");
-    let sites = site_labels
+    let sites: Vec<(u32, u32)> = site_labels
         .iter()
         .map(|(label, point)| {
             let offset =
@@ -418,6 +420,18 @@ fn compile_planned(
             (offset, *point)
         })
         .collect();
+    let mut return_offsets: Vec<u32> = returns
+        .iter()
+        .map(|(label, _)| {
+            code.label_offsets[label.index()].expect("internal: every return's label is bound")
+        })
+        .collect();
+    return_offsets.sort_unstable();
+    let descriptions = description::Descriptions::of_code(
+        std::mem::take(&mut metadata.descriptions),
+        &sites,
+        &return_offsets,
+    );
     let bound = |label: ns_assembler::Label| {
         code.label_offsets[label.index()].expect("internal: every poll's labels are bound")
     };
@@ -459,6 +473,7 @@ fn compile_planned(
         instructions_end,
         twin_transfers,
         metadata,
+        descriptions,
         sites,
         scopes: scopes
             .iter()

@@ -632,6 +632,22 @@ impl SnapshotInstruction {
             .is_none_or(|instruction| crate::bytecode::falls_through(&instruction))
     }
 
+    /// Whether the instruction's template calls a callee's machine code,
+    /// which returns past the call: what `sends::call_slots` places the
+    /// arguments of.
+    pub(crate) fn calls(&self) -> bool {
+        matches!(
+            self,
+            SnapshotInstruction::SendLexical { .. }
+                | SnapshotInstruction::SendPublic { .. }
+                | SnapshotInstruction::SendSuper { .. }
+                | SnapshotInstruction::InitializeSuperclass { .. }
+                | SnapshotInstruction::InitializeAppliedLevel { .. }
+                | SnapshotInstruction::InitializeInstance { .. }
+                | SnapshotInstruction::ResolveFuture { .. }
+        )
+    }
+
     /// The slots the instruction lays a callee's arguments on, as
     /// `Instruction::argument_slots` answers them.
     pub(crate) fn argument_slots(&self) -> Option<(u16, &[u16])> {
@@ -1195,7 +1211,10 @@ impl DeadSets {
             };
             asks.push((program_counter, Asked::Before { retaining }));
             if instruction.argument_slots().is_some()
-                || matches!(instruction, Instruction::InitializeInstance { .. })
+                || matches!(
+                    instruction,
+                    Instruction::InitializeInstance { .. } | Instruction::ResolveFuture { .. }
+                )
             {
                 asks.push((program_counter, Asked::InSend { retaining }));
             }

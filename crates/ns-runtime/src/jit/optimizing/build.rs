@@ -1019,13 +1019,17 @@ impl<'snapshot> Flat<'snapshot> {
             };
             let home = home.0 as usize;
             let SnapshotInstruction::MakeClosure {
-                copied, retains, ..
+                block: code_id,
+                copied,
+                retains,
+                ..
             } = &snapshots[home].instructions[*program_counter as usize]
             else {
                 unreachable!("internal: an eliminated block is a `MakeClosure`'s");
             };
             graph_scopes[home].makes.push(MadeBlock {
                 block: *block,
+                code_id: *code_id,
                 copied: copied.clone().into(),
                 retains: *retains,
             });
@@ -1296,6 +1300,7 @@ fn graph_scope_of(
         argument_count: snapshot.facts.argument_count,
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
+        addresses_own_slots: snapshot.facts.addresses_own_slots,
         dead: Arc::clone(&snapshot.dead),
         nilled: snapshot.nilled.clone(),
         inlined_lifetimes: snapshot.inlined_lifetimes.clone(),

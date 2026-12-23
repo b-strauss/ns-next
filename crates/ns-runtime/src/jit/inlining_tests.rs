@@ -6495,10 +6495,16 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
         )
         .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         assert_eq!(optimized.eliminated.len(), 1, "the block is eliminated");
-        assert!(optimized.sites.is_empty(), "no point is described");
+        assert!(
+            !optimized
+                .metadata
+                .points
+                .iter()
+                .any(crate::jit::optimizing::metadata::InterruptPoint::needs_a_walk),
+            "no point needs the walk"
+        );
         let metadata = crate::jit::optimized_metadata(&mutator.heap, &mut optimized)
-            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
-            .expect("a copy that eliminated a block is described");
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         assert!(metadata.notes_retained);
     });
 }

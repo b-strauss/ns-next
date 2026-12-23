@@ -634,6 +634,22 @@ pub(crate) enum Spend {
     BackJump,
 }
 
+/// What an address inside the code being emitted -- one it hands a leaf or
+/// an exit, or a call's return address -- is recorded with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Site {
+    /// Nothing: baseline code's, whose addresses name the body alone, and
+    /// optimized code's where no frame is yet or any more.
+    Unrecorded,
+    /// Optimized code between its interrupt points, which hands over no
+    /// address: one would leave a frame nobody could read
+    /// (`optimizing::description`), so the compile fails there.
+    Undescribed,
+    /// The interrupt point of this number, by which whoever is handed the
+    /// address finds the scopes the frame stands for.
+    Point(u32),
+}
+
 /// An argument of a leaf call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Operand {
@@ -803,19 +819,17 @@ pub(crate) struct MacroAssembler {
     /// straight line.
     #[cfg(debug_assertions)]
     cold_path_holds: Vec<(Vec<Register>, Vec<FloatRegister>)>,
-    /// The interrupt point of optimized code the code being emitted
-    /// belongs to, where it lies in an inlined scope (`set_site`): every
-    /// address inside the code it hands a leaf or an exit, and every
-    /// return address of its calls, is recorded with it, so that the walk
-    /// and the leaves find the chain of scopes the address stands in.
-    site: Option<u32>,
+    /// What the code being emitted records its addresses with (`Site`):
+    /// every address inside the code it hands a leaf or an exit, and every
+    /// return address of its calls.
+    site: Site,
     /// Each address recorded so (`site`): a label bound at it, and its
     /// point.
     site_addresses: Vec<(Label, u32)>,
     /// For each cold path, by its index, the site it was queued in and
     /// the raw area's words there (`raw_words`), which `finish` emits it
     /// in and with: one list, so that a body pays one allocation for both.
-    cold_path_sites: Vec<(Option<u32>, u16)>,
+    cold_path_sites: Vec<(Site, u16)>,
     /// The words of the raw area the code being emitted runs with
     /// reserved below its frame's return address (`reserve_raw_area`):
     /// what each exit hands the exit stub with its kind, so that the walk
@@ -905,7 +919,7 @@ impl MacroAssembler {
             floats_held: Vec::new(),
             #[cfg(debug_assertions)]
             cold_path_holds: Vec::new(),
-            site: None,
+            site: Site::Unrecorded,
             site_addresses: Vec::new(),
             cold_path_sites: Vec::new(),
             raw_words: 0,
@@ -948,20 +962,30 @@ impl MacroAssembler {
         }
     }
 
-    /// Says which interrupt point of optimized code the code emitted next
-    /// belongs to: `Some` for one inside an inlined scope, whose addresses
-    /// are recorded (`finish_with_sites`), `None` for the body's own
-    /// scope, whose addresses name the body alone.
-    pub(crate) fn set_site(&mut self, site: Option<u32>) {
+    /// Says what the code emitted next records its addresses with
+    /// (`finish_with_sites`).
+    pub(crate) fn set_site(&mut self, site: Site) {
         self.site = site;
+    }
+
+    /// The interrupt point an address of the code being emitted belongs
+    /// to; `None` for code that records none.
+    fn point_of_address(&self) -> Option<u32> {
+        match self.site {
+            Site::Unrecorded => None,
+            Site::Undescribed => {
+                panic!("internal: optimized code hands over an address no point describes")
+            }
+            Site::Point(point) => Some(point),
+        }
     }
 
     /// Records the address the code has reached, if it belongs to a site.
     fn record_site_address(&mut self) {
-        if let Some(site) = self.site {
+        if let Some(point) = self.point_of_address() {
             let label = self.assembler.label();
             self.assembler.bind(label);
-            self.site_addresses.push((label, site));
+            self.site_addresses.push((label, point));
         }
     }
 
@@ -2059,8 +2083,8 @@ impl MacroAssembler {
         self.assembler.call_register(target);
         let return_address = self.assembler.label();
         self.assembler.bind(return_address);
-        if let Some(site) = self.site {
-            self.site_addresses.push((return_address, site));
+        if let Some(point) = self.point_of_address() {
+            self.site_addresses.push((return_address, point));
         }
         return_address
     }
@@ -5420,6 +5444,11 @@ impl MacroAssembler {
                     self.assembler.bind(label);
                     let word = self.block_word(BlockWord::ExitRegister);
                     self.assembler.store_immediate32(word, i32::from(register));
+                    // A read between two points stops the program with a
+                    // panic, so that nobody goes on in the frame.
+                    if self.site == Site::Undescribed {
+                        self.site = Site::Unrecorded;
+                    }
                     self.exit(ExitKind::DeadRegister, program_counter);
                 }
             }

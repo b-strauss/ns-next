@@ -4950,6 +4950,7 @@ mod tests {
         );
         let roles =
             crate::jit::macro_assembler::Roles::of_abi(crate::jit::macro_assembler::Abi::host());
+        graph.scopes = vec![crate::jit::optimizing::graph::GraphScope::alone(20)];
         super::super::metadata::allocate_and_describe(&graph, &roles);
     }
 

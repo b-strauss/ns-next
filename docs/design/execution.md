@@ -13653,10 +13653,10 @@ against it (`metadata::verify_allocation`), replaying every move over
 the intervals the allocation was made over, which a compile finds once:
 a use whose reload is left out, a value a leaf call clobbers and a way
 into a merge that disagrees are each refused. The install keeps the
-metadata only for a copy with an inlined scope or an eliminated block
-(`jit::OptimizedMetadata`), which the exit's walk and the leaves read;
-a copy of the body's own scope alone needs none, its frame being its
-one activation.
+metadata only for a copy with an inlined scope, an eliminated block or a
+raw slot (`jit::OptimizedMetadata`), which the exit's walk and the leaves
+read; a copy of the body's own scope alone needs none, its frame being its
+one activation. Every copy keeps its descriptions ("The descriptions").
 
 Open: [issue 51](../issues/0051-optimized-code-takes-no-immediate-literal-as-an.md),
 optimized code takes no immediate literal as an operand;
@@ -14366,7 +14366,8 @@ geometric mean of the twenty-seven sources against `master`, and the
 `build.rs` (`build_inlined`, the scopes' layout, the always-inlined
 nodes, `compiled_ways`), `graph.rs` (`GraphScope`, `Node::CurrentClass`,
 `Node::Overlay`, `Node::EliminatedBlock`, `End::TypeCase`), `metadata.rs`
-(`InterruptPoint`, `ScopeAtPoint`, `poll_restores`) and `emit.rs`; in
+(`InterruptPoint`, `ScopeAtPoint`, `poll_restores`), `description.rs`
+(`Descriptions`) and `emit.rs`; in
 `crates/ns-runtime/src/jit/`, `materialize.rs` (the scopes' headers, the
 blocks, the leaves' view of a scope) and `mod.rs` (`OptimizedMetadata`,
 `CopyDependencies`, `find_recompilee`, the poll's re-entry); and
@@ -14664,8 +14665,9 @@ retires the copy (`a_block_made_on_a_way_not_run_traps`).
 
 ### The exit that writes the scopes
 
-A copy with an inlined scope or an eliminated block keeps its
-metadata (`jit::OptimizedMetadata`): each interrupt point's chain of
+A copy with a point inside an inlined scope, with an eliminated block
+or with a raw slot (`InterruptPoint::needs_a_walk`) keeps its interrupt
+points (`jit::OptimizedMetadata`): each one's chain of
 scopes, innermost first, by the offset of its return address or exit
 site in the body, so that a compaction moves it with the code, and per
 scope its code, its method and its feedback base (`InlinedScope`). The
@@ -14685,13 +14687,90 @@ frame needs it no more, so the code stored nothing there, and the word is
 whatever lay in it before, in an inlined scope's argument another frame's,
 which a walk over the senders would take for a value. A register two
 scopes share is listed where either needs it, and the arguments of the
-body's own frame, which its sender stored, stay as they are. A point no
-site describes inlines nothing, and its frame's words are its push's and
-its own.
+body's own frame, which its sender stored, stay as they are. An address
+the table of the walk leaves out inlines nothing, and its frame's words
+are its push's and its own.
 Then the blocks are made, and every scope is an activation going on
 in its own baseline code, as after any exit. An exit at the stretch's
 own entry frame, which the exit stub walks none of, is written by
 `materialize_at_entry`.
+
+### The descriptions
+
+Every copy of optimized code says what its frame is at each address
+somebody may meet it at (`jit/optimizing/description.rs`,
+`Descriptions`): at the return address of every call, and at every
+address its code hands an exit or a leaf -- a poll, a trap, a frame
+node's exits, the count at its entry. Nothing in the running VM reads
+one: the exit's walk goes by the metadata above, and no frame of optimized
+code stands at a collection. They are what a standing frame is to be
+read by ("Standing optimized frames", decision 2), and a debug build
+reads each back as it compiles.
+
+`Descriptions::point` answers a `Point`: what becomes of the value of the
+call the frame waits for (`ResultKind`), and innermost first each scope
+the frame stands for -- its number, its program counter, whether a value
+is delivered to it or its instruction runs again, its receiver, the word
+its guard lies in where its code addresses its own slots, the block it
+runs where that was never made, and every register it still needs with its
+place. A register not named is dead. Which are named is the rule of the
+collector's pre-pass (`r[vm.activation.dead-registers-nilled]`), taken as
+in a frame whose blocks that name registers by reference were made, since
+a description belongs to the code and cannot know whether they were. A
+place (`DescribedPlace`) is a tagged word of the frame, a word of its raw
+area, a tagged word that may hold the shadow with the raw word behind it,
+a constant, a machine register, or a block the compile eliminated, which
+the point lists with its body, its home and the places of the values it
+copied (`VirtualObject`). Today a register's place is its own frame word
+or its raw slot, for the frame is the interpreter's; no place is a
+constant or a machine register. The current class is no place: it follows
+from the receiver and the scope.
+
+`Descriptions::tagged_slots` answers which words of the frame are tagged
+there, a bit a word from register 0: every tagged word a place names, and
+the current class of the body's own scope, which the code reads.
+
+One address can be met in two ways. A call returns to it, and the value is
+delivered: the callee has its arguments, and the caller needs them no
+more. Or the push was refused (`ExitKind::PushRefused`), which leaves
+through the same address with nothing called, so that the send runs again
+and needs them still; `Descriptions::refused` answers that one.
+
+**The form.** A table ascending by address, a stream of numbers of seven
+bits a byte, and a pool of bitmaps. A scope's record names the record of
+the scope it is inlined into, and an equal record, and an equal map, is
+stored once: neighbouring points differ in the innermost scope alone, so
+that a caller's registers are written once a send and not once a point
+inside its callee. The blocks are numbered from the outermost scope in,
+or a caller's record would change with what its callee holds. Registers
+next to one another in places of one kind are a run, a run of tagged words
+saying once how far it lies from its registers. Offsets count from the
+copy's start and slots from the frame's register 0
+(`FrameSlot`, beside `walk::StackPosition`, which counts from the stack's
+end), so that neither a compaction nor a collection changes a
+description. It names a block's body by its code id, as the metadata does.
+
+**Their size** follows the compile's own limit: a point lists at most the
+registers of its frame, and registers times steps are at most
+`REGISTER_STEPS_LIMIT` ("The registers and steps of a compile"). A run of
+tagged words costs a few bytes whatever its length, a raw place about
+three, and a call is written twice. Offsets into the stream are 32 bits,
+checked as they are made, a compile past them refused. Over the 180
+copies the Are We Fast Yet programs and Ton80's Richards and DeltaBlue
+install in one verified run each, the descriptions take 241,501 bytes
+beside 1,231,856 bytes of code, 19.6%: 98,680 the tables, 98,493 the
+streams, 44,328 the maps (a count, not a timing).
+
+**No address is left out.** The macro assembler records an address with
+the point its code belongs to, and optimized code between two points is
+marked as having none (`macro_assembler::Site`): an address handed over
+there fails the compile, and so does a call whose return address no point
+describes. Not described are the prologue's addresses, where the frame is
+not there yet, and the return's divorce, where it ends.
+`metadata::verify_allocation` reads every description back at its point
+and holds it to the replayed frame: the scopes, exactly the registers the
+rule keeps, each place against the value the interpreter would hold there,
+the blocks and the map.
 
 ### The recompilee walk
 
@@ -16019,7 +16098,8 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for steps 1, 2 and 4 of "The order of building it"
+**Not built** but for steps 1, 2 and 4 of "The order of building it" and
+step 5's descriptions, which nothing reads yet
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by
@@ -16508,7 +16588,8 @@ step is measured before the next.
    lists.
 5. Descriptions, free slots, frames that survive a collection, the exit
    at the return, the compaction under standing frames, and decision 7's
-   object for the blocks of the compiled method itself.
+   object for the blocks of the compiled method itself. The descriptions
+   are built, for the frame as it is ("The descriptions").
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.

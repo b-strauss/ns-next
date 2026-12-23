@@ -48,6 +48,9 @@ pub(crate) enum VerifyError {
     /// The metadata of the interrupt point at `program_counter` is not
     /// what the allocation leaves there.
     MetadataDisagrees { program_counter: u32 },
+    /// The description of the interrupt point at `program_counter`, read
+    /// back, is not what the frame is there.
+    DescriptionDisagrees { program_counter: u32 },
     /// Control from `predecessor` enters `successor` with a value, a
     /// binding or a frame word other than `successor`'s entry assumes.
     EdgeDisagrees {

@@ -128,6 +128,9 @@ pub(crate) struct GraphScope {
     pub(crate) argument_count: u16,
     /// How many registers the body names (`Snapshot::register_count`).
     pub(crate) register_count: u16,
+    /// Whether its code addresses its own slots, so that its header's guard
+    /// word is written and read (`BodyFacts::addresses_own_slots`).
+    pub(crate) addresses_own_slots: bool,
     /// The registers its frame needs no more at each of the body's
     /// instructions, in its own numbering (`Snapshot::dead`).
     pub(crate) dead: Arc<DeadSets>,
@@ -164,6 +167,8 @@ pub(crate) struct GraphScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MadeBlock {
     pub(crate) block: EliminatedId,
+    /// The block's body.
+    pub(crate) code_id: CodeId,
     /// The home's registers whose values it copies.
     pub(crate) copied: Box<[u16]>,
     /// Whether it names registers of frames by reference, so that its
@@ -197,6 +202,28 @@ pub(crate) enum HeaderBinding {
 }
 
 impl GraphScope {
+    /// The one scope of a body that names `register_count` registers, takes
+    /// no argument and never lets one die, for a test's graph.
+    #[cfg(test)]
+    pub(crate) fn alone(register_count: u16) -> GraphScope {
+        GraphScope {
+            code_id: CodeId::from_raw(0),
+            parent: None,
+            offset: 0,
+            argument_count: 0,
+            register_count,
+            addresses_own_slots: false,
+            dead: Arc::new(DeadSets::of_one(Vec::new())),
+            nilled: None,
+            inlined_lifetimes: Box::default(),
+            entries_trapped: Vec::new(),
+            block: None,
+            eliminated_before: Vec::new(),
+            makes: Vec::new(),
+            class: None,
+        }
+    }
+
     /// The physical register of the header word `binding` names.
     pub(crate) fn header_register(&self, binding: HeaderBinding) -> u16 {
         let word = match binding {
@@ -1873,19 +1900,11 @@ mod tests {
         const REGISTERS: u16 = 2_000;
         let striped = |until: u16| (0..until).step_by(2).map(|index| index..index + 1);
         let scope = |parent, offset, argument_count, dead: Vec<_>| GraphScope {
-            code_id: crate::heap::CodeId::from_raw(0),
             parent,
             offset,
             argument_count,
-            register_count: REGISTERS,
             dead: Arc::new(DeadSets::of_one(dead)),
-            nilled: None,
-            inlined_lifetimes: Box::default(),
-            entries_trapped: Vec::new(),
-            block: None,
-            eliminated_before: Vec::new(),
-            makes: Vec::new(),
-            class: None,
+            ..GraphScope::alone(REGISTERS)
         };
         let half = REGISTERS / 2;
         let scopes = [

@@ -20,10 +20,11 @@
 //! every way out of optimized code -- an exit, a trap, a poll's -- leaves
 //! it at the register 0 of the innermost scope the interrupt point stops
 //! in, whose frame the exit's walk and the leaves read. Every address
-//! inside an inlined scope's code that a leaf or an exit is handed, and
-//! every return address of its calls, is recorded with its interrupt
-//! point (`MacroAssembler::set_site`), so that the walk finds the chain of
-//! scopes it stands in (`jit::OptimizedMetadata`).
+//! inside the code that a leaf or an exit is handed, and every return
+//! address of its calls, is recorded with its interrupt point
+//! (`MacroAssembler::set_site`), so that whoever is handed it finds what
+//! the frame is there (`description`, `jit::OptimizedMetadata`); one no
+//! point describes fails the compile (`macro_assembler::Site`).
 //!
 //! A guard that fails traps (`MacroAssembler::trap`), running its
 //! instruction again in the interpreter: its write-back, as a poll's,
@@ -44,6 +45,7 @@ use std::collections::HashMap;
 use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, RawSpot, Spot};
+use super::description::Descriptions;
 use super::graph::{
     BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
     ValueKind,
@@ -56,7 +58,7 @@ use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
-use crate::jit::macro_assembler::KnownSmallIntegers;
+use crate::jit::macro_assembler::{KnownSmallIntegers, Site};
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
 
@@ -77,14 +79,18 @@ pub(crate) struct OptimizedBody {
     /// The transfers into the baseline twin, one per `MakeClosure` of the
     /// body's own scope (`closures::transfer_to_twin`).
     pub(crate) twin_transfers: Vec<TwinTransfer>,
-    /// Each interrupt point's description: the install keeps those of the
-    /// points inside an inlined scope, whose scopes the exit's walk writes
-    /// (`jit::materialize`).
+    /// The interrupt points: the install keeps them for code with one the
+    /// exit's walk writes more than the frame's header at
+    /// (`InterruptPoint::needs_a_walk`, `jit::materialize`).
     pub(crate) metadata: Metadata,
-    /// Every address inside an inlined scope's code that a leaf or an exit
-    /// is handed, and every return address of a call made there: its
-    /// offset in the code and the index of its interrupt point in
-    /// `metadata`.
+    /// What the code's frame is at every address of `sites`.
+    pub(crate) descriptions: Descriptions,
+    /// Every address inside the code that a leaf or an exit is handed for
+    /// an interrupt point, and every return address of a call: its offset
+    /// in the code and the index of its point in `metadata`, or one past
+    /// the last for the exit at the code's entry
+    /// (`MacroAssembler::count_down_at_entry`), where the frame is the
+    /// interpreter's.
     pub(crate) sites: Vec<(u32, u32)>,
     /// Each scope's body and the feedback base its sends' cells are found
     /// from, by its `ScopeId`, the body's own first; `None` for a scope
@@ -320,7 +326,10 @@ pub(in crate::jit) fn emit(
     body.macro_assembler
         .set_program_counter(first_program_counter);
     body.macro_assembler
+        .set_site(Emitter::site_of(metadata.points.len()));
+    body.macro_assembler
         .count_down_at_entry(first_program_counter);
+    body.macro_assembler.set_site(Site::Undescribed);
     for (index, block) in order.iter().enumerate() {
         emitter.block(body, *block, order.get(index + 1).copied());
     }
@@ -328,7 +337,7 @@ pub(in crate::jit) fn emit(
     emitter.emit_mixed_paths(body);
     emitter.emit_traps(body);
     emitter.emit_trampolines(body);
-    body.macro_assembler.set_site(None);
+    body.macro_assembler.set_site(Site::Unrecorded);
     body.macro_assembler.hold_values(&[], &[]);
     Ok(Emitted {
         push_entry,
@@ -727,16 +736,11 @@ impl Emitter<'_> {
     }
 
     /// The site the code of the interrupt point `point` records its
-    /// addresses with: its index, for a point inside an inlined scope,
-    /// where a block the compile eliminated is live, whose closure the exit
-    /// makes, or where a raw slot holds a register's `Float64`; none for any
-    /// other point of the body's own scope, whose addresses name the body.
-    fn site_of(&self, point: usize) -> Option<u32> {
-        let described = &self.metadata.points[point];
-        (described.scopes.len() > 1
-            || described.holds_eliminated_blocks()
-            || (!self.graph.float_free && described.holds_raw_slots()))
-        .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
+    /// addresses with: its index.
+    fn site_of(point: usize) -> Site {
+        Site::Point(
+            u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"),
+        )
     }
 
     /// Moves the frame register to the physical register `offset`.
@@ -1720,7 +1724,11 @@ impl Emitter<'_> {
         body.macro_assembler
             .store_physical_register(register, value);
         body.macro_assembler.hold_values(&[], &[]);
+        // The leaf ends the frame: nothing goes on in it or reads its
+        // registers through the address.
+        body.macro_assembler.set_site(Site::Unrecorded);
         sends::divorce_at_return(body);
+        body.macro_assembler.set_site(Site::Undescribed);
         let leaf_result = body.macro_assembler.roles().leaf_result;
         body.macro_assembler
             .load_physical_register(leaf_result, register);
@@ -1767,7 +1775,7 @@ impl Emitter<'_> {
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
         Self::shift_to(body, offset);
-        body.macro_assembler.set_site(self.site_of(point_index));
+        body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
         body.literal_row = emitted
@@ -1854,7 +1862,7 @@ impl Emitter<'_> {
         body.finish_lowering(lowering);
         body.macro_assembler.assembler().bind(after);
         body.enter_scope(&own);
-        body.macro_assembler.set_site(None);
+        body.macro_assembler.set_site(Site::Undescribed);
     }
 
     fn end(
@@ -1967,7 +1975,7 @@ impl Emitter<'_> {
                 }
                 self.leave_at(body, point);
                 body.macro_assembler.trap(*program_counter, *site);
-                body.macro_assembler.set_site(None);
+                body.macro_assembler.set_site(Site::Undescribed);
             }
             End::Return { value, register } => {
                 let value = self.register_of(*value, end_use);
@@ -2070,7 +2078,7 @@ impl Emitter<'_> {
     fn leave_at(&self, body: &mut BodyAssembler, point: usize) {
         let innermost = &self.metadata.points[point].scopes[0];
         Self::shift_to(body, innermost.offset);
-        body.macro_assembler.set_site(self.site_of(point));
+        body.macro_assembler.set_site(Self::site_of(point));
     }
 
     /// A back edge's count and poll, whose write-back lies on the way to
@@ -2267,7 +2275,7 @@ impl Emitter<'_> {
                     .macro_assembler
                     .exit(ExitKind::EdenFull, trap.program_counter),
             }
-            body.macro_assembler.set_site(None);
+            body.macro_assembler.set_site(Site::Undescribed);
         }
     }
 
@@ -2297,7 +2305,7 @@ impl Emitter<'_> {
             let exit = body
                 .macro_assembler
                 .exit_naming_its_address(ExitKind::Safepoint, program_counter);
-            body.macro_assembler.set_site(None);
+            body.macro_assembler.set_site(Site::Undescribed);
             // A test's way to the exit of a poll without an entry, which
             // only a value no restore rebuilds makes otherwise.
             #[cfg(test)]
@@ -2945,12 +2953,7 @@ mod tests {
             let length = u32::try_from(optimized.code.bytes.len()).expect("small");
             for (offset, point) in &optimized.sites {
                 assert!(*offset <= length);
-                let described = &optimized.metadata.points[*point as usize];
-                assert!(
-                    described.scopes.len() > 1
-                        || described.holds_eliminated_blocks()
-                        || described.holds_raw_slots()
-                );
+                assert!((*point as usize) < optimized.metadata.points.len());
             }
             optimized
         };

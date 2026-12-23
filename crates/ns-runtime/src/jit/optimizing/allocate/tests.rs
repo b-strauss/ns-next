@@ -1370,7 +1370,7 @@ fn the_allocation_s_replay_panics_at_metadata_it_refuses() {
     let (graph, allocation) = allocated(&a_send_after_two_bindings(), Abi::Windows64);
     let lives =
         crate::jit::optimizing::liveness::intervals_knowing(&graph, &allocation.positions.order);
-    let wrong = crate::jit::optimizing::metadata::Metadata { points: Vec::new() };
+    let wrong = crate::jit::optimizing::metadata::Metadata::default();
     crate::jit::optimizing::metadata::replayed(&graph, (&allocation, &wrong), &lives, false);
     let replayed = std::panic::catch_unwind(|| {
         crate::jit::optimizing::metadata::replayed(&graph, (&allocation, &wrong), &lives, true);
