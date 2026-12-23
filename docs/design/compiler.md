@@ -1222,7 +1222,7 @@ derived once, in `leftovers.rs`:
   of them.
 - Its own instructions lie inside at most 127 block literals, as above. So
   `LOOP_LIMIT = PARSER_NESTING_LIMIT = 128`.
-- Measured: 2 open at once over every compiled body, and 125 for the
+- Measured: 3 open at once over every compiled body, and 125 for the
   125-deep `whileTrue:` nesting.
 
 **The bound**, for a body of at most 65,535 registers, so of at most
@@ -1357,28 +1357,51 @@ kept at once, each from its target down to its first source.
   loops', the current one and the one kept across a first walk: 3.02 MiB
   over 65,535 registers, freed with the pass. Beside them eight bytes an
   instruction and the registers the blocks name.
-- **Work:** `NEEDS_WORK_LIMIT`, 2^30 words and registers touched -- what
-  the forward pass costs over the longest body of the widest file --
-  against each instruction's walks times a bitset's words and the registers
-  it and its block name, counted before the pass starts. A step takes at
-  most three bitset operations. Past the limit nothing is dead but what the
-  forward pass says.
+- **Work:** `NEEDS_WORK_LIMIT`, 2^26 words and registers touched per ask
+  -- one call, whatever number of program counters it asks for -- counted
+  before the pass starts: each instruction's walks times a bitset's words,
+  the registers it reads and the words its block's names span; those names
+  once more, joined into one bitset for the form that keeps them
+  throughout; and two bitset operations for each program counter asked. A
+  step takes at most three bitset operations and the words its block's
+  names span. Past the limit nothing is dead but what the forward pass
+  says. A body can be asked again, so what bounds the work of many asks is
+  that whoever asks keeps the answers.
 - **The blocks** a body makes are read by a worklist, at most
   `INSTRUCTION_LIMIT` instructions of them in all; a block past those is
   taken to name every argument and named local.
 
-Measured: 257 jumps inside 128 loops over 65,535 registers, crafted, take
-386 bitsets, 3,162,112 bytes and 83,075 walks of 771 instructions; every
-compiled body at most 18 bitsets, 192 bytes and 3 operations per word of a
-bitset an instruction.
+Measured: 257 jumps out of 128 loops over 65,535 registers, crafted, take
+386 bitsets, 3,162,112 bytes and 50,179 walks of 771 instructions; every
+compiled body at most 18 bitsets, 192 bytes and 5 operations per word of a
+bitset an instruction, and, asked at every instruction at once, a work of
+18,893 (`three_hundred_registers.ns`, reference lowering), a 3,500th of
+the limit.
 
 **The tests.** `the_needed_registers_agree_with_the_oracle` holds both
-forms, exactly and at every instruction, to a walk of the paths back from
-every read, over crafted bodies whose jumps cross and loops nest and every
-body the goldens, the core library and `benchmarks/` compile to under both
-lowerings; `a_crafted_body_s_cost_stays_within_the_bound` holds the pass
-to its bound; and hand-built bodies in `leftovers/tests.rs` pin each case
-above.
+forms of crafted bodies, whose jumps cross and loops nest up to 128 deep,
+and of every body the goldens, the core library and `benchmarks/` compile
+to under both lowerings, to two checks:
+
+- the oracle, a walk of the paths back from every read, exactly and at
+  every instruction (`dead_sets_agree`);
+- the equations (`broken_equations`): what an instruction reads is needed
+  before it, and what is needed before a successor is needed before it
+  unless it writes it on the way. Sets that satisfy them call nothing dead
+  that a path still reads, whatever order anything was walked in; that
+  everything dead is found only the oracle says.
+
+Both know only the readers the register effects and the list above name.
+`a_crafted_body_s_cost_stays_within_the_bound` and
+`many_blocks_cost_an_answer_no_more_than_one` hold the pass to its bound,
+and hand-built bodies in `leftovers/tests.rs` pin each case above.
+
+A crafted image can break an equation in one way: a block names an inlined
+block's temporary by reference. `check` holds to the lifetimes only the
+registers an instruction names in its own frame, so the decoder accepts
+the body, and the temporary is dead outside its stretches all the same, as
+the collector nils it there. No compiled body has such a block
+(`an_inlined_temporary_named_by_reference_breaks_an_equation`).
 
 ## Compilation cannot fail
 
