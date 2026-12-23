@@ -251,7 +251,9 @@ pub(crate) fn with_ended_temporaries(
     joined(tainted)
 }
 
-/// `ranges` sorted and disjoint, overlapping and adjacent ones joined.
+/// `ranges` sorted and disjoint, overlapping and adjacent ones joined, with
+/// no room left for more: an answer is kept, and a crafted body's hold
+/// little of what they are joined from.
 fn joined(mut ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
     ranges.sort_unstable_by_key(|range| range.start);
     let mut joined: Vec<Range<u16>> = Vec::with_capacity(ranges.len());
@@ -261,6 +263,7 @@ fn joined(mut ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
             _ => joined.push(range),
         }
     }
+    joined.shrink_to_fit();
     joined
 }
 
@@ -425,9 +428,13 @@ impl RegisterSets {
             }
             self.checked.set(true);
         }
-        let Some((answers, _)) =
-            answer_all(code, asks, Ended::Added, &self.past_the_bound, u64::MAX)
-        else {
+        let Some((answers, _)) = answer_all(
+            code,
+            asks,
+            Ended::Added,
+            &self.past_the_bound,
+            MostRanges::ANY,
+        ) else {
             unreachable!("internal: no limit was given")
         };
         let mut sets = self.sets.borrow_mut();
@@ -451,16 +458,22 @@ impl RegisterSets {
     /// The answers to `asks`, ascending, but for the ended temporaries
     /// (`Ended::LeftOut`), keeping none of them: what a snapshot, which owns
     /// its copy, asks at every instruction. `None` for a body whose tainted
-    /// registers alone come to more than `ANSWER_LIMIT` ranges there, which
-    /// no compiled body comes near.
+    /// registers alone come to more than `ANSWER_LIMIT` ranges there, or
+    /// whose answers hold more than `left`, what the compile may still take:
+    /// no program's bodies come near either together.
     pub(crate) fn answer(
         &self,
         code: &CompiledCode,
         asks: &[(u32, Asked)],
+        left: u64,
     ) -> Option<Vec<Vec<Range<u16>>>> {
-        let most = ANSWER_LIMIT;
+        let tainted = ANSWER_LIMIT;
         #[cfg(test)]
-        let most = tests::MOST_ANSWERED.get().unwrap_or(most);
+        let tainted = tests::MOST_ANSWERED.get().unwrap_or(tainted);
+        let most = MostRanges {
+            tainted,
+            held: left,
+        };
         answer_all(code, asks, Ended::LeftOut, &self.past_the_bound, most)
             .map(|(answers, _)| answers)
     }
@@ -482,6 +495,22 @@ impl std::fmt::Debug for RegisterSets {
 /// What `answer_all` answers: each question's registers, and what the
 /// backward pass spent, `None` where it did not run.
 type Answers = (Vec<Vec<Range<u16>>>, Option<Spent>);
+
+/// How many ranges a call of `answer_all` may read off the forward pass and
+/// how many its answers may hold.
+#[derive(Clone, Copy)]
+pub(crate) struct MostRanges {
+    pub(crate) tainted: u64,
+    pub(crate) held: u64,
+}
+
+impl MostRanges {
+    /// For a caller that bounds how much it asks instead.
+    pub(crate) const ANY: MostRanges = MostRanges {
+        tainted: u64::MAX,
+        held: u64::MAX,
+    };
+}
 
 /// The registers of `code` that hold nothing its body still needs, for each
 /// of `asks`, which are ascending, as sorted disjoint ranges, from one pass
@@ -519,14 +548,14 @@ type Answers = (Vec<Vec<Range<u16>>>, Option<Spent>);
 /// Whether a body is past it is decided by the body alone, never by what is
 /// asked, so that every reader of one body follows one rule.
 ///
-/// `None` where what the forward pass says comes to more than
-/// `most_tainted` ranges (`tainted_at`).
+/// `None` where what the forward pass says comes to more ranges than
+/// `most.tainted` (`tainted_at`), or the answers to more than `most.held`.
 pub(crate) fn answer_all(
     code: &CompiledCode,
     asks: &[(u32, Asked)],
     ended: Ended,
     past_the_bound: &Cell<bool>,
-    most_tainted: u64,
+    most: MostRanges,
 ) -> Option<Answers> {
     debug_assert!(asks.windows(2).all(|pair| pair[0] <= pair[1]));
     let instructions = code.instructions();
@@ -541,7 +570,7 @@ pub(crate) fn answer_all(
         code.local_count,
         code.register_count,
         &program_counters,
-        most_tainted,
+        most.tainted,
     )?;
     let wants_needs = asks.iter().any(|(_, asked)| *asked != Asked::Tainted);
     let needs = if !wants_needs || past_the_bound.get() {
@@ -564,6 +593,7 @@ pub(crate) fn answer_all(
         &code.inlined_lifetimes
     };
     let first_named = first_named(code);
+    let mut held: u64 = 0;
     let answers = asks
         .iter()
         .zip(unneeded)
@@ -591,20 +621,24 @@ pub(crate) fn answer_all(
                     .map(|range| range.start.max(first_named)..range.end.min(code.register_count))
                     .filter(|range| range.start < range.end),
             );
-            joined(dead)
+            let answer = joined(dead);
+            held += answer.len() as u64;
+            (held <= most.held).then_some(answer)
         })
-        .collect();
+        .collect::<Option<_>>()?;
     Some((answers, spent))
 }
 
 /// The most ranges of registers a body's answers may come to, 32 MiB of
-/// them, in three places, each of which counts its own:
+/// them, in four places, each of which counts its own:
 ///
 /// - the answers to one question of every instruction, for the body's
 ///   variables to die at their last read: each has at most one range more
 ///   than the body reads registers (`answers_past_the_limit`);
 /// - what the forward pass says at every instruction, for the body to be
 ///   optimized or inlined (`RegisterSets::answer`);
+/// - what the snapshots of one optimizing compile hold together, every
+///   body, question and form (`snapshot::RangesLeft`);
 /// - the sets the body keeps for the collector (`most_sets_kept`).
 ///
 /// The largest compiled body the tests know, of 619 instructions and 633

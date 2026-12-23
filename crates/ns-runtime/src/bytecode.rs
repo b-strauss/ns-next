@@ -943,12 +943,14 @@ impl CompiledCode {
     }
 
     /// The answers to `asks`, ascending, keeping none; `None` for a crafted
-    /// body whose answers are too many (`leftovers::RegisterSets::answer`).
+    /// body whose answers are too many, on their own or for the `left`
+    /// ranges (`leftovers::RegisterSets::answer`).
     pub(crate) fn answer_registers_at(
         &self,
         asks: &[(u32, leftovers::Asked)],
+        left: u64,
     ) -> Option<Vec<Vec<Range<u16>>>> {
-        self.register_sets.answer(self, asks)
+        self.register_sets.answer(self, asks, left)
     }
 
     /// Forgets every kept set of registers.

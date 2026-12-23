@@ -707,8 +707,12 @@ pub(crate) fn test_snapshot_with_arguments(
         Vec::new(),
         ns_syntax::Span::new(0, 0),
     );
-    let (dead, nilled) =
-        snapshot::dead_sets_of(&code, false).expect("a compiled body is snapshotted");
+    let (dead, nilled) = snapshot::dead_sets_of(
+        &code,
+        false,
+        &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
+    )
+    .expect("a compiled body is snapshotted");
     snapshot::Snapshot {
         code_id: crate::heap::CodeId::from_raw(0),
         facts: snapshot::BodyFacts::of_code(&code),
@@ -1202,6 +1206,7 @@ fn snapshots_of(modules: &[std::rc::Rc<crate::ResolvedModule>]) -> Vec<snapshot:
                     &mutator.caches,
                     FeedbackBase::NOT_ASSIGNED,
                     None,
+                    &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
                 )
                 .expect("a compiled body is snapshotted")
             })
@@ -1354,8 +1359,15 @@ mod tests {
             )
             .expect("the method");
             let base = mutator.caches.known_base(&code).expect("it ran");
-            super::snapshot::Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None)
-                .expect("a compiled body is snapshotted")
+            super::snapshot::Snapshot::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted")
         });
         let taken = snapshot
             .fallback_taken

@@ -928,11 +928,13 @@ check").
   collection runs it twice, in its marking's trace and in its
   forwarding's, which is idempotent on purpose.
 
-  What a body keeps of answers is bounded: at most five questions an
-  instruction, each 24 bytes and 4 a range, and no more of them than come to
-  `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however its registers lie
-  (`most_sets_kept`). Every compiled body has room for all its questions and
-  keeps a few hundred bytes. A crafted one of thousands of registers may
+  What an optimizing compile holds of answers over all the bodies it
+  snapshots is bounded as one body's are ([compiler.md](compiler.md), "What
+  a body still needs"). What a body keeps of them is bounded: at most five
+  questions an instruction, each 24 bytes and 4 a range, and no more of them
+  than come to `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however its registers
+  lie (`most_sets_kept`). Every compiled body has room for all its questions
+  and keeps a few hundred bytes. A crafted one of thousands of registers may
   not: the forward pass's answers alone can come to hundreds of millions of
   ranges, and none can be cut short, since a tainted register left out may
   be a stale handle. So where the walk needs a set of such a body and there

@@ -47,7 +47,8 @@ fn answer_all(
     ended: Ended,
     past_the_bound: &Cell<bool>,
 ) -> Answers {
-    super::answer_all(code, asks, ended, past_the_bound, u64::MAX).expect("no limit was given")
+    super::answer_all(code, asks, ended, past_the_bound, MostRanges::ANY)
+        .expect("no limit was given")
 }
 
 fn send(argument_base: u16, argument_sources: Vec<u16>, destination: u16) -> Instruction {
@@ -885,11 +886,17 @@ fn measure(code: &CompiledCode) -> Result<Spent, String> {
 
 /// Hands `visit` every body, blocks included, of every golden, benchmark and
 /// shipped module under both lowerings, with a label that says which it is.
-fn for_each_compiled_body(mut visit: impl FnMut(&str, &CompiledCode)) {
+fn for_each_compiled_body(visit: impl FnMut(&str, &CompiledCode)) {
+    for_each_body_below(&["goldens", "benchmarks"], visit);
+}
+
+/// `for_each_compiled_body` for the sources below `directories`.
+fn for_each_body_below(directories: &[&str], mut visit: impl FnMut(&str, &CompiledCode)) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    sources_under(&root.join("goldens"), &mut files);
-    sources_under(&root.join("benchmarks"), &mut files);
+    for directory in directories {
+        sources_under(&root.join(directory), &mut files);
+    }
     let mut skipped: Vec<PathBuf> = Vec::new();
     for lowering in [Lowering::Optimized, Lowering::Reference] {
         let mut resolved_modules: Vec<(String, Rc<crate::ResolvedModule>)> = Vec::new();
@@ -939,8 +946,9 @@ fn for_each_compiled_body(mut visit: impl FnMut(&str, &CompiledCode)) {
         }
     }
     // A source that does not parse or resolve is a golden that records
-    // that error, never a benchmark.
-    for file in &skipped {
+    // that error or a corpus module, never a benchmark.
+    let corpus = root.join("corpus");
+    for file in skipped.iter().filter(|file| !file.starts_with(&corpus)) {
         let outcome = std::fs::read_to_string(file.with_extension("toml")).unwrap_or_default();
         assert!(
             outcome.contains("status = 1")
@@ -949,10 +957,7 @@ fn for_each_compiled_body(mut visit: impl FnMut(&str, &CompiledCode)) {
             file.display()
         );
     }
-    eprintln!(
-        "{} sources skipped, each a golden of a parse or resolve error",
-        skipped.len()
-    );
+    eprintln!("{} sources skipped, none of which compiles", skipped.len());
 }
 
 #[test]
@@ -2749,7 +2754,10 @@ fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
             .map(|program_counter| (program_counter, asked))
             .collect();
         let sets = RegisterSets::default();
-        assert!(sets.answer(&code, &every).is_none(), "{moves} moves");
+        assert!(
+            sets.answer(&code, &every, u64::MAX).is_none(),
+            "{moves} moves"
+        );
         let within = answer_all(&code, &every[..1], Ended::Added, &Cell::new(false)).1;
         assert_eq!(within.is_none(), reading_each, "{moves} moves");
         assert!(!RegisterSets::keeps_every_set(&code));
@@ -2780,4 +2788,69 @@ pub(crate) fn tainted_ranges(code: &CompiledCode) -> u64 {
     .iter()
     .map(|ranges| ranges.len() as u64)
     .sum()
+}
+
+/// A body like `tainted_in_stripes`' whose dead registers stay in as many
+/// ranges as its `stripes` registers divide them into: each is loaded, one in
+/// two of the registers, and then read once, so that the last is needed
+/// longest.
+#[cfg(ns_jit)]
+pub(crate) fn dead_in_stripes(kind: CodeKind, stripes: u16) -> CompiledCode {
+    let first = first_named(0);
+    let striped = || (0..stripes).map(move |index| first + 1 + 2 * index);
+    let mut instructions: Vec<Instruction> = striped().map(load).collect();
+    instructions.extend(striped().map(|source| Instruction::Move {
+        destination: first,
+        source,
+    }));
+    instructions.push(Instruction::Return { register: first });
+    body_of(kind, 0, 0, 2 * stripes + 1, instructions)
+}
+
+/// A block whose passes read far more ranges than its answers hold: one
+/// register in two of 8,002 loaded, and `moves` moves of the first.
+#[cfg(ns_jit)]
+pub(crate) fn a_block_tainted_in_stripes(moves: u16) -> CompiledCode {
+    let mut code = tainted_in_stripes(moves, false);
+    code.kind = CodeKind::Block;
+    code
+}
+
+/// `blocks`, each made by one method.
+#[cfg(ns_jit)]
+pub(crate) fn a_method_making(blocks: Vec<Rc<CompiledCode>>) -> CompiledCode {
+    let first = first_named(0);
+    let mut instructions: Vec<Instruction> = blocks
+        .into_iter()
+        .map(|block| make_closure(first, block, Vec::new()))
+        .collect();
+    instructions.push(Instruction::Return { register: first });
+    method(0, 0, 1, instructions)
+}
+
+/// No program's compile comes near what its snapshots may hold together: a
+/// tree takes each body once, and every body of every golden, benchmark,
+/// corpus and shipped module under both lowerings, all in one, comes to less
+/// than one compile may hold, as does what the forward pass says of any one.
+#[cfg(ns_jit)]
+// spec: image.untrusted
+#[test]
+fn every_body_there_is_fits_one_compile() {
+    use crate::jit::optimizing::snapshot::{RangesLeft, dead_sets_of};
+    let mut left = RangesLeft::of_a_compile();
+    let (mut bodies, mut held, mut most_tainted) = (0usize, 0usize, 0u64);
+    for_each_body_below(
+        &["goldens", "benchmarks", "corpus/modules"],
+        |label, code| {
+            bodies += 1;
+            most_tainted = most_tainted.max(tainted_ranges(code));
+            let Some((dead, nilled)) = dead_sets_of(code, false, &mut left) else {
+                panic!("{label} is refused after {bodies} bodies");
+            };
+            held += dead.room() + nilled.map_or(0, |nilled| nilled.room());
+        },
+    );
+    eprintln!("{bodies} bodies hold {held} ranges, at most {most_tainted} tainted in one");
+    assert!(held as u64 <= ANSWER_LIMIT);
+    assert!(bodies > 20_000, "only {bodies} bodies");
 }

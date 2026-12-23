@@ -19,7 +19,8 @@ use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
-    IntegerOperation, Literal, falls_through, jump_target, leftovers::Asked,
+    IntegerOperation, Literal, falls_through, jump_target,
+    leftovers::{ANSWER_LIMIT, Asked},
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -1137,13 +1138,40 @@ pub(crate) struct DeadSets {
     in_send: Vec<Vec<Range<u16>>>,
 }
 
+/// How many ranges of dead registers the snapshots of one optimizing
+/// compile may still take: together they hold no more than one body may
+/// (`leftovers::ANSWER_LIMIT`), however many bodies a crafted image has the
+/// compile look at. A body that finds too few takes none of them.
+#[derive(Debug)]
+pub(crate) struct RangesLeft(u64);
+
+impl RangesLeft {
+    /// What a compile starts with.
+    pub(crate) fn of_a_compile() -> RangesLeft {
+        RangesLeft(ANSWER_LIMIT)
+    }
+
+    /// Takes what `sets` hold.
+    fn charge(&mut self, sets: &DeadSets) {
+        self.0 = self
+            .0
+            .checked_sub(sets.range_count())
+            .expect("internal: a body's sets were held to the ranges left");
+    }
+}
+
 impl DeadSets {
     /// The sets of `code`: as an activation that `retaining` says made a
     /// block naming its registers by reference needs them, or, for `None`,
     /// the tainted registers alone, while every variable is kept
     /// (`Heap::keeps_every_variable`). `None` for a body whose sets are too
-    /// many to hold at once (`leftovers::RegisterSets::answer`).
-    pub(crate) fn of_code(code: &CompiledCode, retaining: Option<bool>) -> Option<DeadSets> {
+    /// many to hold at once, or too many for what is `left`
+    /// (`leftovers::RegisterSets::answer`).
+    fn of_code(
+        code: &CompiledCode,
+        retaining: Option<bool>,
+        left: &RangesLeft,
+    ) -> Option<DeadSets> {
         let mut asks = Vec::with_capacity(code.instruction_count() * 2);
         for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
             let Some(retaining) = retaining else {
@@ -1157,7 +1185,7 @@ impl DeadSets {
                 asks.push((program_counter, Asked::InSend { retaining }));
             }
         }
-        let answers = code.answer_registers_at(&asks)?;
+        let answers = code.answer_registers_at(&asks, left.0)?;
         let mut sets = DeadSets {
             before: vec![Vec::new(); code.instruction_count()],
             in_send: vec![Vec::new(); code.instruction_count()],
@@ -1170,6 +1198,25 @@ impl DeadSets {
             found[*program_counter as usize] = registers;
         }
         Some(sets)
+    }
+
+    /// How many ranges the sets hold together.
+    pub(crate) fn range_count(&self) -> u64 {
+        self.before
+            .iter()
+            .chain(&self.in_send)
+            .map(|ranges| ranges.len() as u64)
+            .sum()
+    }
+
+    /// How many ranges the sets have memory for.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.before
+            .iter()
+            .chain(&self.in_send)
+            .map(Vec::capacity)
+            .sum()
     }
 
     /// The registers needed no more before the instruction at
@@ -1193,25 +1240,30 @@ impl DeadSets {
 /// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
 /// as the heap says, whose every change frees all optimized code
 /// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
-/// follows the other rule. `None` as `DeadSets::of_code` says.
+/// follows the other rule. What they hold, both forms, is taken off `left`;
+/// `None`, and nothing taken, as `DeadSets::of_code` says.
 pub(crate) fn dead_sets_of(
     code: &CompiledCode,
     keeps_every_variable: bool,
+    left: &mut RangesLeft,
 ) -> Option<(Arc<DeadSets>, Option<Arc<DeadSets>>)> {
-    if keeps_every_variable {
-        return Some((Arc::new(DeadSets::of_code(code, None)?), None));
-    }
     let retaining = code
         .body()
         .created_blocks()
         .any(|block| block.code.outer_reach > 0);
-    let dead = Arc::new(DeadSets::of_code(code, Some(retaining))?);
-    let nilled = if retaining {
-        Some(Arc::new(DeadSets::of_code(code, Some(false))?))
+    let form = (!keeps_every_variable).then_some(retaining);
+    let mut after = RangesLeft(left.0);
+    let dead = DeadSets::of_code(code, form, &after)?;
+    after.charge(&dead);
+    let nilled = if form == Some(true) {
+        let nilled = DeadSets::of_code(code, Some(false), &after)?;
+        after.charge(&nilled);
+        Some(Arc::new(nilled))
     } else {
         None
     };
-    Some((dead, nilled))
+    *left = after;
+    Some((Arc::new(dead), nilled))
 }
 
 impl Snapshot {
@@ -1235,16 +1287,49 @@ impl Snapshot {
     /// The snapshot of `code`, its sends' cells found from
     /// `feedback_base`, for the copy `customization` names; the body and
     /// its blocks are registered with `heap` if they were not yet. `None`
-    /// for a body whose dead registers are too many (`dead_sets_of`), which
-    /// is neither optimized nor inlined.
+    /// for a body whose dead registers are too many, on their own or for what
+    /// the compile has `left` (`dead_sets_of`), which is neither optimized
+    /// nor inlined.
     pub(crate) fn take(
         code: &Rc<CompiledCode>,
         heap: &mut Heap,
         caches: &InlineCaches,
         feedback_base: FeedbackBase,
         customization: Option<Customization>,
+        left: &mut RangesLeft,
     ) -> Option<Snapshot> {
-        let (dead, nilled) = dead_sets_of(code, heap.keeps_every_variable())?;
+        let mut snapshot =
+            Snapshot::without_dead_sets(code, heap, caches, feedback_base, customization);
+        snapshot
+            .take_dead_sets(code, heap, left)
+            .then_some(snapshot)
+    }
+
+    /// Gives the snapshot of `code` its dead registers, and answers whether
+    /// they were few enough (`dead_sets_of`).
+    pub(crate) fn take_dead_sets(
+        &mut self,
+        code: &CompiledCode,
+        heap: &Heap,
+        left: &mut RangesLeft,
+    ) -> bool {
+        let Some((dead, nilled)) = dead_sets_of(code, heap.keeps_every_variable(), left) else {
+            return false;
+        };
+        (self.dead, self.nilled) = (dead, nilled);
+        true
+    }
+
+    /// `take` before its dead registers are known, which is all a weight
+    /// reads: a body too heavy to inline is asked for none
+    /// (`tree::Walk::method`).
+    pub(crate) fn without_dead_sets(
+        code: &Rc<CompiledCode>,
+        heap: &mut Heap,
+        caches: &InlineCaches,
+        feedback_base: FeedbackBase,
+        customization: Option<Customization>,
+    ) -> Snapshot {
         let instructions = code.instructions();
         let float = heap.float_dispatch_id();
         let fallback_taken = instructions
@@ -1260,7 +1345,7 @@ impl Snapshot {
                 _ => false,
             })
             .collect();
-        Some(Snapshot {
+        Snapshot {
             code_id: heap.code_id(code),
             facts: BodyFacts::of_code(code),
             feedback_base,
@@ -1268,15 +1353,15 @@ impl Snapshot {
                 .iter()
                 .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
                 .collect(),
-            dead,
-            nilled,
+            dead: Arc::default(),
+            nilled: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,
             literal_rows: Self::literal_rows_of(code, heap),
-        })
+        }
     }
 
     /// Each instruction's row of the literal table (`literal_rows`), the
@@ -1351,7 +1436,7 @@ mod tests {
 
     use ns_syntax::Span;
 
-    use super::{Snapshot, SnapshotInstruction};
+    use super::{RangesLeft, Snapshot, SnapshotInstruction};
     use crate::bytecode::{CodeKind, CompiledCode, Instruction, IntegerOperation};
     use crate::interpreter::Interpreter;
     use crate::interpreter::inline_cache::FeedbackBase;
@@ -1401,6 +1486,7 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                &mut RangesLeft::of_a_compile(),
             )
             .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.instructions.len(), code.instruction_count());
@@ -1447,6 +1533,7 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                &mut RangesLeft::of_a_compile(),
             )
             .expect("a compiled body is snapshotted");
             let SnapshotInstruction::MakeClosure {
@@ -1530,8 +1617,15 @@ mod tests {
         interpreter.enter(|mutator| {
             let base = mutator.caches.base_for(&code);
             assert!(!mutator.caches.note_trap(base, fallback_send_site));
-            let snapshot = Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None)
-                .expect("a compiled body is snapshotted");
+            let snapshot = Snapshot::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &mut RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.sites.len(), code.instruction_count());
             assert_eq!(
                 snapshot.sites[send_index].map(|facts| facts.site),
@@ -1573,6 +1667,7 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                &mut RangesLeft::of_a_compile(),
             )
             .expect("a compiled body is snapshotted");
             for facts in snapshot.sites.iter().flatten() {

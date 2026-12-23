@@ -1397,9 +1397,17 @@ kept at once, each from its target down to its first source.
   comes to 262,069,502 ranges. So its ranges are counted as the pass reads
   them off where every instruction is asked at once, and an optimizing
   compile neither takes nor inlines a body past `ANSWER_LIMIT` of them
-  (`RegisterSets::answer`, `Refusal::TooManyDeadRegisters`), while the
-  collector keeps only as many sets as fit (memory.md, "What the collector
-  traces").
+  (`RegisterSets::answer`, `Refusal::TooManyDeadRegisters`). What the
+  compile holds is bounded as a whole: the answers for its body, every block
+  and every callee it snapshots, both forms of each, come to no more than
+  one `ANSWER_LIMIT` together (`snapshot::RangesLeft`), a body that finds
+  too little of it left being called, or its closure made, and a callee too
+  heavy to inline asked nothing. Every body of the goldens, the corpus,
+  `benchmarks/` and the core library under both lowerings, 124,991 of them
+  in one compile, would hold 3,590,822 ranges
+  (`every_body_there_is_fits_one_compile`), so no program's compile depends
+  on it. The collector keeps only as many sets as fit (memory.md, "What the
+  collector traces").
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
   since each answer goes over every stretch.

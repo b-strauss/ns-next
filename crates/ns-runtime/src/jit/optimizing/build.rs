@@ -4247,7 +4247,8 @@ mod tests {
     use crate::jit::CustomizationKey;
     use crate::jit::optimizing::graph::{BlockId, Definition, End, Graph, Node, ValueKind};
     use crate::jit::optimizing::snapshot::{
-        BodyFacts, Customization, SiteFacts, Snapshot, SnapshotInstruction, dead_sets_of,
+        BodyFacts, Customization, RangesLeft, SiteFacts, Snapshot, SnapshotInstruction,
+        dead_sets_of,
     };
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
@@ -4267,7 +4268,8 @@ mod tests {
             Vec::new(),
             Span::new(0, 0),
         );
-        let (dead, nilled) = dead_sets_of(&code, false).expect("a compiled body is snapshotted");
+        let (dead, nilled) = dead_sets_of(&code, false, &mut RangesLeft::of_a_compile())
+            .expect("a compiled body is snapshotted");
         Snapshot {
             code_id: CodeId::from_raw(0),
             facts: BodyFacts::of_code(&code),

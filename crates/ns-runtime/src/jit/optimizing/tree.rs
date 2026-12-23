@@ -17,6 +17,14 @@
 //! and not walked into. The bodies are walked lightest chain first, so
 //! that a body reached by several chains is walked once, from its
 //! lightest, and recursion ends.
+//!
+//! The snapshots together hold no more ranges of dead registers than one
+//! body may (`RangesLeft`), so that an image crafted for it cannot make one
+//! compile hold them for a hundred bodies. A body is asked for its own only
+//! where a plan could inline it, a method by its weight and a block because
+//! it stands in a body walked, and one that finds too few left is called, or
+//! its closure made, as a patched one is. What a body finds left is decided
+//! by the walk's order alone.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -32,7 +40,7 @@ use crate::interpreter::resolve::Chain;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, MixinMethod};
 
 use super::plan::{Limits, weight_with};
-use super::snapshot::{Customization, Snapshot};
+use super::snapshot::{Customization, RangesLeft, Snapshot};
 
 /// What a cache entry's guard says of the receivers it was filled for:
 /// the guard and the application it names, with that application's
@@ -180,8 +188,9 @@ struct Pending {
 }
 
 /// The walk's state: the tree so far, the bodies still to walk, lightest
-/// chain first, the code ids of the bodies walked or queued, each method
-/// callee's snapshot, taken once, and the callees none could be taken of.
+/// chain first, the code ids of the bodies walked or queued, the method
+/// callees met so far (`Met`), and how many ranges of dead registers the
+/// snapshots may still take.
 struct Walk<'caches> {
     caches: &'caches InlineCaches,
     limits: Limits,
@@ -190,7 +199,19 @@ struct Walk<'caches> {
     pending: HashMap<u64, Pending>,
     queued: u64,
     walked: HashSet<CodeId>,
-    refused: HashSet<CodeId>,
+    met: HashMap<CodeId, Met>,
+    left: RangesLeft,
+}
+
+/// A method callee the walk has met.
+struct Met {
+    /// Its weight (`cached_weight`) and how many registers it names.
+    weight: u32,
+    registers: u32,
+    /// Its snapshot, until a site is light enough to inline it: its dead
+    /// registers are taken then and it goes into the tree, or it is refused
+    /// for having too many.
+    waiting: Option<Box<Snapshot>>,
 }
 
 impl SnapshotTree {
@@ -211,7 +232,8 @@ impl SnapshotTree {
         customization: Option<Customization>,
         limits: &Limits,
     ) -> Option<SnapshotTree> {
-        let root = Snapshot::take(code, heap, caches, feedback_base, customization)?;
+        let mut left = RangesLeft::of_a_compile();
+        let root = Snapshot::take(code, heap, caches, feedback_base, customization, &mut left)?;
         let root_weight = cached_weight(caches, &root);
         let root_receiver = customization
             .and_then(|customization| receiver_facts(heap, customization.key.receiver));
@@ -221,7 +243,8 @@ impl SnapshotTree {
             caches,
             limits: *limits,
             walked: HashSet::from([root.code_id]),
-            refused: HashSet::new(),
+            met: HashMap::new(),
+            left,
             tree: SnapshotTree {
                 root,
                 sites: HashMap::new(),
@@ -290,7 +313,8 @@ impl Walk<'_> {
                 let block_id = heap.code_id(block);
                 if self.walked.insert(block_id) {
                     // A block's sends are sites of its home's family.
-                    let Some(snapshot) = Snapshot::take(block, heap, self.caches, base, None)
+                    let Some(snapshot) =
+                        Snapshot::take(block, heap, self.caches, base, None, &mut self.left)
                     else {
                         continue;
                     };
@@ -394,7 +418,8 @@ impl Walk<'_> {
 
     /// The method callee `method`, whose family's range is at `base`, sent
     /// at `send_site`: its snapshot, taken once whatever number of sites reach
-    /// it, and the body queued for the walk -- or `Other` when no plan
+    /// it and only where its weight lets a plan inline it, and the body
+    /// queued for the walk -- or `Other` when no plan
     /// could inline it there (the module's comment). Its body is
     /// registered with the method, so that an exit inside its inlined
     /// scope names the frame it materializes there by its method
@@ -414,37 +439,43 @@ impl Walk<'_> {
             return CalleeFacts::Other;
         }
         let code_id = heap.code_id_of_method(method);
-        let snapshot = match self.tree.callees.get(&code_id) {
-            Some(snapshot) => snapshot.clone(),
-            None => {
-                if self.refused.contains(&code_id) {
-                    return CalleeFacts::Other;
-                }
-                let Some(snapshot) = Snapshot::take(code, heap, self.caches, base, None) else {
-                    self.refused.insert(code_id);
-                    return CalleeFacts::Other;
-                };
-                self.record_budget(code, code_id, heap);
-                self.tree.callees.insert(code_id, snapshot.clone());
-                snapshot
-            }
+        if !self.met.contains_key(&code_id) {
+            let snapshot = Snapshot::without_dead_sets(code, heap, self.caches, base, None);
+            self.record_budget(code, code_id, heap);
+            self.met.insert(
+                code_id,
+                Met {
+                    weight: cached_weight(self.caches, &snapshot),
+                    registers: u32::try_from(snapshot.register_count()).unwrap_or(u32::MAX),
+                    waiting: Some(Box::new(snapshot)),
+                },
+            );
+        }
+        let Some(met) = self.met.get_mut(&code_id) else {
+            unreachable!("internal: the callee was just met")
         };
-        let callee_weight = cached_weight(self.caches, &snapshot);
+        let callee_weight = met.weight;
         let limit = self.limits.method.saturating_add(
             self.limits
                 .block_argument_bonus
                 .saturating_mul(send_site.block_arguments),
         );
         let chain_weight = send_site.chain_weight.saturating_add(callee_weight);
-        let extent = send_site
-            .offset
-            .saturating_add(u32::try_from(snapshot.register_count()).unwrap_or(u32::MAX));
+        let extent = send_site.offset.saturating_add(met.registers);
         if callee_weight > limit
             || chain_weight > self.limits.compile
             || extent > u32::from(u16::MAX)
         {
             return CalleeFacts::Other;
         }
+        if let Some(mut snapshot) = met.waiting.take()
+            && snapshot.take_dead_sets(code, heap, &mut self.left)
+        {
+            self.tree.callees.insert(code_id, *snapshot);
+        }
+        let Some(snapshot) = self.tree.callees.get(&code_id).cloned() else {
+            return CalleeFacts::Other;
+        };
         if self.walked.insert(code_id) {
             self.queue(Rc::clone(code), base, chain_weight, send_site.offset);
         }
@@ -680,6 +711,74 @@ mod tests {
                 .mixin
                 .name
         })
+    }
+
+    /// How many ranges of dead registers the snapshots of `tree` have
+    /// memory for.
+    fn room_held(tree: &SnapshotTree) -> usize {
+        std::iter::once(&tree.root)
+            .chain(tree.blocks.values())
+            .chain(tree.callees.values())
+            .flat_map(|snapshot| std::iter::once(&snapshot.dead).chain(&snapshot.nilled))
+            .map(|sets| sets.room())
+            .sum()
+    }
+
+    /// One compile holds no more ranges of dead registers than one body may,
+    /// however many blocks a crafted root makes: neither where each block's
+    /// answers are few and joined from thousands, nor where they are many,
+    /// so that the blocks past the limit are left out.
+    // spec: image.untrusted
+    #[test]
+    fn a_compile_s_dead_registers_are_bounded_over_all_its_bodies() {
+        use std::rc::Rc;
+
+        use crate::bytecode::leftovers::ANSWER_LIMIT;
+        use crate::bytecode::leftovers::tests::{
+            a_block_tainted_in_stripes, a_method_making, dead_in_stripes,
+        };
+        use crate::bytecode::{CodeKind, CompiledCode};
+        use crate::interpreter::inline_cache::FeedbackBase;
+
+        let taken = |blocks: Vec<CompiledCode>| {
+            let root = Rc::new(a_method_making(blocks.into_iter().map(Rc::new).collect()));
+            Interpreter::bootstrap_with(Lowering::Optimized).enter(|mutator| {
+                let tree = SnapshotTree::take(
+                    &root,
+                    &mut mutator.heap,
+                    &mutator.caches,
+                    FeedbackBase::NOT_ASSIGNED,
+                    None,
+                    &Limits::STANDARD,
+                )
+                .expect("the root's own registers are few");
+                (tree.blocks.len(), room_held(&tree))
+            })
+        };
+        let (blocks, held) = taken((0..8).map(|_| a_block_tainted_in_stripes(59)).collect());
+        assert_eq!(blocks, 8, "their answers are few");
+        assert!(held < 100_000, "eight blocks hold {held} ranges");
+
+        let wide = || dead_in_stripes(CodeKind::Block, 1_400);
+        let (blocks, one) = taken(vec![wide()]);
+        assert_eq!(blocks, 1);
+        assert!(one > 1_000_000, "one block holds {one} ranges");
+        let (blocks, held) = taken((0..6).map(|_| wide()).collect());
+        assert!(held as u64 <= ANSWER_LIMIT, "{blocks} blocks hold {held}");
+        let fit = usize::try_from(ANSWER_LIMIT).expect("a small limit") / one;
+        assert_eq!(blocks, fit, "as many as fit");
+    }
+
+    /// A method no plan could inline for its weight is asked for no dead
+    /// registers, and is no callee of the tree.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_too_heavy_to_inline_is_not_snapshotted() {
+        let (mut interpreter, class) = run(MONOMORPHIC);
+        for (limit, callees) in [(0, 0), (1_000, 1)] {
+            let tree = tree_of(&mut interpreter, &class, "run", limit);
+            assert_eq!(tree.callees.len(), callees, "within {limit}");
+        }
     }
 
     const MONOMORPHIC: &str = indoc! {"
