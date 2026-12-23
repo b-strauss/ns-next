@@ -21,6 +21,9 @@ thread_local! {
     pub(crate) static MOST_ANSWERED: Cell<Option<u64>> = const { Cell::new(None) };
     /// How many times this thread filled a body's sets.
     pub(crate) static FILLS: Cell<usize> = const { Cell::new(0) };
+    /// How many frames this thread looked at for what a fill asks
+    /// (`heap::fill_missing_sets`).
+    pub(crate) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
 }
 
 /// `super::tainted_at` without a limit.
@@ -2764,8 +2767,9 @@ fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
 
         let first_answer = sets.answers(&code, 5_000, asked).to_vec();
         let last: Vec<(u32, Asked)> = every[every.len() - 4_000..].to_vec();
-        let room = sets.room_for(&code, last.len());
+        let room = most_sets_kept(&code);
         assert!((1_000..4_000).contains(&room), "room for {room}");
+        sets.make_room(&code, room);
         sets.fill_all(&code, &last[..room]);
         assert!(ranges_kept(&sets) <= ANSWER_LIMIT);
         assert!(sets.kept(5_000, asked).is_none(), "it made room");

@@ -936,10 +936,14 @@ impl CompiledCode {
         leftovers::RegisterSets::keeps_every_set(self)
     }
 
-    /// Makes room for `more` answers, or for as many as fit, which it
-    /// answers (`leftovers::RegisterSets::room_for`).
-    pub(crate) fn room_for_registers_at(&self, more: usize) -> usize {
-        self.register_sets.room_for(self, more)
+    /// How many answers this body has room for (`leftovers::most_sets_kept`).
+    pub(crate) fn most_register_sets(&self) -> usize {
+        leftovers::most_sets_kept(self)
+    }
+
+    /// Makes room for `more` answers (`leftovers::RegisterSets::make_room`).
+    pub(crate) fn make_room_for_registers_at(&self, more: usize) {
+        self.register_sets.make_room(self, more);
     }
 
     /// The answers to `asks`, ascending, keeping none; `None` for a crafted

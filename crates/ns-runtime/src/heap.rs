@@ -1770,7 +1770,13 @@ type MissingSet = (usize, (u32, Asked));
 ///
 /// A crafted body may have no room for every set
 /// (`CompiledCode::keeps_every_register_set`). It is filled only where the
-/// frame at `offset` runs it (`fill_as_many_as_fit`).
+/// frame at `offset` runs it, with what the first frames that run it ask, its
+/// old sets dropped where they do not fit beside those: the walk down ends
+/// where it has met as many questions as the body has room for, so that the
+/// pre-pass passes every frame it looked at before that body is filled again
+/// and a trace looks at a frame but twice for it, however many fills it
+/// makes. What the frames below ask of the other bodies is filled when the
+/// pre-pass gets there.
 #[cold]
 #[inline(never)]
 fn fill_missing_sets(
@@ -1781,18 +1787,28 @@ fn fill_missing_sets(
 ) {
     let mut missing: Vec<MissingSet> = Vec::new();
     let (first_code, _) = stack.stands_at(offset);
-    // What the frames of that body ask, if it is such a one, in the walk's
-    // order.
-    let mut crafted: Vec<(u32, Asked)> = Vec::new();
+    let first = running_code(tables, first_code);
+    // What the frames of that body ask, if it is such a one, each once.
+    let mut crafted: std::collections::BTreeSet<(u32, Asked)> = std::collections::BTreeSet::new();
+    let room = if first.keeps_every_register_set() {
+        usize::MAX
+    } else {
+        first.most_register_sets()
+    };
     let mut next = Some(offset);
-    while let Some(offset) = next {
+    while let Some(offset) = next
+        && crafted.len() < room
+    {
+        #[cfg(test)]
+        crate::bytecode::leftovers::tests::LOOKED_AT
+            .set(crate::bytecode::leftovers::tests::LOOKED_AT.get() + 1);
         let (code_index, program_counter) = stack.stands_at(offset);
         let asked = stack.asks(stack.flags(offset), callee_delivers);
         let ask = (code_index, (program_counter, asked));
         let code = running_code(tables, code_index);
         if !code.keeps_every_register_set() {
-            if code_index == first_code && crafted.last() != Some(&ask.1) {
-                crafted.push(ask.1);
+            if code_index == first_code {
+                crafted.insert(ask.1);
             }
         // A deep recursion's frames ask one question after another.
         } else if missing.last() != Some(&ask)
@@ -1810,28 +1826,10 @@ fn fill_missing_sets(
         running_code(tables, body[0].0).fill_registers_at(&asks);
     }
     if !crafted.is_empty() {
-        fill_as_many_as_fit(running_code(tables, first_code), &crafted);
+        let asks: Vec<(u32, Asked)> = crafted.into_iter().collect();
+        first.make_room_for_registers_at(asks.len());
+        first.fill_registers_at(&asks);
     }
-}
-
-/// Fills the sets of `code`, which has no room for every one, that `asks`,
-/// what its frames ask in the walk's order, names: all of them, or, where
-/// they do not fit, the first ones, its old sets dropped. The walk then
-/// passes as many of its questions as there is room for before it fills the
-/// body again, so that a trace of the stack makes few passes over it.
-fn fill_as_many_as_fit(code: &CompiledCode, asks: &[(u32, Asked)]) {
-    let mut places: Vec<((u32, Asked), usize)> = asks.iter().copied().zip(0..).collect();
-    places.sort_unstable();
-    // Of the frames that ask the same, the first in the walk stays.
-    places.dedup_by_key(|(ask, _)| *ask);
-    let room = code.room_for_registers_at(places.len());
-    if room < places.len() {
-        places.sort_unstable_by_key(|(_, place)| *place);
-        places.truncate(room);
-        places.sort_unstable();
-    }
-    let asks: Vec<(u32, Asked)> = places.into_iter().map(|(ask, _)| ask).collect();
-    code.fill_registers_at(&asks);
 }
 
 /// Adds `window` to `claimed` (`nil_unclaimed`), merging every window it
@@ -24477,12 +24475,12 @@ mod tests {
 
         /// A walk over more questions than a crafted body has room for asks
         /// them in few passes over it, each for as many frames as there is
-        /// room for, every frame loses what its own set says, and the sets
+        /// room for and looking no further down, every frame loses what its own set says, and the sets
         /// kept stay within the room, whatever an earlier walk left there.
         // spec: vm.activation.dead-registers-nilled
         #[test]
         fn a_walk_past_the_room_for_sets_fills_it_afresh_as_it_goes() {
-            use crate::bytecode::leftovers::tests::{FILLS, MOST_SETS_KEPT};
+            use crate::bytecode::leftovers::tests::{FILLS, LOOKED_AT, MOST_SETS_KEPT};
             const ROOM: usize = 3;
             const LOADS: u16 = 12;
             let mut heap = Heap::new();
@@ -24517,13 +24515,18 @@ mod tests {
                 for activation in &activations {
                     write_integers(&mut heap, *activation, &registers);
                 }
-                let before = FILLS.get();
+                let before = (FILLS.get(), LOOKED_AT.get());
                 heap.collect_for_test(&mut []);
-                let fills = FILLS.get() - before;
+                let fills = FILLS.get() - before.0;
+                let looked_at = LOOKED_AT.get() - before.1;
                 // A full collection walks the stack twice.
                 assert!(
                     fills <= 2 * (stands.len().div_ceil(ROOM) + 1),
                     "round {round}: {fills} fills"
+                );
+                assert!(
+                    looked_at <= 2 * stands.len(),
+                    "round {round}: {looked_at} frames looked at"
                 );
                 for (activation, program_counter) in activations.iter().zip(&stands) {
                     // Only the register the return reads outlives its load.

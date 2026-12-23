@@ -939,9 +939,10 @@ check").
   ranges, and none can be cut short, since a tainted register left out may
   be a stale handle. So where the walk needs a set of such a body and there
   is no room, the body's sets go, and those of the next frames that run it
-  are filled, as many as fit (`fill_as_many_as_fit`): asking again costs a
-  pass over the body for as many questions as fit, never memory
-  ([compiler.md](compiler.md), "What a body still needs").
+  are filled, as many as fit, the walk looking no further
+  (`fill_missing_sets`): asking again costs a pass over the body for as many
+  questions as fit, never memory ([compiler.md](compiler.md), "What a body
+  still needs").
 
   A frame object traced as it lies takes no dropped register either: a
   suspension copies the frame's registers less those the pre-pass would

@@ -311,7 +311,7 @@ pub(crate) enum Ended {
 /// `most_sets_kept` allows, whose ranges take at most 32 MiB. Every
 /// compiled body has room for all its questions and keeps each answer. A
 /// crafted one of many registers may not: a fill that finds no room drops
-/// every set first and keeps those the walk comes to next (`room_for`),
+/// every set first and keeps those the walk comes to next (`make_room`),
 /// so that asking again costs a pass, never memory, and a walk of the
 /// stack makes one pass for as many frames as sets fit. The entries live
 /// as long as the body, which a full collection gives back once nothing
@@ -351,7 +351,7 @@ impl RegisterSets {
                 .binary_search_by_key(&asked, |set| set.asked)
         };
         let position = position().or_else(|_| {
-            self.room_for(code, 1);
+            self.make_room(code, 1);
             self.fill_all(code, &[asked]);
             position()
         });
@@ -369,16 +369,13 @@ impl RegisterSets {
             <= most_sets_kept(code)
     }
 
-    /// Makes room for `more` sets, as many of them as there is room for at
-    /// all, which it answers: every set is dropped where they do not fit
-    /// beside those kept.
-    pub(crate) fn room_for(&self, code: &CompiledCode, more: usize) -> usize {
-        let most = most_sets_kept(code);
+    /// Makes room for `more` sets, no more than `most_sets_kept`: every set
+    /// is dropped where they do not fit beside those kept.
+    pub(crate) fn make_room(&self, code: &CompiledCode, more: usize) {
         let mut sets = self.sets.borrow_mut();
-        if sets.len().saturating_add(more) > most {
+        if sets.len().saturating_add(more) > most_sets_kept(code) {
             *sets = Vec::new();
         }
-        more.min(most)
     }
 
     /// The set `answers` would answer if it is kept already, so that asking it
@@ -404,7 +401,7 @@ impl RegisterSets {
     /// collector's pre-pass asks for every frame of the body its walk met
     /// and found no set for, so that a collection decodes and analyses a
     /// body once however many frames run it. A set kept already stays as it
-    /// is. The caller has made room for the answers (`room_for`), which
+    /// is. The caller has made room for the answers (`make_room`), which
     /// bounds what the passes hold as well.
     #[cold]
     #[inline(never)]
@@ -651,7 +648,7 @@ const QUESTIONS_AN_INSTRUCTION: usize = 5;
 /// How many sets `code` may keep, at least one, so that they come to no
 /// more than `ANSWER_LIMIT` ranges however its registers lie: a set's
 /// ranges are disjoint and apart, at most half the registers and one.
-fn most_sets_kept(code: &CompiledCode) -> usize {
+pub(crate) fn most_sets_kept(code: &CompiledCode) -> usize {
     #[cfg(test)]
     if let Some(most) = tests::MOST_SETS_KEPT.get() {
         return most;
