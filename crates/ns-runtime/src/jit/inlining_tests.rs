@@ -150,13 +150,13 @@ struct RecordedExit {
     depth: usize,
     /// The activations the depth limit counts (`Heap::counted_depth`).
     counted: usize,
-    /// The bits of the innermost frame's first argument; `None` for one
-    /// that takes none.
+    /// The bits of each frame's first argument, as `frames` lists them;
+    /// `None` for one that takes none.
     #[cfg_attr(
         not(debug_assertions),
         expect(dead_code, reason = "the stress modes' tests alone read it")
     )]
-    first_argument: Option<u64>,
+    first_arguments: Vec<Option<u64>>,
     inlined: bool,
     /// Whether the exit is a trap.
     trapped: bool,
@@ -203,22 +203,24 @@ pub(crate) fn record_exit(
     }
     let mut frames = Vec::new();
     let mut frame = Some(innermost);
+    let mut first_arguments = Vec::new();
     while let Some(activation) = frame {
         frames.push(describe(&mutator.heap, activation));
+        let takes_one = mutator.heap.activation_code(activation).argument_count > 0;
+        first_arguments.push(takes_one.then(|| {
+            let base = mutator.heap.activation_register_base(activation);
+            mutator.heap.frame_word_bits(base, 0)
+        }));
         frame = mutator.heap.activation_sender(activation);
     }
     let depth = mutator.heap.activation_depth();
     let counted = mutator.heap.counted_depth();
-    let first_argument = (mutator.heap.activation_code(innermost).argument_count > 0).then(|| {
-        let base = mutator.heap.activation_register_base(innermost);
-        mutator.heap.frame_word_bits(base, 0)
-    });
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.exits.push(RecordedExit {
             frames,
             depth,
             counted,
-            first_argument,
+            first_arguments,
             inlined,
             trapped,
         });
@@ -3596,7 +3598,7 @@ mod polls {
             .exits
             .iter()
             .filter(|exit| exit.inlined && exit.frames[0].selector == selector)
-            .map(|exit| exit.first_argument)
+            .map(|exit| exit.first_arguments[0])
             .collect();
         assert!(!words.is_empty(), "a poll of the inlined loop exits");
         assert!(
@@ -3605,6 +3607,108 @@ mod polls {
                 .all(|word| *word == Some(crate::heap::Word::DEAD_REGISTER_BITS)),
             "{words:x?}"
         );
+    }
+
+    /// `AN_ARGUMENT_DEAD_IN_A_LOOP` with `inner:`, too heavy to be inlined,
+    /// between `run:` and `of:upTo:`, so that machine code calls the copy
+    /// that inlines the latter, and with a loop in `heavy:`, as heavy, which
+    /// `of:upTo:` calls at each turn.
+    const AN_ARGUMENT_DEAD_BESIDE_CALLS: &str = indoc! {"
+        class Subject = Object new () (
+          heavy: value = (
+            | last index ::= 0. |
+            [index < 8] whileTrue: [
+              last:: {index. index. index. index. index. index. index. index}.
+              index:: index + 1.
+            ].
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^index
+          )
+
+          public of: box upTo: limit = (
+            |
+              index ::= box size.
+              last
+            |
+            [index < limit] whileTrue: [
+              CALL
+              last:: {index. index. index. index. index. index. index. index}.
+              index:: index + 1.
+            ].
+            ^index
+          )
+
+          inner: count = (
+            | last |
+            last:: ((count max: 1) max: (count max: 2)) max: ((count max: 3) max: (count max: 4)).
+            last:: ((count max: 1) max: (count max: 2)) max: ((count max: 3) max: (count max: 4)).
+            ^self of: (Array new: 3) upTo: count
+          )
+
+          public run: count = (
+            |
+              sum ::= 0.
+              round ::= 0.
+            |
+            [round < 2] whileTrue: [
+              sum:: sum + (self inner: count).
+              round:: round + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+
+    /// So does an exit inside a copy machine code called, for the frame it
+    /// left, and an exit of a callee such a copy called, for the frame that
+    /// waits for it: each at the inlined scope `of:upTo:`, whose first
+    /// argument nothing reads on.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn an_exit_of_a_called_copy_or_of_its_callee_drops_the_argument_too() {
+        for calling in [false, true] {
+            let source = AN_ARGUMENT_DEAD_BESIDE_CALLS.replace(
+                "CALL",
+                if calling {
+                    "last:: self heavy: index."
+                } else {
+                    ""
+                },
+            );
+            let Polled {
+                answer, recorder, ..
+            } = run_polling_with((&source, 200), 2_000, None, (|_| {}, |_| {}));
+            assert_eq!(answer, 4_000);
+            if a_stress_mode_is_on() {
+                return;
+            }
+            let named = |selector| Some(Symbol::intern(selector));
+            // Where `of:upTo:` stands in the stack each exit left, the frames
+            // above and below it named.
+            let place = usize::from(calling);
+            let words: Vec<Option<u64>> = recorder
+                .exits
+                .iter()
+                .filter(|exit| {
+                    let selectors: Vec<_> =
+                        exit.frames.iter().map(|frame| frame.selector).collect();
+                    selectors[place..].starts_with(&[
+                        named("of:upTo:"),
+                        named("inner:"),
+                        named("run:"),
+                    ]) && (!calling || selectors[0] == named("heavy:"))
+                })
+                .map(|exit| exit.first_arguments[place])
+                .collect();
+            assert!(!words.is_empty(), "calling: {calling}, no such exit");
+            assert!(
+                words
+                    .iter()
+                    .all(|word| *word == Some(crate::heap::Word::DEAD_REGISTER_BITS)),
+                "calling: {calling}, {words:x?}"
+            );
+        }
     }
 
     /// `run` hands `held:` a `WeakArray` and answers 1 where its slot is
@@ -6272,4 +6376,128 @@ fn a_body_with_too_many_dead_registers_is_neither_optimized_nor_inlined() {
             }
         }
     }
+}
+
+/// A copy that eliminated a block reading its registers by reference, live
+/// at no interrupt point, notes that its frame made it: its metadata says so
+/// though it describes no point. Compiled code makes such a block only where
+/// a guard, a point, follows it, so here the block of the method's tree is
+/// exchanged for one that writes `value` in the method's frame.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn a_copy_without_a_point_notes_the_block_it_eliminated() {
+    use crate::bytecode::{CompiledCode, Instruction};
+    use crate::jit::optimizing::plan::Limits;
+    use crate::jit::optimizing::snapshot::{
+        Customization, RangesLeft, Snapshot, SnapshotInstruction,
+    };
+    use crate::jit::optimizing::tree::SnapshotTree;
+
+    const SOURCE: &str = indoc! {"
+        class Subject usingPlatform: platform = Object new () (
+          public pass: block = (
+            ^self
+          )
+
+          public run = (
+            | value ::= 7. |
+            self pass: [value:: 8].
+            ^value
+          )
+        )
+    "};
+    const VALUE: u16 = crate::bytecode::HEADER_REGISTERS;
+    let (mut interpreter, class, instance) = subject_of(SOURCE, true);
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 7);
+    interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("run"),
+        )
+        .expect("the method");
+        let base = mutator.caches.known_base(&code).expect("it ran");
+        // The copy for the receiver's application sends to `self` unguarded.
+        let receiver = mutator.fetch(&instance);
+        let object = receiver.as_object().expect("an object");
+        let current_class = mutator.heap.object_class(object);
+        let application = mutator
+            .heap
+            .class_application(current_class)
+            .expect("an instance's class");
+        let customization = crate::jit::CustomizationKey::of_activation(
+            &mutator.heap,
+            receiver,
+            Some(current_class),
+        )
+        .and_then(|key| Customization::entered_at(key, &application));
+        assert!(customization.is_some());
+        let mut tree = SnapshotTree::take(
+            &code,
+            &mut mutator.heap,
+            &mutator.caches,
+            base,
+            customization,
+            &Limits::STANDARD,
+        )
+        .expect("a compiled body is snapshotted");
+        let block = std::rc::Rc::new(CompiledCode::new(
+            crate::bytecode::CodeKind::Block,
+            vec![
+                Instruction::LoadSelf { destination: VALUE },
+                Instruction::StoreOuterLocal {
+                    depth: 1,
+                    index: VALUE,
+                    source: VALUE,
+                },
+                Instruction::ImplicitReturn { register: VALUE },
+            ],
+            0,
+            VALUE + 1,
+            0,
+            Vec::new(),
+            ns_syntax::Span::new(0, 0),
+        ));
+        assert!(block.outer_reach > 0);
+        let snapshot = Snapshot::take(
+            &block,
+            &mut mutator.heap,
+            &mutator.caches,
+            base,
+            None,
+            &mut RangesLeft::of_a_compile(),
+        )
+        .expect("a compiled body is snapshotted");
+        for instruction in &mut tree.root.instructions {
+            if let SnapshotInstruction::MakeClosure {
+                block,
+                copied,
+                retains,
+                ..
+            } = instruction
+            {
+                *block = snapshot.code_id;
+                copied.clear();
+                *retains = true;
+            }
+        }
+        tree.blocks = std::collections::HashMap::from([(snapshot.code_id, snapshot)]);
+        let mut optimized = crate::jit::optimizing::compile_tree(
+            &tree,
+            crate::jit::macro_assembler::MacroAssembler::new(
+                crate::jit::macro_assembler::Abi::host(),
+            ),
+            crate::jit::baseline::BodyRole::Method,
+            false,
+            crate::jit::optimizing::Speculation::Traps,
+        )
+        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        assert_eq!(optimized.eliminated.len(), 1, "the block is eliminated");
+        assert!(optimized.sites.is_empty(), "no point is described");
+        let metadata = crate::jit::optimized_metadata(&mutator.heap, &mut optimized)
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+            .expect("a copy that eliminated a block is described");
+        assert!(metadata.notes_retained);
+    });
 }
