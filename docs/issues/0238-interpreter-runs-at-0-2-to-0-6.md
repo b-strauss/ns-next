@@ -14,7 +14,8 @@ related: [237]
 ns-next's interpreter runs well behind Primordial Soup's, a bytecode interpreter
 in C++ with its own primitives. What makes the gap -- the send's path, the push
 and return, the leaves, allocation -- is unmeasured, and matters for every body
-the JIT has not compiled yet, and on Windows on ARM, which runs interpreted.
+the JIT has not compiled yet, and on Windows on ARM and macOS on x86_64, which
+run interpreted.
 
 ### Measurement
 

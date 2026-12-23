@@ -181,12 +181,18 @@ fn native_stack_has_room_for(raw_words: u16) -> bool {
         .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED + ENTRY_STUB_BYTES + raw_bytes)
 }
 
+/// Whether this build has a JIT: its target is one `build.rs` sets
+/// `cfg(ns_jit)` for, the one list of them, which a crate above asks here.
+/// Whether a process runs machine code is `available`'s to say, and a
+/// host's to ask of its interpreter (`Interpreter::jit_unavailable`).
+pub const HAS_A_JIT: bool = cfg!(ns_jit);
+
 /// Why no machine code runs in this process though the build has a JIT;
 /// `None` where it does, and in a build without one. Machine code leaves
 /// frames otherwise than by their returns, which a strict shadow stack
 /// ends the process for (`r[vm.machine.no-strict-shadow-stack]`).
 fn refusal() -> Option<&'static str> {
-    (cfg!(ns_jit) && ns_memory::shadow_stack::refuses_rewritten_returns()).then_some(
+    (HAS_A_JIT && ns_memory::shadow_stack::refuses_rewritten_returns()).then_some(
         "a strict shadow stack is in force in this process, and machine code does not run \
          under one",
     )
@@ -197,7 +203,7 @@ fn refusal() -> Option<&'static str> {
 /// made and when its zone is replaced, never by code that runs.
 pub(crate) fn available() -> bool {
     crate::reach::record(crate::reach::Reach::Platform);
-    cfg!(ns_jit) && refusal().is_none()
+    HAS_A_JIT && refusal().is_none()
 }
 
 /// The zone of `bytes` of an interpreter that wants the JIT, or why it has

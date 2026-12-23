@@ -53,25 +53,23 @@ fn assert_interpreted_under_a_shadow_stack(plain: &Output, counted: &Output) {
 // spec: vm.machine.no-strict-shadow-stack
 #[test]
 fn under_a_strict_shadow_stack_a_program_runs_interpreted() {
-    use ns_memory::shadow_stack::output_under_a_strict_shadow_stack as run;
-    let Some(plain) = run(&run_of_a_loop()) else {
+    use ns_memory::shadow_stack::{
+        SHADOW_STACK_STRICT, a_process_can_have_a_shadow_stack, output_under_a_policy,
+    };
+    /// How long a child may take, which takes milliseconds.
+    const CHILD_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+    if !a_process_can_have_a_shadow_stack() {
         println!("skipped: this processor or this Windows has no shadow stack");
         return;
+    }
+    let run = |command: &Command| {
+        output_under_a_policy(command, SHADOW_STACK_STRICT, CHILD_TIME)
+            .expect("ns-next ends within 30 s")
     };
-    let counted = run(run_of_a_loop().arg("--jit-statistics")).expect("as before");
+    let plain = run(&run_of_a_loop());
+    let counted = run(run_of_a_loop().arg("--jit-statistics"));
     assert_interpreted_under_a_shadow_stack(&plain, &counted);
-}
-
-/// Whether this target has a JIT, as `ns-runtime`'s `build.rs` decides it.
-#[cfg(debug_assertions)]
-fn has_a_jit() -> bool {
-    cfg!(any(
-        all(target_arch = "x86_64", not(target_os = "macos")),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "linux", target_os = "macos")
-        )
-    ))
+    println!("ran under a strict shadow stack");
 }
 
 /// `command` in a process that takes itself to be under a strict shadow
@@ -90,7 +88,7 @@ fn simulated(command: &mut Command) -> Output {
 // spec: vm.machine.no-strict-shadow-stack
 #[test]
 fn a_refused_jit_is_named_once_and_the_program_runs() {
-    if !has_a_jit() {
+    if !ns_runtime::HAS_A_JIT {
         println!("skipped: this build has no JIT to refuse");
         return;
     }

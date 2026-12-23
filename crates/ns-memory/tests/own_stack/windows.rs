@@ -1,7 +1,6 @@
 //! What Windows makes of machine code on a stack of its own: faults,
 //! debuggers, sampling profilers and the hardware's shadow stack.
 
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ops::Range;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -10,10 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use ns_assembler::x64::{R10, R11, R13, R14, R15, RAX, RBX, RDI, RSI};
+use ns_memory::shadow_stack::{
+    SHADOW_STACK_ALWAYS_ON, SHADOW_STACK_STRICT, output_under_a_policy, shadow_stack,
+};
 use windows_sys::Win32::Foundation::{
     DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, ERROR_ACCESS_DENIED, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW, HANDLE,
-    STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_BUFFER_OVERRUN, WAIT_OBJECT_0,
+    STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_BUFFER_OVERRUN,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, CONTEXT_FULL_AMD64, CREATE_PROCESS_DEBUG_EVENT,
@@ -26,17 +28,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::SystemServices::{
     DYNAMIC_EH_CONTINUATION_TARGET_ADD, DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD,
-    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DEBUG_ONLY_THIS_PROCESS,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetCurrentThreadStackLimits, GetExitCodeProcess, GetProcessMitigationPolicy,
-    InitializeProcThreadAttributeList, OpenThread, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROCESS_DYNAMIC_EH_CONTINUATION_TARGET, PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE,
-    PROCESS_INFORMATION, ProcessUserShadowStackPolicy, ResumeThread, STARTUPINFOEXW, SuspendThread,
-    THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    DEBUG_ONLY_THIS_PROCESS, GetCurrentProcess, GetCurrentThreadStackLimits, OpenThread,
+    PROCESS_DYNAMIC_EH_CONTINUATION_TARGET, PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE, ResumeThread,
+    SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess,
 };
 
 use super::*;
@@ -346,141 +342,17 @@ fn a_vectored_handler_resumes_the_code_on_its_own_stack() {
     }
 }
 
-/// Whether the hardware checks this thread's return addresses against its
-/// shadow stack, and whether every mismatch is fatal
-/// (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShadowStack {
-    /// The policy asks for it.
-    enabled: bool,
-    /// The processor does it: a policy may ask in vain.
-    in_force: bool,
-    strict: bool,
-    /// Only another process may mark this one's code compatible or name
-    /// addresses in it.
-    set_from_outside_only: bool,
-}
-
-/// `None` on a Windows that knows no such policy, before 10 version 2004,
-/// and so has no shadow stack.
-pub fn shadow_stack() -> Option<ShadowStack> {
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut policy: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY = unsafe { zeroed() };
-    // SAFETY: the call writes the structure it is given, whose size it is
-    // told.
-    let answered = unsafe {
-        GetProcessMitigationPolicy(
-            GetCurrentProcess(),
-            ProcessUserShadowStackPolicy,
-            std::ptr::addr_of_mut!(policy).cast::<c_void>(),
-            size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
-        )
-    };
-    if answered == 0 {
-        return None;
-    }
-    // SAFETY: every bit pattern is a valid `Flags`.
-    let flags = unsafe { policy.Anonymous.Flags };
-    let mut pointer = 0u64;
-    // SAFETY: `rdsspq rax` answers the shadow stack's pointer and does
-    // nothing, `rax` staying 0, where there is none.
-    unsafe {
-        std::arch::asm!(
-            ".byte 0xF3, 0x48, 0x0F, 0x1E, 0xC8",
-            inout("rax") pointer,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    Some(ShadowStack {
-        enabled: flags & 1 != 0,
-        in_force: pointer != 0,
-        strict: flags & (1 << 4) != 0,
-        set_from_outside_only: flags & (1 << 8) != 0,
-    })
-}
-
 /// `test` run again as `case` in a child whose exploit mitigation policy is
 /// `policy`, the second word of the two a policy has: its exit code. A
 /// child that takes longer than `CHILD_TIME` is ended and fails the test.
 fn run_child_with_policy(test: &str, case: &str, policy: u64) -> i32 {
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let program = std::env::current_exe().expect("the test binary");
-    let program = wide(program.to_str().expect("a path of Unicode"));
-    let mut command = wide(&format!("own_stack {}", arguments_of(test).join(" ")));
-    let mut environment: Vec<u16> = std::env::vars()
-        .chain([(CASE.to_owned(), case.to_owned())])
-        .flat_map(|(name, value)| wide(&format!("{name}={value}")))
-        .collect();
-    environment.push(0);
-    let policies = [0u64, policy];
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
-    startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).expect("small");
-    let mut bytes = 0;
-    // SAFETY: without a list the call only writes the size it needs.
-    unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut bytes) };
-    let mut attributes = vec![0u64; bytes.div_ceil(8)];
-    startup.lpAttributeList = attributes.as_mut_ptr().cast();
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-    // SAFETY: the list is `bytes` long, and it, the policies and every
-    // string, each ending in a zero, outlive the calls that read them.
-    let created = unsafe {
-        InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut bytes) != 0
-            && UpdateProcThreadAttribute(
-                startup.lpAttributeList,
-                0,
-                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
-                policies.as_ptr().cast(),
-                size_of_val(&policies),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            ) != 0
-            && CreateProcessW(
-                program.as_ptr(),
-                command.as_mut_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                environment.as_ptr().cast(),
-                std::ptr::null(),
-                std::ptr::addr_of!(startup.StartupInfo),
-                &mut process,
-            ) != 0
-    };
-    assert!(created, "{}", std::io::Error::last_os_error());
-    // SAFETY: the list was initialized above and is not used again.
-    unsafe { DeleteProcThreadAttributeList(startup.lpAttributeList) };
-    // SAFETY: both handles are this process's own, answered just now.
-    let (child, _thread) = unsafe {
-        (
-            OwnedHandle::from_raw_handle(process.hProcess),
-            OwnedHandle::from_raw_handle(process.hThread),
-        )
-    };
-    let milliseconds = u32::try_from(CHILD_TIME.as_millis()).expect("small");
-    let mut code = 0;
-    // SAFETY: the handle is the child's, open until the end of this call,
-    // and the child is ours to end.
-    let ended = unsafe {
-        let ended = WaitForSingleObject(child.as_raw_handle(), milliseconds) == WAIT_OBJECT_0;
-        if !ended {
-            TerminateProcess(child.as_raw_handle(), 1);
-        }
-        GetExitCodeProcess(child.as_raw_handle(), &mut code);
-        ended
-    };
-    assert!(ended, "{test}, {case}: still ran after 30 s");
-    code.cast_signed()
+    let mut command = this_test_binary();
+    command.args(arguments_of(test)).env(CASE, case);
+    let ended = output_under_a_policy(&command, policy, CHILD_TIME);
+    let ended = ended.unwrap_or_else(|| panic!("{test}, {case}: still ran after 30 s"));
+    ended.status.code().expect("Windows gives every end a code")
 }
 
-/// `PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_...` of
-/// winbase.h: always on, in the mode in which a mismatch is fatal only in
-/// code marked compatible, and the strict mode, in which every one is
-/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
-const SHADOW_STACK_ALWAYS_ON: u64 = 1 << 28;
-const SHADOW_STACK_STRICT: u64 = 3 << 28;
 /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF`:
 /// the process may mark its own code compatible and name addresses a
 /// handler may resume at, whatever the default is.

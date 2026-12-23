@@ -69,9 +69,11 @@ fail-fast = false
 # How far below the stack pointer a signal's frame reaches is a figure of
 # the runner's processor and kernel, which the design records for Linux
 # (`docs/design/execution.md`, "Standing optimized frames", "Conditions"):
-# a passing run shows it only where the test's output is asked for.
+# a passing run shows it only where the test's output is asked for. The two
+# tests of a real shadow stack pass where the runner has none, so their
+# output says whether one was there.
 [[profile.ci.overrides]]
-filter = "test(=posix::a_signal_on_the_own_stack_returns_to_the_code)"
+filter = "test(=posix::a_signal_on_the_own_stack_returns_to_the_code) | test(=under_a_strict_shadow_stack_a_program_runs_interpreted) | test(=shadow_stack::tests::the_answer_is_the_one_the_kernel_shows)"
 success-output = "immediate"
 
 [profile.benchmarks-verify]

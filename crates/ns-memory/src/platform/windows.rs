@@ -1096,25 +1096,39 @@ pub(crate) unsafe fn flush_instruction_cache(address: *const u8, bytes: usize) {
 #[cfg(not(target_arch = "aarch64"))]
 pub(crate) unsafe fn flush_instruction_cache(_address: *const u8, _bytes: usize) {}
 
-/// Whether the shadow stack is in force in its strict mode, in which every
-/// return that does not match it ends the process; in the default mode one
-/// does so only in code marked compatible, which machine code is not
+/// What Windows and the processor say of this process's shadow stack
 /// (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
-/// The policy says what was asked for and the processor whether it is done,
-/// "if supported by the hardware" as that page has it.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowStack {
+    /// The policy asks for it.
+    pub enabled: bool,
+    /// The processor does it: a policy may ask in vain.
+    pub in_force: bool,
+    /// Every mismatch is fatal, not only one in code marked compatible.
+    pub strict: bool,
+    /// Only another process may mark this one's code compatible or name
+    /// addresses in it.
+    pub set_from_outside_only: bool,
+}
+
+/// This process's shadow stack; `None` on a Windows that knows no such
+/// policy, before 10 version 2004, and so has none.
+#[cfg(target_arch = "x86_64")]
+pub fn shadow_stack() -> Option<ShadowStack> {
     use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
     use windows_sys::Win32::System::Threading::{
         GetProcessMitigationPolicy, ProcessUserShadowStackPolicy,
     };
-    /// `EnableUserShadowStackStrictMode`, the fifth of the policy's bits.
+    /// `EnableUserShadowStack`, `EnableUserShadowStackStrictMode` and
+    /// `CetDynamicApisOutOfProcOnly`, by their places among the bits.
+    const ENABLED: u32 = 1 << 0;
     const STRICT_MODE: u32 = 1 << 4;
+    const SET_FROM_OUTSIDE_ONLY: u32 = 1 << 8;
     // SAFETY: plain data, for which all-zero is a valid value.
     let mut policy: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY = unsafe { std::mem::zeroed() };
     // SAFETY: the call writes the structure it is given, whose size it is
-    // told. A Windows before 10 version 2004 knows no such policy and
-    // refuses it.
+    // told.
     let answered = unsafe {
         GetProcessMitigationPolicy(
             GetCurrentProcess(),
@@ -1123,10 +1137,11 @@ pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
             size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
         )
     };
-    // SAFETY: every bit pattern is a valid `Flags`.
-    if answered == 0 || unsafe { policy.Anonymous.Flags } & STRICT_MODE == 0 {
-        return false;
+    if answered == 0 {
+        return None;
     }
+    // SAFETY: every bit pattern is a valid `Flags`.
+    let flags = unsafe { policy.Anonymous.Flags };
     let mut pointer = 0u64;
     // SAFETY: `rdsspq rax` reads the shadow stack's pointer and does
     // nothing, `rax` staying 0, where none is in force (Intel SDM volume
@@ -1138,7 +1153,26 @@ pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
             options(nomem, nostack, preserves_flags)
         );
     }
-    pointer != 0
+    Some(ShadowStack {
+        enabled: flags & ENABLED != 0,
+        in_force: pointer != 0,
+        strict: flags & STRICT_MODE != 0,
+        set_from_outside_only: flags & SET_FROM_OUTSIDE_ONLY != 0,
+    })
+}
+
+/// Whether the shadow stack is in force in its strict mode, in which every
+/// return that does not match it ends the process; in the default mode one
+/// does so only in code marked compatible, which machine code is not.
+///
+/// The strict mode counts where it is only audited, too
+/// (`AuditUserShadowStack`), though a mismatch is then not fatal: Windows
+/// writes an event into its log for each, machine code would make one at
+/// every frame it leaves otherwise than by its return, and who audits the
+/// mode wants to see the program as it runs under it.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn shadow_stack_refuses_rewritten_returns() -> bool {
+    shadow_stack().is_some_and(|stack| stack.in_force && stack.strict)
 }
 
 /// Windows has no JIT and no shadow stack of a process on another

@@ -17,10 +17,10 @@
 > register windows"). The contract compiled frames will keep with
 > interpreted ones is written (road step 7c, "The
 > deoptimization contract"), and the baseline JIT is built, road step 8's
-> six stages, on x64 and on AArch64 Linux and Apple, the AArch64 port run
-> under QEMU and not yet measured ("The baseline JIT's foundation"): a body
-> is compiled at its second entry, or at its fortieth interpreted backward
-> jump, and entered wherever it runs -- a frame
+> six stages, on x64 but for macOS and on AArch64 Linux and Apple, the
+> AArch64 port run under QEMU and not yet measured ("The baseline JIT's
+> foundation"): a body is compiled at its second entry, or at its fortieth
+> interpreted backward jump, and entered wherever it runs -- a frame
 > switching into its machine code at a loop's head, on-stack replacement,
 > and going back in there after a poll's safepoint ("Between the tiers");
 > its sends
@@ -16349,7 +16349,8 @@ What a program observes stays as it is but for decision 8.
   answers `false` there, so that no zone is made and
   `Interpreter::jit_unavailable` names the reason, which `ns-next`
   reports as any other ("The baseline JIT's foundation", "The code
-  zone"). `crates/ns-cli/tests/shadow_stack.rs` runs a program in a child
+  zone"). The strict mode counts where Windows only audits it, too.
+  `crates/ns-cli/tests/shadow_stack.rs` runs a program in a child
   under Windows' strict mode, where the processor has one, and
   everywhere under a debug build's simulation
   (`NS_NEXT_SIMULATE_STRICT_SHADOW_STACK=1`). No program has run under an

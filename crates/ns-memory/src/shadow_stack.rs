@@ -8,12 +8,20 @@ use std::sync::OnceLock;
 
 use crate::platform;
 
-/// Starts a command under a strict shadow stack, which only the system
-/// call that creates a process can ask for. Here for the tests of
-/// `ns-cli`, a crate without `unsafe` code.
+/// Starts a command under a mitigation policy, a shadow stack's among them,
+/// which only the system call that creates a process can ask for. Here for
+/// the tests of this crate and of `ns-cli`, a crate without `unsafe` code.
 #[cfg(windows)]
 #[doc(hidden)]
-pub use crate::platform::strict_child::output_under_a_strict_shadow_stack;
+pub use crate::platform::policy_child::{
+    SHADOW_STACK_ALWAYS_ON, SHADOW_STACK_STRICT, a_process_can_have_a_shadow_stack,
+    output_under_a_policy,
+};
+/// What `refuses_rewritten_returns` decides from on Windows, for the tests
+/// that try each mode.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[doc(hidden)]
+pub use crate::platform::windows::{ShadowStack, shadow_stack};
 
 /// Whether a return to an address other than the one its call pushed ends
 /// this process: a shadow stack is in force, and strictly. On Linux every
@@ -71,9 +79,10 @@ mod tests {
             .lines()
             .filter_map(|line| line.strip_prefix("x86_Thread_features:"))
             .any(|features| features.split_whitespace().any(|name| name == "shstk"));
-        println!("a shadow stack is active: {active}");
+        let asked = std::env::var(TUNABLES).is_ok_and(|value| value == ASKED);
+        println!("a shadow stack is active: {active}, glibc asked for one: {asked}");
         assert_eq!(refuses_rewritten_returns(), active);
-        if std::env::var(TUNABLES).is_ok_and(|value| value == ASKED) {
+        if asked {
             return;
         }
         let child = std::process::Command::new(std::env::current_exe().expect("this binary"))
@@ -87,7 +96,7 @@ mod tests {
             .output()
             .expect("a child");
         let written = String::from_utf8_lossy(&child.stdout);
-        println!("asked for one: {written}");
+        println!("the child: {written}");
         assert!(child.status.success(), "{:?}: {written}", child.status);
         assert!(written.contains("1 passed"), "the child ran: {written}");
     }

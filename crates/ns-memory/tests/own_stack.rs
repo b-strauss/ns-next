@@ -706,7 +706,10 @@ fn rewrite_a_return_address(stack: Stack) -> u64 {
 #[test]
 fn a_rewritten_return_address_is_taken() {
     #[cfg(windows)]
-    println!("the shadow stack's policy: {:?}", windows::shadow_stack());
+    println!(
+        "the shadow stack's policy: {:?}",
+        ns_memory::shadow_stack::shadow_stack()
+    );
     for stack in Stack::ALL {
         assert_eq!(rewrite_a_return_address(*stack), REWRITTEN, "{stack:?}");
     }
