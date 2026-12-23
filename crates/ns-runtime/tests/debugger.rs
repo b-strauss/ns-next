@@ -2174,9 +2174,31 @@ const DROPPING: &str = indoc! {"
     ) : ()
 "};
 
-/// A `Dropping` of an interpreter that compiles with `lowering`.
-fn dropping(lowering: Lowering) -> (Interpreter, Root) {
-    let (mut interpreter, class) = load(DROPPING, lowering);
+/// `DROPPING` with a `work` that takes no argument, so that its indirection
+/// vector is all a restart needs that a collection may have dropped.
+#[cfg(debug_assertions)]
+const DROPPING_ITS_VECTOR: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work
+      )
+      work = (
+        | total turns |
+        total:: 3.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// A `Dropping` of `source` in an interpreter that compiles with
+/// `lowering`.
+fn dropping(source: &str, lowering: Lowering) -> (Interpreter, Root) {
+    let (mut interpreter, class) = load(source, lowering);
     let platform = interpreter.platform();
     let instance = expect_ok(
         interpreter.send(&class, Symbol::intern("on:"), &[platform]),
@@ -2185,14 +2207,15 @@ fn dropping(lowering: Lowering) -> (Interpreter, Root) {
     (interpreter, instance)
 }
 
-/// What the stopped `work:` of a `Dropping` shows of its variables, and
-/// why its restart is refused, which it goes on with otherwise.
+/// What the stopped `work:` or `work` of a `Dropping` shows of its
+/// variables, and why its restart is refused, which it goes on with
+/// otherwise.
 fn dropping_shows(remote: &DebugRemote) -> (Vec<Variable>, Option<String>) {
     let frames = stack_trace(remote);
     let frame = frames
         .iter()
-        .position(|frame| frame.name == "Dropping>>work:")
-        .expect("work: is on the stack");
+        .position(|frame| frame.name.starts_with("Dropping>>work"))
+        .expect("it is on the stack");
     let variables = variables(remote, Command::Variables { frame });
     let refused = match request(remote, Command::RestartFrame { frame }) {
         Event::Refused { reason, .. } => Some(reason),
@@ -2207,7 +2230,7 @@ ns_runtime::for_each_lowering! {
     // spec: runtime.memory.variable-lifetime
     // spec: vm.activation.debugger-reads-no-dead-register
     fn a_variable_past_its_last_read_is_shown_under_a_debugger(lowering) {
-        let (interpreter, instance) = dropping(lowering);
+        let (interpreter, instance) = dropping(DROPPING, lowering);
         let ((variables, refused), _, _) =
             while_stopped_in(interpreter, &instance, PAUSE_DELAY, |remote| {
                 dropping_shows(remote)
@@ -2260,11 +2283,14 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `Dropping>>work:` stopped by a debugger that was attached right after
-/// the collection it asks for.
+/// The `Dropping` of `source` stopped in its loop by a debugger that was
+/// attached right after the collection it asks for.
 #[cfg(debug_assertions)]
-fn attached_after_the_collection(lowering: Lowering) -> (Vec<Variable>, Option<String>) {
-    let (mut interpreter, instance) = dropping(lowering);
+fn attached_after_the_collection(
+    source: &str,
+    lowering: Lowering,
+) -> (Vec<Variable>, Option<String>) {
+    let (mut interpreter, instance) = dropping(source, lowering);
     // Under it a collection comes before the one the program asks for.
     interpreter.set_stress_collect(false);
     let (remotes, attached) = std::sync::mpsc::channel();
@@ -2294,7 +2320,7 @@ ns_runtime::for_each_lowering! {
     // spec: runtime.memory.variable-lifetime
     // spec: vm.activation.debugger-reads-no-dead-register
     fn a_debugger_attached_in_a_run_shows_a_dropped_variable_as_not_available(lowering) {
-        let (variables, _) = attached_after_the_collection(lowering);
+        let (variables, _) = attached_after_the_collection(DROPPING, lowering);
         assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
         for name in ["argument", "held"] {
             assert_eq!(named(&variables, name).value, VariableValue::Unavailable);
@@ -2310,11 +2336,39 @@ ns_runtime::for_each_lowering! {
     /// with `nil` in its place.
     // spec: runtime.memory.variable-lifetime
     fn a_frame_without_an_argument_refuses_a_restart(lowering) {
-        let (_, refused) = attached_after_the_collection(lowering);
+        let (_, refused) = attached_after_the_collection(DROPPING, lowering);
         assert_eq!(
             refused.as_deref(),
             Some("the frame no longer holds the arguments it would start again with")
         );
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// Nor is a frame that dropped its indirection vector alone: the second
+    /// run would go on past the instruction that makes it. The reference
+    /// lowering makes no vector: its block reads the variable in the frame,
+    /// which therefore holds it, and starts again.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_frame_without_its_vector_refuses_a_restart(lowering) {
+        let (variables, refused) = attached_after_the_collection(DROPPING_ITS_VECTOR, lowering);
+        assert_eq!(names(&variables), ["self", "total", "turns"]);
+        let total = named(&variables, "total");
+        match lowering {
+            Lowering::Optimized => {
+                assert_eq!(total.value, VariableValue::Unavailable);
+                assert_eq!(
+                    refused.as_deref(),
+                    Some("the frame no longer holds the arguments it would start again with")
+                );
+            }
+            Lowering::Reference => {
+                assert_eq!(shown(total).label, "4");
+                assert_eq!(refused, None);
+            }
+        }
     }
 }
 
