@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Output};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -108,18 +108,37 @@ fn environment(command: &Command) -> Vec<u16> {
     block
 }
 
-/// Every byte `pipe` brings until its end, read on a thread of its own, so
-/// that whoever waits for them can stop waiting: a process the child
-/// started may hold the pipe open after the child.
-fn read_apart(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+/// How long the system may take to end a process it was told to end. A time
+/// of its own, since the limit that ran out may be far shorter than a loaded
+/// machine needs for it.
+const TERMINATION_TIME: Duration = Duration::from_secs(5);
+
+/// Every byte `pipe` brings until its end, or why a read failed, read on a
+/// thread of its own, so that whoever waits for them can stop waiting: a
+/// process the child started may hold the pipe open after the child.
+fn read_apart(mut pipe: impl Read + Send + 'static) -> Receiver<std::io::Result<Vec<u8>>> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        pipe.read_to_end(&mut bytes).expect("read");
+        let read = pipe.read_to_end(&mut bytes);
         // The receiver is gone when the child took too long.
-        let _ = sender.send(bytes);
+        let _ = sender.send(read.map(|_| bytes));
     });
     receiver
+}
+
+/// What `pipe`, of `read_apart`, brought, waited for no longer than `limit`;
+/// `None` when it has not ended by then. A read that failed panics, since
+/// it says nothing of how long the child took.
+fn bytes_within(pipe: &Receiver<std::io::Result<Vec<u8>>>, limit: Duration) -> Option<Vec<u8>> {
+    match pipe.recv_timeout(limit) {
+        Ok(Ok(bytes)) => Some(bytes),
+        Ok(Err(error)) => panic!("reading what the child wrote failed: {error}"),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => {
+            panic!("the thread reading what the child wrote ended without an answer")
+        }
+    }
 }
 
 /// Runs `command` -- its program, a path, its arguments and its changes to
@@ -142,15 +161,18 @@ pub fn output_under_a_policy(command: &Command, policy: u64, limit: Duration) ->
     // The child's copies are the only ones left, so the pipes end with it.
     drop((output_end, errors_end));
     let (output, errors) = (read_apart(output), read_apart(errors));
-    let milliseconds = u32::try_from(limit.as_millis()).expect("a limit of days at most");
-    let ends_within = || {
+    let ends_within = |time: Duration| {
+        let milliseconds = u32::try_from(time.as_millis()).expect("a time of days at most");
         // SAFETY: the handle is the child's, open until the end of the call.
         unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) == WAIT_OBJECT_0 }
     };
-    if !ends_within() {
+    if !ends_within(limit) {
         // SAFETY: the handle is the child's, which is ours to end.
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
-        assert!(ends_within(), "a child that cannot be ended");
+        assert!(
+            ends_within(TERMINATION_TIME),
+            "a child that cannot be ended"
+        );
         return None;
     }
     let mut code = 0;
@@ -158,14 +180,11 @@ pub fn output_under_a_policy(command: &Command, policy: u64, limit: Duration) ->
     // local.
     let answered = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
     assert!(answered != 0, "{}", std::io::Error::last_os_error());
-    let written = |pipe: Receiver<Vec<u8>>| {
-        pipe.recv_timeout(limit.saturating_sub(started.elapsed()))
-            .ok()
-    };
+    let written = |pipe| bytes_within(pipe, limit.saturating_sub(started.elapsed()));
     Some(Output {
         status: ExitStatus::from_raw(code),
-        stdout: written(output)?,
-        stderr: written(errors)?,
+        stdout: written(&output)?,
+        stderr: written(&errors)?,
     })
 }
 
@@ -237,13 +256,29 @@ fn create(command: &Command, policy: u64, handles: &[HANDLE; 2]) -> OwnedHandle 
 
 #[cfg(test)]
 mod tests {
-    use super::output_under_a_policy;
+    use super::{bytes_within, output_under_a_policy, read_apart};
+    use std::io::{Error, Read};
     use std::process::Command;
     use std::time::{Duration, Instant};
 
     /// The variable that makes the test below the child it starts, by how
     /// long it takes.
     const MILLISECONDS: &str = "NS_MEMORY_CHILD_MILLISECONDS";
+
+    /// A pipe whose every read fails.
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(Error::other("the pipe broke"))
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the pipe broke")]
+    fn a_read_that_fails_is_no_timeout() {
+        bytes_within(&read_apart(Broken), Duration::from_secs(30));
+    }
 
     #[test]
     fn a_child_that_does_not_end_is_ended_at_the_limit() {
