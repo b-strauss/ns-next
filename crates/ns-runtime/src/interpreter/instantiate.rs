@@ -35,9 +35,12 @@ use super::{
 /// twice: the resolver has already refused a body that declares one member
 /// twice (`resolver::classes::duplicate_member_names`).
 ///
-/// `kernel_block` says `body` is the instance side of the kernel's `Closure`,
+/// `kernel_class` says `body` is the instance side of the kernel's `Closure`,
 /// the one body whose methods may carry an unwind marker
-/// (`compiler::unwind_marker`). `class_accessor_root` is the module root a
+/// (`compiler::unwind_marker`), or of its `Object`, whose
+/// `doesNotUnderstand:` is marked
+/// (`CompiledCode::is_kernel_does_not_understand`); `None` for every other
+/// body. `class_accessor_root` is the module root a
 /// method may be a pure class accessor of (`MixinMethod::class_accessor`):
 /// the root of a shipped module other than the kernel, and `None` for every
 /// other body. `collector`, when given, collects every body's debugger
@@ -51,7 +54,7 @@ fn build_methods(
     slots: &[MixinSlot],
     bindings: &Rc<HashMap<Span, Binding>>,
     kernel: bool,
-    kernel_block: bool,
+    kernel_class: Option<BuiltinClass>,
     class_accessor_root: Option<&ast::ClassDeclaration>,
     lowering: crate::compiler::Lowering,
     collector: Option<&MetadataCollector>,
@@ -68,12 +71,18 @@ fn build_methods(
         method.class_accessor = class_accessor_root.and_then(|root| {
             crate::compiler::primitive_method::recognize_class_accessor(declaration, bindings, root)
         });
-        if kernel_block
-            && let Some(marker) =
+        let unwind_marker = match kernel_class {
+            Some(BuiltinClass::Closure) => {
                 crate::compiler::unwind_marker::recognize(declaration, &method.code)
-        {
+            }
+            _ => None,
+        };
+        let is_kernel_does_not_understand = kernel_class == Some(BuiltinClass::Object)
+            && method.selector == Symbol::DOES_NOT_UNDERSTAND;
+        if unwind_marker.is_some() || is_kernel_does_not_understand {
             let mut code = (*method.code).clone();
-            code.unwind_marker = Some(marker);
+            code.unwind_marker = unwind_marker;
+            code.is_kernel_does_not_understand = is_kernel_does_not_understand;
             // The clone is a body of its own, so the tables move to it.
             if let Some(collector) = collector {
                 collector.rekey(&method.code, &code);
@@ -208,7 +217,7 @@ fn build_class_side(
 ) -> Rc<Mixin> {
     let slots = build_slots(side);
     let mut methods = build_methods(
-        side, &slots, bindings, kernel, false, None, lowering, collector,
+        side, &slots, bindings, kernel, None, None, lowering, collector,
     );
     let (selector, entry) = crate::mixin::factory_entry(Some(factory));
     methods.insert(selector, entry);
@@ -516,12 +525,16 @@ impl<'gc> Mutator<'gc> {
     ) -> Mixin {
         let kernel = source.is_shipped();
         let slots = build_slots(&declaration.instance_side);
-        // `Kernel.ns`'s own `Closure`, not a class of that name in another
-        // shipped module: an unwind marker makes the unwinder trust the
-        // method's registers (`compiler::unwind_marker`).
-        let kernel_block = source == ModuleSource::Kernel
-            && declaration.name.name
-                == super::kernel::kernel_class_name(crate::types::BuiltinClass::Closure);
+        // `Kernel.ns`'s own `Closure` and `Object`, not a class of that name
+        // in another shipped module: an unwind marker makes the unwinder
+        // trust the method's registers (`compiler::unwind_marker`), as it
+        // trusts `doesNotUnderstand:`'s argument.
+        let kernel_class = [BuiltinClass::Closure, BuiltinClass::Object]
+            .into_iter()
+            .find(|class| {
+                source == ModuleSource::Kernel
+                    && declaration.name.name == super::kernel::kernel_class_name(*class)
+            });
         // Only a shipped module other than the kernel hands out its classes
         // by class accessors: `Kernel.ns`'s own `^outer Kernel <Name>` on
         // `Object` answers a builtin class, which an image names by its tag.
@@ -531,7 +544,7 @@ impl<'gc> Mutator<'gc> {
             &slots,
             bindings,
             kernel,
-            kernel_block,
+            kernel_class,
             class_accessor_root,
             lowering,
             collector,

@@ -845,16 +845,13 @@ fn measure(code: &CompiledCode) -> Result<Spent, String> {
     Ok(spent)
 }
 
-#[test]
-fn every_golden_body_stays_within_the_bound() {
+/// Hands `visit` every body, blocks included, of every golden, benchmark and
+/// shipped module under both lowerings, with a label that says which it is.
+fn for_each_compiled_body(mut visit: impl FnMut(&str, &CompiledCode)) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     sources_under(&root.join("goldens"), &mut files);
     sources_under(&root.join("benchmarks"), &mut files);
-    let mut bodies = 0usize;
-    let mut modules = 0usize;
-    let mut largest = Largest::default();
-    let mut failures = Vec::new();
     let mut skipped: Vec<PathBuf> = Vec::new();
     for lowering in [Lowering::Optimized, Lowering::Reference] {
         let mut resolved_modules: Vec<(String, Rc<crate::ResolvedModule>)> = Vec::new();
@@ -890,45 +887,19 @@ fn every_golden_body_stays_within_the_bound() {
             ));
         }
         for (name, resolved) in &resolved_modules {
-            modules += 1;
             let mixin = crate::Interpreter::bootstrap_with(lowering).compile_module(resolved);
             let mut codes = Vec::new();
             collect_mixin(&mixin, &mut codes);
             for code in codes {
-                bodies += 1;
-                let instructions = code.instructions();
                 let label = format!(
                     "{name} {lowering:?} ({} instructions, {} registers)",
-                    instructions.len(),
+                    code.instruction_count(),
                     code.register_count
                 );
-                match measure(&code) {
-                    Ok(spent) => {
-                        largest.record(&spent, &label);
-                        if instructions.len() <= 400
-                            && let Err(message) = agrees_with_the_oracle(
-                                &instructions,
-                                code.local_count,
-                                code.register_count,
-                            )
-                        {
-                            failures.push(format!("{label}: {message}"));
-                        }
-                    }
-                    Err(refusal) => failures.push(format!(
-                        "{label}: {refusal}\n{}",
-                        crate::bytecode::disassemble(&code, "body")
-                    )),
-                }
+                visit(&label, &code);
             }
         }
     }
-    eprintln!("{modules} modules, {bodies} bodies");
-    largest.report("every compiled body");
-    for failure in failures.iter().take(3) {
-        eprintln!("{failure}");
-    }
-    assert!(failures.is_empty(), "{} bodies failed", failures.len());
     // A source that does not parse or resolve is a golden that records
     // that error, never a benchmark.
     for file in &skipped {
@@ -944,6 +915,38 @@ fn every_golden_body_stays_within_the_bound() {
         "{} sources skipped, each a golden of a parse or resolve error",
         skipped.len()
     );
+}
+
+#[test]
+fn every_golden_body_stays_within_the_bound() {
+    let mut bodies = 0usize;
+    let mut largest = Largest::default();
+    let mut failures = Vec::new();
+    for_each_compiled_body(|label, code| {
+        bodies += 1;
+        let instructions = code.instructions();
+        match measure(code) {
+            Ok(spent) => {
+                largest.record(&spent, label);
+                if instructions.len() <= 400
+                    && let Err(message) =
+                        agrees_with_the_oracle(&instructions, code.local_count, code.register_count)
+                {
+                    failures.push(format!("{label}: {message}"));
+                }
+            }
+            Err(refusal) => failures.push(format!(
+                "{label}: {refusal}\n{}",
+                crate::bytecode::disassemble(code, "body")
+            )),
+        }
+    });
+    eprintln!("{bodies} bodies");
+    largest.report("every compiled body");
+    for failure in failures.iter().take(3) {
+        eprintln!("{failure}");
+    }
+    assert!(failures.is_empty(), "{} bodies failed", failures.len());
     assert!(bodies > 10_000, "only {bodies} bodies");
 }
 
@@ -1173,4 +1176,916 @@ fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
             .iter()
             .any(|range| range.contains(&14))
     );
+}
+
+// ---------------------------------------------------------------------
+// What a body still needs (`dead_before`).
+// ---------------------------------------------------------------------
+
+/// The first register past the header of a body taking `arguments`.
+fn first_named(arguments: u16) -> u16 {
+    arguments + HEADER_REGISTERS
+}
+
+/// A body of `instructions` taking `argument_count` arguments, with
+/// `named` registers past its header below the scratch and `scratch` above.
+fn body_of(
+    kind: CodeKind,
+    argument_count: u16,
+    named: u16,
+    scratch: u16,
+    instructions: Vec<Instruction>,
+) -> CompiledCode {
+    let local_count = first_named(argument_count) + named;
+    let mut code = CompiledCode::new(
+        kind,
+        instructions,
+        argument_count,
+        local_count + scratch,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    );
+    code.local_count = local_count;
+    code
+}
+
+fn method(
+    argument_count: u16,
+    named: u16,
+    scratch: u16,
+    instructions: Vec<Instruction>,
+) -> CompiledCode {
+    body_of(
+        CodeKind::Method,
+        argument_count,
+        named,
+        scratch,
+        instructions,
+    )
+}
+
+/// A block of no argument over `instructions`.
+fn block(instructions: Vec<Instruction>) -> Rc<CompiledCode> {
+    Rc::new(body_of(CodeKind::Block, 0, 4, 4, instructions))
+}
+
+fn make_closure(destination: u16, code: Rc<CompiledCode>, copied: Vec<u16>) -> Instruction {
+    Instruction::MakeClosure {
+        destination,
+        parameters: Rc::new(Vec::new()),
+        code,
+        copied,
+    }
+}
+
+fn copy(destination: u16, source: u16) -> Instruction {
+    Instruction::Move {
+        destination,
+        source,
+    }
+}
+
+fn give(register: u16) -> Instruction {
+    Instruction::Return { register }
+}
+
+/// The registers dead before each instruction of `code`, from one ask.
+fn every_dead_set(code: &CompiledCode, retaining: bool) -> Vec<BTreeSet<u16>> {
+    let program_counters: Vec<u32> = (0..code.instruction_count() as u32).collect();
+    dead_before(code, retaining)
+        .before_each(&program_counters)
+        .iter()
+        .map(|ranges| {
+            assert!(
+                ranges.windows(2).all(|pair| pair[0].end < pair[1].start)
+                    && ranges.iter().all(|range| range.start < range.end),
+                "ranges {ranges:?} overlap or touch"
+            );
+            flattened(ranges).into_iter().collect()
+        })
+        .collect()
+}
+
+/// At which instructions of `code` `register` is dead.
+fn dead_at(code: &CompiledCode, retaining: bool, register: u16) -> Vec<usize> {
+    every_dead_set(code, retaining)
+        .iter()
+        .enumerate()
+        .filter(|(_, dead)| dead.contains(&register))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The registers of `code`'s frame that the blocks `instruction` makes, and
+/// the blocks those make, name by reference: `level` frames in, an access
+/// `level` frames out, or further where `code` is no block and the walk out
+/// ends at it.
+fn named_from_blocks(
+    instructions: &[Instruction],
+    level: u16,
+    outermost: bool,
+    into: &mut BTreeSet<u16>,
+) {
+    for instruction in instructions {
+        match instruction {
+            Instruction::LoadOuterLocal { depth, index, .. }
+            | Instruction::StoreOuterLocal { depth, index, .. }
+                if *depth == level || (outermost && *depth > level) =>
+            {
+                into.insert(*index);
+            }
+            Instruction::MakeClosure { code, .. } => {
+                named_from_blocks(&code.instructions(), level + 1, outermost, into);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What the rule says of `code`, found by walking its paths backwards from
+/// every read: register by register, a read is reached from each
+/// instruction before it that falls into it without writing the register,
+/// or jumps to it. Shares with the pass only the instructions' own effects.
+/// `None` where no path from the entry leads.
+fn needed_by_walking(code: &CompiledCode, retaining: bool) -> Vec<Option<BTreeSet<u16>>> {
+    let instructions = code.instructions();
+    let count = instructions.len();
+    let outermost = code.kind != CodeKind::Block;
+    let mut reached = vec![false; count];
+    let mut worklist = vec![0usize];
+    while let Some(index) = worklist.pop() {
+        if index < count && !std::mem::replace(&mut reached[index], true) {
+            worklist
+                .extend(successors(index as u32, &instructions[index]).map(|next| next as usize));
+        }
+    }
+    let mut readers: Vec<BTreeSet<u16>> = Vec::new();
+    let mut before: Vec<Vec<(usize, Option<u16>)>> = vec![Vec::new(); count];
+    let mut always: BTreeSet<u16> = BTreeSet::new();
+    for (index, instruction) in instructions.iter().enumerate() {
+        let mut read: BTreeSet<u16> = registers_read(instruction).collect();
+        match instruction {
+            Instruction::InitializeInstance { .. } => read.extend(0..code.argument_count),
+            Instruction::LoadOuterLocal {
+                depth, index: own, ..
+            } if outermost || *depth == 0 => {
+                read.insert(*own);
+            }
+            Instruction::MakeClosure { code: made, .. } => {
+                let mut named = BTreeSet::new();
+                named_from_blocks(&made.instructions(), 1, outermost, &mut named);
+                read.extend(named.iter().copied());
+                if retaining {
+                    always.extend(named);
+                }
+            }
+            _ => {}
+        }
+        readers.push(read);
+        if falls_through(instruction) && index + 1 < count {
+            before[index + 1].push((index, register_written(instruction)));
+        }
+        if let Some(target) = jump_target(instruction) {
+            before[target as usize].push((index, None));
+        }
+    }
+    match code.unwind_marker {
+        Some(UnwindMarker::Handler {
+            active_register, ..
+        }) => {
+            always.extend(0..code.argument_count);
+            always.insert(active_register);
+        }
+        Some(
+            UnwindMarker::Ensure {
+                complete_register, ..
+            }
+            | UnwindMarker::IfCurtailed {
+                complete_register, ..
+            },
+        ) => {
+            always.extend(0..code.argument_count);
+            always.insert(complete_register);
+        }
+        None => {}
+    }
+    if code.is_kernel_does_not_understand {
+        always.insert(0);
+    }
+    let mut needed: Vec<Option<BTreeSet<u16>>> = reached
+        .iter()
+        .map(|reached| reached.then(|| always.clone()))
+        .collect();
+    let registers: BTreeSet<u16> = readers.iter().flatten().copied().collect();
+    for register in registers {
+        let mut visited = vec![false; count];
+        let mut worklist: Vec<usize> = (0..count)
+            .filter(|index| readers[*index].contains(&register))
+            .collect();
+        while let Some(index) = worklist.pop() {
+            if std::mem::replace(&mut visited[index], true) {
+                continue;
+            }
+            if let Some(needed) = &mut needed[index] {
+                needed.insert(register);
+            }
+            worklist.extend(
+                before[index]
+                    .iter()
+                    .filter(|(_, written)| *written != Some(register))
+                    .map(|(earlier, _)| *earlier),
+            );
+        }
+    }
+    needed
+}
+
+/// Holds `dead_before` to the oracle at every instruction of `code`: dead is
+/// every register but the header's that no path reads before writing it,
+/// and every one the forward pass says holds nothing. The two halves are
+/// held to each other as well: what the forward pass calls dead, no path
+/// reads.
+fn dead_sets_agree(code: &CompiledCode, retaining: bool) -> Result<(), String> {
+    let instructions = code.instructions();
+    let program_counters: Vec<u32> = (0..instructions.len() as u32).collect();
+    let header = code.argument_count..first_named(code.argument_count);
+    let forward = tainted_at(
+        &instructions,
+        code.local_count,
+        code.register_count,
+        &program_counters,
+    );
+    let found = every_dead_set(code, retaining);
+    let needed = needed_by_walking(code, retaining);
+    for (index, needed) in needed.iter().enumerate() {
+        let left: BTreeSet<u16> = flattened(&with_ended_temporaries(
+            forward[index].clone(),
+            &code.inlined_lifetimes,
+            index as u32,
+        ))
+        .into_iter()
+        .filter(|register| *register >= header.end)
+        .collect();
+        let expected: BTreeSet<u16> = match needed {
+            None => left,
+            Some(needed) => (0..code.register_count)
+                .filter(|register| !header.contains(register))
+                .filter(|register| !needed.contains(register) || left.contains(register))
+                .collect(),
+        };
+        if found[index] != expected {
+            return Err(format!(
+                "retaining {retaining}, before {index}: found dead {:?}, the oracle {expected:?}",
+                found[index]
+            ));
+        }
+    }
+    // One ask of one program counter answers what the ask of all does.
+    if let Some(&last) = program_counters.last() {
+        let middle = last / 2;
+        let single = dead_before(code, retaining).before_each(&[middle]);
+        if flattened(&single[0])
+            .into_iter()
+            .ne(found[middle as usize].iter().copied())
+        {
+            return Err(format!("before {middle}: one ask answers {single:?}"));
+        }
+    }
+    Ok(())
+}
+
+// spec: bytecode.register-effects
+#[test]
+fn a_named_register_is_needed_up_to_its_last_read() {
+    // One argument, r14 named, scratch from r15.
+    let code = method(
+        1,
+        1,
+        4,
+        vec![copy(14, 0), send(15, vec![14], 16), load(16), give(16)],
+    );
+    // The argument is last read by the send, as its receiver, and the
+    // variable by the send too, but it is written before that.
+    assert_eq!(dead_at(&code, false, 0), vec![2, 3]);
+    assert_eq!(dead_at(&code, false, 14), vec![0, 2, 3]);
+    // The header's numbers name no register a body reads, and are no
+    // register to drop.
+    for register in 1..14 {
+        assert_eq!(dead_at(&code, false, register), Vec::<usize>::new());
+    }
+}
+
+#[test]
+fn a_loops_variable_is_needed_all_round_the_loop() {
+    // r14 is read at the loop's head alone, r15 written in every turn
+    // before it is read, r16 read after the loop.
+    let code = method(
+        1,
+        3,
+        4,
+        vec![
+            load(14),
+            load(16),
+            // 2: the head.
+            copy(18, 14),
+            load(15),
+            copy(18, 15),
+            load(18),
+            // 6: the back edge.
+            Instruction::BranchIfTrue {
+                register: 0,
+                target: 2,
+            },
+            give(16),
+        ],
+    );
+    assert_eq!(dead_at(&code, false, 14), vec![0, 7]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 1, 2, 3, 5, 6, 7]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 1]);
+    assert_eq!(dead_at(&code, false, 0), vec![7]);
+}
+
+#[test]
+fn an_outer_loops_variable_is_needed_all_round_an_inner_loop() {
+    // r14 is read at the outer head alone, which the inner loop reaches
+    // through its own exit and the outer back edge only: a pass that took
+    // to the inner back edge what the inner head reads in its first turn
+    // would drop it inside. r15 is read there too, but written between the
+    // two loops' ends, so the inner loop does not need it.
+    let code = method(
+        1,
+        2,
+        3,
+        vec![
+            load(14),
+            load(15),
+            // 2: the outer head.
+            copy(16, 14),
+            copy(16, 15),
+            // 4: the inner head, and its exit.
+            branch_if_false(7),
+            load(16),
+            Instruction::Jump { target: 4 },
+            // 7
+            load(15),
+            Instruction::BranchIfTrue {
+                register: 0,
+                target: 2,
+            },
+            give(0),
+        ],
+    );
+    assert_eq!(dead_at(&code, false, 14), vec![0, 9]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 1, 4, 5, 6, 7, 9]);
+    assert_eq!(dead_sets_agree(&code, false), Ok(()));
+}
+
+#[test]
+fn a_setters_value_is_needed_through_the_send_that_answers_nothing_of_it() {
+    // An assignment through a setter answers the value it passed, which
+    // stays in the send's slot: r15, read after the send.
+    let code = method(
+        1,
+        0,
+        5,
+        vec![copy(15, 0), send(15, vec![15], 16), copy(17, 15), give(17)],
+    );
+    assert_eq!(dead_at(&code, false, 15), vec![0, 3]);
+    // The callee writes no slot for certain, so one the body reads after
+    // the send is needed before it as well, whatever its source.
+    let from_elsewhere = method(
+        1,
+        0,
+        5,
+        vec![copy(15, 0), send(15, vec![0], 16), copy(17, 15), give(17)],
+    );
+    assert_eq!(dead_at(&from_elsewhere, false, 15), vec![0, 3]);
+}
+
+#[test]
+fn a_copied_variable_is_read_where_its_closure_is_made() {
+    let code = method(
+        1,
+        1,
+        4,
+        vec![
+            load(14),
+            make_closure(15, block(vec![give(13)]), vec![14]),
+            send(16, vec![15], 16),
+            give(16),
+        ],
+    );
+    for retaining in [false, true] {
+        assert_eq!(dead_at(&code, retaining, 14), vec![0, 2, 3]);
+    }
+}
+
+#[test]
+fn a_vector_is_needed_as_long_as_one_of_its_variables() {
+    let code = method(
+        1,
+        1,
+        4,
+        vec![
+            Instruction::MakeVector {
+                destination: 14,
+                size: 2,
+            },
+            Instruction::StoreVector {
+                vector: 14,
+                index: 0,
+                source: 0,
+            },
+            Instruction::LoadVector {
+                destination: 15,
+                vector: 14,
+                index: 1,
+            },
+            give(15),
+        ],
+    );
+    assert_eq!(dead_at(&code, false, 14), vec![0, 3]);
+    assert_eq!(dead_at(&code, false, 0), vec![2, 3]);
+}
+
+// spec: bytecode.register.inlined-lifetimes
+#[test]
+fn an_inlined_blocks_temporary_is_dead_past_its_read_and_past_its_stretch() {
+    let mut code = method(
+        1,
+        1,
+        4,
+        vec![
+            load(14),
+            send(15, vec![14], 15),
+            load(15),
+            load(15),
+            give(15),
+        ],
+    );
+    code.inlined_lifetimes = vec![lifetime(14..15, 0..3)].into_boxed_slice();
+    assert_eq!(dead_at(&code, false, 14), vec![0, 2, 3, 4]);
+    assert_eq!(dead_sets_agree(&code, false), Ok(()));
+}
+
+#[test]
+fn an_unwind_marker_keeps_what_the_unwinder_reads() {
+    // Two arguments, r15 the marker's local, r16 another variable, none of
+    // them read by the body.
+    let marked = |marker| {
+        let mut code = method(
+            2,
+            2,
+            4,
+            vec![load(15), load(16), send(17, Vec::new(), 17), give(17)],
+        );
+        code.unwind_marker = Some(marker);
+        code
+    };
+    for marker in [
+        UnwindMarker::Handler {
+            class_register: 0,
+            block_register: 1,
+            active_register: 15,
+        },
+        UnwindMarker::Ensure {
+            block_register: 0,
+            complete_register: 15,
+        },
+        UnwindMarker::IfCurtailed {
+            block_register: 0,
+            complete_register: 15,
+        },
+    ] {
+        let code = marked(marker);
+        for retaining in [false, true] {
+            for register in [0, 1, 15] {
+                assert_eq!(
+                    dead_at(&code, retaining, register),
+                    Vec::<usize>::new(),
+                    "r{register} of {marker:?}"
+                );
+            }
+            assert_eq!(dead_at(&code, retaining, 16), vec![0, 1, 2, 3]);
+        }
+    }
+}
+
+#[test]
+fn a_factory_keeps_its_arguments_until_it_hands_them_on() {
+    let code = crate::compiler::factory_body(2);
+    assert_eq!(
+        dead_at(&code, false, 0),
+        vec![2, 3],
+        "{}",
+        crate::bytecode::disassemble(&code, "factory")
+    );
+    assert_eq!(dead_at(&code, false, 1), vec![2, 3]);
+    // The instance is needed until it is answered.
+    assert_eq!(dead_at(&code, false, 15), vec![0]);
+}
+
+#[test]
+fn the_kernels_does_not_understand_keeps_its_message() {
+    let marked = |is_kernel_does_not_understand| {
+        let mut code = method(1, 0, 4, vec![copy(14, 0), send(14, vec![14], 14), give(14)]);
+        code.is_kernel_does_not_understand = is_kernel_does_not_understand;
+        code
+    };
+    for retaining in [false, true] {
+        assert_eq!(dead_at(&marked(true), retaining, 0), Vec::<usize>::new());
+        // The send reads it last, as its receiver.
+        assert_eq!(dead_at(&marked(false), retaining, 0), vec![2]);
+    }
+}
+
+// spec: vm.compiler.fallback-closure-by-reference
+#[test]
+fn a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made() {
+    // r15 and r16 are named by the blocks alone, r16 from two frames in;
+    // r17 by none. r15 is read where the block is made, or the collector
+    // would take it before the block could.
+    let inner = block(vec![
+        Instruction::StoreOuterLocal {
+            source: 13,
+            depth: 2,
+            index: 16,
+        },
+        give(13),
+    ]);
+    let outer = block(vec![
+        Instruction::LoadOuterLocal {
+            destination: 17,
+            depth: 1,
+            index: 15,
+        },
+        make_closure(18, inner, Vec::new()),
+        give(17),
+    ]);
+    let code = method(
+        2,
+        3,
+        4,
+        vec![
+            load(15),
+            load(16),
+            load(17),
+            make_closure(18, outer, Vec::new()),
+            send(19, vec![18], 18),
+            give(18),
+        ],
+    );
+    assert_eq!(dead_at(&code, false, 15), vec![0, 4, 5]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 1, 4, 5]);
+    assert_eq!(dead_at(&code, false, 17), vec![0, 1, 2, 3, 4, 5]);
+    // An activation that made such a block keeps them to its end.
+    assert_eq!(dead_at(&code, true, 15), Vec::<usize>::new());
+    assert_eq!(dead_at(&code, true, 16), Vec::<usize>::new());
+    assert_eq!(dead_at(&code, true, 17), vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn an_outer_access_that_ends_at_its_own_frame_reads_it() {
+    // Only a crafted image makes one: a depth of none, or one past a
+    // method, which no frame lies outside of.
+    for (kind, depth, reads) in [
+        (CodeKind::Method, 0, true),
+        (CodeKind::Method, 3, true),
+        (CodeKind::Block, 0, true),
+        (CodeKind::Block, 1, false),
+    ] {
+        let code = body_of(
+            kind,
+            1,
+            1,
+            4,
+            vec![
+                load(14),
+                load(16),
+                Instruction::LoadOuterLocal {
+                    destination: 15,
+                    depth,
+                    index: 14,
+                },
+                give(15),
+            ],
+        );
+        let expected = if reads { vec![0, 3] } else { vec![0, 1, 2, 3] };
+        assert_eq!(dead_at(&code, false, 14), expected, "{kind:?} at {depth}");
+        assert_eq!(dead_sets_agree(&code, false), Ok(()));
+    }
+}
+
+/// A crafted body whose named registers are read and written as they come,
+/// with forward jumps that cross and loops that nest as they please; its
+/// blocks name its registers by reference from one and two frames in.
+fn crafted_needs(generator: &mut Generator, length: u32, named: u16, scratch: u16) -> CompiledCode {
+    let argument_count = 2u16;
+    let first = first_named(argument_count);
+    let any_named = |generator: &mut Generator| {
+        let register = generator.next(u32::from(argument_count + named)) as u16;
+        if register < argument_count {
+            register
+        } else {
+            register - argument_count + first
+        }
+    };
+    let written = |generator: &mut Generator| first + generator.next(u32::from(named)) as u16;
+    let any_scratch =
+        |generator: &mut Generator| first + named + generator.next(u32::from(scratch)) as u16;
+    let mut body = Vec::new();
+    for index in 0..length {
+        let instruction = match generator.next(14) {
+            0 | 1 => load(written(generator)),
+            2..=4 => copy(written(generator), any_named(generator)),
+            5 => copy(any_scratch(generator), any_named(generator)),
+            6 => {
+                let source = any_named(generator);
+                send(any_scratch(generator), vec![source], written(generator))
+            }
+            7 | 8 => Instruction::BranchIfFalse {
+                register: any_named(generator),
+                target: index + 1 + generator.next(length - index),
+            },
+            9 => Instruction::IntegerBinary {
+                operation: crate::bytecode::IntegerOperation::Add,
+                destination: written(generator),
+                left: any_named(generator),
+                right: any_named(generator),
+                target: index + 1 + generator.next(length - index),
+            },
+            10 => Instruction::Jump {
+                target: index + 1 + generator.next((length - index).min(4)),
+            },
+            11 | 12 => Instruction::BranchIfTrue {
+                register: any_named(generator),
+                target: index.saturating_sub(generator.next(12)),
+            },
+            _ => {
+                let named = any_named(generator);
+                let deeper = any_named(generator);
+                let inner = block(vec![
+                    Instruction::LoadOuterLocal {
+                        destination: 13,
+                        depth: 2,
+                        index: deeper,
+                    },
+                    give(13),
+                ]);
+                make_closure(
+                    written(generator),
+                    block(vec![
+                        Instruction::LoadOuterLocal {
+                            destination: 13,
+                            depth: 1,
+                            index: named,
+                        },
+                        make_closure(14, inner, Vec::new()),
+                        give(13),
+                    ]),
+                    vec![any_named(generator)],
+                )
+            }
+        };
+        body.push(instruction);
+    }
+    body.push(give(any_named(generator)));
+    method(argument_count, named, scratch, body)
+}
+
+/// Holds every accepted one of `rounds` crafted bodies to the oracle in both
+/// forms; answers how many were accepted, and the most loops open in one.
+fn crafted_needs_agree(seed: u64, rounds: u32, longest: u32, widest: u32) -> (u32, usize) {
+    let mut generator = Generator(seed);
+    let (mut accepted, mut deepest) = (0, 0);
+    for round in 0..rounds {
+        let length = 4 + generator.next(longest);
+        let named = 2 + generator.next(widest) as u16;
+        let scratch = 2 + generator.next(6) as u16;
+        let code = crafted_needs(&mut generator, length, named, scratch);
+        let Ok(spent) = measure(&code) else {
+            continue;
+        };
+        accepted += 1;
+        deepest = deepest.max(spent.peak_open_loops);
+        for retaining in [false, true] {
+            if let Err(message) = dead_sets_agree(&code, retaining) {
+                panic!(
+                    "round {round}: {message}\n{}",
+                    crate::bytecode::disassemble(&code, "body")
+                );
+            }
+        }
+    }
+    (accepted, deepest)
+}
+
+// spec: bytecode.register-effects
+#[test]
+fn the_needed_registers_agree_with_the_oracle() {
+    let (accepted, deepest) = crafted_needs_agree(0x5EAD_5EAD, 12_000, 30, 10);
+    eprintln!("{accepted} crafted bodies, {deepest} loops open at most");
+    assert!(accepted > 2000, "only {accepted} accepted");
+    assert!(deepest >= 3, "only {deepest} loops nested");
+    // Wider than a word, so that every bitset operation crosses words.
+    let (accepted, _) = crafted_needs_agree(0x00B1_75E7, 2000, 30, 200);
+    assert!(accepted > 300, "only {accepted} accepted");
+
+    let mut bodies = 0usize;
+    let mut kept_by_reference = 0usize;
+    let mut largest = Largest::default();
+    for_each_compiled_body(|label, code| {
+        bodies += 1;
+        for retaining in [false, true] {
+            if let Err(message) = dead_sets_agree(code, retaining) {
+                panic!(
+                    "{label}: {message}\n{}",
+                    crate::bytecode::disassemble(code, "body")
+                );
+            }
+        }
+        let spent = measure_needs(code, label);
+        largest.record(&spent, label);
+        kept_by_reference += usize::from(
+            code.outer_reach == 0 && every_dead_set(code, true) != every_dead_set(code, false),
+        );
+    });
+    largest.report("what every compiled body needs");
+    assert!(bodies > 10_000, "only {bodies} bodies");
+    assert!(kept_by_reference > 0, "no body makes a block by reference");
+}
+
+/// Runs the backward pass over `code` and holds it to its bound: at most
+/// the pending targets, each open loop's set, the current one and the one
+/// kept across a loop's first walk at once, and at most eight bitset operations each time it walks an
+/// instruction, one walk and one more for each loop around it. The body is
+/// within the bound.
+fn measure_needs(code: &CompiledCode, label: &str) -> Spent {
+    let program_counters: Vec<u32> = (0..code.instruction_count() as u32).collect();
+    let spent = match dead_before(code, false).needs(&program_counters) {
+        Some(needs) => needs.spent,
+        None => panic!("{label}: past the bound"),
+    };
+    assert!(spent.peak_pending <= PENDING_LIMIT);
+    assert!(spent.peak_open_loops <= LOOP_LIMIT);
+    assert!(spent.peak_bitsets <= PENDING_LIMIT + LOOP_LIMIT + 2);
+    assert!(spent.most_word_operations <= 8 * spent.words as u64);
+    assert!(
+        spent.walked <= (spent.peak_open_loops as u64 + 1) * code.instruction_count() as u64,
+        "{label}: {} walks",
+        spent.walked
+    );
+    spent
+}
+
+/// Loops nested `depth` deep around `inside`, each with its head's exit, in
+/// a body whose register file is as wide as one can be.
+fn deep_loops(depth: u32, inside: &[Instruction]) -> CompiledCode {
+    let mut body: Vec<Instruction> = (0..depth).map(|_| load(20)).collect();
+    let first = depth;
+    for instruction in inside {
+        let mut instruction = instruction.clone();
+        if let Some(target) = jump_target(&instruction) {
+            instruction.set_target(first + target);
+        }
+        body.push(instruction);
+    }
+    body.extend((0..depth).map(|index| Instruction::BranchIfTrue {
+        register: 0,
+        target: depth - 1 - index,
+    }));
+    body.push(give(0));
+    let mut code = CompiledCode::new(
+        CodeKind::Method,
+        body,
+        1,
+        u16::MAX,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    );
+    code.local_count = 30;
+    code
+}
+
+#[test]
+fn a_crafted_body_s_cost_stays_within_the_bound() {
+    // The most targets and the most loops at once, over the widest register
+    // file: 257 pending jumps inside 128 loops.
+    let branches = nested_branches(PENDING_LIMIT as u32);
+    let branches = &branches[..branches.len() - 1];
+    let code = deep_loops(LOOP_LIMIT as u32, branches);
+    let spent = measure_needs(&code, "the widest");
+    eprintln!(
+        "{} bitsets, {} bytes, {} walks of {} instructions, {} word operations at most",
+        spent.peak_bitsets,
+        spent.peak_bytes,
+        spent.walked,
+        code.instruction_count(),
+        spent.most_word_operations
+    );
+    assert_eq!(spent.words, 1024);
+    assert_eq!(spent.peak_pending, PENDING_LIMIT);
+    assert_eq!(spent.peak_open_loops, LOOP_LIMIT);
+    assert_eq!(dead_sets_agree_with_forward(&code), Ok(false));
+
+    // A long body at the bottom of as many loops would be walked 129 times:
+    // past the bound, decided before the walk, nothing is dead but what the
+    // forward pass says.
+    let long = deep_loops(LOOP_LIMIT as u32, &vec![load(20); 40_000]);
+    assert_eq!(check_code(&long), Ok(()));
+    assert!(dead_before(&long, false).needs(&[0]).is_none());
+    assert_eq!(dead_sets_agree_with_forward(&long), Ok(true));
+    // As long a body without a loop is walked once.
+    let flat = deep_loops(0, &vec![load(20); 40_000]);
+    assert_eq!(measure_needs(&flat, "flat").walked, 40_001);
+
+    // Every compiled form the parser lets nest, at its deepest.
+    for &(shape, at_the_limit) in SHAPES {
+        let depth = if at_the_limit {
+            deepest(shape, "(a f: (b g: a))")
+        } else {
+            6
+        };
+        let source = nested(depth, shape, "(a f: (b g: a))");
+        for lowering in [Lowering::Optimized, Lowering::Reference] {
+            let mut codes = Vec::new();
+            collect(
+                &Rc::new(compile_first_method(&source, lowering)),
+                &mut codes,
+            );
+            for code in codes {
+                measure_needs(&code, shape);
+            }
+        }
+    }
+}
+
+fn check_code(code: &CompiledCode) -> Result<(), LeftoverRefusal> {
+    check(
+        &code.instructions(),
+        code.local_count,
+        code.register_count,
+        &code.inlined_lifetimes,
+    )
+}
+
+/// Whether what is dead in `code` is what the forward pass says and no
+/// more, at a few of its instructions; an error if it is ever less.
+fn dead_sets_agree_with_forward(code: &CompiledCode) -> Result<bool, String> {
+    let last = code.instruction_count() as u32 - 1;
+    let program_counters = [0, last / 2, last];
+    let forward = tainted_at(
+        &code.instructions(),
+        code.local_count,
+        code.register_count,
+        &program_counters,
+    );
+    let dead = dead_before(code, false).before_each(&program_counters);
+    for (left, dead) in forward.iter().zip(&dead) {
+        let dead: BTreeSet<u16> = flattened(dead).into_iter().collect();
+        if let Some(missing) = flattened(left).iter().find(|left| !dead.contains(left)) {
+            return Err(format!("r{missing} holds a leftover and is not dead"));
+        }
+    }
+    Ok(forward == dead)
+}
+
+#[test]
+fn blocks_past_the_bound_keep_every_named_register() {
+    // A block shared by two that share it, thirty times over: no decoder
+    // answers one, but the walk of what blocks name counts what it reads
+    // and does not take 2^30 steps.
+    let mut code = block(vec![
+        Instruction::LoadOuterLocal {
+            destination: 13,
+            depth: 31,
+            index: 15,
+        },
+        give(13),
+    ]);
+    for _ in 0..30 {
+        code = block(vec![
+            make_closure(13, Rc::clone(&code), Vec::new()),
+            make_closure(14, code, Vec::new()),
+            give(13),
+        ]);
+    }
+    let body = method(
+        2,
+        2,
+        3,
+        vec![
+            load(15),
+            load(16),
+            make_closure(17, code, Vec::new()),
+            give(17),
+        ],
+    );
+    assert_eq!(dead_at(&body, false, 15), vec![0, 3]);
+    assert_eq!(dead_at(&body, false, 16), vec![0, 1, 3]);
+    for register in [0, 1, 15, 16] {
+        assert_eq!(dead_at(&body, true, register), Vec::<usize>::new());
+    }
 }

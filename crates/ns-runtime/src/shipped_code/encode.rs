@@ -396,6 +396,7 @@ impl Out {
             outer_reach: _,
             addresses_own_slots: _,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             // A heap's answer, valid only in that heap; the decoded body
@@ -433,6 +434,7 @@ impl Out {
         self.option(unwind_marker.as_ref(), |out, marker| {
             out.unwind_marker(*marker);
         });
+        self.u8(u8::from(*is_kernel_does_not_understand));
         self.length(inlined_lifetimes.len());
         for lifetime in inlined_lifetimes {
             self.u16(lifetime.registers.start);

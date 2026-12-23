@@ -2382,6 +2382,42 @@ mod tests {
     }
 
     crate::for_each_lowering! {
+        /// The kernel's `Object>>doesNotUnderstand:` is marked, whose argument
+        /// an overrun of the depth limit's reserve reads, and no other
+        /// kernel method is, a `doesNotUnderstand:` of another class
+        /// included, under both lowerings and from the embedded code.
+        fn only_objects_does_not_understand_is_marked(lowering) {
+            let mut interpreter = Interpreter::bootstrap_with(lowering);
+            interpreter.enter(|mutator| {
+                let mut marked = Vec::new();
+                for kind in BuiltinClass::ALL {
+                    let class = mutator.builtin_class(kind);
+                    let application = mutator
+                        .heap()
+                        .class_application(class)
+                        .expect("a builtin class has an application");
+                    let mixin = &application.mixin;
+                    let class_side = mixin
+                        .class_side
+                        .iter()
+                        .flat_map(|side| side.compiled_methods());
+                    for method in mixin.compiled_methods().chain(class_side) {
+                        if method.code.is_kernel_does_not_understand {
+                            marked.push((kind, method.selector));
+                            assert_eq!(method.code.argument_count, 1);
+                        }
+                    }
+                }
+                assert_eq!(
+                    marked,
+                    [(BuiltinClass::Object, crate::Symbol::DOES_NOT_UNDERSTAND)],
+                    "{lowering:?}"
+                );
+            });
+        }
+    }
+
+    crate::for_each_lowering! {
         /// Only `Kernel.ns`'s own `Closure` may carry unwind markers: a class of
         /// that name in another shipped module, with the same bodies, gets none,
         /// since the unwinder trusts a marked method's registers. Other shipped

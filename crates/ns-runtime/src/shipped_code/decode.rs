@@ -320,6 +320,7 @@ impl Decoder<'_> {
             })
             .collect();
         let unwind_marker = self.option(Decoder::unwind_marker);
+        let is_kernel_does_not_understand = self.reader.u8() != 0;
         let inlined_lifetimes = (0..self.reader.length())
             .map(|_| {
                 let registers = self.reader.u16()..self.reader.u16();
@@ -347,6 +348,7 @@ impl Decoder<'_> {
             source,
         );
         code.unwind_marker = unwind_marker;
+        code.is_kernel_does_not_understand = is_kernel_does_not_understand;
         code.inlined_lifetimes = inlined_lifetimes;
         Rc::new(code)
     }

@@ -49,14 +49,20 @@
 //! `TaintedSets`, which keeps what it answered with the temporaries of the
 //! inlined blocks whose evaluation the frame does not stand in added
 //! (`with_ended_temporaries`).
+//!
+//! The other question about a body's registers is answered here as well:
+//! which of them it still needs (`dead_before`), by a pass over the same
+//! instructions from the last to the first (`needs`), within the same
+//! limits.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::{
-    CompiledCode, INSTRUCTION_LIMIT, InlinedLifetime, Instruction, falls_through, jump_target,
-    register_written, registers_read,
+    CodeKind, CompiledCode, HEADER_REGISTERS, INSTRUCTION_LIMIT, InlinedLifetime, Instruction,
+    UnwindMarker, falls_through, jump_target, register_written, registers_read,
 };
 
 /// The parser's nesting limit (`ns_syntax`'s `MAX_DEPTH`): how many guarded
@@ -373,6 +379,513 @@ impl std::fmt::Debug for TaintedSets {
     }
 }
 
+/// The registers of `code` that hold nothing its body still needs, before
+/// each of its instructions: a register is *dead* where no path reads it
+/// before writing it, where it is tainted (`tainted_at`), or where it is
+/// an inlined block's and the frame stands in none of the block's
+/// stretches (`with_ended_temporaries`).
+///
+/// `retaining` is the form for an activation whose `retains_registers`
+/// flag is set: it made a block that names registers of its frame by
+/// reference, and the block may read them at any later time, so every
+/// register such a block of the body names stays needed throughout.
+///
+/// Kept in both forms, stated here once, because something other than the
+/// body's instructions reads them:
+///
+/// - every register of a body with an `unwind_marker` that the unwinder and
+///   the handler search read: its arguments, `handlerActive`, `complete`;
+/// - the arguments of a factory body until its `InitializeInstance`, which
+///   hands them to the initializer without naming them;
+/// - argument 0 of the kernel's `Object>>doesNotUnderstand:`, the message
+///   an overrun of the depth limit's reserve reports;
+/// - what a block names by reference, until the `MakeClosure` that makes
+///   it: only from there on is the frame's flag set and the other form
+///   asked.
+///
+/// The header's numbers, which no instruction names, are never dead.
+///
+/// A set is the one *before* an instruction, so what the instruction itself
+/// reads is needed: an instruction that forces a future runs again and
+/// reads its sources again. A frame stopped inside a send whose callee has
+/// taken the arguments over needs less, namely what is needed before the
+/// next instruction, without the send's destination.
+// Nothing outside the tests asks yet, so the compiler takes this function
+// and `DeadSets::before_each` for dead code, and all they call with them:
+// the pre-pass, the optimizing tier and the debugger ask for the tainted
+// registers alone until they move to these, when both expectations fail
+// the build and go.
+#[cfg_attr(not(test), expect(dead_code, reason = "asked by the tests alone"))]
+pub(crate) fn dead_before(code: &CompiledCode, retaining: bool) -> DeadSets<'_> {
+    DeadSets { code, retaining }
+}
+
+/// What `dead_before` answers: the question, asked at the program counters
+/// one wants (`before_each`), as `tainted_at` is, since the sets of every
+/// instruction of an untrusted body would take memory no limit bounds.
+#[derive(Clone, Copy)]
+pub(crate) struct DeadSets<'code> {
+    code: &'code CompiledCode,
+    retaining: bool,
+}
+
+/// What the backward pass found: the registers needed before each program
+/// counter asked, `None` where no path leads, and what it spent.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read by the tests that bound what the pass spends"
+    )
+)]
+struct Needs {
+    answers: Vec<Option<Vec<Range<u16>>>>,
+    spent: Spent,
+}
+
+/// The most the backward pass may cost, in words and registers touched:
+/// what the forward pass costs at most, one bitset of the widest register
+/// file an instruction of the longest body.
+const NEEDS_WORK_LIMIT: u64 = INSTRUCTION_LIMIT as u64 * (1 << 10);
+
+impl DeadSets<'_> {
+    /// The dead registers before each of `program_counters`, which is
+    /// ascending, as sorted disjoint ranges, from one pass each way. Past
+    /// the backward pass's bound, for a body `check` refuses and at an
+    /// instruction no path reaches, nothing is dead but what the forward
+    /// pass says.
+    #[cfg_attr(not(test), expect(dead_code, reason = "asked by the tests alone"))]
+    pub(crate) fn before_each(&self, program_counters: &[u32]) -> Vec<Vec<Range<u16>>> {
+        let code = self.code;
+        let instructions = code.instructions();
+        let named = named_by_blocks(code, &instructions);
+        let forward = tainted_at(
+            &instructions,
+            code.local_count,
+            code.register_count,
+            program_counters,
+        );
+        let answers = needs(code, &instructions, &named, program_counters)
+            .map(|needs| needs.answers)
+            .unwrap_or_else(|| vec![None; program_counters.len()]);
+        let always = self.always_needed(&named);
+        let register_count = usize::from(code.register_count);
+        let argument_count = usize::from(code.argument_count).min(register_count);
+        let first_named = usize::from(code.argument_count) + usize::from(HEADER_REGISTERS);
+        let mut dead = vec![0u64; register_count.div_ceil(64)];
+        program_counters
+            .iter()
+            .zip(forward)
+            .zip(answers)
+            .map(|((program_counter, tainted), needed)| {
+                dead.fill(0);
+                if let Some(needed) = needed {
+                    set_range(&mut dead, 0, argument_count);
+                    set_range(&mut dead, first_named, register_count);
+                    for range in needed.iter().chain(&always) {
+                        clear_range(&mut dead, usize::from(range.start), usize::from(range.end));
+                    }
+                }
+                // Last, since a register that holds a leftover holds
+                // nothing a kept one could be kept for. An argument never
+                // holds one, but a crafted body may count one as scratch.
+                let left =
+                    with_ended_temporaries(tainted, &code.inlined_lifetimes, *program_counter);
+                for range in left {
+                    set_range(
+                        &mut dead,
+                        usize::from(range.start).max(first_named),
+                        usize::from(range.end).min(register_count),
+                    );
+                }
+                ranges(&dead)
+            })
+            .collect()
+    }
+
+    /// The registers needed at every instruction, whatever the body reads,
+    /// as `dead_before` lists them.
+    fn always_needed(&self, named: &NamedByBlocks) -> Vec<Range<u16>> {
+        let mut always = Vec::new();
+        if let Some(marker) = self.code.unwind_marker {
+            let local = match marker {
+                UnwindMarker::Handler {
+                    active_register, ..
+                } => active_register,
+                UnwindMarker::Ensure {
+                    complete_register, ..
+                }
+                | UnwindMarker::IfCurtailed {
+                    complete_register, ..
+                } => complete_register,
+            };
+            always.push(0..self.code.argument_count);
+            always.push(local..local.saturating_add(1));
+        }
+        if self.code.is_kernel_does_not_understand {
+            always.push(0..1);
+        }
+        if self.retaining {
+            always.extend(named.values().flatten().cloned());
+        }
+        always
+    }
+
+    /// The backward pass alone, for the tests that bound what it spends.
+    #[cfg(test)]
+    fn needs(&self, program_counters: &[u32]) -> Option<Needs> {
+        let instructions = self.code.instructions();
+        let named = named_by_blocks(self.code, &instructions);
+        needs(self.code, &instructions, &named, program_counters)
+    }
+}
+
+/// For each `MakeClosure` of a body whose block names registers of the
+/// body's frame by reference, itself or through a block it makes: the
+/// instruction and those registers, sorted disjoint ranges.
+type NamedByBlocks = BTreeMap<u32, Vec<Range<u16>>>;
+
+/// Finds them, by a worklist, since an image decides how deep blocks nest,
+/// and within `INSTRUCTION_LIMIT` instructions read in all: a block past
+/// them is taken to name every argument and named local.
+fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedByBlocks {
+    let mut found = NamedByBlocks::new();
+    let mut budget = INSTRUCTION_LIMIT as usize;
+    for (index, instruction) in (0u32..).zip(instructions) {
+        let Instruction::MakeClosure { code: block, .. } = instruction else {
+            continue;
+        };
+        if block.outer_reach == 0 {
+            continue;
+        }
+        let mut registers: Vec<u16> = Vec::new();
+        let mut past_the_budget = false;
+        // Each block and how many frames in from the body's it runs.
+        let mut worklist: Vec<(Rc<CompiledCode>, u32)> = vec![(Rc::clone(block), 1)];
+        while let Some((block, level)) = worklist.pop() {
+            let count = block.instruction_count();
+            let Some(left) = budget.checked_sub(count) else {
+                past_the_budget = true;
+                break;
+            };
+            budget = left;
+            for position in 0..count {
+                match block.instruction(position) {
+                    Instruction::LoadOuterLocal { depth, index, .. }
+                    | Instruction::StoreOuterLocal { depth, index, .. }
+                        if u32::from(depth) == level
+                            || (u32::from(depth) > level && ends_the_walk_out(code)) =>
+                    {
+                        registers.push(index);
+                    }
+                    Instruction::MakeClosure { code: inner, .. }
+                        if u32::from(inner.outer_reach) > level =>
+                    {
+                        worklist.push((inner, level + 1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let named = if past_the_budget {
+            std::iter::once(0..code.local_count.min(code.register_count)).collect()
+        } else {
+            registers.sort_unstable();
+            registers.dedup();
+            let mut joined: Vec<Range<u16>> = Vec::new();
+            for register in registers {
+                // An index past the file, which only a crafted body holds,
+                // names nothing.
+                if register >= code.register_count {
+                    break;
+                }
+                match joined.last_mut() {
+                    Some(last) if last.end == register => last.end = register + 1,
+                    _ => joined.push(register..register + 1),
+                }
+            }
+            joined
+        };
+        if !named.is_empty() {
+            found.insert(index, named);
+        }
+    }
+    found
+}
+
+/// Whether an access by reference that walks out past `code`'s frame stops
+/// at it (`interpreter`'s `frame_at_depth`): no frame lies outside one that
+/// runs no block. No lowering emits such an access; an image could.
+fn ends_the_walk_out(code: &CompiledCode) -> bool {
+    code.kind != CodeKind::Block
+}
+
+/// The backward pass: the registers some path reads before it writes them,
+/// before each of `program_counters`, which is ascending. `None` for a body
+/// `check` refuses, whose loops may have more than one entry, and past
+/// `NEEDS_WORK_LIMIT`, decided before the pass starts.
+///
+/// It walks the body from its end with one current bitset. A write takes
+/// its register out on the path that falls through alone: an instruction
+/// that jumps wrote nothing. A forward jump's target has been walked by
+/// then and its set is kept until the target's first source is.
+///
+/// A back edge's target has not, so a loop is walked twice: at its last
+/// instruction once down to its head, its own back edges and those of the
+/// loops inside it carrying nothing, and then for good, each of its back
+/// edges carrying the set the first walk found at the head. That set is
+/// exact: a path from the head that comes round to a head it passed before
+/// can leave the round out, and writes no more by it. Two walks a nest
+/// would not do: what an inner loop's back edge carries can come from the
+/// outer loop's, so every loop has its own first walk, and an instruction
+/// is walked once and once more for each loop around it.
+fn needs(
+    code: &CompiledCode,
+    instructions: &[Instruction],
+    named: &NamedByBlocks,
+    program_counters: &[u32],
+) -> Option<Needs> {
+    let regions = analyze(
+        instructions,
+        code.local_count,
+        code.register_count,
+        &[],
+        &code.inlined_lifetimes,
+    )
+    .and_then(|_| loops(instructions, code.local_count, code.register_count))
+    .ok()?;
+    let pass = Pass::new(code.register_count);
+    if needs_work(instructions, named, &regions, pass.words) > NEEDS_WORK_LIMIT {
+        return None;
+    }
+    let count = instructions.len();
+    let mut walk = NeedsWalk {
+        code,
+        instructions,
+        named,
+        first_sources: first_sources(instructions),
+        pass,
+        current: Box::default(),
+        open_loops: Vec::new(),
+    };
+    walk.current = walk.pass.allocate();
+    walk.current.fill(0);
+    let mut by_end: Vec<Region> = regions;
+    by_end.sort_unstable_by_key(|region| region.end);
+    let mut answers: Vec<Option<Vec<Range<u16>>>> = vec![None; program_counters.len()];
+    let mut unanswered = program_counters.partition_point(|asked| (*asked as usize) < count);
+    for index in (0..count).rev() {
+        let here = u32::try_from(index)
+            .expect("internal: analyze refuses a body past INSTRUCTION_LIMIT before it is walked");
+        // One instruction is the last back edge of one loop.
+        if let Some(region) = by_end.pop_if(|region| region.end == here) {
+            walk.open_loop(region);
+        }
+        let reached = walk.step(here, None);
+        while unanswered > 0 && program_counters[unanswered - 1] == here {
+            unanswered -= 1;
+            answers[unanswered] = reached.then(|| ranges(&walk.current));
+        }
+        if let Some((_, exact)) = walk.open_loops.pop_if(|(head, _)| *head == here) {
+            debug_assert!(
+                !reached || exact == walk.current,
+                "internal: a loop's first walk found {:?} needed at its head {here}, its second {:?}",
+                ranges(&exact),
+                ranges(&walk.current)
+            );
+            walk.pass.free.push(exact);
+        }
+    }
+    Some(Needs {
+        answers,
+        spent: walk.pass.spent,
+    })
+}
+
+/// What the backward pass costs: for each time it walks an instruction, a
+/// bitset's words and the registers the instruction and its block name.
+fn needs_work(
+    instructions: &[Instruction],
+    named: &NamedByBlocks,
+    regions: &[Region],
+    words: usize,
+) -> u64 {
+    let mut work = 0u64;
+    let mut open: Vec<u32> = Vec::new();
+    let mut regions = regions.iter().peekable();
+    for (here, instruction) in (0u32..).zip(instructions) {
+        while open.pop_if(|end| *end < here).is_some() {}
+        while let Some(region) = regions.next_if(|region| region.head == here) {
+            open.push(region.end);
+        }
+        let registers = registers_read(instruction).count() + named.get(&here).map_or(0, Vec::len);
+        let walks = open.len() as u64 + 1;
+        work = work.saturating_add(walks * (words + registers) as u64);
+    }
+    work
+}
+
+/// What no path from the entry reaches, or no forward jump, in
+/// `first_sources`.
+const NO_SOURCE: u32 = u32::MAX;
+
+/// For each instruction, whether a path reaches it and the first
+/// instruction a path reaches that jumps forward to it, `NO_SOURCE` for
+/// none. One scan forward finds both: a loop is reached through its head
+/// alone.
+fn first_sources(instructions: &[Instruction]) -> Vec<(bool, u32)> {
+    let mut found = vec![(false, NO_SOURCE); instructions.len()];
+    if let Some(entry) = found.first_mut() {
+        entry.0 = true;
+    }
+    for (index, instruction) in instructions.iter().enumerate() {
+        if !found[index].0 {
+            continue;
+        }
+        if falls_through(instruction)
+            && let Some(next) = found.get_mut(index + 1)
+        {
+            next.0 = true;
+        }
+        if let Some(target) = jump_target(instruction).map(|target| target as usize)
+            && target > index
+            && let Some(target) = found.get_mut(target)
+        {
+            target.0 = true;
+            target.1 = target.1.min(
+                u32::try_from(index).expect("internal: a body is within INSTRUCTION_LIMIT here"),
+            );
+        }
+    }
+    found
+}
+
+/// The backward pass as it stands.
+struct NeedsWalk<'body> {
+    code: &'body CompiledCode,
+    instructions: &'body [Instruction],
+    named: &'body NamedByBlocks,
+    /// `first_sources`.
+    first_sources: Vec<(bool, u32)>,
+    /// The bitsets, those of the targets walked and still jumped to among
+    /// them. At most `PENDING_LIMIT` are open, since each is from its
+    /// target down to its first source, as the forward pass's is from there
+    /// up to the target.
+    pass: Pass,
+    /// The registers needed before the instruction walked last.
+    current: Box<[u64]>,
+    /// The loops the walk is inside, innermost last, each its head and the
+    /// registers needed there.
+    open_loops: Vec<(u32, Box<[u64]>)>,
+}
+
+impl NeedsWalk<'_> {
+    /// Takes the first walk through `region`, from its last back edge, and
+    /// opens the loop with what it found; the walk stands where it stood.
+    fn open_loop(&mut self, region: Region) {
+        let mut after = self.pass.allocate();
+        after.copy_from_slice(&self.current);
+        for here in (region.head..=region.end).rev() {
+            self.step(here, Some(region));
+        }
+        let exact = std::mem::replace(&mut self.current, after);
+        self.open_loops.push((region.head, exact));
+        self.pass.spent.peak_open_loops =
+            self.pass.spent.peak_open_loops.max(self.open_loops.len());
+    }
+
+    /// Walks the instruction `here`: from the registers needed after it to
+    /// those needed before it. `first_walk` is the loop whose first walk
+    /// this is. Answers whether a path reaches the instruction; the current
+    /// set means nothing where none does, and nothing falls into it.
+    fn step(&mut self, here: u32, first_walk: Option<Region>) -> bool {
+        self.pass.spent.walked += 1;
+        let index = here as usize;
+        let (reached, first_source) = self.first_sources[index];
+        if !reached {
+            return false;
+        }
+        let instruction = &self.instructions[index];
+        let mut operations = 0;
+        if !falls_through(instruction) {
+            self.current.fill(0);
+            operations += self.pass.words as u64;
+        } else if let Some(destination) = register_written(instruction) {
+            remove(&mut self.current, destination);
+        }
+        if let Some(target) = jump_target(instruction) {
+            if target <= here {
+                // In a first walk the loop's own back edges and those of the
+                // loops inside it find no open loop, and carry nothing.
+                if let Ok(position) = self
+                    .open_loops
+                    .binary_search_by_key(&target, |(head, _)| *head)
+                {
+                    operations += union_into(&mut self.current, &self.open_loops[position].1);
+                }
+            } else if let Ok(position) = self
+                .pass
+                .pending
+                .binary_search_by(|entry| target.cmp(&entry.target))
+            {
+                operations += union_into(&mut self.current, &self.pass.pending[position].bits);
+                // A target past the loop is asked again by the second walk.
+                if self.pass.pending[position].earliest_source == here
+                    && first_walk.is_none_or(|region| target <= region.end)
+                {
+                    let closed = self.pass.pending.remove(position);
+                    self.pass.free.push(closed.bits);
+                }
+            }
+        }
+        for register in registers_read(instruction) {
+            insert(&mut self.current, register);
+        }
+        match instruction {
+            // Hands the arguments on without naming them.
+            Instruction::InitializeInstance { .. } => {
+                operations += set_range(
+                    &mut self.current,
+                    0,
+                    usize::from(self.code.argument_count.min(self.code.register_count)),
+                );
+            }
+            // Reads the frame it runs in, where no other lies that far out.
+            Instruction::LoadOuterLocal { depth, index, .. }
+                if *depth == 0 || ends_the_walk_out(self.code) =>
+            {
+                insert(&mut self.current, *index);
+            }
+            Instruction::MakeClosure { .. } => {
+                for range in self.named.get(&here).into_iter().flatten() {
+                    set_range(
+                        &mut self.current,
+                        usize::from(range.start),
+                        usize::from(range.end),
+                    );
+                }
+            }
+            _ => {}
+        }
+        // A loop's head is jumped to forward from outside the loop alone,
+        // which only the second walk goes on to.
+        if first_source != NO_SOURCE && first_walk.is_none_or(|region| region.head != here) {
+            let mut bits = self.pass.allocate();
+            bits.copy_from_slice(&self.current);
+            operations += self.pass.words as u64;
+            self.pass.pending.push(Pending {
+                target: here,
+                earliest_source: first_source,
+                bits,
+            });
+            self.pass.spent.peak_pending =
+                self.pass.spent.peak_pending.max(self.pass.pending.len());
+        }
+        self.pass.spent.most_word_operations = self.pass.spent.most_word_operations.max(operations);
+        true
+    }
+}
+
 /// What the pass spent on one body.
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(
@@ -395,6 +908,8 @@ pub(crate) struct Spent {
     pub(crate) peak_bytes: u64,
     /// The most word operations on bitsets one instruction took.
     pub(crate) most_word_operations: u64,
+    /// How many times the backward pass walked an instruction, in all.
+    pub(crate) walked: u64,
 }
 
 /// What one pass found: the answers to `tainted_at`'s program counters,
@@ -953,6 +1468,13 @@ fn contains(bits: &[u64], register: u16) -> bool {
     let register = usize::from(register);
     bits.get(register / 64)
         .is_some_and(|word| (word >> (register % 64)) & 1 == 1)
+}
+
+fn insert(bits: &mut [u64], register: u16) {
+    let register = usize::from(register);
+    if let Some(word) = bits.get_mut(register / 64) {
+        *word |= 1u64 << (register % 64);
+    }
 }
 
 fn remove(bits: &mut [u64], register: u16) {

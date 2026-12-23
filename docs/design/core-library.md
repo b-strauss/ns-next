@@ -3530,7 +3530,8 @@ last its selector and arity alone: the decoder rebuilds it through
 `mixin::factory_entry`, which gives it its synthesized body; a
 primitive method occurs only on the mirror's class, which Rust builds, and
 the encoder panics on one. A body carries its kind, its counts, its
-statement position, its unwind marker, its span and every instruction
+statement position, its unwind marker, whether it is the kernel's
+`Object>>doesNotUnderstand:`, its span and every instruction
 whole, `SendMirror` and the call sites included; `family_size` and
 `outer_reach` are derived from the instructions through
 `CompiledCode::from_builder`, as the compiler derives them

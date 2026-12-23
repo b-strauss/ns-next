@@ -1300,6 +1300,86 @@ Measured, the largest figures:
   `scratch_is_tainted_at_entry` and
   `a_send_taints_from_its_slot_end_and_writes_none_of_its_slots`.
 
+## What a body still needs
+
+`leftovers::dead_before(code, retaining)` answers, for the program counters
+it is asked, which registers of a frame hold nothing its body still needs:
+those no path reads before writing them, those a callee's leftover is in
+("What a callee leaves" above) and an inlined block's outside its
+stretches. Nothing asks it yet; it is what a trace, a divorce and a
+suspension of a frame need to give up a value the program is done with
+([execution.md](execution.md), decision 8 of "Standing optimized frames").
+
+**The rule.** A register is needed before an instruction that reads it, and
+before every instruction from which a path leads to one that does without
+a write between. A write ends the need on the path that falls through
+alone, since an instruction that jumps has written nothing, and a send
+writes none of its slots for certain. The set is the one *before* an
+instruction, so an instruction that runs again once a future is resolved
+finds its sources.
+
+**What is needed although no instruction reads it.**
+
+- The arguments and the marker's local of a body with an unwind marker,
+  which the unwinder and the handler search read, throughout.
+- A factory body's arguments until its `InitializeInstance`, which hands
+  them on without naming them.
+- The argument of the kernel's `Object>>doesNotUnderstand:`, which an
+  overrun of the depth limit's reserve reads, throughout. The body is
+  marked where the kernel's methods are built
+  (`CompiledCode::is_kernel_does_not_understand`), and the shipped code
+  carries the mark.
+- What a block names by reference in this frame, itself or through a block
+  it makes, until the `MakeClosure` that makes it: the frame's
+  `retains_registers` flag is set only there. `retaining` is the form for
+  a frame whose flag is set, and keeps those registers throughout.
+- An access by reference that ends at its own frame, which only a crafted
+  image holds, reads its register.
+
+The header's numbers are never dead: no instruction names one.
+
+**The pass** (`needs`) walks the instructions from the last to the first
+over one bitset. A forward jump finds its target walked already, its set
+kept until the first jump to it is. A loop is walked twice: at its last
+back edge once down to its head, with its own back edges and those of the
+loops inside it carrying nothing, and then for good, each back edge
+carrying what the first walk found at the head. That is exact, since a path
+that comes round to a head it has passed can leave the round out. Two walks
+of a whole nest would not be: what an inner back edge carries can come from
+the outer one. So an instruction is walked once and once more for each loop
+around it.
+
+**The bound.** The pass runs only on a body `check` accepts, so its loops
+nest, at most `LOOP_LIMIT` deep, and at most `PENDING_LIMIT` targets are
+kept at once, each from its target down to its first source.
+
+- **Memory:** at most `257 + 128 + 2 = 387` bitsets, the targets', the open
+  loops', the current one and the one kept across a first walk: 3.02 MiB
+  over 65,535 registers, freed with the pass. Beside them eight bytes an
+  instruction and the registers the blocks name.
+- **Work:** `NEEDS_WORK_LIMIT`, 2^30 words and registers touched -- what
+  the forward pass costs over the longest body of the widest file --
+  against each instruction's walks times a bitset's words and the registers
+  it and its block name, counted before the pass starts. A step takes at
+  most three bitset operations. Past the limit nothing is dead but what the
+  forward pass says.
+- **The blocks** a body makes are read by a worklist, at most
+  `INSTRUCTION_LIMIT` instructions of them in all; a block past those is
+  taken to name every argument and named local.
+
+Measured: 257 jumps inside 128 loops over 65,535 registers, crafted, take
+386 bitsets, 3,162,112 bytes and 83,075 walks of 771 instructions; every
+compiled body at most 18 bitsets, 192 bytes and 3 operations per word of a
+bitset an instruction.
+
+**The tests.** `the_needed_registers_agree_with_the_oracle` holds both
+forms, exactly and at every instruction, to a walk of the paths back from
+every read, over crafted bodies whose jumps cross and loops nest and every
+body the goldens, the core library and `benchmarks/` compile to under both
+lowerings; `a_crafted_body_s_cost_stays_within_the_bound` holds the pass
+to its bound; and hand-built bodies in `leftovers/tests.rs` pin each case
+above.
+
 ## Compilation cannot fail
 
 **Compiling an already-resolved module can never raise a `NewspeakError`**

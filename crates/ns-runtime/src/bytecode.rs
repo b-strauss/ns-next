@@ -640,6 +640,13 @@ pub struct CompiledCode {
     /// body an image decodes carries none; the embedded shipped code stores
     /// it, so a kernel body decoded from there carries its marker.
     pub unwind_marker: Option<UnwindMarker>,
+    /// Whether this is the body of the kernel's `Object>>doesNotUnderstand:`,
+    /// whose activation's argument, the `Message`, an overrun of the depth
+    /// limit's reserve reads (`Mutator::overrun_of_the_reserve`) whether or
+    /// not the body still does. Decided where the unwind marker is, when
+    /// the kernel is compiled, and written where it is: by the embedded
+    /// shipped code, never on an image's wire.
+    pub(crate) is_kernel_does_not_understand: bool,
     /// The instructions over which the temporaries of each inlined block
     /// with temporaries this body lowers -- and its indirection vector's
     /// register -- are live, in canonical order
@@ -703,6 +710,7 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) addresses_own_slots: &'code bool,
     pub(crate) unwind_marker: &'code Option<UnwindMarker>,
+    pub(crate) is_kernel_does_not_understand: &'code bool,
     pub(crate) inlined_lifetimes: &'code [InlinedLifetime],
     pub(crate) source: &'code Span,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -805,6 +813,7 @@ impl CompiledCode {
             local_count,
             statement_program_counter,
             unwind_marker: None,
+            is_kernel_does_not_understand: false,
             inlined_lifetimes: Box::default(),
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
@@ -832,6 +841,7 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache,
@@ -852,6 +862,7 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache,
@@ -1062,6 +1073,7 @@ impl PartialEq for CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache: _,
@@ -1085,6 +1097,7 @@ impl PartialEq for CompiledCode {
             && *outer_reach == other.outer_reach
             && *addresses_own_slots == other.addresses_own_slots
             && *unwind_marker == other.unwind_marker
+            && *is_kernel_does_not_understand == other.is_kernel_does_not_understand
             && *inlined_lifetimes == other.inlined_lifetimes
             && *source == other.source
             && self.instruction_count() == other.instruction_count()
@@ -1123,6 +1136,8 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         outer_reach,
         addresses_own_slots,
         unwind_marker: _,
+        // Ignored as the unwind marker is.
+        is_kernel_does_not_understand: _,
         inlined_lifetimes,
         source: _,
         code_id_cache: _,
