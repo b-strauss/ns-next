@@ -28,9 +28,10 @@ depend on what a commit changes.
 
 A rerun alone does not always pass. On the branch
 `feature/standing-frames`, on 2026-12-23, the test failed the same way
-five times: in two commit gates, and then in the plugin step run alone,
-which passed at the third rerun after the first gate and at the second
-after the other. A third gate that day passed.
+six times: in three commit gates, and then in the plugin step run alone,
+which passed at the third rerun after the first gate, at the second after
+the second and at the first after the third. Three more gates that day
+passed.
 
 ### What should happen
 
