@@ -561,9 +561,12 @@ pub enum CompileRefusal {
     /// backward jump.
     ExitsAtOnce,
     /// The registers dead at each instruction of the body and of what it
-    /// inlines come to more than an optimizing compile takes, which only a
-    /// crafted image makes them.
+    /// inlines come to more than an optimizing compile takes, as only a body
+    /// of tens of thousands of registers makes them.
     TooManyDeadRegisters,
+    /// The registers of the body and of what it inlines, times the steps of
+    /// their graph, are more than an optimizing compile takes.
+    TooManyRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:
     /// the check's source file and line (`check`).
@@ -582,6 +585,7 @@ impl CompileRefusal {
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
             crate::jit::Refusal::TooManyDeadRegisters => CompileRefusal::TooManyDeadRegisters,
+            crate::jit::Refusal::TooManyRegisters => CompileRefusal::TooManyRegisters,
             crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
@@ -592,6 +596,7 @@ impl CompileRefusal {
             CompileRefusal::JitOff => "jit-off",
             CompileRefusal::TooManyInstructions => "too-many-instructions",
             CompileRefusal::TooManyDeadRegisters => "too-many-dead-registers",
+            CompileRefusal::TooManyRegisters => "too-many-registers",
             CompileRefusal::Unassembled => "unassembled",
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",

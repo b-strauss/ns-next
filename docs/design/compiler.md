@@ -1414,6 +1414,9 @@ kept at once, each from its target down to its first source.
   of the benchmark programs take at most 110,564, so no program's compile
   depends on it. The collector keeps only as many sets as fit, over all the
   bodies of a heap (memory.md, "What the collector traces").
+  What a compile keeps of every register, dead or live, at each step has
+  a limit of its own (execution.md, "The registers and steps of a
+  compile").
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
   since each answer goes over every stretch.

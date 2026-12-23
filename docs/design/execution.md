@@ -13668,6 +13668,25 @@ change of its baseline code's state clears: a recompile of the baseline
 code, after an abandonment or a compaction that freed it, arms a full
 budget, whose spend then parks the row again and requests nothing.
 
+**The registers and steps of a compile.** The passes keep something of
+every register at many of a graph's steps: a block's top and each way out
+of it what the register is bound to (`liveness::Binding`), an interrupt
+point where the register is and what is stored there
+(`metadata::ScopeAtPoint`, `allocate::DirtyPoint`). A body may have
+65,535 registers and as many instructions, and plain source reaches such
+a product: a method of 50,000 live locals with 10,000 sends would take
+over 8 GiB to compile. So `Flat::of_plan` refuses a graph whose highest
+register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as
+the steps are laid out and before a pass keeps anything of a register
+(`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the
+body stays in baseline code. The highest register counts at every step,
+whatever scope the step lies in, since a block's top has room for all of
+them: a small method that inlines one callee of 60,000 locals is refused
+for the callee's. A unit took at most 40 bytes in the bodies measured, a
+float operation's among many live registers, so a compile holds at most
+about 320 MiB of them. The most any body of the suites and the benchmark
+programs comes to is 264,384, about a thirty-second of the limit.
+
 **An internal failure refuses the copy in a release build** (decided with
 the user on 2026-12-08). A check the optimizing pipeline makes of itself
 -- the allocator finding no register and no value to put aside, a value

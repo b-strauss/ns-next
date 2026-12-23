@@ -87,6 +87,20 @@ const UNFILLED: ValueId = ValueId(u32::MAX);
 /// fit a load's, and the template, which computes the address, reads it.
 const FIXED_FIELD_LIMIT: u32 = 1 << 24;
 
+/// The most registers times steps a graph may have. Each pass keeps
+/// something of every register at many of the steps -- a block's top and
+/// each way out what the register is bound to (`liveness::Binding`), an
+/// interrupt point where the register is and what is stored there
+/// (`metadata::ScopeAtPoint`, `allocate::DirtyPoint`) -- and nothing else
+/// bounds the product: a body may have 65,535 of either. Counted with the
+/// graph's highest register at every step, since a block's top has room for
+/// all of them whatever scope it lies in.
+///
+/// A unit took at most 40 bytes in the bodies measured, float operations
+/// among many live registers the most, so one compile holds at most about
+/// 320 MiB of them.
+pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
+
 /// The graph of `snapshot`'s body. Only the blocks reachable from the
 /// body's first instruction are built: an unreachable block has no
 /// register state to start from -- nothing defines its registers -- and
@@ -176,8 +190,9 @@ pub(crate) fn build_represented(
 /// in one place: a send tested by a type-case, always inlined or entered
 /// without a test, and a `MakeClosure` whose block the copy eliminated --
 /// so that the frame object holds the one the interpreter's would.
-/// Refused where the steps' dead registers are more than the snapshots left
-/// the compile (`Flat::of_plan`).
+/// Refused where the graph would have too many registers for its steps, or
+/// the steps' dead registers are more than the snapshots left the compile
+/// (`Flat::of_plan`).
 pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
@@ -966,9 +981,11 @@ impl<'snapshot> Flat<'snapshot> {
     /// send, where every return of every arm goes on. A send taken
     /// without a test lays its one callee out right where it stands.
     ///
-    /// Refused where the registers dead before the steps come to more ranges
-    /// than the snapshots left the compile (`RangesLeft`): each step of an
-    /// inlined scope repeats those of every scope it is inlined into.
+    /// Refused where its registers times its steps pass
+    /// `REGISTER_STEPS_LIMIT`, and where the registers dead before the steps
+    /// come to more ranges than the snapshots left the compile
+    /// (`RangesLeft`): each step of an inlined scope repeats those of every
+    /// scope it is inlined into.
     fn of_plan(
         tree: &'snapshot SnapshotTree,
         plan: &InliningPlan,
@@ -1039,6 +1056,14 @@ impl<'snapshot> Flat<'snapshot> {
             inlined_sites,
             ..
         } = laying;
+        let register_count = graph_scopes
+            .iter()
+            .map(|scope| usize::from(scope.top()))
+            .max()
+            .unwrap_or(0);
+        if (register_count as u64).saturating_mul(steps.len() as u64) > REGISTER_STEPS_LIMIT {
+            return Err(Refusal::TooManyRegisters);
+        }
         for (scope, _, pending) in &steps {
             if let Pending::Enter(entry) = pending {
                 graph_scopes[scope.0 as usize].class = Some(ClassRecipe {
@@ -1126,11 +1151,6 @@ impl<'snapshot> Flat<'snapshot> {
                     .ok_or(Refusal::TooManyDeadRegisters)
             })
             .collect::<Result<_, _>>()?;
-        let register_count = graph_scopes
-            .iter()
-            .map(|scope| usize::from(scope.top()))
-            .max()
-            .unwrap_or(0);
         let flat = Flat {
             steps,
             scopes: plan
@@ -5504,7 +5524,7 @@ pub(crate) mod inlining_tests {
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
         SWEEP_LIMITS, Speculation, inlining_corpus, ran_site, test_receiver,
-        test_snapshot_with_arguments, test_tree, tree_of_run,
+        test_snapshot_with_arguments, test_snapshot_within, test_tree, tree_of_run,
     };
 
     /// The plan of `tree` and its graph, speculating.
@@ -5886,6 +5906,67 @@ pub(crate) mod inlining_tests {
                 (!fits).then_some(Refusal::TooManyDeadRegisters),
                 "{left} ranges left, {held} held"
             );
+        }
+    }
+
+    /// A graph is refused where its registers times its steps pass the
+    /// limit, before a pass keeps something of each register at each step:
+    /// a body of many registers with one step too many, and a small body
+    /// whose inlined callee alone has many registers, since a block's top
+    /// has room for the callee's wherever it lies.
+    // spec: image.untrusted
+    #[test]
+    fn a_graph_of_too_many_registers_for_its_steps_is_refused() {
+        use super::{Flat, REGISTER_STEPS_LIMIT};
+        use crate::jit::Refusal;
+
+        const REGISTERS: u16 = 1 << 12;
+        let laid_out = |tree: &SnapshotTree| {
+            let plan = plan(tree, Speculation::Traps);
+            Flat::of_plan(tree, &plan, Speculation::Traps)
+                .map(|flat| (flat.register_count, flat.steps.len()))
+        };
+        let most =
+            usize::try_from(REGISTER_STEPS_LIMIT).expect("a small limit") / usize::from(REGISTERS);
+        for (steps, fits) in [(most, true), (most + 1, false)] {
+            let mut instructions: Vec<Instruction> =
+                (1..steps).map(|_| literal(REGISTERS - 1, 1)).collect();
+            instructions.push(Instruction::Return {
+                register: REGISTERS - 1,
+            });
+            let root = test_snapshot_within(REGISTERS - 13, instructions, 0);
+            let expected = if fits {
+                Ok((usize::from(REGISTERS), steps))
+            } else {
+                Err(Refusal::TooManyRegisters)
+            };
+            assert_eq!(laid_out(&SnapshotTree::alone(root)), expected);
+        }
+
+        const CALLEE_REGISTERS: u16 = 60_000;
+        for (steps, fits) in [(100, true), (200, false)] {
+            let mut instructions = vec![Instruction::LoadSelf { destination: 13 }];
+            instructions.extend((0..steps).map(|_| literal(14, 1)));
+            instructions.push(send("foo", 13, 15, Vec::new(), 15));
+            instructions.push(Instruction::Return { register: 15 });
+            let send_at = instructions.len() - 2;
+            let callee = test_snapshot_within(
+                CALLEE_REGISTERS,
+                vec![
+                    literal(CALLEE_REGISTERS - 1, 1),
+                    Instruction::Return {
+                        register: CALLEE_REGISTERS - 1,
+                    },
+                ],
+                0,
+            );
+            let callee = Snapshot {
+                code_id: CodeId::from_raw(1),
+                ..callee
+            };
+            let tree = monomorphic(method(0, 0, instructions), send_at, callee, 0);
+            let refusal = laid_out(&tree).err();
+            assert_eq!(refusal, (!fits).then_some(Refusal::TooManyRegisters));
         }
     }
 

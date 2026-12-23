@@ -1462,9 +1462,13 @@ pub(crate) enum Refusal {
     /// The registers dead at each of the body's instructions, which an
     /// optimizing compile takes at once, or at each step of the graph with
     /// what it inlines, come to more ranges than it may hold
-    /// (`leftovers::RegisterSets::answer`, `snapshot::RangesLeft`): a crafted
-    /// image's alone, and for good.
+    /// (`leftovers::RegisterSets::answer`, `snapshot::RangesLeft`), and for
+    /// good: only a body of tens of thousands of registers comes to that.
     TooManyDeadRegisters,
+    /// The registers of an optimizing compile's graph times its steps are
+    /// more than it may hold something of
+    /// (`optimizing::build::REGISTER_STEPS_LIMIT`), and for good.
+    TooManyRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions answers with a refusal rather than a
     /// panic: the check's source file and line
@@ -5577,6 +5581,7 @@ fn compile_into_slot(
             | Refusal::Unassembled(_)
             | Refusal::TooLarge
             | Refusal::TooManyDeadRegisters
+            | Refusal::TooManyRegisters
             | Refusal::Internal(_),
         ) => {
             code.jit.refuse();
