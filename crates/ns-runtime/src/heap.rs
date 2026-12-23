@@ -1767,6 +1767,10 @@ type MissingSet = (usize, (u32, Asked));
 /// recursion through it, the first collection of a run -- decodes and
 /// analyses it once rather than once per program counter.
 /// `callee_delivers` says whether the frame above that one does.
+///
+/// A crafted body may have no room for every set
+/// (`CompiledCode::keeps_every_register_set`). It is filled only where the
+/// frame at `offset` runs it (`fill_as_many_as_fit`).
 #[cold]
 #[inline(never)]
 fn fill_missing_sets(
@@ -1776,16 +1780,23 @@ fn fill_missing_sets(
     mut callee_delivers: bool,
 ) {
     let mut missing: Vec<MissingSet> = Vec::new();
+    let (first_code, _) = stack.stands_at(offset);
+    // What the frames of that body ask, if it is such a one, in the walk's
+    // order.
+    let mut crafted: Vec<(u32, Asked)> = Vec::new();
     let mut next = Some(offset);
     while let Some(offset) = next {
         let (code_index, program_counter) = stack.stands_at(offset);
         let asked = stack.asks(stack.flags(offset), callee_delivers);
         let ask = (code_index, (program_counter, asked));
+        let code = running_code(tables, code_index);
+        if !code.keeps_every_register_set() {
+            if code_index == first_code && crafted.last() != Some(&ask.1) {
+                crafted.push(ask.1);
+            }
         // A deep recursion's frames ask one question after another.
-        if missing.last() != Some(&ask)
-            && running_code(tables, code_index)
-                .kept_registers_at(program_counter, asked)
-                .is_none()
+        } else if missing.last() != Some(&ask)
+            && code.kept_registers_at(program_counter, asked).is_none()
         {
             missing.push(ask);
         }
@@ -1798,6 +1809,29 @@ fn fill_missing_sets(
         let asks: Vec<(u32, Asked)> = body.iter().map(|(_, ask)| *ask).collect();
         running_code(tables, body[0].0).fill_registers_at(&asks);
     }
+    if !crafted.is_empty() {
+        fill_as_many_as_fit(running_code(tables, first_code), &crafted);
+    }
+}
+
+/// Fills the sets of `code`, which has no room for every one, that `asks`,
+/// what its frames ask in the walk's order, names: all of them, or, where
+/// they do not fit, the first ones, its old sets dropped. The walk then
+/// passes as many of its questions as there is room for before it fills the
+/// body again, so that a trace of the stack makes few passes over it.
+fn fill_as_many_as_fit(code: &CompiledCode, asks: &[(u32, Asked)]) {
+    let mut places: Vec<((u32, Asked), usize)> = asks.iter().copied().zip(0..).collect();
+    places.sort_unstable();
+    // Of the frames that ask the same, the first in the walk stays.
+    places.dedup_by_key(|(ask, _)| *ask);
+    let room = code.room_for_registers_at(places.len());
+    if room < places.len() {
+        places.sort_unstable_by_key(|(_, place)| *place);
+        places.truncate(room);
+        places.sort_unstable();
+    }
+    let asks: Vec<(u32, Asked)> = places.into_iter().map(|(ask, _)| ask).collect();
+    code.fill_registers_at(&asks);
 }
 
 /// Adds `window` to `claimed` (`nil_unclaimed`), merging every window it
@@ -9214,8 +9248,8 @@ impl<'gc> Heap<'gc> {
     /// code's argument count. `image::encode::encode_frame` writes a whole
     /// frame record and `GraphTable::visit_frame` walks a whole frame's
     /// references; both need every field. A register the divorce dropped is
-    /// nil, since nothing reads it and no record has a word for it. Not for a hot path: it copies
-    /// every register out.
+    /// nil, since nothing reads it and no record has a word for it. Not for
+    /// a hot path: it copies every register out.
     ///
     /// Only for a dead frame, which is also the encoder's precondition: it
     /// only ever runs between sends, when nothing is live, and
@@ -9826,7 +9860,10 @@ impl<'gc> Heap<'gc> {
 
     /// `activation_held` of the register `index` of `frame`, whose
     /// activation runs, is suspended or returned: `None` as well where the
-    /// suspension or the divorce kept nothing.
+    /// suspension or the divorce of a frame that keeps its registers dropped
+    /// it. A frame that returned without keeping any answers `nil` for each,
+    /// which says nothing of what it held: `frame_registers_kept` is asked
+    /// first.
     pub(crate) fn frame_held(&self, frame: FrameReference<'gc>, index: u16) -> Option<Value<'gc>> {
         let words = self.frame_words(frame);
         let word = match self.married_offset(words) {
@@ -9961,10 +9998,11 @@ impl<'gc> Heap<'gc> {
     /// program counter is the word `program_counter`. A frame that keeps
     /// its registers keeps those its blocks name by reference
     /// (`Asked::Returned`), which is all anything still reads of it, and
-    /// nil for every other. Inline into
-    /// both of its callers, the pop above all: outlined once machine
-    /// code's return became its second caller, it cost every pop of a
-    /// reified frame a call and its spills.
+    /// `Word::DEAD_REGISTER` for every other; one that keeps none leaves
+    /// the object's fields as they were made, `nil`. Inline into both of its
+    /// callers, the pop above all: outlined once machine code's return
+    /// became its second caller, it cost every pop of a reified frame a call
+    /// and its spills.
     #[inline(always)]
     fn divorce(
         &mut self,
@@ -10646,7 +10684,7 @@ impl<'gc> Heap<'gc> {
 
     /// Writes `bits` into the word `frame_word_bits` reads, whatever they
     /// are.
-    #[cfg(all(test, ns_jit))]
+    #[cfg(all(test, debug_assertions, ns_jit))]
     pub(crate) fn set_frame_word_bits(&mut self, base: RegisterBase, index: u16, bits: u64) {
         self.stack
             .frames
@@ -13313,12 +13351,13 @@ impl<'gc> Heap<'gc> {
     /// above traced and no frame below writes. Where the walk meets a frame
     /// whose body keeps no set for it yet, it fills the missing sets of that
     /// frame and every one below first (`fill_missing_sets`), so that it
-    /// does so at most once. Last, as a net, a word below the top in no
-    /// frame's window would be traced as it lies. None is: the bottom frame
-    /// starts at 0, a push raises the top to its frame's window end and a
-    /// pop gives back the top its frame was pushed at, so the top is always
-    /// some live frame's window end and the windows cover `[0, top)`; a
-    /// debug build refuses such a word.
+    /// does so at most once, or, for a crafted body without room for them
+    /// all, once for as many questions as there is room for. Last, as a
+    /// net, a word below the top in no frame's window would be traced as it
+    /// lies. None is: the bottom frame starts at 0, a push raises the top
+    /// to its frame's window end and a pop gives back the top its frame was
+    /// pushed at, so the top is always some live frame's window end and the
+    /// windows cover `[0, top)`; a debug build refuses such a word.
     ///
     /// A frame costs the reads of its header, the writes of its nils and
     /// the trace of its words, and a lookup of its set only where its body,
@@ -24079,8 +24118,9 @@ mod tests {
         /// A frame stopped at its send with the callee on its slots keeps
         /// what it reads after the send below them and the slots
         /// themselves, which are its callee's arguments; it loses the
-        /// register the send's value is delivered into. The callee loses its own unwritten scratch, and a frame
-        /// pushed above the callee keeps its argument.
+        /// register the send's value is delivered into. The callee loses its
+        /// own unwritten scratch, and a frame pushed above the callee keeps
+        /// its argument.
         #[test]
         fn a_frame_in_flight_keeps_its_registers_below_its_slots() {
             let mut heap = Heap::new();
@@ -24140,8 +24180,9 @@ mod tests {
             assert_eq!(
                 kept(&heap, weak),
                 [true, false, true, false, true],
-                "the receiver, read again, and the slot are kept, the send's destination r14 and the callee's scratch \
-                 are not, and the frame above the callee keeps its argument"
+                "the receiver, read again, and the slot are kept, the send's destination r14 \
+                 and the callee's scratch are not, and the frame above the callee keeps its \
+                 argument"
             );
             heap.pop_activation(above);
             heap.pop_activation(callee);
@@ -24432,6 +24473,84 @@ mod tests {
             );
             heap.pop_activation(callee);
             heap.pop_activation(sender);
+        }
+
+        /// A walk over more questions than a crafted body has room for asks
+        /// them in few passes over it, each for as many frames as there is
+        /// room for, every frame loses what its own set says, and the sets
+        /// kept stay within the room, whatever an earlier walk left there.
+        // spec: vm.activation.dead-registers-nilled
+        #[test]
+        fn a_walk_past_the_room_for_sets_fills_it_afresh_as_it_goes() {
+            use crate::bytecode::leftovers::tests::{FILLS, MOST_SETS_KEPT};
+            const ROOM: usize = 3;
+            const LOADS: u16 = 12;
+            let mut heap = Heap::new();
+            let code = body(
+                (0..LOADS)
+                    .map(|index| load(FIRST + index))
+                    .chain([Instruction::Return {
+                        register: FIRST + LOADS - 1,
+                    }])
+                    .collect(),
+                0,
+                0,
+                FIRST + LOADS,
+            );
+            // From the top down 0 to 12, and the lower half once more.
+            let stands: Vec<usize> = (6..13).rev().chain((0..13).rev()).collect();
+            let mut activations = Vec::new();
+            for program_counter in &stands {
+                let header = ActivationHeader {
+                    then: Continuation::Reexecute,
+                    ..running(Rc::clone(&code))
+                };
+                let activation = heap
+                    .push_activation(header, Arguments::NONE, code.registers_above_header())
+                    .expect("the stack holds the frame");
+                heap.activation_set_program_counter(activation, *program_counter);
+                activations.push(activation);
+            }
+            let registers: Vec<u16> = (FIRST..FIRST + LOADS).collect();
+            MOST_SETS_KEPT.set(Some(ROOM));
+            for round in 0..3 {
+                for activation in &activations {
+                    write_integers(&mut heap, *activation, &registers);
+                }
+                let before = FILLS.get();
+                heap.collect_for_test(&mut []);
+                let fills = FILLS.get() - before;
+                // A full collection walks the stack twice.
+                assert!(
+                    fills <= 2 * (stands.len().div_ceil(ROOM) + 1),
+                    "round {round}: {fills} fills"
+                );
+                for (activation, program_counter) in activations.iter().zip(&stands) {
+                    // Only the register the return reads outlives its load.
+                    let live =
+                        (*program_counter == usize::from(LOADS)).then_some(FIRST + LOADS - 1);
+                    let expected: Vec<u16> = registers
+                        .iter()
+                        .copied()
+                        .filter(|register| Some(*register) != live)
+                        .collect();
+                    assert_eq!(
+                        dead_registers(&heap, *activation, &registers),
+                        expected,
+                        "round {round}, at {program_counter}"
+                    );
+                }
+                let kept = (0..13)
+                    .filter(|program_counter| {
+                        code.kept_registers_at(*program_counter, TOP).is_some()
+                    })
+                    .count();
+                assert!(kept <= ROOM, "round {round}: {kept} kept");
+            }
+            MOST_SETS_KEPT.set(None);
+            for activation in activations.into_iter().rev() {
+                heap.pop_activation(activation);
+            }
         }
 
         /// Frames that repeat a body and program counter share one lookup,

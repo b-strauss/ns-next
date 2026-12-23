@@ -2461,6 +2461,7 @@ mod tests {
                 None,
                 limits,
             )
+            .expect("a compiled body is snapshotted")
         })
     }
 

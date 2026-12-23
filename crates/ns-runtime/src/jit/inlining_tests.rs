@@ -152,6 +152,10 @@ struct RecordedExit {
     counted: usize,
     /// The bits of the innermost frame's first argument; `None` for one
     /// that takes none.
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(dead_code, reason = "the stress modes' tests alone read it")
+    )]
     first_argument: Option<u64>,
     inlined: bool,
     /// Whether the exit is a trap.
@@ -1190,7 +1194,8 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
             base,
             None,
             &Limits::STANDARD,
-        );
+        )
+        .expect("a compiled body is snapshotted");
         let send = tree
             .root
             .instructions
@@ -1398,7 +1403,8 @@ fn nil_equals_is_expressed_after_value_identity_is_inlined() {
                 base,
                 None,
                 &Limits::STANDARD,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
             let declined: Vec<InlineDecline> = planned
                 .declined
@@ -1648,7 +1654,8 @@ fn sizes_and_a_string_s_element_are_expressed() {
                 base,
                 None,
                 &Limits::STANDARD,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
             let declined: Vec<InlineDecline> = planned
                 .declined
@@ -1892,7 +1899,8 @@ fn integer_rows_are_expressed() {
                 base,
                 None,
                 &Limits::STANDARD,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
             let declined: Vec<InlineDecline> = planned
                 .declined
@@ -2041,7 +2049,7 @@ fn a_builtin_class_accessor_is_expressed() {
             base,
             None,
             &Limits::STANDARD,
-        );
+        ).expect("a compiled body is snapshotted");
         let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
         let graph = crate::jit::optimizing::build::build_inlined(
             &tree,
@@ -2126,7 +2134,8 @@ fn array_new_is_expressed() {
                 base,
                 None,
                 &Limits::STANDARD,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             let planned = plan(&tree, speculation);
             let graph = crate::jit::optimizing::build::build_inlined(&tree, &planned, speculation);
             let nodes = || graph.blocks.iter().flat_map(|block| &block.nodes);
@@ -2240,7 +2249,8 @@ fn allocations_and_sends_of(
             base,
             None,
             &Limits::STANDARD,
-        );
+        )
+        .expect("a compiled body is snapshotted");
         let planned = plan(&tree, Speculation::Traps);
         let not_expressed = planned
             .declined
@@ -2917,7 +2927,8 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
             base,
             None,
             &Limits::STANDARD,
-        );
+        )
+        .expect("a compiled body is snapshotted");
         let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
         planned
             .blocks
@@ -6121,5 +6132,137 @@ mod trapped_frames {
             mutator.heap.pop_activation(activation);
             assert!(polls::a_stress_mode_is_on() || installation.is_some());
         });
+    }
+}
+
+/// A body whose dead registers are too many for a snapshot, which only a
+/// crafted image holds, is refused by the optimizing compile for good and
+/// inlined by no other, as a method and as a block, and the program goes on
+/// with its sends and its closure: here the longest body of each program,
+/// the limit lowered to what its others stay below.
+// spec: vm.activation.dead-registers-nilled
+#[test]
+fn a_body_with_too_many_dead_registers_is_neither_optimized_nor_inlined() {
+    use crate::bytecode::Instruction;
+    use crate::bytecode::leftovers::tests::{MOST_ANSWERED, tainted_ranges};
+    use crate::jit::optimizing::plan::Limits;
+    use crate::jit::optimizing::tree::SnapshotTree;
+
+    const A_LONG_METHOD: &str = indoc! {"
+        class Subject usingPlatform: platform = Object new () (
+          long: value = (
+            ^((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4))
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 2000] whileTrue: [
+              sum:: sum + (self long: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+    const A_LONG_BLOCK: &str = indoc! {"
+        class Subject usingPlatform: platform = Object new () (
+          sum: block = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 2000] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          public run = (
+            ^self sum: [:value |
+              ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4))
+            ]
+          )
+        )
+    "};
+    let method = |mutator: &mut Mutator<'_>, class: &Root, selector: &str| {
+        crate::interpreter::method_code(
+            mutator,
+            class,
+            MethodSide::Instance,
+            Symbol::intern(selector),
+        )
+        .expect("the method")
+    };
+    for (source, long, others) in [
+        (A_LONG_METHOD, Some("long:"), &["run"][..]),
+        (A_LONG_BLOCK, None, &["run", "sum:"]),
+    ] {
+        for limited in [false, true] {
+            let (mut interpreter, class, instance) = subject_of(source, true);
+            let (long, most) = interpreter.enter(|mutator| {
+                let others: Vec<_> = others
+                    .iter()
+                    .map(|selector| method(mutator, &class, selector))
+                    .collect();
+                let long = match long {
+                    Some(selector) => method(mutator, &class, selector),
+                    None => others[0]
+                        .instructions()
+                        .into_iter()
+                        .find_map(|instruction| match instruction {
+                            Instruction::MakeClosure { code, .. } => Some(code),
+                            _ => None,
+                        })
+                        .expect("the block"),
+                };
+                let most = others.iter().map(|code| tainted_ranges(code)).max();
+                (long, most.expect("another body"))
+            });
+            assert!(tainted_ranges(&long) > most, "the longest body");
+            MOST_ANSWERED.set(limited.then_some(most));
+            for _ in 0..4 {
+                // The index, but for the first five, which answer 4.
+                assert_eq!(
+                    send_for_integer(&mut interpreter, &instance, "run"),
+                    1999 * 2000 / 2 - (1 + 2 + 3 + 4) + 5 * 4
+                );
+            }
+            let (snapshotted, copies, looping) = interpreter.enter(|mutator| {
+                let run = method(mutator, &class, "run");
+                // The last sends the long body a value at each turn.
+                let looping = method(mutator, &class, others[others.len() - 1]);
+                let base = mutator.caches.known_base(&run).expect("it ran");
+                let tree = SnapshotTree::take(
+                    &run,
+                    &mut mutator.heap,
+                    &mutator.caches,
+                    base,
+                    None,
+                    &Limits::STANDARD,
+                )
+                .expect("its own registers are few");
+                let id = mutator.heap.code_id(&long);
+                (
+                    tree.snapshot_of(id).is_some(),
+                    mutator.jit.customized_copies(&long)
+                        + usize::from(mutator.jit.optimized(&long).is_some()),
+                    mutator.jit.customized_copies(&looping),
+                )
+            });
+            MOST_ANSWERED.set(None);
+            assert_eq!(snapshotted, !limited);
+            #[cfg(debug_assertions)]
+            if polls::a_stress_mode_is_on() {
+                continue;
+            }
+            assert!(looping > 0, "the body around it is optimized");
+            if limited {
+                assert_eq!(copies, 0);
+            }
+        }
     }
 }

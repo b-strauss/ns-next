@@ -12,6 +12,44 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CallSite, CompiledCode, Literal, jump_target, register_written, successors};
 use crate::{Lowering, Symbol};
 
+thread_local! {
+    /// Lets a body keep this many sets and no more (`most_sets_kept`), for a
+    /// test of a walk over more questions than a body has room for.
+    pub(crate) static MOST_SETS_KEPT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Answers a snapshot this many ranges of tainted registers and no more
+    /// (`RegisterSets::answer`), for a test of a compile it refuses.
+    pub(crate) static MOST_ANSWERED: Cell<Option<u64>> = const { Cell::new(None) };
+    /// How many times this thread filled a body's sets.
+    pub(crate) static FILLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// `super::tainted_at` without a limit.
+fn tainted_at(
+    instructions: &[Instruction],
+    local_count: u16,
+    register_count: u16,
+    program_counters: &[u32],
+) -> Vec<Vec<Range<u16>>> {
+    super::tainted_at(
+        instructions,
+        local_count,
+        register_count,
+        program_counters,
+        u64::MAX,
+    )
+    .expect("no limit was given")
+}
+
+/// `super::answer_all` without a limit.
+fn answer_all(
+    code: &CompiledCode,
+    asks: &[(u32, Asked)],
+    ended: Ended,
+    past_the_bound: &Cell<bool>,
+) -> Answers {
+    super::answer_all(code, asks, ended, past_the_bound, u64::MAX).expect("no limit was given")
+}
+
 fn send(argument_base: u16, argument_sources: Vec<u16>, destination: u16) -> Instruction {
     Instruction::SendPublic {
         selector: Symbol::intern("m"),
@@ -924,6 +962,8 @@ fn every_golden_body_stays_within_the_bound() {
     let mut failures = Vec::new();
     for_each_compiled_body(|label, code| {
         bodies += 1;
+        // No collection asks a compiled body one question twice.
+        assert!(RegisterSets::keeps_every_set(code), "{label}");
         let instructions = code.instructions();
         match measure(code) {
             Ok(spent) => {
@@ -2650,4 +2690,94 @@ fn blocks_past_the_bound_keep_every_named_register() {
     for register in [0, 1, 15, 16] {
         assert_eq!(dead_at(&body, true, register), Vec::<usize>::new());
     }
+}
+
+/// A body that taints every other of its 8,002 scratch registers for all of
+/// `moves` instructions: a load into each of the others first, which the
+/// moves then read in turn, or none but the first.
+fn tainted_in_stripes(moves: u16, reading_each: bool) -> CompiledCode {
+    let scratch = 8_002;
+    let first = first_named(0);
+    let loaded = || (first..first + scratch).step_by(2);
+    let mut instructions: Vec<Instruction> = loaded().map(load).collect();
+    let sources = loaded().take(if reading_each { usize::MAX } else { 1 });
+    instructions.extend(
+        sources
+            .cycle()
+            .take(usize::from(moves))
+            .map(|source| Instruction::Move {
+                destination: first,
+                source,
+            }),
+    );
+    instructions.push(Instruction::Return { register: first });
+    method(0, 0, scratch, instructions)
+}
+
+/// How many ranges `sets` holds.
+fn ranges_kept(sets: &RegisterSets) -> u64 {
+    sets.sets
+        .borrow()
+        .iter()
+        .map(|set| set.registers.len() as u64)
+        .sum()
+}
+
+/// Two bodies `check` accepts whose tainted registers come to 262,069,502
+/// and 40,014,002 ranges over their instructions, since each load but the
+/// first splits what is tainted once more. A snapshot, which takes them all
+/// at once, is refused after `ANSWER_LIMIT` of them. The collector, which
+/// has to have each, keeps no more than that of them at any time, however
+/// many it asks, and answers one it asks again as it did. The backward pass
+/// refuses the first body and takes the second, whose own answers are few.
+// spec: vm.activation.dead-registers-nilled
+#[test]
+fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
+    for (moves, reading_each) in [(63_500, true), (8_000, false)] {
+        let code = tainted_in_stripes(moves, reading_each);
+        assert_eq!(
+            check(
+                &code.instructions(),
+                code.local_count,
+                code.register_count,
+                &[]
+            ),
+            Ok(())
+        );
+        let asked = Asked::Before { retaining: false };
+        let every: Vec<(u32, Asked)> = (0..code.instruction_count() as u32)
+            .map(|program_counter| (program_counter, asked))
+            .collect();
+        let sets = RegisterSets::default();
+        assert!(sets.answer(&code, &every).is_none(), "{moves} moves");
+        let within = answer_all(&code, &every[..1], Ended::Added, &Cell::new(false)).1;
+        assert_eq!(within.is_none(), reading_each, "{moves} moves");
+        assert!(!RegisterSets::keeps_every_set(&code));
+
+        let first_answer = sets.answers(&code, 5_000, asked).to_vec();
+        let last: Vec<(u32, Asked)> = every[every.len() - 4_000..].to_vec();
+        let room = sets.room_for(&code, last.len());
+        assert!((1_000..4_000).contains(&room), "room for {room}");
+        sets.fill_all(&code, &last[..room]);
+        assert!(ranges_kept(&sets) <= ANSWER_LIMIT);
+        assert!(sets.kept(5_000, asked).is_none(), "it made room");
+        assert_eq!(*sets.answers(&code, 5_000, asked), *first_answer);
+        assert!(ranges_kept(&sets) <= ANSWER_LIMIT);
+    }
+}
+
+/// How many ranges of tainted registers `code` has at its instructions
+/// together, what `RegisterSets::answer` holds to `MOST_ANSWERED`.
+#[cfg(ns_jit)]
+pub(crate) fn tainted_ranges(code: &CompiledCode) -> u64 {
+    let program_counters: Vec<u32> = (0..code.instruction_count() as u32).collect();
+    tainted_at(
+        &code.instructions(),
+        code.local_count,
+        code.register_count,
+        &program_counters,
+    )
+    .iter()
+    .map(|ranges| ranges.len() as u64)
+    .sum()
 }

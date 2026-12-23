@@ -1392,6 +1392,14 @@ kept at once, each from its target down to its first source.
 - **Answers:** `ANSWER_LIMIT`, 2^23 ranges for one question of every
   instruction, an answer having at most one range more than the body has
   registers it reads or its blocks name; past it, as past the work's limit.
+  What the forward pass says, which the answers fall back to, has no such
+  bound: a crafted body of 67,501 instructions and 8,002 scratch registers
+  comes to 262,069,502 ranges. So its ranges are counted as the pass reads
+  them off where every instruction is asked at once, and an optimizing
+  compile neither takes nor inlines a body past `ANSWER_LIMIT` of them
+  (`RegisterSets::answer`, `Refusal::TooManyDeadRegisters`), while the
+  collector keeps only as many sets as fit (memory.md, "What the collector
+  traces").
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
   since each answer goes over every stretch.

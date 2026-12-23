@@ -930,11 +930,24 @@ impl CompiledCode {
         self.register_sets.fill_all(self, asks);
     }
 
-    /// The answers to `asks`, ascending, keeping none.
+    /// Whether this body has room for the answer to every question
+    /// (`leftovers::RegisterSets::keeps_every_set`).
+    pub(crate) fn keeps_every_register_set(&self) -> bool {
+        leftovers::RegisterSets::keeps_every_set(self)
+    }
+
+    /// Makes room for `more` answers, or for as many as fit, which it
+    /// answers (`leftovers::RegisterSets::room_for`).
+    pub(crate) fn room_for_registers_at(&self, more: usize) -> usize {
+        self.register_sets.room_for(self, more)
+    }
+
+    /// The answers to `asks`, ascending, keeping none; `None` for a crafted
+    /// body whose answers are too many (`leftovers::RegisterSets::answer`).
     pub(crate) fn answer_registers_at(
         &self,
         asks: &[(u32, leftovers::Asked)],
-    ) -> Vec<Vec<Range<u16>>> {
+    ) -> Option<Vec<Vec<Range<u16>>>> {
         self.register_sets.answer(self, asks)
     }
 

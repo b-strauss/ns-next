@@ -421,7 +421,7 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
 /// `materialize_floats` for one `Float64` of `bits` that `registers` of the
 /// frame whose header lies at `offset` are bound to, each holding its shadow
 /// unless it holds the mark, on a stack where no exit runs.
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 pub(crate) fn materialize_one_float(
     mutator: &mut Mutator<'_>,
     offset: u32,

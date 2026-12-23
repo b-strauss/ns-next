@@ -174,12 +174,18 @@ pub(crate) fn check(
 /// asks. Of any other body, and at a program counter past the body, which
 /// a debug build refuses, it answers every scratch register, what the
 /// decoder may assume.
+///
+/// `None` where the answers come to more than `most_ranges` ranges, which
+/// the pass counts as it reads them off, so that none past them is ever
+/// held. The body's sets cannot be cut short instead: a tainted register
+/// left out of one is a stale handle traced.
 pub(crate) fn tainted_at(
     instructions: &[Instruction],
     local_count: u16,
     register_count: u16,
     program_counters: &[u32],
-) -> Vec<Vec<Range<u16>>> {
+    most_ranges: u64,
+) -> Option<Vec<Vec<Range<u16>>>> {
     debug_assert!(
         program_counters
             .iter()
@@ -193,22 +199,24 @@ pub(crate) fn tainted_at(
     } else {
         vec![scratch]
     };
-    match analyze(
+    match analyze_within(
         instructions,
         local_count,
         register_count,
         program_counters,
         &[],
+        most_ranges,
     ) {
-        Ok(mut analysis) => {
-            for (answer, program_counter) in analysis.answers.iter_mut().zip(program_counters) {
+        Ok(analysis) => {
+            let mut answers = analysis.answers?;
+            for (answer, program_counter) in answers.iter_mut().zip(program_counters) {
                 if *program_counter as usize >= instructions.len() {
                     answer.clone_from(&every);
                 }
             }
-            analysis.answers
+            Some(answers)
         }
-        Err(_) => vec![every; program_counters.len()],
+        Err(_) => Some(vec![every; program_counters.len()]),
     }
 }
 
@@ -295,16 +303,16 @@ pub(crate) enum Ended {
 /// writes of its nils. Only the sets are kept, never a pass's bitsets.
 ///
 /// What it can reach, per body: one entry per program counter and question
-/// a frame was met with, each 24 bytes and 4 per range of its set. A set's
-/// ranges are disjoint and apart, so it holds at most half the body's
-/// registers as ranges, plus one -- in practice a handful. A body of `n`
-/// instructions and `s` registers has at most five questions an
-/// instruction (`Asked`), so it keeps at most `5 n` entries of
-/// `24 + 4 (s / 2 + 1)` bytes, however many collections ask. What a dead
-/// variable adds to that is bounded besides by `ANSWER_LIMIT`: a body past
-/// it answers the tainted registers alone, one or two ranges in every
-/// compiled body. The entries live as long as the body, which a full
-/// collection gives back once nothing names it (`heap/tables.rs`).
+/// a frame was met with, each 24 bytes and 4 per range of its set, at most
+/// five questions an instruction (`Asked`), and never more entries than
+/// `most_sets_kept` allows, whose ranges take at most 32 MiB. Every
+/// compiled body has room for all its questions and keeps each answer. A
+/// crafted one of many registers may not: a fill that finds no room drops
+/// every set first and keeps those the walk comes to next (`room_for`),
+/// so that asking again costs a pass, never memory, and a walk of the
+/// stack makes one pass for as many frames as sets fit. The entries live
+/// as long as the body, which a full collection gives back once nothing
+/// names it (`heap/tables.rs`).
 #[derive(Default)]
 pub(crate) struct RegisterSets {
     /// Whether `check` accepted the body, asked at the first fill: the
@@ -334,19 +342,40 @@ impl RegisterSets {
         asked: Asked,
     ) -> Ref<'_, [Range<u16>]> {
         let asked = (program_counter, asked);
-        let found = self
-            .sets
-            .borrow()
-            .binary_search_by_key(&asked, |set| set.asked);
-        let position = match found {
-            Ok(position) => position,
-            Err(position) => {
-                // The fill inserts exactly this set, where the search says.
-                self.fill_all(code, &[asked]);
-                position
-            }
+        let position = || {
+            self.sets
+                .borrow()
+                .binary_search_by_key(&asked, |set| set.asked)
+        };
+        let position = position().or_else(|_| {
+            self.room_for(code, 1);
+            self.fill_all(code, &[asked]);
+            position()
+        });
+        let Ok(position) = position else {
+            unreachable!("internal: a fill keeps what it was asked")
         };
         Ref::map(self.sets.borrow(), |sets| &*sets[position].registers)
+    }
+
+    /// Whether every question of `code` has room among its sets, so that no
+    /// fill of it ever drops one.
+    pub(crate) fn keeps_every_set(code: &CompiledCode) -> bool {
+        code.instruction_count()
+            .saturating_mul(QUESTIONS_AN_INSTRUCTION)
+            <= most_sets_kept(code)
+    }
+
+    /// Makes room for `more` sets, as many of them as there is room for at
+    /// all, which it answers: every set is dropped where they do not fit
+    /// beside those kept.
+    pub(crate) fn room_for(&self, code: &CompiledCode, more: usize) -> usize {
+        let most = most_sets_kept(code);
+        let mut sets = self.sets.borrow_mut();
+        if sets.len().saturating_add(more) > most {
+            *sets = Vec::new();
+        }
+        more.min(most)
     }
 
     /// The set `answers` would answer if it is kept already, so that asking it
@@ -372,13 +401,16 @@ impl RegisterSets {
     /// collector's pre-pass asks for every frame of the body its walk met
     /// and found no set for, so that a collection decodes and analyses a
     /// body once however many frames run it. A set kept already stays as it
-    /// is.
+    /// is. The caller has made room for the answers (`room_for`), which
+    /// bounds what the passes hold as well.
     #[cold]
     #[inline(never)]
     pub(crate) fn fill_all(&self, code: &CompiledCode, asks: &[(u32, Asked)]) {
         if asks.is_empty() {
             return;
         }
+        #[cfg(test)]
+        tests::FILLS.set(tests::FILLS.get() + 1);
         if !self.checked.get() {
             if let Err(refusal) = check(
                 &code.instructions(),
@@ -393,7 +425,11 @@ impl RegisterSets {
             }
             self.checked.set(true);
         }
-        let (answers, _) = answer_all(code, asks, Ended::Added, &self.past_the_bound);
+        let Some((answers, _)) =
+            answer_all(code, asks, Ended::Added, &self.past_the_bound, u64::MAX)
+        else {
+            unreachable!("internal: no limit was given")
+        };
         let mut sets = self.sets.borrow_mut();
         for (asked, registers) in asks.iter().zip(answers) {
             if let Err(position) = sets.binary_search_by_key(asked, |set| set.asked) {
@@ -406,17 +442,27 @@ impl RegisterSets {
                 );
             }
         }
+        debug_assert!(
+            sets.len() <= most_sets_kept(code),
+            "internal: a fill made no room for its answers"
+        );
     }
 
     /// The answers to `asks`, ascending, but for the ended temporaries
     /// (`Ended::LeftOut`), keeping none of them: what a snapshot, which owns
-    /// its copy, asks at every instruction.
+    /// its copy, asks at every instruction. `None` for a body whose tainted
+    /// registers alone come to more than `ANSWER_LIMIT` ranges there, which
+    /// no compiled body comes near.
     pub(crate) fn answer(
         &self,
         code: &CompiledCode,
         asks: &[(u32, Asked)],
-    ) -> Vec<Vec<Range<u16>>> {
-        answer_all(code, asks, Ended::LeftOut, &self.past_the_bound).0
+    ) -> Option<Vec<Vec<Range<u16>>>> {
+        let most = ANSWER_LIMIT;
+        #[cfg(test)]
+        let most = tests::MOST_ANSWERED.get().unwrap_or(most);
+        answer_all(code, asks, Ended::LeftOut, &self.past_the_bound, most)
+            .map(|(answers, _)| answers)
     }
 }
 
@@ -433,9 +479,13 @@ impl std::fmt::Debug for RegisterSets {
     }
 }
 
+/// What `answer_all` answers: each question's registers, and what the
+/// backward pass spent, `None` where it did not run.
+type Answers = (Vec<Vec<Range<u16>>>, Option<Spent>);
+
 /// The registers of `code` that hold nothing its body still needs, for each
 /// of `asks`, which are ascending, as sorted disjoint ranges, from one pass
-/// each way, and what the backward pass spent, `None` where it did not run.
+/// each way.
 ///
 /// A register is *dead* where no path reads it before writing it, where it
 /// is tainted (`tainted_at`), or where it is an inlined block's and the
@@ -468,12 +518,16 @@ impl std::fmt::Debug for RegisterSets {
 /// the forward pass says: a variable then lives to its method's end.
 /// Whether a body is past it is decided by the body alone, never by what is
 /// asked, so that every reader of one body follows one rule.
+///
+/// `None` where what the forward pass says comes to more than
+/// `most_tainted` ranges (`tainted_at`).
 pub(crate) fn answer_all(
     code: &CompiledCode,
     asks: &[(u32, Asked)],
     ended: Ended,
     past_the_bound: &Cell<bool>,
-) -> (Vec<Vec<Range<u16>>>, Option<Spent>) {
+    most_tainted: u64,
+) -> Option<Answers> {
     debug_assert!(asks.windows(2).all(|pair| pair[0] <= pair[1]));
     let instructions = code.instructions();
     let mut program_counters: Vec<u32> = asks
@@ -487,7 +541,8 @@ pub(crate) fn answer_all(
         code.local_count,
         code.register_count,
         &program_counters,
-    );
+        most_tainted,
+    )?;
     let wants_needs = asks.iter().any(|(_, asked)| *asked != Asked::Tainted);
     let needs = if !wants_needs || past_the_bound.get() {
         None
@@ -539,16 +594,37 @@ pub(crate) fn answer_all(
             joined(dead)
         })
         .collect();
-    (answers, spent)
+    Some((answers, spent))
 }
 
-/// The most ranges a body's answers may hold together, one question of
-/// every instruction, for its variables to die at their last read: an
-/// answer has at most one range more than the body reads registers, so
-/// that a body asked at every instruction keeps at most 32 MiB of them a
-/// question. The largest compiled body the tests know, of 619 instructions
-/// and 633 registers, stays below a twentieth of it.
-const ANSWER_LIMIT: u64 = 1 << 23;
+/// The most ranges of registers a body's answers may come to, 32 MiB of
+/// them, in three places, each of which counts its own:
+///
+/// - the answers to one question of every instruction, for the body's
+///   variables to die at their last read: each has at most one range more
+///   than the body reads registers (`answers_past_the_limit`);
+/// - what the forward pass says at every instruction, for the body to be
+///   optimized or inlined (`RegisterSets::answer`);
+/// - the sets the body keeps for the collector (`most_sets_kept`).
+///
+/// The largest compiled body the tests know, of 619 instructions and 633
+/// registers, stays below a twentieth of it in each.
+pub(crate) const ANSWER_LIMIT: u64 = 1 << 23;
+
+/// How many questions one instruction can be asked (`Asked`).
+const QUESTIONS_AN_INSTRUCTION: usize = 5;
+
+/// How many sets `code` may keep, at least one, so that they come to no
+/// more than `ANSWER_LIMIT` ranges however its registers lie: a set's
+/// ranges are disjoint and apart, at most half the registers and one.
+fn most_sets_kept(code: &CompiledCode) -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::MOST_SETS_KEPT.get() {
+        return most;
+    }
+    let widest = u64::from(code.register_count) / 2 + 1;
+    usize::try_from(ANSWER_LIMIT / widest).map_or(usize::MAX, |most| most.max(1))
+}
 
 /// The most stretches of inlined blocks times instructions for which an
 /// answer looks which evaluations have ended: each answer goes over every
@@ -1139,19 +1215,40 @@ pub(crate) struct Spent {
     )
 )]
 pub(crate) struct Analysis {
-    pub(crate) answers: Vec<Vec<Range<u16>>>,
+    /// `None` where they came to more ranges than were asked for.
+    pub(crate) answers: Option<Vec<Vec<Range<u16>>>>,
     pub(crate) spent: Spent,
 }
 
-/// The pass. Answers the tainted registers before each program counter of
-/// `program_counters`, which is ascending, holding the body to
-/// `lifetimes` as `check` says.
+/// `analyze_within` for no program counter, or for a few.
 pub(crate) fn analyze(
     instructions: &[Instruction],
     local_count: u16,
     register_count: u16,
     program_counters: &[u32],
     lifetimes: &[InlinedLifetime],
+) -> Result<Analysis, LeftoverRefusal> {
+    analyze_within(
+        instructions,
+        local_count,
+        register_count,
+        program_counters,
+        lifetimes,
+        u64::MAX,
+    )
+}
+
+/// The pass. Answers the tainted registers before each program counter of
+/// `program_counters`, which is ascending, holding the body to
+/// `lifetimes` as `check` says, and gives the answers up once they come to
+/// more than `most_ranges` ranges.
+fn analyze_within(
+    instructions: &[Instruction],
+    local_count: u16,
+    register_count: u16,
+    program_counters: &[u32],
+    lifetimes: &[InlinedLifetime],
+    most_ranges: u64,
 ) -> Result<Analysis, LeftoverRefusal> {
     if instructions.len() > INSTRUCTION_LIMIT as usize {
         return Err(LeftoverRefusal::PastTheBound {
@@ -1187,7 +1284,8 @@ pub(crate) fn analyze(
     };
     let mut next_region = 0;
     let mut next_answer = 0;
-    let mut answers = Vec::with_capacity(program_counters.len());
+    let mut answers = Some(Vec::with_capacity(program_counters.len()));
+    let mut answered: u64 = 0;
     for (index, instruction) in instructions.iter().enumerate() {
         let here = u32::try_from(index)
             .expect("internal: analyze refuses a body past INSTRUCTION_LIMIT before it walks one");
@@ -1261,12 +1359,20 @@ pub(crate) fn analyze(
         if reachable && merged {
             operations += stretches.taint_outside(&mut current);
         }
-        while program_counters.get(next_answer) == Some(&here) {
-            answers.push(if reachable {
+        while program_counters.get(next_answer) == Some(&here)
+            && let Some(found) = &mut answers
+        {
+            let answer = if reachable {
                 ranges(&current)
             } else {
                 Vec::new()
-            });
+            };
+            answered += answer.len() as u64;
+            if answered > most_ranges {
+                answers = None;
+                break;
+            }
+            found.push(answer);
             next_answer += 1;
         }
         if !reachable {
@@ -1309,7 +1415,9 @@ pub(crate) fn analyze(
         pass.spent.most_word_operations = pass.spent.most_word_operations.max(operations);
     }
     // Past the body, or never reached.
-    answers.resize(program_counters.len(), Vec::new());
+    if let Some(answers) = &mut answers {
+        answers.resize(program_counters.len(), Vec::new());
+    }
     Ok(Analysis {
         answers,
         spent: pass.spent,
@@ -1740,4 +1848,4 @@ fn ranges(bits: &[u64]) -> Vec<Range<u16>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

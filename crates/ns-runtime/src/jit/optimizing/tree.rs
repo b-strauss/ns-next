@@ -180,8 +180,8 @@ struct Pending {
 }
 
 /// The walk's state: the tree so far, the bodies still to walk, lightest
-/// chain first, the code ids of the bodies walked or queued, and each
-/// method callee's snapshot, taken once.
+/// chain first, the code ids of the bodies walked or queued, each method
+/// callee's snapshot, taken once, and the callees none could be taken of.
 struct Walk<'caches> {
     caches: &'caches InlineCaches,
     limits: Limits,
@@ -190,6 +190,7 @@ struct Walk<'caches> {
     pending: HashMap<u64, Pending>,
     queued: u64,
     walked: HashSet<CodeId>,
+    refused: HashSet<CodeId>,
 }
 
 impl SnapshotTree {
@@ -199,7 +200,9 @@ impl SnapshotTree {
     /// its entry names and every block against its home's, and the walk
     /// is bounded by what a plan under `limits` could inline (the
     /// module's comment). Every body and block is registered with `heap`
-    /// if it was not yet.
+    /// if it was not yet. `None` where the root has no snapshot
+    /// (`Snapshot::take`); a callee without one is `CalleeFacts::Other` and
+    /// a block without one left out, called and made as a patched one is.
     pub(crate) fn take(
         code: &Rc<CompiledCode>,
         heap: &mut Heap,
@@ -207,8 +210,8 @@ impl SnapshotTree {
         feedback_base: FeedbackBase,
         customization: Option<Customization>,
         limits: &Limits,
-    ) -> SnapshotTree {
-        let root = Snapshot::take(code, heap, caches, feedback_base, customization);
+    ) -> Option<SnapshotTree> {
+        let root = Snapshot::take(code, heap, caches, feedback_base, customization)?;
         let root_weight = cached_weight(caches, &root);
         let root_receiver = customization
             .and_then(|customization| receiver_facts(heap, customization.key.receiver));
@@ -218,6 +221,7 @@ impl SnapshotTree {
             caches,
             limits: *limits,
             walked: HashSet::from([root.code_id]),
+            refused: HashSet::new(),
             tree: SnapshotTree {
                 root,
                 sites: HashMap::new(),
@@ -239,7 +243,7 @@ impl SnapshotTree {
                 .expect("internal: every queued body is pending");
             walk.body(&pending, heap);
         }
-        walk.tree
+        Some(walk.tree)
     }
 }
 
@@ -286,7 +290,10 @@ impl Walk<'_> {
                 let block_id = heap.code_id(block);
                 if self.walked.insert(block_id) {
                     // A block's sends are sites of its home's family.
-                    let snapshot = Snapshot::take(block, heap, self.caches, base, None);
+                    let Some(snapshot) = Snapshot::take(block, heap, self.caches, base, None)
+                    else {
+                        continue;
+                    };
                     let block_weight = pending
                         .chain_weight
                         .saturating_add(cached_weight(self.caches, &snapshot));
@@ -410,7 +417,13 @@ impl Walk<'_> {
         let snapshot = match self.tree.callees.get(&code_id) {
             Some(snapshot) => snapshot.clone(),
             None => {
-                let snapshot = Snapshot::take(code, heap, self.caches, base, None);
+                if self.refused.contains(&code_id) {
+                    return CalleeFacts::Other;
+                }
+                let Some(snapshot) = Snapshot::take(code, heap, self.caches, base, None) else {
+                    self.refused.insert(code_id);
+                    return CalleeFacts::Other;
+                };
                 self.record_budget(code, code_id, heap);
                 self.tree.callees.insert(code_id, snapshot.clone());
                 snapshot
@@ -638,6 +651,7 @@ mod tests {
                     ..Limits::STANDARD
                 },
             )
+            .expect("a compiled body is snapshotted")
         })
     }
 

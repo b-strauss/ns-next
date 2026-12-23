@@ -929,10 +929,16 @@ check").
   forwarding's, which is idempotent on purpose.
 
   What a body keeps of answers is bounded: at most five questions an
-  instruction, each 24 bytes and 4 a range, and, where the answers of a
-  question together could pass `ANSWER_LIMIT`, 2^23 ranges, the tainted
-  registers alone, so at most 32 MiB of ranges a question for a crafted
-  body and a few hundred bytes for a compiled one
+  instruction, each 24 bytes and 4 a range, and no more of them than come to
+  `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however its registers lie
+  (`most_sets_kept`). Every compiled body has room for all its questions and
+  keeps a few hundred bytes. A crafted one of thousands of registers may
+  not: the forward pass's answers alone can come to hundreds of millions of
+  ranges, and none can be cut short, since a tainted register left out may
+  be a stale handle. So where the walk needs a set of such a body and there
+  is no room, the body's sets go, and those of the next frames that run it
+  are filled, as many as fit (`fill_as_many_as_fit`): asking again costs a
+  pass over the body for as many questions as fit, never memory
   ([compiler.md](compiler.md), "What a body still needs").
 
   A frame object traced as it lies takes no dropped register either: a

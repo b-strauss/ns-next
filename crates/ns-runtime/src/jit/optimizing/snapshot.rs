@@ -1141,8 +1141,9 @@ impl DeadSets {
     /// The sets of `code`: as an activation that `retaining` says made a
     /// block naming its registers by reference needs them, or, for `None`,
     /// the tainted registers alone, while every variable is kept
-    /// (`Heap::keeps_every_variable`).
-    pub(crate) fn of_code(code: &CompiledCode, retaining: Option<bool>) -> DeadSets {
+    /// (`Heap::keeps_every_variable`). `None` for a body whose sets are too
+    /// many to hold at once (`leftovers::RegisterSets::answer`).
+    pub(crate) fn of_code(code: &CompiledCode, retaining: Option<bool>) -> Option<DeadSets> {
         let mut asks = Vec::with_capacity(code.instruction_count() * 2);
         for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
             let Some(retaining) = retaining else {
@@ -1156,20 +1157,19 @@ impl DeadSets {
                 asks.push((program_counter, Asked::InSend { retaining }));
             }
         }
+        let answers = code.answer_registers_at(&asks)?;
         let mut sets = DeadSets {
             before: vec![Vec::new(); code.instruction_count()],
             in_send: vec![Vec::new(); code.instruction_count()],
         };
-        for ((program_counter, asked), registers) in
-            asks.iter().zip(code.answer_registers_at(&asks))
-        {
+        for ((program_counter, asked), registers) in asks.iter().zip(answers) {
             let found = match asked {
                 Asked::InSend { .. } => &mut sets.in_send,
                 _ => &mut sets.before,
             };
             found[*program_counter as usize] = registers;
         }
-        sets
+        Some(sets)
     }
 
     /// The registers needed no more before the instruction at
@@ -1193,22 +1193,25 @@ impl DeadSets {
 /// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
 /// as the heap says, whose every change frees all optimized code
 /// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
-/// follows the other rule.
+/// follows the other rule. `None` as `DeadSets::of_code` says.
 pub(crate) fn dead_sets_of(
     code: &CompiledCode,
     keeps_every_variable: bool,
-) -> (Arc<DeadSets>, Option<Arc<DeadSets>>) {
+) -> Option<(Arc<DeadSets>, Option<Arc<DeadSets>>)> {
     if keeps_every_variable {
-        return (Arc::new(DeadSets::of_code(code, None)), None);
+        return Some((Arc::new(DeadSets::of_code(code, None)?), None));
     }
     let retaining = code
         .body()
         .created_blocks()
         .any(|block| block.code.outer_reach > 0);
-    (
-        Arc::new(DeadSets::of_code(code, Some(retaining))),
-        retaining.then(|| Arc::new(DeadSets::of_code(code, Some(false)))),
-    )
+    let dead = Arc::new(DeadSets::of_code(code, Some(retaining))?);
+    let nilled = if retaining {
+        Some(Arc::new(DeadSets::of_code(code, Some(false))?))
+    } else {
+        None
+    };
+    Some((dead, nilled))
 }
 
 impl Snapshot {
@@ -1231,14 +1234,17 @@ impl Snapshot {
 
     /// The snapshot of `code`, its sends' cells found from
     /// `feedback_base`, for the copy `customization` names; the body and
-    /// its blocks are registered with `heap` if they were not yet.
+    /// its blocks are registered with `heap` if they were not yet. `None`
+    /// for a body whose dead registers are too many (`dead_sets_of`), which
+    /// is neither optimized nor inlined.
     pub(crate) fn take(
         code: &Rc<CompiledCode>,
         heap: &mut Heap,
         caches: &InlineCaches,
         feedback_base: FeedbackBase,
         customization: Option<Customization>,
-    ) -> Snapshot {
+    ) -> Option<Snapshot> {
+        let (dead, nilled) = dead_sets_of(code, heap.keeps_every_variable())?;
         let instructions = code.instructions();
         let float = heap.float_dispatch_id();
         let fallback_taken = instructions
@@ -1254,8 +1260,7 @@ impl Snapshot {
                 _ => false,
             })
             .collect();
-        let (dead, nilled) = dead_sets_of(code, heap.keeps_every_variable());
-        Snapshot {
+        Some(Snapshot {
             code_id: heap.code_id(code),
             facts: BodyFacts::of_code(code),
             feedback_base,
@@ -1271,7 +1276,7 @@ impl Snapshot {
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,
             literal_rows: Self::literal_rows_of(code, heap),
-        }
+        })
     }
 
     /// Each instruction's row of the literal table (`literal_rows`), the
@@ -1396,7 +1401,8 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.instructions.len(), code.instruction_count());
             assert!(matches!(
                 snapshot.instructions[1],
@@ -1441,7 +1447,8 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             let SnapshotInstruction::MakeClosure {
                 block: block_id,
                 parameter_count,
@@ -1523,7 +1530,8 @@ mod tests {
         interpreter.enter(|mutator| {
             let base = mutator.caches.base_for(&code);
             assert!(!mutator.caches.note_trap(base, fallback_send_site));
-            let snapshot = Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None);
+            let snapshot = Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None)
+                .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.sites.len(), code.instruction_count());
             assert_eq!(
                 snapshot.sites[send_index].map(|facts| facts.site),
@@ -1565,7 +1573,8 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+            )
+            .expect("a compiled body is snapshotted");
             for facts in snapshot.sites.iter().flatten() {
                 assert!(facts.executed && facts.trapped, "site {}", facts.site);
             }

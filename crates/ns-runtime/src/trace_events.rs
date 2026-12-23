@@ -560,6 +560,9 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
+    /// The registers dead at each of the body's instructions come to more
+    /// than an optimizing compile takes, which only a crafted image holds.
+    TooManyDeadRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:
     /// the check's source file and line (`check`).
@@ -577,6 +580,7 @@ impl CompileRefusal {
             crate::jit::Refusal::ZoneFull => CompileRefusal::ZoneFull,
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
+            crate::jit::Refusal::TooManyDeadRegisters => CompileRefusal::TooManyDeadRegisters,
             crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
@@ -586,6 +590,7 @@ impl CompileRefusal {
         match self {
             CompileRefusal::JitOff => "jit-off",
             CompileRefusal::TooManyInstructions => "too-many-instructions",
+            CompileRefusal::TooManyDeadRegisters => "too-many-dead-registers",
             CompileRefusal::Unassembled => "unassembled",
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",

@@ -4267,7 +4267,7 @@ mod tests {
             Vec::new(),
             Span::new(0, 0),
         );
-        let (dead, nilled) = dead_sets_of(&code, false);
+        let (dead, nilled) = dead_sets_of(&code, false).expect("a compiled body is snapshotted");
         Snapshot {
             code_id: CodeId::from_raw(0),
             facts: BodyFacts::of_code(&code),

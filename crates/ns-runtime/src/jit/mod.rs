@@ -1459,6 +1459,11 @@ pub(crate) enum Refusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump (`JitStatistics::bodies_exiting_at_once`).
     ExitsAtOnce,
+    /// The registers dead at each of the body's instructions, which an
+    /// optimizing compile takes at once, come to more ranges than it may
+    /// hold (`leftovers::RegisterSets::answer`): a crafted body's, and for
+    /// good, since the body alone decides it.
+    TooManyDeadRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions answers with a refusal rather than a
     /// panic: the check's source file and line
@@ -5570,6 +5575,7 @@ fn compile_into_slot(
             Refusal::TooManyInstructions
             | Refusal::Unassembled(_)
             | Refusal::TooLarge
+            | Refusal::TooManyDeadRegisters
             | Refusal::Internal(_),
         ) => {
             code.jit.refuse();
@@ -7433,6 +7439,10 @@ fn inlines(
         candidate.customization,
         &optimizing::plan::Limits::STANDARD,
     );
+    // A body no compile takes inlines nothing.
+    let Some(tree) = tree else {
+        return false;
+    };
     let plan = optimizing::plan::plan(
         &tree,
         optimizing::Speculation::at_version(candidate.code.jit.optimized_version(candidate.key)),
@@ -7856,8 +7866,11 @@ fn optimize(
         // The check a test fails (`JitState::fail_optimizing_compiles`),
         // which no other build makes.
         assert!(!failing, "internal: the test's failed check");
+        let Some(tree) = &tree else {
+            return (Err(Refusal::TooManyDeadRegisters), None);
+        };
         let (compiled, decisions) = optimizing::compile_tree_explained(
-            &tree,
+            tree,
             macro_assembler,
             role,
             settings.futures_exit,
@@ -8437,8 +8450,11 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     // As the copy's compile is guarded (`optimize`).
     let heap = &mutator.heap;
     let (compiled, decisions) = optimizing::internal_failures::refusing(false, || {
+        let Some(tree) = &tree else {
+            return (Err(Refusal::TooManyDeadRegisters), None);
+        };
         let (compiled, decisions) = optimizing::compile_twin(
-            &tree,
+            tree,
             macro_assembler,
             twin_compile.role,
             settings.futures_exit,
