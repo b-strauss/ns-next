@@ -995,9 +995,9 @@ each register `bytecode::leftovers` answers. A suspension drops the same in
 its copy; a divorce asks `Returned` and drops only in the object of a frame
 that retains its registers, any other keeping `nil`; and an exit of
 optimized code writes the dead word into every register its point does not
-list. A register wrongly called dead is a wrong value at
-exit status 0, one wrongly kept an object held longer or a stale handle
-traced. What is asked is `leftovers::Asked`: `Before` the instruction the
+list but the body's own arguments, which its sender stored. A register
+wrongly called dead is a wrong value at exit status 0, one wrongly kept an
+object held longer or a stale handle traced. What is asked is `leftovers::Asked`: `Before` the instruction the
 frame stands at; `InSend` where its callee delivers; `Returned` at a
 divorce; `Tainted`, the leftovers alone, while a debugger or an evaluation
 keeps every variable. A callee's argument is its sender's slot, dead only
