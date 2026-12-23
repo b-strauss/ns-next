@@ -22,6 +22,7 @@ use super::values::StopValues;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
+use crate::heap::walk::{Scope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
@@ -41,17 +42,21 @@ pub(crate) enum StackFrame {
     Suspended(Root),
 }
 
-/// A frame of the stopped run as one command reads it.
-#[derive(Clone, Copy)]
-enum Frame<'gc> {
-    Running(ActivationReference),
-    Suspended(FrameReference<'gc>),
-}
-
 impl StackFrame {
-    fn read<'gc>(&self, heap: &Heap<'gc>) -> Frame<'gc> {
+    /// The frame `cursor` stands at, kept for a stop.
+    pub(crate) fn of_scope<'gc>(heap: &Heap<'gc>, cursor: ScopeCursor<'gc>) -> StackFrame {
+        match cursor.scope() {
+            Scope::Standing(activation) => StackFrame::Running(activation),
+            Scope::Suspended(frame) => {
+                StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
+            }
+        }
+    }
+
+    /// The frame as one command reads it.
+    pub(crate) fn read<'gc>(&self, heap: &Heap<'gc>) -> ScopeCursor<'gc> {
         match self {
-            StackFrame::Running(activation) => Frame::Running(*activation),
+            StackFrame::Running(activation) => ScopeCursor::standing(*activation),
             StackFrame::Suspended(root) => {
                 let Some(frame) = heap
                     .fetch(root)
@@ -60,117 +65,58 @@ impl StackFrame {
                 else {
                     unreachable!("internal: the stop holds a suspended frame's frame object")
                 };
-                Frame::Suspended(frame)
+                ScopeCursor::in_object(frame)
             }
         }
     }
 }
 
-impl<'gc> Frame<'gc> {
-    fn kind(self, heap: &Heap<'gc>) -> ActivationKind<'gc> {
-        match self {
-            Frame::Running(activation) => heap.activation_kind(activation),
-            Frame::Suspended(frame) => heap.frame_kind(frame).activation_kind(),
-        }
-    }
-
-    fn code(self, heap: &Heap<'gc>) -> Rc<CompiledCode> {
-        match self {
-            Frame::Running(activation) => heap.activation_code(activation),
-            Frame::Suspended(frame) => heap.frame_code(frame).unwrap_or_else(|| {
-                unreachable!("internal: a suspended frame names its code, as its resumption needs")
-            }),
-        }
-    }
-
-    fn program_counter(self, heap: &Heap<'gc>) -> usize {
-        match self {
-            Frame::Running(activation) => heap.activation_program_counter(activation),
-            Frame::Suspended(frame) => heap.frame_stored_program_counter(frame),
-        }
-    }
-
-    fn receiver(self, heap: &Heap<'gc>) -> Value<'gc> {
-        match self {
-            Frame::Running(activation) => heap.activation_receiver(activation),
-            Frame::Suspended(frame) => heap.frame_receiver(frame),
-        }
-    }
-
-    fn current_class(self, heap: &Heap<'gc>) -> Option<ClassReference<'gc>> {
-        match self {
-            Frame::Running(activation) => heap.activation_current_class(activation),
-            Frame::Suspended(frame) => heap.frame_current_class(frame),
-        }
-    }
-
-    /// The frame the closure this frame runs captured; `None` for a frame
-    /// that runs no closure.
-    fn captured(self, heap: &Heap<'gc>) -> Option<FrameReference<'gc>> {
-        match self {
-            Frame::Running(activation) => heap.activation_captured(activation),
-            Frame::Suspended(frame) => heap.frame_captured(frame),
-        }
-    }
-
-    /// The register's value, `None` once it was dropped after its last read
-    /// (`Heap::activation_held`).
-    fn register(self, heap: &Heap<'gc>, register: u16) -> Option<Value<'gc>> {
-        match self {
-            Frame::Running(activation) => heap.activation_held(activation, register),
-            Frame::Suspended(frame) => heap.frame_held(frame, register),
-        }
-    }
-}
-
 /// The run's frames, innermost first, down to its base. The activations
-/// on the activation stack are walked from the top through each sender
-/// down to the run's floor (`Heap::activation_position`): the activations
-/// below belong to the host's sends that started this run, which the stop
-/// does not show. An activation whose sender is suspended
-/// (`Heap::activation_suspended_sender`) -- the suspend stress mode
-/// suspends every activation of the run into its frame object and resumes
-/// the top one -- returns to that frame rather than to the one below it,
-/// and the walk goes on through the senders the suspended frames name
-/// (`Heap::frame_sender`) until one names none. That chain stays within
+/// on the activation stack are walked from the top down to the run's floor
+/// (`Heap::lies_above`): the activations below belong to the host's sends
+/// that started this run, which the stop does not show. An activation
+/// whose sender is suspended -- the suspend stress mode suspends every
+/// activation of the run into its frame object and resumes the top one --
+/// returns to that frame rather than to the one below it, and the walk
+/// goes on through the senders the suspended frames name
+/// (`ScopeCursor::sender`) until one names none. That chain stays within
 /// the run: only the run's own safepoint suspends, only its activations
 /// at its floor or above, and the lowest of them names no sender, since it
 /// returns below the floor. Walked once per stop, which pushes and pops
 /// nothing, so that reading every frame's variables costs the stack's
 /// depth, not its square.
 ///
-/// A floor of 0 walks every run's frames: an activation whose sender is
-/// suspended was resumed above the activations below the suspending run's
-/// floor, so the walk goes on from the one below it once the suspended
-/// chain ends -- below the floor of a stop, which ends the walk there.
-pub(crate) fn frames(mutator: &Mutator<'_>, floor: usize) -> Vec<StackFrame> {
+/// The outermost position as the floor walks every run's frames: an
+/// activation whose sender is suspended was resumed above the activations
+/// below the suspending run's floor, so the walk goes on from the one below
+/// it once the suspended chain ends -- below the floor of a stop, which
+/// ends the walk there.
+pub(crate) fn frames(mutator: &Mutator<'_>, floor: StackPosition) -> Vec<StackFrame> {
     let heap = &mutator.heap;
     let mut frames = Vec::new();
-    let mut next = heap.top_activation();
-    while let Some(activation) = next {
-        if heap.activation_position(activation) < floor {
+    for activation in heap.standing_activations() {
+        if !heap.lies_above(activation, floor) {
             break;
         }
         frames.push(StackFrame::Running(activation));
-        let mut suspended = heap.activation_suspended_sender(activation);
-        while let Some(frame) = suspended {
+        let mut sender = ScopeCursor::standing(activation).sender(heap);
+        while let Some(cursor) = sender
+            && let Scope::Suspended(frame) = cursor.scope()
+        {
             debug_assert!(
                 heap.frame_is_suspended(frame),
                 "internal: a suspended activation's sender is suspended until it returns to it"
             );
-            frames.push(StackFrame::Suspended(
-                heap.stash(Value::object(heap.frame_object(frame))),
-            ));
-            suspended = heap.frame_sender(frame);
+            frames.push(StackFrame::of_scope(heap, cursor));
+            sender = cursor.sender(heap);
         }
-        next = heap.activation_sender(activation);
     }
     frames
 }
 
 /// The instance of every initializer activation of the stack, innermost
 /// first, an instance whose initializer runs at several levels once for
-/// each, read by the walk `frames` makes with a floor of 0: the
+/// each, read by the walk `frames` makes of every run: the
 /// instances whose construction is still running. An initializer
 /// activation stays on the stack until its factory's `CompleteInstance`
 /// is the next instruction, so no factory runs for an instance without one
@@ -182,7 +128,7 @@ pub(crate) fn constructions_running<'gc>(
     mutator: &Mutator<'gc>,
 ) -> Vec<crate::heap::ObjectReference<'gc>> {
     let heap = &mutator.heap;
-    frames(mutator, 0)
+    frames(mutator, StackPosition::OUTERMOST)
         .iter()
         .filter_map(|frame| {
             let frame = frame.read(heap);
@@ -205,19 +151,6 @@ pub(crate) fn running_body(
     Option<Rc<BodyMetadata>>,
 ) {
     body_of(mutator, &StackFrame::Running(activation))
-}
-
-/// `body_of` for an activation suspended into the frame object `frame`
-/// holds: what a step floods for a frame it waits to be resumed.
-pub(crate) fn suspended_body(
-    mutator: &mut Mutator<'_>,
-    frame: &Root,
-) -> (
-    Rc<CompiledCode>,
-    Option<BodyOrigin>,
-    Option<Rc<BodyMetadata>>,
-) {
-    body_of(mutator, &StackFrame::Suspended(frame.clone()))
 }
 
 /// The body `frame` runs, which declaration it belongs to, and its
@@ -292,7 +225,7 @@ enum KindKey {
 }
 
 /// The key of `frame`, which runs `code`.
-fn body_key<'gc>(heap: &Heap<'gc>, frame: Frame<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
+fn body_key<'gc>(heap: &Heap<'gc>, frame: ScopeCursor<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
     let class_key = |class: ClassReference<'gc>| heap.object_identity_key(class);
     let kind = match frame.kind(heap) {
         ActivationKind::Method(selector) => KindKey::Method(selector),
@@ -344,10 +277,7 @@ fn named_body(
 /// The frame object of `frame`: a running activation's, reified for it,
 /// or the one a suspended activation lives in.
 pub(crate) fn reified<'gc>(heap: &mut Heap<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
-    match frame.read(heap) {
-        Frame::Running(activation) => heap.reify(activation),
-        Frame::Suspended(frame) => frame,
-    }
+    frame.read(heap).reified(heap)
 }
 
 /// Which declaration's member `frame` runs (`origin_of`), read without
@@ -401,8 +331,7 @@ pub(crate) fn code(heap: &Heap<'_>, frame: &StackFrame) -> Rc<CompiledCode> {
 
 /// The program counter `frame` stores: the instruction it goes on from.
 pub(crate) fn program_counter(heap: &Heap<'_>, frame: &StackFrame) -> u32 {
-    u32::try_from(frame.read(heap).program_counter(heap))
-        .expect("internal: a program counter fits its frame word")
+    frame.read(heap).program_counter(heap)
 }
 
 /// The frame `hops` closures' captured frames out from a stopped frame,
@@ -531,23 +460,12 @@ pub(crate) fn outer_frame(
         }
         let restarted = mutator.breakpoints.restarted.holds(heap, target);
         let code = heap.frame_code(target)?;
-        let (read, program_counter) = match heap.frame_activation(target) {
-            Some(activation) => (
-                Frame::Running(activation),
-                Some(heap.activation_program_counter(activation)),
-            ),
-            // A frame object names its kind and class alike whether its
-            // activation is suspended or returned.
-            None => (
-                Frame::Suspended(target),
-                heap.frame_is_suspended(target)
-                    .then(|| heap.frame_stored_program_counter(target)),
-            ),
-        };
+        let running = ScopeCursor::of_running_frame(heap, target);
+        let program_counter = running.map(|scope| scope.program_counter(heap));
+        // A frame object names its kind and class alike whether its
+        // activation is suspended or returned.
+        let read = running.unwrap_or_else(|| ScopeCursor::in_object(target));
         let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
-        let program_counter = program_counter.map(|program_counter| {
-            u32::try_from(program_counter).expect("internal: a program counter fits its frame word")
-        });
         (code, origin, program_counter, restarted)
     };
     let metadata = origin
@@ -578,7 +496,7 @@ pub(crate) fn stack_trace(
         let heap = &mutator.heap;
         let frame = stack_frame.read(heap);
         let kind = frame.kind(heap);
-        let program_counter = frame.program_counter(heap);
+        let program_counter = frame.program_counter(heap) as usize;
         let location = named
             .origin
             .as_ref()
@@ -615,7 +533,11 @@ pub(crate) fn stack_trace(
 
 /// The name of `frame`, which belongs to the declaration `origin` names,
 /// as the stack trace names it (`frame_name`).
-fn name_of<'gc>(mutator: &Mutator<'gc>, frame: Frame<'gc>, origin: Option<&BodyOrigin>) -> String {
+fn name_of<'gc>(
+    mutator: &Mutator<'gc>,
+    frame: ScopeCursor<'gc>,
+    origin: Option<&BodyOrigin>,
+) -> String {
     let heap = &mutator.heap;
     let owner = origin.and_then(|origin| qualified_name(mutator, &origin.mixin));
     frame_name(
@@ -648,12 +570,9 @@ pub(crate) fn frame_code(
         let body = name_of(mutator, read, origin.as_ref());
         let program_counter = program_counter(heap, stack_frame);
         let bytecode = crate::bytecode::disassemble_marked(&code, &body, Some(program_counter));
-        let activation = match read {
-            Frame::Running(activation) if heap.activation_is_compiled(activation) => {
-                Some(activation)
-            }
-            Frame::Running(_) | Frame::Suspended(_) => None,
-        };
+        let activation = read
+            .activation()
+            .filter(|activation| heap.activation_is_compiled(*activation));
         (body, bytecode, activation)
     };
     let machine = activation
@@ -694,7 +613,7 @@ fn frame_kind(kind: ActivationKind<'_>) -> FrameKind {
 fn origin_of<'gc>(
     heap: &Heap<'gc>,
     members: &MemberIndexes,
-    frame: Frame<'gc>,
+    frame: ScopeCursor<'gc>,
     code: &Rc<CompiledCode>,
 ) -> Option<BodyOrigin> {
     let level_mixin = |class: ClassReference<'gc>| {
@@ -1378,8 +1297,9 @@ pub(crate) fn available(
 pub(crate) fn can_start_again(heap: &Heap<'_>, stack_frame: &StackFrame) -> bool {
     let code = code(heap, stack_frame);
     let frame = stack_frame.read(heap);
-    crate::interpreter::unwind::can_start_again(&code, frame.program_counter(heap), |register| {
-        frame.register(heap, register).is_some()
+    let program_counter = frame.program_counter(heap) as usize;
+    crate::interpreter::unwind::can_start_again(&code, program_counter, |register| {
+        frame.held(heap, register).is_some()
     })
 }
 
@@ -1407,36 +1327,25 @@ pub(crate) fn code_is_shipped(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) ->
 }
 
 /// Answers what `read` answers with the reader of `stack_frame`, which
-/// runs `code`: the frame read where it stands, and the registers the
-/// leftover analysis finds tainted before its stored program counter.
+/// runs `code`: the frame read where it stands.
 fn with_reader<'gc, T>(
     heap: &Heap<'gc>,
     stack_frame: &StackFrame,
     code: &Rc<CompiledCode>,
     read: impl FnOnce(&Reader<'_, 'gc>) -> T,
 ) -> T {
-    let frame = stack_frame.read(heap);
-    let program_counter = u32::try_from(frame.program_counter(heap))
-        .expect("internal: a program counter fits its frame word");
-    let tainted = heap.tainted_before(code, program_counter).to_vec();
     read(&Reader {
         heap,
-        frame,
+        frame: stack_frame.read(heap),
         code,
-        tainted: &tainted,
     })
 }
 
 /// What reads one stopped frame's variables.
 struct Reader<'reader, 'gc> {
     heap: &'reader Heap<'gc>,
-    frame: Frame<'gc>,
+    frame: ScopeCursor<'gc>,
     code: &'reader CompiledCode,
-    /// The registers tainted before the frame's stored program counter
-    /// (`Heap::tainted_before`): the leftover analysis's, with the
-    /// temporaries of every inlined block whose evaluation the frame does
-    /// not stand in.
-    tainted: &'reader [Range<u16>],
 }
 
 impl<'gc> Reader<'_, 'gc> {
@@ -1454,9 +1363,8 @@ impl<'gc> Reader<'_, 'gc> {
     /// stretch of theirs (`leftovers::with_ended_temporaries`), which the
     /// check keeps the reader from.
     fn own(&self, register: u16) -> Option<Value<'gc>> {
-        let tainted = self.tainted.iter().any(|range| range.contains(&register));
-        (is_named_register(self.code, register) && !tainted)
-            .then(|| self.frame.register(self.heap, register))
+        is_named_register(self.code, register)
+            .then(|| self.frame.shown(self.heap, register))
             .flatten()
     }
 
@@ -1489,27 +1397,12 @@ impl<'gc> Reader<'_, 'gc> {
         if !is_named_register(&code, register) {
             return None;
         }
-        // A running frame's registers are its activation's, read only
-        // where the leftover analysis calls them live, as the frame's own.
-        let running_at = match self.heap.frame_activation(target) {
-            Some(activation) => Some(self.heap.activation_program_counter(activation)),
-            None => self
-                .heap
-                .frame_is_suspended(target)
-                .then(|| self.heap.frame_stored_program_counter(target)),
+        // A running frame's registers are read only where the leftover
+        // analysis calls them live, as the frame's own.
+        let value = match ScopeCursor::of_running_frame(self.heap, target) {
+            Some(running) => running.shown(self.heap, register)?,
+            None => self.heap.frame_held(target, register)?,
         };
-        if let Some(program_counter) = running_at {
-            let program_counter = u32::try_from(program_counter).ok()?;
-            let tainted = self
-                .heap
-                .tainted_before(&code, program_counter)
-                .iter()
-                .any(|range| range.contains(&register));
-            if tainted {
-                return None;
-            }
-        }
-        let value = self.heap.frame_held(target, register)?;
         let decoded = !self.heap.frame_registers_kept(target);
         let dropped = decoded
             && value.is_nil()

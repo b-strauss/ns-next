@@ -6331,7 +6331,7 @@ contract", "Observers"). `Exception>>invokeNextHandler` walked the
 senders through `activationSender:`, which reified every activation it
 passed -- a frame object each; it now steps with one leaf,
 `activationNextHandler:ifFail:`, which walks the frames along
-`interpreter::unwind`'s `WalkedActivation` -- live, then suspended -- and
+`heap/walk.rs`'s `ScopeCursor` -- live, then suspended -- and
 reifies only the next enabled `on:do:` activation it answers, as Cog's
 `primitiveFindHandlerContext` marries only the context it finds.
 `activationIsActiveHandler:ifFail:` lost its only caller and is gone. A

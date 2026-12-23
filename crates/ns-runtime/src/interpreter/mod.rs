@@ -35,6 +35,7 @@ use std::rc::Rc;
 use crate::Symbol;
 use crate::compiler::Lowering;
 use crate::hash::IdentityMap;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
@@ -44,7 +45,6 @@ use crate::types::*;
 use crate::vm::{Checked, Plain, RunMode};
 pub(crate) use metaclass::MetaclassMixins;
 pub(crate) use reclaim::{MixinReclaimMemo, ReclaimBuffers};
-use unwind::WalkedActivation;
 
 // `inline_cache` is `pub(crate)`, so `FeedbackBase` on its own would be
 // visible only inside this crate; re-exporting it through `interpreter`
@@ -2567,18 +2567,18 @@ impl<'gc> Mutator<'gc> {
     /// The activation directly above the running activation of `frame`,
     /// the one it sent to: the next stack frame while the frame is married;
     /// while it is suspended, the one a walk from the top of the stack meets
-    /// just before it (`WalkedActivation::sender`), which reifies nothing.
-    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<WalkedActivation<'gc>> {
+    /// just before it (`ScopeCursor::sender`), which reifies nothing.
+    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
         if let Some(activation) = self.heap.frame_activation(frame) {
             return self
                 .heap
                 .activation_above(activation)
-                .map(WalkedActivation::Live);
+                .map(ScopeCursor::standing);
         }
         let mut above = None;
-        let mut current = self.heap.top_activation().map(WalkedActivation::Live);
+        let mut current = ScopeCursor::innermost(&self.heap);
         while let Some(walked) = current {
-            if walked.is_activation_of(&self.heap, frame) {
+            if walked.is_scope_of(&self.heap, frame) {
                 return above;
             }
             above = Some(walked);
@@ -2591,14 +2591,14 @@ impl<'gc> Mutator<'gc> {
     /// the unwinder pushed for a VM error (`Continuation::VmErrorSignalled`),
     /// or the kernel's own `Object>>doesNotUnderstand:` -- §5.5's error, the
     /// VM's as much as any other, though `Kernel.ns` signals it.
-    pub(crate) fn holds_the_depth_reserve(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn holds_the_depth_reserve(&self, activation: ScopeCursor<'gc>) -> bool {
         activation.signals_a_vm_error(&self.heap) || self.is_kernel_does_not_understand(activation)
     }
 
     /// Whether `activation` runs the kernel's `Object>>doesNotUnderstand:`,
     /// not an override of it: the one method of that selector whose current
     /// class is `Object` itself.
-    pub(crate) fn is_kernel_does_not_understand(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn is_kernel_does_not_understand(&self, activation: ScopeCursor<'gc>) -> bool {
         let object = self.builtin_class(BuiltinClass::Object);
         match activation.kind(&self.heap) {
             ActivationKind::Method(selector) => {

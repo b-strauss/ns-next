@@ -4173,7 +4173,7 @@ with an argument that is no `Message` fails inside the handler, on
   two calls for one activation answer the same object and the coming
   `ActivationMirror` has an identity by frame already; an activation's
   `sender` — the activation it returns to, the stack frame below it or the
-  suspended frame it returns to (`Heap::frame_sender_frame`;
+  suspended frame it returns to (`ScopeCursor::sender`;
   [execution.md](execution.md), "Suspending and resuming"), or nil at the
   bottom or once it has returned; an activation's `methodName` --
   `'Shape>>area'`, the class declaring the method it runs, named as

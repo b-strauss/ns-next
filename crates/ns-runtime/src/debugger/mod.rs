@@ -41,6 +41,7 @@ pub use remote::{
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::heap::walk::StackPosition;
 use crate::heap::{DEBUGGER_BITS, DEBUGGER_COMMANDS, DEBUGGER_PAUSE, DEBUGGER_STEP, DEBUGGER_STOP};
 use crate::interpreter::{Interpreter, Mutator, Signal};
 use crate::types::NewspeakError;
@@ -163,7 +164,7 @@ pub(crate) struct Stop {
     /// See `Standing::at_header`.
     at_header: bool,
     /// The run's base (`stack.rs`).
-    floor: usize,
+    floor: StackPosition,
     source: CommandSource,
     values: StopValues,
     /// The run's frames, walked at the first command that reads them --
@@ -829,7 +830,7 @@ impl Interpreter {
     /// since the step that reports it began (`stepping::method_left`),
     /// whatever made the stop (`Hits::reason`). A remote that is gone
     /// detaches the debugger, and the program runs on.
-    pub(crate) fn serve_debugger(&mut self, floor: usize) -> Served {
+    pub(crate) fn serve_debugger(&mut self, floor: StackPosition) -> Served {
         if let Some(served) = self.serve_evaluation(floor) {
             return served;
         }
@@ -1037,7 +1038,7 @@ impl Interpreter {
     /// program run on (`Served::Abort`). `None` when no stop is kept: the
     /// answer of an evaluation whose debugger is gone waits for nobody,
     /// and goes with the run (`evaluation::run_ended`).
-    fn serve_evaluation(&mut self, floor: usize) -> Option<Served> {
+    fn serve_evaluation(&mut self, floor: StackPosition) -> Option<Served> {
         #[cfg(debug_assertions)]
         if self.stress_stop.is_some() {
             return Some(self.serve_stress_evaluation());
@@ -1219,7 +1220,7 @@ impl Interpreter {
     /// have removed the breakpoints it would be for: then it is not made, and
     /// the frame's fetch of the slot again decides nothing this reach decided
     /// (`PendingStop::decided_standing`).
-    fn decided(&mut self, decision: conditions::Decision, floor: usize) -> Served {
+    fn decided(&mut self, decision: conditions::Decision, floor: StackPosition) -> Served {
         let conditions::Decision {
             stop,
             failed,
@@ -1260,7 +1261,7 @@ impl Interpreter {
     fn serve_breakpoint(
         &mut self,
         breakpoint: breakpoints::PendingStop,
-        floor: usize,
+        floor: StackPosition,
         decided: Option<Decided>,
         pushed: Option<bool>,
     ) -> Option<Served> {
@@ -1353,7 +1354,7 @@ impl Interpreter {
     /// no breakpoint's token waits for its frame
     /// (`Breakpoints::waits_for_a_fetch`).
     #[cfg(debug_assertions)]
-    pub(crate) fn stop_for_stress(&mut self, floor: usize, may_evaluate: bool) -> bool {
+    pub(crate) fn stop_for_stress(&mut self, floor: StackPosition, may_evaluate: bool) -> bool {
         let evaluates = may_evaluate
             && self.enter(|mutator| {
                 !mutator.breakpoints.evaluating()
@@ -1452,7 +1453,7 @@ impl Interpreter {
     /// stands aside while a debugger is attached, so that it never steps in
     /// the debugger's place.
     #[cfg(debug_assertions)]
-    pub(crate) fn step_for_stress(&mut self, floor: usize, traced_size: usize) {
+    pub(crate) fn step_for_stress(&mut self, floor: StackPosition, traced_size: usize) {
         if self.debugger.is_some() {
             return;
         }
@@ -1460,7 +1461,7 @@ impl Interpreter {
             (
                 mutator.stepping.is_some(),
                 stepping::at_return_point(mutator),
-                mutator.heap.activation_stack_top(),
+                mutator.heap.activation_stack_words(),
             )
         });
         let Some(stress) = &mut self.stress_step else {
@@ -1711,7 +1712,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
     ) -> Served {
         self.stop_standing(reason, returned, floor, source, Standing::ON_TOP)
@@ -1722,7 +1723,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
         standing: Standing,
     ) -> Served {
@@ -1741,7 +1742,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
         standing: Standing,
         after: AfterStop,

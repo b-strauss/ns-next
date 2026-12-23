@@ -79,7 +79,8 @@
 > registers, and the side table of suspended activations with
 > `suspend_activations` and `resume_activation`), `heap/frames.rs` (the
 > reservation the stack's frames lie in, the header's words and the flags
-> word), `heap/object.rs` (the
+> word), `heap/walk.rs` (the one cursor every reader of frames walks them
+> by, and how two frames lie to one another), `heap/object.rs` (the
 > fixed fields of a frame object and a closure, `frame_field` and
 > `closure_field`), `heap/world.rs` (the step state
 > at rest, and its entry),
@@ -434,7 +435,21 @@ pub struct ActivationReference {
   starts above the sender's header, any other above its window -- so a
   run's floor and every comparison of positions stay an ordering, and the
   run's base has returned once the top is back at its position
-  (`Heap::activation_position`, `Heap::activation_stack_top`).
+  (`Heap::position_of`, `Heap::activation_stack_top`).
+- **One walk.** Whoever reads a frame other than the running one reaches it
+  by a `ScopeCursor` (`heap/walk.rs`), which stands at one scope of the run
+  -- an activation on the stack, or one suspended into its frame object --
+  steps to the scope it returns to (`ScopeCursor::sender`), and answers what
+  the scope runs, where it stands, and a register's value or where the
+  register lies (`Place`). How two frames lie to one another, and to a run's
+  floor, is asked of `Heap::lies_above`, `Heap::lies_above_the_top` and
+  `PhysicalFrame::is_above`; a `StackPosition` is a type without an order of
+  its own, and no file but `heap.rs`, `heap/frames.rs` and `heap/walk.rs`
+  compares two stack offsets or follows a caller word, which
+  `tests/frame_walk_split.rs` holds. The collector's pass over the stack,
+  suspension, reification and a frame's push and pop keep their direct
+  access in `heap.rs`: they are the stack's own work, and run on every
+  collection or every return.
 - **Two handle types, not one tagged handle**
   (`r[vm.handle.activation-never-stored]`). `ActivationReference` names a live
   stack frame; `FrameReference` names a frame object and is the only
@@ -526,8 +541,8 @@ every activation it has ever made.
 word — structural, not a field anyone passes on, so no call site can forget
 it, at a block boundary or anywhere else — unless it returns to a suspended
 frame, which its continuation names (`Continuation::ReturnToSuspended`,
-"Suspending and resuming" below). `Heap::frame_sender_frame` answers either as a frame, the
-`sender` leaf's answer. A suspended frame's sender is its `sender` field, the
+"Suspending and resuming" below). `ScopeCursor::sender` answers either, and
+the `sender` leaf the frame of it. A suspended frame's sender is its `sender` field, the
 one place the runtime writes a sender into a frame. A dead frame's `sender` is
 `None`: Smalltalk's semantics for a returned context, and what Primordial Soup
 does on return (`zap->set_sender(nil)`) and lazily in `HasLivingFrame`; the
@@ -734,14 +749,13 @@ limit" below).
 
 **Everything that walks from an activation to its sender goes on into
 suspended frames** (`r[vm.activation.sender-walks-reach-suspended]`):
-`Heap::frame_sender_frame`, which the `sender` leaf answers and the kernel's
-handler search walks; the handler leaves, which read and write registers
-through `frame_local` and `frame_set_local` and the marker through
-`Heap::frame_unwind_marker`; the unwinder ("Unwinding" below); and the depth
-reserve's walks, which follow `interpreter::unwind`'s `WalkedActivation` --
-the live frames, then, past a frame that returns to a suspended frame, the
-suspended frames by their `sender`, reading a suspended `signal`'s error from
-its row (`Heap::frame_signalled_vm_error`). A reader of a live frame's own
+they follow `heap/walk.rs`'s `ScopeCursor` -- the live frames, then, past a
+frame that returns to a suspended frame, the suspended frames by their
+`sender`. So go the `sender` leaf and the kernel's handler search; the
+handler leaves, which read and write registers and read the marker through
+the cursor; the unwinder ("Unwinding" below); the debugger's; and the depth
+reserve's walks, reading a suspended `signal`'s error from its row
+(`Heap::frame_signalled_vm_error`). A reader of a live frame's own
 continuation looks through the wrapper (`Heap::activation_own_continuation`),
 and `activation_set_continuation` replaces only the continuation inside it, so
 a VM error's `signal` resumed above a suspended reserve still holds the
@@ -10893,7 +10907,7 @@ could only end the run as L, uncatchable and under the wrong name.
   `Continuation::VmErrorSignalled`, or the kernel's `doesNotUnderstand:`
   (`Mutator::holds_the_depth_reserve`): above a married frame
   `Heap::activation_above`, above a suspended one the activation a walk down
-  from the top finds returning to it (`WalkedActivation`, "Suspending and
+  from the top finds returning to it (`ScopeCursor`, "Suspending and
   resuming" above). A frame and not a stack offset: a
   frame is divorced on its activation's pop and married to nothing again,
   where an offset is reused, and a later signal at the same offset — possibly

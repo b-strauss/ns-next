@@ -30,6 +30,8 @@ use super::stepping::{FilterDecisions, Holder, StepFilters, inlined_blocks};
 use crate::Root;
 use crate::bytecode::{CompiledCode, Instruction};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
+#[cfg(debug_assertions)]
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, FrameReference, Heap, MixinId};
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::{shipped_module_named_by_id, shipped_module_text};
@@ -2029,14 +2031,9 @@ pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
         stressed.insert(address(&code), Rc::downgrade(&code));
         // A sender suspended into its frame object is resolved once it is
         // resumed, at the safepoint its frame next reaches on top.
-        if mutator
-            .heap
-            .activation_suspended_sender(activation)
-            .is_some()
-        {
-            break;
-        }
-        next = mutator.heap.activation_sender(activation);
+        next = ScopeCursor::standing(activation)
+            .sender(&mutator.heap)
+            .and_then(ScopeCursor::activation);
     }
     settle(mutator);
 }

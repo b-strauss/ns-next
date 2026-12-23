@@ -17,7 +17,8 @@ use super::Arguments;
 use super::breakpoint;
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS, Instruction, UnwindMarker};
-use crate::heap::{ActivationHeader, ActivationReference, FrameReference, Heap};
+use crate::heap::walk::{ScopeCursor, StackPosition};
+use crate::heap::{ActivationHeader, ActivationReference, Heap};
 use crate::types::*;
 
 use super::{DEPTH_RESERVE, EvaluationResult, Mutator, Signal, Step, StepArguments};
@@ -56,149 +57,6 @@ pub(crate) enum UnwindOutcome<'gc> {
     EvaluationEnded { stopped: ActivationReference },
 }
 
-/// An activation a walk from the top of the stack towards the run's base
-/// meets: the live frames first, then -- past a frame whose sender is
-/// suspended (`Continuation::ReturnToSuspended`) -- the frames the
-/// suspended activations live in, each naming its sender. The depth
-/// limit's reserve walks it (`Mutator::overrun_of_the_reserve`,
-/// `Mutator::depth_reserve_held`) without reifying a live frame; neither
-/// is on a hot path.
-#[derive(Clone, Copy)]
-pub(crate) enum WalkedActivation<'gc> {
-    /// An activation on the stack.
-    Live(ActivationReference),
-    /// An activation suspended into its frame.
-    Suspended(FrameReference<'gc>),
-}
-
-impl<'gc> WalkedActivation<'gc> {
-    /// The activation this one returns to: the suspended sender of a live
-    /// frame that has one, else the frame below; a suspended one's sender
-    /// frame. `None` for the run's base and the bottom of the stack.
-    /// Inline into every walk: out of line, it answered the next step
-    /// through memory, written as a tag and a word and read back as one
-    /// wide load, a store-forwarding stall on every step of a handler's
-    /// search (`builtins::activation`'s `next_active_handler`).
-    #[inline(always)]
-    pub(crate) fn sender(self, heap: &Heap<'gc>) -> Option<WalkedActivation<'gc>> {
-        match self {
-            WalkedActivation::Live(activation) => {
-                match heap.activation_suspended_sender(activation) {
-                    Some(sender) => Some(WalkedActivation::Suspended(sender)),
-                    None => heap
-                        .activation_sender(activation)
-                        .map(WalkedActivation::Live),
-                }
-            }
-            WalkedActivation::Suspended(frame) => {
-                heap.frame_sender(frame).map(WalkedActivation::Suspended)
-            }
-        }
-    }
-
-    /// Whether this is the running activation of `frame`.
-    pub(crate) fn is_activation_of(self, heap: &Heap<'gc>, frame: FrameReference<'gc>) -> bool {
-        match self {
-            WalkedActivation::Live(activation) => heap
-                .frame_activation(frame)
-                .is_some_and(|married| married.same(activation)),
-            WalkedActivation::Suspended(suspended) => suspended.same(frame),
-        }
-    }
-
-    /// The activation's receiver.
-    pub(crate) fn receiver(self, heap: &Heap<'gc>) -> Value<'gc> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_receiver(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_receiver(frame),
-        }
-    }
-
-    /// What the activation was activated for.
-    pub(crate) fn kind(self, heap: &Heap<'gc>) -> ActivationKind<'gc> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_kind(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_kind(frame).activation_kind(),
-        }
-    }
-
-    /// The class whose code the activation runs, if any.
-    pub(crate) fn current_class(self, heap: &Heap<'gc>) -> Option<ClassReference<'gc>> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_current_class(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_current_class(frame),
-        }
-    }
-
-    /// Register `index` of the activation.
-    pub(crate) fn local(self, heap: &Heap<'gc>, index: u16) -> Value<'gc> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_local(activation, index),
-            WalkedActivation::Suspended(frame) => heap.frame_local(frame, index),
-        }
-    }
-
-    /// The running activation of `frame`: the stack frame it is married
-    /// to, or the frame itself when it is suspended. `None` once its
-    /// activation has returned.
-    pub(crate) fn of_running_frame(
-        heap: &Heap<'gc>,
-        frame: FrameReference<'gc>,
-    ) -> Option<WalkedActivation<'gc>> {
-        match heap.frame_activation(frame) {
-            Some(activation) => Some(WalkedActivation::Live(activation)),
-            None => heap
-                .frame_is_suspended(frame)
-                .then_some(WalkedActivation::Suspended(frame)),
-        }
-    }
-
-    /// The unwind marker of the code the activation runs, if it carries
-    /// one.
-    pub(crate) fn unwind_marker(self, heap: &Heap<'gc>) -> Option<UnwindMarker> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_unwind_marker(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_unwind_marker(frame),
-        }
-    }
-
-    /// The activation's frame object: a live one reified on the first
-    /// call and the same object on every later one, a suspended one the
-    /// frame it lives in.
-    pub(crate) fn reified(self, heap: &mut Heap<'gc>) -> FrameReference<'gc> {
-        match self {
-            WalkedActivation::Live(activation) => heap.reify(activation),
-            WalkedActivation::Suspended(frame) => frame,
-        }
-    }
-
-    /// The VM error the activation is the `signal` of, if the unwinder
-    /// pushed it to signal one (`Continuation::VmErrorSignalled`).
-    pub(crate) fn signalled_vm_error(self, heap: &Heap<'gc>) -> Option<NewspeakError<'gc>> {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_signalled_vm_error(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_signalled_vm_error(frame),
-        }
-    }
-
-    /// Whether the activation is the base of an expression the debugger
-    /// evaluates (`Continuation::Evaluated`).
-    pub(crate) fn is_evaluation_base(self, heap: &Heap<'gc>) -> bool {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_is_evaluation_base(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_is_evaluation_base(frame),
-        }
-    }
-
-    /// `signalled_vm_error` without cloning the error of a live frame.
-    pub(crate) fn signals_a_vm_error(self, heap: &Heap<'gc>) -> bool {
-        match self {
-            WalkedActivation::Live(activation) => heap.activation_signals_a_vm_error(activation),
-            WalkedActivation::Suspended(frame) => heap.frame_signalled_vm_error(frame).is_some(),
-        }
-    }
-}
-
 /// A signal leaving the running activation. A non-local return is an
 /// unwind to its home, a restart an unwind to the `on:do:` activation it
 /// restarts, and a termination an unwind with no target, which runs every
@@ -216,7 +74,7 @@ impl<'gc> WalkedActivation<'gc> {
 pub(crate) fn unwind_signal<'gc>(
     mutator: &mut Mutator<'gc>,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
 ) -> UnwindOutcome<'gc> {
     if let Signal::Error(error) = &signal
         && let Some(outcome) = start_signalling(mutator, error, floor)
@@ -241,7 +99,7 @@ pub(crate) fn unwind_signal<'gc>(
             // Popped as the unwind below pops, so that every suspended
             // activation of the run comes back onto the stack on the way
             // down and none outlives the run.
-            while mutator.heap.activation_stack_top() > floor {
+            while mutator.heap.activation_stack_top().is_above(floor) {
                 let top = mutator
                     .heap
                     .top_activation()
@@ -293,7 +151,7 @@ pub(crate) fn unwind_signal<'gc>(
 pub(crate) fn unwind<'gc>(
     mutator: &mut Mutator<'gc>,
     pending: PendingUnwind<'gc>,
-    floor: usize,
+    floor: StackPosition,
 ) -> UnwindOutcome<'gc> {
     if breakpoint::follows_unwinds(mutator) {
         unwind_from::<true>(mutator, pending, floor)
@@ -306,10 +164,10 @@ pub(crate) fn unwind<'gc>(
 fn unwind_from<'gc, const FOLLOWED: bool>(
     mutator: &mut Mutator<'gc>,
     mut pending: PendingUnwind<'gc>,
-    floor: usize,
+    floor: StackPosition,
 ) -> UnwindOutcome<'gc> {
     loop {
-        if mutator.heap.activation_stack_top() <= floor {
+        if !mutator.heap.activation_stack_top().is_above(floor) {
             if FOLLOWED {
                 breakpoint::unwind_stopped(mutator);
             }
@@ -345,7 +203,7 @@ fn unwind_from<'gc, const FOLLOWED: bool>(
             .and_then(|frame| mutator.heap.frame_activation(frame))
             .is_some_and(|target| {
                 top.same(target)
-                    && mutator.heap.activation_position(target) >= floor
+                    && mutator.heap.lies_above(target, floor)
                     && (mutator.catches_return(target) || arrives_at_any_frame(&pending.action))
             });
         if arrived {
@@ -411,7 +269,7 @@ fn at_evaluation_base<'gc>(
     mutator: &mut Mutator<'gc>,
     base: ActivationReference,
     pending: PendingUnwind<'gc>,
-    floor: usize,
+    floor: StackPosition,
 ) -> Result<UnwindOutcome<'gc>, PendingUnwind<'gc>> {
     let error = match pending.action {
         UnwindAction::Terminate(error) => return end_at_base(mutator, base, &error),
@@ -493,29 +351,23 @@ fn block_to_run<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
 ) -> Option<Value<'gc>> {
-    let (block_register, complete_register) =
-        match mutator.heap.activation_unwind_marker(activation)? {
-            UnwindMarker::Ensure {
-                block_register,
-                complete_register,
-            }
-            | UnwindMarker::IfCurtailed {
-                block_register,
-                complete_register,
-            } => (block_register, complete_register),
-            UnwindMarker::Handler { .. } => return None,
-        };
-    if !mutator
-        .heap
-        .activation_local(activation, complete_register)
-        .is_nil()
-    {
+    let scope = ScopeCursor::standing(activation);
+    let (block_register, complete_register) = match scope.unwind_marker(&mutator.heap)? {
+        UnwindMarker::Ensure {
+            block_register,
+            complete_register,
+        }
+        | UnwindMarker::IfCurtailed {
+            block_register,
+            complete_register,
+        } => (block_register, complete_register),
+        UnwindMarker::Handler { .. } => return None,
+    };
+    if !scope.register(&mutator.heap, complete_register).is_nil() {
         return None;
     }
-    mutator
-        .heap
-        .activation_set_local(activation, complete_register, Value::boolean(true));
-    Some(mutator.heap.activation_local(activation, block_register))
+    scope.set_register(&mut mutator.heap, complete_register, Value::boolean(true));
+    Some(scope.register(&mutator.heap, block_register))
 }
 
 /// Whether an unwind of `action` arrives at its target whatever the
@@ -578,21 +430,20 @@ fn restart_frame<'gc>(
     target: ActivationReference,
 ) -> UnwindOutcome<'gc> {
     let code = mutator.heap.activation_code(target);
+    let scope = ScopeCursor::standing(target);
     let vector = made_vector(&code, mutator.heap.activation_program_counter(target));
     let named = code.argument_count + HEADER_REGISTERS + code.copied_count;
     for register in named..code.local_count {
         match vector {
             Some((destination, size)) if destination == register => {
-                if let Some(object) = mutator.heap.activation_local(target, register).as_object() {
+                if let Some(object) = scope.register(&mutator.heap, register).as_object() {
                     for index in 0..usize::from(size) {
                         let written = mutator.heap.array_set_element(object, index, Value::nil());
                         debug_assert!(written, "internal: a vector holds its variables");
                     }
                 }
             }
-            _ => mutator
-                .heap
-                .activation_set_local(target, register, Value::nil()),
+            _ => scope.set_register(&mut mutator.heap, register, Value::nil()),
         }
     }
     // The frame's words are the interpreter's: a frame that stopped in
@@ -744,7 +595,7 @@ pub(crate) fn non_boolean_condition<'gc>(
 fn start_signalling<'gc>(
     mutator: &mut Mutator<'gc>,
     error: &NewspeakError<'gc>,
-    floor: usize,
+    floor: StackPosition,
 ) -> Option<UnwindOutcome<'gc>> {
     mutator.kernel?;
     let step = match mutator.signal_vm_error(error.clone()) {
@@ -841,7 +692,7 @@ impl<'gc> Mutator<'gc> {
     /// overrun reports.
     ///
     /// Walks the activations from the top of the stack towards the run's
-    /// base, the suspended ones included (`WalkedActivation::sender`): once
+    /// base, the suspended ones included (`ScopeCursor::sender`): once
     /// per run, since an overrun ends it. Inside an expression the debugger
     /// evaluates, the overrun ends the evaluation, so the walk stops at its
     /// base: an error the program was signalling below it when it stopped
@@ -855,7 +706,7 @@ impl<'gc> Mutator<'gc> {
         // after the walk.
         let mut reported = None;
         let mut above = None;
-        let mut current = self.heap.top_activation().map(WalkedActivation::Live);
+        let mut current = ScopeCursor::innermost(&self.heap);
         while let Some(activation) = current {
             if self.breakpoints.evaluating() && activation.is_evaluation_base(&self.heap) {
                 break;
@@ -891,10 +742,7 @@ impl<'gc> Mutator<'gc> {
     /// is `Exception>>signal`, the `MessageNotUnderstood` it signals says
     /// (`is_finding_its_handler`); before it -- building the exception --
     /// or after it has returned, it is the machinery.
-    fn does_not_understand_is_finding_its_handler(
-        &self,
-        above: Option<WalkedActivation<'gc>>,
-    ) -> bool {
+    fn does_not_understand_is_finding_its_handler(&self, above: Option<ScopeCursor<'gc>>) -> bool {
         let Some(signal) = above else {
             return true;
         };
@@ -912,9 +760,9 @@ impl<'gc> Mutator<'gc> {
     /// with its arguments).
     fn does_not_understand_selector(
         &self,
-        activation: WalkedActivation<'gc>,
+        activation: ScopeCursor<'gc>,
     ) -> Option<ObjectReference<'gc>> {
-        let message = activation.local(&self.heap, 0).as_object()?;
+        let message = activation.register(&self.heap, 0).as_object()?;
         self.kernel_slot(message, BuiltinClass::Message, "selector")?
             .as_object()
             .filter(|selector| self.heap.is_symbol(*selector))
@@ -933,7 +781,7 @@ impl<'gc> Mutator<'gc> {
     /// would grow the interner by one text per failed run.
     fn does_not_understand_error(
         &self,
-        activation: WalkedActivation<'gc>,
+        activation: ScopeCursor<'gc>,
     ) -> Option<NewspeakError<'gc>> {
         let selector = self.does_not_understand_selector(activation)?;
         let text = self.heap.symbol_text(selector)?;
@@ -1035,7 +883,7 @@ impl<'gc> Mutator<'gc> {
 /// built once the walk has found the outermost.
 enum Reported<'gc> {
     Error(NewspeakError<'gc>),
-    DoesNotUnderstand(WalkedActivation<'gc>),
+    DoesNotUnderstand(ScopeCursor<'gc>),
 }
 
 #[cfg(test)]
@@ -1102,7 +950,7 @@ mod tests {
                 .push_activation(header(class), Arguments::NONE, 1)
                 .expect("the stack holds the frame");
             assert_eq!(
-                mutator.heap.activation_position(successor),
+                mutator.heap.position_of(successor),
                 floor,
                 "the successor reuses the target's index"
             );
@@ -1249,7 +1097,7 @@ mod tests {
                     as u64,
                 "the limit word allows the reserve while it is held"
             );
-            let signal_position = mutator.heap.activation_position(signal);
+            let signal_position = mutator.heap.position_of(signal);
             mutator.heap.pop_activation(signal);
             mutator.heap.pop_activation(raised);
             let other = mutator
@@ -1261,7 +1109,7 @@ mod tests {
                 .push_activation(signalling(class), Arguments::NONE, 1)
                 .expect("the stack holds the frame");
             assert_eq!(
-                mutator.heap.activation_position(other_signal),
+                mutator.heap.position_of(other_signal),
                 signal_position,
                 "the second signal takes the first one's index"
             );

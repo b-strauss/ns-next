@@ -29,6 +29,7 @@
 //! `World::collect`, in the same file.
 
 use super::Interpreter;
+use crate::heap::walk::StackPosition;
 
 /// What the run loop goes on with after its safepoint
 /// (`Interpreter::safepoint`).
@@ -140,7 +141,7 @@ impl Interpreter {
     /// restarts a frame or forces one to return.
     #[cold]
     #[inline(never)]
-    pub(crate) fn safepoint(&mut self, floor: usize) -> SafepointOutcome {
+    pub(crate) fn safepoint(&mut self, floor: StackPosition) -> SafepointOutcome {
         // The trace's events are delivered first, before a debugger's
         // stop or a collection, so that the sink hears of them in the order
         // they happened; and again last, whichever way the safepoint ends,
@@ -165,7 +166,7 @@ impl Interpreter {
     }
 
     /// `safepoint`'s work, between its two flushes of the trace.
-    fn serve_safepoint(&mut self, floor: usize) -> SafepointOutcome {
+    fn serve_safepoint(&mut self, floor: StackPosition) -> SafepointOutcome {
         // Whether the pause stress mode's stop is kept for an evaluation
         // its reader began, which this safepoint may serve.
         #[cfg(debug_assertions)]
@@ -207,7 +208,7 @@ impl Interpreter {
             if self.stress_pause.is_some() {
                 // A stop reads every frame of the stack: its schedule is fed
                 // the stack's words beside the traced size.
-                let stack_words = self.enter(|mutator| mutator.heap.activation_stack_top());
+                let stack_words = self.enter(|mutator| mutator.heap.activation_stack_words());
                 let paced_size = size_with_stack(traced_size, stack_words, PAUSE_STACK_WEIGHT);
                 // While an evaluation runs every variable is kept, so one
                 // begun ahead of a collection already asked for would have
@@ -320,7 +321,7 @@ impl Interpreter {
             // costing its code (`code_zone_size`).
             let zone_size = code_zone_size(
                 self.world.code_zone_work(),
-                self.enter(|mutator| mutator.heap.activation_stack_top()),
+                self.enter(|mutator| mutator.heap.activation_stack_words()),
             );
             if let Some(due) = self.stress_zone.as_mut().map(|stress| {
                 let due = stress.due(zone_size);

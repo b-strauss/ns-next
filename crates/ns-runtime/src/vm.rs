@@ -19,6 +19,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal,
 };
+use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
@@ -283,7 +284,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     let (floor, frame, counting) = interpreter.enter_in_run(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
         (
-            mutator.heap.activation_position(base),
+            mutator.heap.position_of(base),
             frame,
             mutator.jit.profile.is_some(),
         )
@@ -313,7 +314,11 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
 /// Out of line and cold: only a profiled run runs it.
 #[cold]
 #[inline(never)]
-fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usize) -> HostResult {
+fn run_counting(
+    interpreter: &mut Interpreter,
+    frame: FrameRegisters,
+    floor: StackPosition,
+) -> HostResult {
     run_from::<Counting>(interpreter, frame, floor)
 }
 
@@ -323,7 +328,7 @@ fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usi
 fn run_from<Mode: RunMode>(
     interpreter: &mut Interpreter,
     mut frame: FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> HostResult {
     // The base activation is a push too, the host's, so the JIT counts its
     // entry and runs its machine code as the stretch does for a push of
@@ -378,7 +383,7 @@ fn run_from<Mode: RunMode>(
 fn run_checked(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> AfterSafepoint {
     let mut arrival = None;
     loop {
@@ -432,7 +437,7 @@ enum AfterSafepoint {
 fn take_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
 ) -> AfterSafepoint {
     match served_safepoint(interpreter, frame, floor, at_loop_head) {
@@ -446,7 +451,7 @@ fn take_safepoint(
 fn served_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     mut at_loop_head: bool,
 ) -> (AfterSafepoint, bool) {
     loop {
@@ -468,7 +473,7 @@ fn served_safepoint(
 fn safepoint_once(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
 ) -> Option<AfterSafepoint> {
     let after = match interpreter.safepoint(floor) {
@@ -617,7 +622,7 @@ fn after_safepoint(
 fn unwind_at_safepoint<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     signal: Signal<'gc>,
 ) -> Option<HostResult> {
     let mut handoff = Handoff {
@@ -673,7 +678,7 @@ fn unwind_at_safepoint<'gc>(
 fn run_stretch<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     arrival: &mut Option<Arrival>,
 ) -> Leave {
     let mut activation = frame.activation;
@@ -2123,7 +2128,7 @@ fn run_wide<'gc, Mode: RunMode>(
     register_base: RegisterBase,
     program_counter: usize,
     feedback_base: FeedbackBase,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> WideOutcome {
     let transfer = match instruction {
@@ -2664,7 +2669,7 @@ fn send_mirror<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     destination: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Option<Transfer> {
     let mirror = mutator.heap.register(register_base, mirror_register);
@@ -2840,7 +2845,7 @@ fn return_from(
     activation: ActivationReference,
     register_base: RegisterBase,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -2854,7 +2859,7 @@ fn non_local_return(
     register_base: RegisterBase,
     program_counter: usize,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -3020,7 +3025,7 @@ fn send<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3065,7 +3070,7 @@ fn invoke<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3095,7 +3100,7 @@ fn deliver<'gc, Mode: RunMode>(
     decided: Result<Step<'gc>, Signal<'gc>>,
     send_arguments: Arguments<'_, 'gc>,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match decided {
@@ -3177,7 +3182,7 @@ fn finish<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let popped = mutator.heap.pop_activation(activation);
@@ -3196,7 +3201,7 @@ fn apply_continuation<'gc>(
     then: Continuation<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = match then {
@@ -3277,7 +3282,7 @@ fn return_to_suspended<'gc>(
     suspended: ReturnToSuspended<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ReturnToSuspended { sender, then } = suspended;
@@ -3297,7 +3302,7 @@ fn arming_withheld<'gc>(
     withheld: ArmingWithheld<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ArmingWithheld { code, then } = withheld;
@@ -3372,7 +3377,7 @@ enum Switched {
 fn machine_code_switch<'gc>(
     mutator: &mut Mutator<'gc>,
     handoff: &mut Handoff,
-    floor: usize,
+    floor: StackPosition,
     mut activation: ActivationReference,
     mut code: Rc<CompiledCode>,
     mut program_counter: usize,
@@ -3498,7 +3503,11 @@ fn machine_code_switch<'gc>(
 /// instruction again interpreted, as it met the future. A breakpoint at
 /// the instruction lets it past again, since it went past it once
 /// (`interpreter::breakpoint::reexecuting`).
-fn reexecute<'gc>(mutator: &mut Mutator<'gc>, floor: usize, handoff: &mut Handoff) -> Transfer {
+fn reexecute<'gc>(
+    mutator: &mut Mutator<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
     if mutator.heap.activation_stack_top() == floor {
         let error = crate::interpreter::future::host_passed_a_future();
         return handoff.exit(mutator.to_host(Err(error)));
@@ -3559,7 +3568,7 @@ fn initialize_instance<Mode: RunMode>(
     argument_count: u16,
     instance: u16,
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let instance = mutator.heap.register(sender.register_base, instance);
@@ -3595,7 +3604,7 @@ fn initialize_superclass<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3643,7 +3652,7 @@ fn initialize_applied_level<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3700,7 +3709,7 @@ fn initialize_slot_refused<'gc>(
     source: u16,
     own_index: u32,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     // A receiver that no longer has the slot is refused whatever the
@@ -3747,7 +3756,7 @@ fn simultaneous_clause_instruction<'gc, Mode: RunMode>(
     activation: ActivationReference,
     program_counter: usize,
     slot: CompactInstruction,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> OutOfLine {
     let transfer = match slot {
@@ -3834,7 +3843,7 @@ fn make_future<'gc>(
     program_counter: usize,
     destination: u16,
     closure: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match make_future_into(mutator, activation, destination, closure) {
@@ -3880,7 +3889,7 @@ fn resolve_future<'gc, Mode: RunMode>(
     program_counter: usize,
     destination: u16,
     source: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = read_local(&mutator.heap, activation, source);
@@ -3913,7 +3922,7 @@ fn load_own_slot_into<'gc>(
     program_counter: usize,
     destination: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match load_own_slot(mutator, activation, own_index) {
@@ -3934,7 +3943,7 @@ fn initialize_slot_provisionally<'gc, Mode: RunMode>(
     program_counter: usize,
     source: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     if Mode::CHECKED
@@ -3969,7 +3978,7 @@ fn force_and_reexecute<'gc>(
     activation: ActivationReference,
     program_counter: usize,
     step: Step<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -3994,7 +4003,7 @@ fn raise<'gc>(
     mutator: &mut Mutator<'gc>,
     program_counter: usize,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     handoff.program_counter = program_counter;
@@ -4006,7 +4015,7 @@ fn raise<'gc>(
 fn raise_from_handoff<'gc>(
     mutator: &mut Mutator<'gc>,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -4029,7 +4038,7 @@ fn raise_from_handoff<'gc>(
 fn unwind<'gc>(
     mutator: &mut Mutator<'gc>,
     mut signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     loop {

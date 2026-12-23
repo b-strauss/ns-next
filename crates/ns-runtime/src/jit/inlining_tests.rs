@@ -202,16 +202,14 @@ pub(crate) fn record_exit(
         return;
     }
     let mut frames = Vec::new();
-    let mut frame = Some(innermost);
     let mut first_arguments = Vec::new();
-    while let Some(activation) = frame {
+    for activation in mutator.heap.standing_from(innermost) {
         frames.push(describe(&mutator.heap, activation));
         let takes_one = mutator.heap.activation_code(activation).argument_count > 0;
         first_arguments.push(takes_one.then(|| {
             let base = mutator.heap.activation_register_base(activation);
             mutator.heap.frame_word_bits(base, 0)
         }));
-        frame = mutator.heap.activation_sender(activation);
     }
     let depth = mutator.heap.activation_depth();
     let counted = mutator.heap.counted_depth();

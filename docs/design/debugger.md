@@ -1105,14 +1105,14 @@ frame").
 
 The run's frames (`stack::frames`) are walked from the top activation
 through each sender down to the run's floor
-(`Heap::activation_position`): the activations below belong to the host's
+(`Heap::lies_above`): the activations below belong to the host's
 sends that started this run, which the stop does not show. Not every
 frame of the run is on the activation stack: a suspension
 (`Heap::suspend_activations`, which the suspend stress mode makes at the
 safepoints its schedule picks; [execution.md](execution.md),
 "Activations") moves every activation of the run into its frame object
 and resumes the top one, whose stack frame then returns to the suspended
-frame (`Heap::activation_suspended_sender`) rather than to the one below.
+frame (`ScopeCursor::sender`, `heap/walk.rs`) rather than to the one below.
 From the activation whose sender is suspended the walk goes on through the
 senders the suspended frames name (`Heap::frame_sender`) until one names
 none. That chain stays within the run: only the run's own safepoint
@@ -3544,7 +3544,7 @@ so that only the frame the program goes on in is flooded, never one the
 unwind passes, which a deep recursion's unwind would otherwise patch, its
 machine code freed, at every frame. The report finds the popped frame as
 the one whose offset lies above the stack's top
-(`Heap::activation_lies_above_the_top`), since nothing is pushed between
+(`Heap::lies_above_the_top`), since nothing is pushed between
 the pop and the report, and every name the step knew it by becomes
 `Holder::Left`, which no activation is (`stepping::popped`) -- for a frame
 returning to a suspended sender before the sender is resumed, which may

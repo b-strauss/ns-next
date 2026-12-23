@@ -249,8 +249,7 @@ impl Heap<'_> {
     /// vectors afresh. Holds numbers only, no handle.
     pub(crate) fn stack_roots_into(&self, roots: &mut StackRoots) {
         roots.clear();
-        for offset in self.stack.offsets() {
-            let activation = self.activation_handle(offset);
+        for activation in self.standing_activations() {
             roots
                 .entered_levels
                 .push(self.activation_entered_level(activation));

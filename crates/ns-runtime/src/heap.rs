@@ -59,6 +59,7 @@ mod space;
 mod symbols;
 mod tables;
 mod value;
+pub(crate) mod walk;
 mod world;
 use compaction::{ForwardingTable, IdleTable};
 #[cfg(debug_assertions)]
@@ -93,6 +94,7 @@ pub use value::{
     fits_small_integer,
 };
 use value::{at_rest, branded};
+use walk::StackPosition;
 pub(crate) use world::{Invalidation, World, forward_identity};
 
 /// The header an ordinary instance of an application is born with --
@@ -1257,7 +1259,7 @@ pub(crate) struct MachineFrame {
     pub(crate) notes_retained: bool,
     /// The caller's offset and the top the frame was pushed at; `None`
     /// for a leaf's view of its own frame, whose caller nothing reads.
-    pub(crate) caller: Option<(u32, usize)>,
+    pub(crate) caller: Option<(u32, StackPosition)>,
 }
 
 /// The kind of a frame machine code pushed and its operand, as its header
@@ -1376,8 +1378,8 @@ impl MachineFrame {
     }
 
     /// Where its registers end.
-    pub(crate) fn window_end(&self) -> usize {
-        self.offset as usize + frame_header::COUNT + self.register_count
+    pub(crate) fn window_end(&self) -> StackPosition {
+        StackPosition::of_words(self.offset as usize + frame_header::COUNT + self.register_count)
     }
 }
 
@@ -1808,7 +1810,7 @@ fn fill_down_from(
         crate::bytecode::leftovers::tests::LOOKED_AT
             .set(crate::bytecode::leftovers::tests::LOOKED_AT.get() + 1);
         let (code_index, program_counter) = stack.stands_at(offset);
-        let asked = stack.asks(stack.flags(offset), callee_delivers);
+        let asked = stack.asks(stack.flags(offset).retains_registers, callee_delivers);
         let ask = (code_index, (program_counter, asked));
         let code = running_code(tables, code_index);
         if KeptSets::shares_room(code) {
@@ -1998,8 +2000,9 @@ impl ActivationStack {
         Some(crate::bytecode::leftovers::ranges_without(dead, &kept))
     }
 
-    /// What is asked of the registers of a frame whose flags are `flags`,
-    /// at the program counter it stands at (`leftovers::Asked`).
+    /// What is asked of the registers of a frame at the program counter it
+    /// stands at (`leftovers::Asked`), `retaining` saying whether it keeps
+    /// them past its return.
     /// `callee_delivers` says whether the frame above it is its callee and
     /// delivers its value to it (`Continuation::Deliver`): the callee has
     /// the arguments then, and the frame goes on after the send. Whatever
@@ -2008,8 +2011,7 @@ impl ActivationStack {
     /// frame is asked as it is on top, which never calls dead what the
     /// other question keeps.
     #[inline(always)]
-    fn asks(&self, flags: FrameFlags, callee_delivers: bool) -> Asked {
-        let retaining = flags.retains_registers;
+    fn asks(&self, retaining: bool, callee_delivers: bool) -> Asked {
         if self.keeps_every_variable || self.evaluation_runs {
             Asked::Tainted
         } else if callee_delivers {
@@ -8386,22 +8388,6 @@ impl<'gc> Heap<'gc> {
         self.machine_entries.recorded_entries()
     }
 
-    /// Every body an activation runs, on the activation stack or suspended
-    /// into its frame, a body as often as activations run it: what a
-    /// compaction of the code zone keeps (`jit::zone`).
-    pub(crate) fn active_codes(&self) -> Vec<Rc<CompiledCode>> {
-        let mut codes = Vec::new();
-        let mut activation = self.top_activation();
-        while let Some(running) = activation {
-            codes.push(self.activation_code(running));
-            activation = self.activation_sender(running);
-        }
-        for suspension in self.suspensions.rows.iter().flatten() {
-            codes.extend(self.frame_code(suspension.frame));
-        }
-        codes
-    }
-
     /// Clears every machine entry and every budget row: the code zone the
     /// entries lie in was replaced (`Interpreter::set_jit_zone_bytes`), or
     /// the JIT switched on or off (`Interpreter::set_jit_enabled`).
@@ -10215,41 +10201,11 @@ impl<'gc> Heap<'gc> {
         handle
     }
 
-    /// Every live activation, innermost first, as a line naming what it
-    /// runs and where it stands: a method's selector, or its kind, and its
-    /// stored program counter. What `Interpreter::stack_trace` answers.
-    pub(crate) fn describe_activations(&self) -> Vec<String> {
-        self.stack
-            .offsets()
-            .map(|offset| {
-                let activation = self.activation_handle(offset);
-                let program_counter = self.activation_program_counter(activation);
-                let what = match self.activation_kind(activation) {
-                    ActivationKind::Method(selector) => selector.to_string(),
-                    ActivationKind::Closure(_) => "block".to_owned(),
-                    ActivationKind::TopLevel => "top level".to_owned(),
-                    ActivationKind::Initializer(..) => "initializer".to_owned(),
-                    ActivationKind::SuperclassClause(_) => "superclass clause".to_owned(),
-                    ActivationKind::Factory(_) => "factory".to_owned(),
-                };
-                format!("{what} at {program_counter}")
-            })
-            .collect()
-    }
-
     /// How many activations are live. `Interpreter::run_from_host`, through
     /// which a host's send or instantiation runs, asserts that it leaves it
     /// where it found it.
     pub fn activation_depth(&self) -> usize {
         self.stack.live
-    }
-
-    /// The position the next push takes: past every live activation's
-    /// frame. A run's floor is the position of its base
-    /// (`activation_position`), so the stack holds an activation of the
-    /// run exactly while this lies above the floor.
-    pub fn activation_stack_top(&self) -> usize {
-        self.stack.frames.top()
     }
 
     /// How many activations count against the depth limit: the live ones
@@ -10278,7 +10234,18 @@ impl<'gc> Heap<'gc> {
     /// activation it returns to as its sender: the one below it when that
     /// one is suspended too, the sender a resumed activation was to return
     /// to, or none when it returns below `floor`.
-    pub fn suspend_activations(&mut self, floor: usize) -> Option<FrameReference<'gc>> {
+    #[cfg_attr(
+        not(any(test, debug_assertions)),
+        expect(
+            dead_code,
+            reason = "only the suspend stress mode, a debug build's, and the tests suspend a run"
+        )
+    )]
+    pub(crate) fn suspend_activations(
+        &mut self,
+        floor: StackPosition,
+    ) -> Option<FrameReference<'gc>> {
+        let floor = floor.words();
         if floor >= self.stack.frames.top() {
             return None;
         }
@@ -10317,7 +10284,7 @@ impl<'gc> Heap<'gc> {
                 None => Continuation::Deliver,
                 Some(row) => self.continuations.take(row),
             };
-            let asked = self.stack.asks(flags, callee_delivers);
+            let asked = self.stack.asks(flags.retains_registers, callee_delivers);
             callee_delivers = matches!(then, Continuation::Deliver);
             let (then, sender) = match then {
                 Continuation::ReturnToSuspended(suspended) => {
@@ -10581,29 +10548,6 @@ impl<'gc> Heap<'gc> {
             .get(row)?
             .as_ref()
             .map(|suspension| &suspension.then)
-    }
-
-    /// The frame of the activation `frame`'s activation returns to: for a
-    /// married frame, the suspended sender its stack frame returns to
-    /// (`Continuation::ReturnToSuspended`), or else the frame below,
-    /// reified; for a suspended one, the sender its frame names. `None`
-    /// for a returned frame and for the run's base, which returns to the
-    /// host. The `sender` leaf the kernel's handler search walks.
-    pub fn frame_sender_frame(
-        &mut self,
-        frame: FrameReference<'gc>,
-    ) -> Option<FrameReference<'gc>> {
-        if let Some(activation) = self.frame_activation(frame) {
-            if let Some(sender) = self.activation_suspended_sender(activation) {
-                return Some(sender);
-            }
-            let below = self.activation_sender(activation)?;
-            return Some(self.reify(below));
-        }
-        if self.frame_is_suspended(frame) {
-            return self.frame_sender(frame);
-        }
-        None
     }
 
     /// The suspended frame `activation` returns to, when its sender is
@@ -11385,7 +11329,7 @@ impl<'gc> Heap<'gc> {
         let start = self.stack.frame_start(activation.offset);
         let end = self.stack.window_end(activation.offset).min(
             self.activation_above(activation)
-                .map_or(usize::MAX, |above| self.activation_position(above)),
+                .map_or(usize::MAX, |above| self.position_of(above).words()),
         );
         let header = activation.offset as usize..activation.offset as usize + frame_header::COUNT;
         let tainted = self.tainted_before(&code, program_counter).to_vec();
@@ -11422,24 +11366,6 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// The activation directly above `activation` on the stack, if any:
-    /// the one it sent to, while it waits for it.
-    pub fn activation_above(&self, activation: ActivationReference) -> Option<ActivationReference> {
-        self.check_activation(activation);
-        // Walked down from the innermost: a callee that lies on its
-        // sender's slots starts inside the sender's window, so the frame
-        // above is not where the window ends. Only the depth limit's
-        // reserve asks, for a frame near the top.
-        let mut above = None;
-        for offset in self.stack.offsets() {
-            if offset == activation.offset {
-                return above.map(|above| self.activation_handle(above));
-            }
-            above = Some(offset);
-        }
-        None
-    }
-
     /// The `program_counter` last stored for `activation` -- at a send, the
     /// send's own index, which is where the run loop resumes it from when its
     /// callee returns.
@@ -11455,46 +11381,6 @@ impl<'gc> Heap<'gc> {
     pub fn top_activation(&self) -> Option<ActivationReference> {
         let innermost = self.stack.innermost;
         (innermost != NO_FRAME).then(|| self.activation_handle(innermost))
-    }
-
-    /// Whether `activation` lies above the innermost live activation: it
-    /// was popped, and nothing pushed since has taken its offset. Offsets
-    /// grow with depth, as positions do, so the offsets are all it
-    /// compares, reading nothing of a frame that may be gone: a step holds
-    /// handles of activations an unwind pops (`debugger::stepping::popped`).
-    pub(crate) fn activation_lies_above_the_top(&self, activation: ActivationReference) -> bool {
-        let innermost = self.stack.innermost;
-        innermost == NO_FRAME || activation.offset > innermost
-    }
-
-    /// Where `activation` lies on the stack: the word offset of its frame's
-    /// start, its first argument, which grows with depth -- a callee on its
-    /// sender's slots starts above the sender's header, any other above
-    /// the sender's window -- so positions order activations as their
-    /// depths do, and the top is back at a frame's position once the frame
-    /// and everything above it are gone.
-    /// A position is no count: the depth is `activation_depth`. The run loop
-    /// compares a non-local return's target against the position its base
-    /// was at -- its floor -- to tell its own activations from its callers',
-    /// and the stack's top against it (`activation_stack_top`) to tell
-    /// whether its base has returned.
-    pub fn activation_position(&self, activation: ActivationReference) -> usize {
-        self.check_activation(activation);
-        self.stack.frame_start(activation.offset)
-    }
-
-    /// The activation `activation` returns to: the frame below it, since a
-    /// callee -- a method, a block a leaf activated, an `ensure:` block the
-    /// unwinder runs -- is always pushed above the activation it answers
-    /// to. `None` for the bottom of the stack.
-    pub fn activation_sender(
-        &self,
-        activation: ActivationReference,
-    ) -> Option<ActivationReference> {
-        self.check_activation(activation);
-        self.stack
-            .caller(activation.offset)
-            .map(|caller| self.activation_handle(caller))
     }
 
     /// Whether `activation` runs a block: a closure's activation, its
@@ -11746,17 +11632,6 @@ impl<'gc> Heap<'gc> {
     pub fn frame_activation(&self, frame: FrameReference<'gc>) -> Option<ActivationReference> {
         self.married_offset(self.frame_words(frame))
             .map(|offset| self.activation_handle(offset))
-    }
-
-    /// The header offset of the stack frame `frame` is married to, as
-    /// `frame_activation` finds it, without minting a handle: the frame
-    /// may be one machine code pushed, whose header its call has not
-    /// written whole, which no handle may name before an exit or a leaf
-    /// writes it (`write_machine_frame`). The cut compares it with the
-    /// offsets of the compiled frames it walks (`jit::cut`).
-    #[cfg(ns_jit)]
-    pub(crate) fn married_offset_of(&self, frame: FrameReference<'gc>) -> Option<u32> {
-        self.married_offset(self.frame_words(frame))
     }
 
     // ---------- The safepoint ----------
@@ -12568,7 +12443,7 @@ impl<'gc> Heap<'gc> {
             Word::from_bits(heap.stack.frames.committed_word(offset + field))
         };
         let caller = match frame.caller {
-            Some((caller, top)) => frames::caller_link_word(caller, frame.start(), top),
+            Some((caller, top)) => frames::caller_link_word(caller, frame.start(), top.words()),
             None => Word::NIL,
         };
         let operand = match frame.kind.operand {
@@ -12863,8 +12738,13 @@ impl<'gc> Heap<'gc> {
     /// Makes the frames an exit materialized the stack's: `innermost` the
     /// innermost, `top` the top, and `added` more live than before.
     #[cfg(ns_jit)]
-    pub(crate) fn adopt_machine_frames(&mut self, innermost: u32, top: usize, added: usize) {
-        self.stack.frames.set_top(top);
+    pub(crate) fn adopt_machine_frames(
+        &mut self,
+        innermost: u32,
+        top: StackPosition,
+        added: usize,
+    ) {
+        self.stack.frames.set_top(top.words());
         self.stack.innermost = innermost;
         self.stack.live += added;
     }
@@ -13476,7 +13356,7 @@ impl<'gc> Heap<'gc> {
             let header = offset as usize;
             let end = stack.window_end(offset);
             let (code_index, program_counter) = stack.stands_at(offset);
-            let asked = stack.asks(stack.flags(offset), callee_delivers);
+            let asked = stack.asks(stack.flags(offset).retains_registers, callee_delivers);
             let caller = stack.caller(offset);
             let window = FrameWindow {
                 start,
@@ -15135,7 +15015,7 @@ mod tests {
 
     /// A bare heap that can reify: one with an `Activation` class recorded,
     /// as the bootstrap records the real one.
-    fn frame_heap<'gc>() -> Heap<'gc> {
+    pub(super) fn frame_heap<'gc>() -> Heap<'gc> {
         let mut heap = Heap::new();
         let class = named_class(&mut heap, "Activation");
         heap.set_activation_class(class);
@@ -15560,7 +15440,7 @@ mod tests {
     /// name off it. Mirrors `types.rs`'s own `dummy_class` test helper,
     /// duplicated rather than shared because that one is private to
     /// `types.rs`'s test module.
-    fn named_class<'gc>(heap: &mut Heap<'gc>, name: &str) -> ClassReference<'gc> {
+    pub(super) fn named_class<'gc>(heap: &mut Heap<'gc>, name: &str) -> ClassReference<'gc> {
         builtin_named_class(heap, name, None)
     }
 
@@ -17377,7 +17257,7 @@ mod tests {
             callee.offset as usize + frame_header::COUNT + 1
         );
         assert!(
-            heap.activation_sender(callee)
+            heap.activation_below(callee)
                 .is_some_and(|below| below.same(sender))
         );
         assert!(
@@ -17394,7 +17274,7 @@ mod tests {
             )
             .expect("the stack holds the frame");
         assert_eq!(
-            heap.activation_position(from_values),
+            heap.position_of(from_values).words(),
             top,
             "a push from values starts at the top"
         );
@@ -17736,11 +17616,11 @@ mod tests {
             .expect("the stack holds the frame");
         let callee_base = heap.activation_register_base(callee);
         heap.set_register(callee_base, first_above_header(2), Value::small_integer(42));
-        let floor = heap.activation_position(sender);
+        let floor = heap.position_of(sender);
 
         let callee_frame = heap.suspend_activations(floor).expect("both are suspended");
         assert_eq!(heap.activation_depth(), 0);
-        assert_eq!(heap.stack.frames.top(), floor);
+        assert_eq!(heap.activation_stack_top(), floor);
         let sender_frame = heap
             .frame_sender(callee_frame)
             .expect("the callee returns to the sender");
@@ -17876,7 +17756,7 @@ mod tests {
         heap: &mut Heap<'gc>,
         activation: ActivationReference,
         reifies: bool,
-        caller: Option<(u32, usize)>,
+        caller: Option<(u32, StackPosition)>,
     ) -> MachineFrame {
         MachineFrame {
             offset: activation.offset,
@@ -17931,7 +17811,7 @@ mod tests {
                 .header_word(activation.offset, frame_header::REIFIED),
         );
 
-        for caller in [None, Some((0, 0))] {
+        for caller in [None, Some((0, StackPosition::OUTERMOST))] {
             let reifying = machine_frame_of(&mut heap, activation, true, caller);
             let written = heap.write_machine_frame(&reifying);
             assert!(written.same(activation));
@@ -17996,7 +17876,7 @@ mod tests {
                 .bits()
                 & shift_bits
         };
-        for (caller, kept) in [(None, true), (Some((0, 0)), false)] {
+        for (caller, kept) in [(None, true), (Some((0, StackPosition::OUTERMOST)), false)] {
             // The prologue's flags word, its call shift the most two bits
             // hold.
             heap.stack.set_header_word(
@@ -22842,7 +22722,7 @@ mod tests {
     /// The header of an activation a test suspends: an initializer of
     /// `class`, so that its frame records its code, which resuming reads
     /// back, as every frame of an activation the runtime pushes does.
-    fn suspendable_header<'gc>(
+    pub(super) fn suspendable_header<'gc>(
         class: ClassReference<'gc>,
         argument_count: u16,
         register_count: u16,
@@ -22994,7 +22874,7 @@ mod tests {
         let mut heap = frame_heap();
         let class = named_class(&mut heap, "Windowed");
         let (activation, frame) = two_arguments_three_temporaries(&mut heap, class);
-        let floor = heap.activation_position(activation);
+        let floor = heap.position_of(activation);
         let suspended = heap.suspend_activations(floor);
         assert!(suspended.is_some_and(|suspended| suspended.same(frame)));
         assert_eq!(own_registers(&heap, frame), one_two_ten_eleven_twelve());
@@ -23054,7 +22934,7 @@ mod tests {
         heap.activation_set_program_counter(top, 7);
         let top_frame = heap.reify(top);
 
-        let suspended = heap.suspend_activations(0);
+        let suspended = heap.suspend_activations(StackPosition::OUTERMOST);
 
         assert!(suspended.is_some_and(|frame| frame.same(top_frame)));
         assert_eq!(heap.activation_depth(), 0);
@@ -23276,7 +23156,7 @@ mod tests {
             .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
             .expect("the stack holds the frame");
         let top_frame = heap.reify(top);
-        heap.suspend_activations(0);
+        heap.suspend_activations(StackPosition::OUTERMOST);
 
         let resumed_top = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
 
@@ -23324,10 +23204,10 @@ mod tests {
             .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
             .expect("the stack holds the frame");
         let top_frame = heap.reify(top);
-        heap.suspend_activations(0);
+        heap.suspend_activations(StackPosition::OUTERMOST);
         heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
 
-        heap.suspend_activations(0);
+        heap.suspend_activations(StackPosition::OUTERMOST);
 
         assert!(
             heap.frame_sender(top_frame)
@@ -23395,7 +23275,7 @@ mod tests {
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_withheld_arming_hides_no_suspended_sender() {
-        use crate::interpreter::unwind::WalkedActivation;
+        use walk::{Scope, ScopeCursor};
 
         fn push<'gc>(heap: &mut Heap<'gc>, class: ClassReference<'gc>) -> ActivationReference {
             heap.push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
@@ -23420,8 +23300,8 @@ mod tests {
                 .is_some_and(|found| found.same(sender_frame))
         );
         assert!(matches!(
-            WalkedActivation::Live(top).sender(&heap),
-            Some(WalkedActivation::Suspended(found)) if found.same(sender_frame)
+            ScopeCursor::standing(top).sender(&heap).map(ScopeCursor::scope),
+            Some(Scope::Suspended(found)) if found.same(sender_frame)
         ));
         assert!(!heap.activation_delivers(top));
         assert!(heap.activation_suspended_sender(below).is_none());
@@ -23469,7 +23349,7 @@ mod tests {
         heap.set_activation_trapped_in(top, second);
         let (below_frame, top_frame) = (heap.reify(below), heap.reify(top));
         heap.retain_registers(top);
-        heap.suspend_activations(0);
+        heap.suspend_activations(StackPosition::OUTERMOST);
         let resumed = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
         assert_eq!(heap.activation_trapped_in(resumed), Some(second));
         heap.pop_activation(resumed);
@@ -23491,7 +23371,7 @@ mod tests {
             .push_activation(suspendable_header(class, 0, 1), Arguments::NONE, 1)
             .expect("the stack holds the frame");
         let lowest_frame = heap.reify(lowest);
-        let floor = heap.activation_position(lowest);
+        let floor = heap.position_of(lowest);
 
         heap.suspend_activations(floor);
 
@@ -23737,7 +23617,9 @@ mod tests {
         let before = heap.counted_depth();
         assert_eq!(before, 2);
 
-        let suspended = heap.suspend_activations(0).expect("a top frame");
+        let suspended = heap
+            .suspend_activations(StackPosition::OUTERMOST)
+            .expect("a top frame");
         assert_eq!(heap.counted_depth(), before);
         let resumed = heap.resume_activation(suspended, FeedbackBase::NOT_ASSIGNED);
         assert_eq!(heap.counted_depth(), before);
@@ -23772,7 +23654,9 @@ mod tests {
             )
             .expect("the stack holds the frame");
         heap.reify(activation);
-        let frame = heap.suspend_activations(0).expect("a top frame");
+        let frame = heap
+            .suspend_activations(StackPosition::OUTERMOST)
+            .expect("a top frame");
         let root = heap.stash(Value::object(heap.frame_object(frame)));
         assert!(space::is_young(frame.offset));
 
@@ -23834,7 +23718,9 @@ mod tests {
         let class = old_instance_class(&mut heap);
         let copied = heap.allocate_string(class, crate::CodePoints::from("copied"));
         heap.activation_set_local(activation, first_above_header(0), Value::object(copied));
-        let frame = heap.suspend_activations(0).expect("a top frame");
+        let frame = heap
+            .suspend_activations(StackPosition::OUTERMOST)
+            .expect("a top frame");
         assert!(!space::is_young(frame.offset), "the frame was tenured");
         verify_remembered_set_if_debug(&heap);
         let stored = heap.allocate_string(class, crate::CodePoints::from("stored"));
@@ -23923,7 +23809,10 @@ mod tests {
                 frames::number_word(level.index() as u64),
             );
             mutator.heap.reify(activation);
-            let frame = mutator.heap.suspend_activations(0).expect("a top frame");
+            let frame = mutator
+                .heap
+                .suspend_activations(StackPosition::OUTERMOST)
+                .expect("a top frame");
             (
                 level,
                 mutator.stash(Value::object(mutator.heap.frame_object(frame))),
@@ -24237,7 +24126,7 @@ mod tests {
             );
             let above = pushed(&mut heap, top_code, &[Value::object(held[4])]);
             assert_eq!(
-                heap.activation_position(above),
+                heap.position_of(above).words(),
                 heap.stack.window_end(sender.offset),
                 "a push never lowers the top, so a frame pushed above the callee starts past \
                  its sender's window"

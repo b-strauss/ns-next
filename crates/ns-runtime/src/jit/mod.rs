@@ -57,6 +57,9 @@ use ns_memory::{CodeOffset, CodeWriter, EntryBlock};
 
 use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
+#[cfg(ns_jit)]
+use crate::heap::walk::ScopeCursor;
+use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBase, Value};
 use crate::interpreter::{DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
@@ -2093,7 +2096,7 @@ pub(crate) struct JitState {
     /// The activation stack position of the current run's base (`vm::run`),
     /// below which no switch looks for a copy: the frames there are a
     /// run's further out, which this run never returns into.
-    run_floor: usize,
+    run_floor: StackPosition,
     /// Each body's back-off under the invalidate stress mode, by its
     /// address, checked against the `Weak` it holds.
     #[cfg(ns_jit)]
@@ -2460,7 +2463,7 @@ impl JitState {
             switch_exit: false,
             replaced_wait: None,
             switch_enabled: true,
-            run_floor: 0,
+            run_floor: StackPosition::OUTERMOST,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -2736,7 +2739,7 @@ impl JitState {
 
     /// Sets the base of the run the loop runs now (`run_floor`),
     /// answering the one it replaces, which the run's end sets again.
-    pub(crate) fn replace_run_floor(&mut self, floor: usize) -> usize {
+    pub(crate) fn replace_run_floor(&mut self, floor: StackPosition) -> StackPosition {
         std::mem::replace(&mut self.run_floor, floor)
     }
 
@@ -3752,7 +3755,7 @@ impl JitState {
             switch_exit: false,
             replaced_wait: None,
             switch_enabled: true,
-            run_floor: 0,
+            run_floor: StackPosition::OUTERMOST,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -6886,18 +6889,17 @@ fn arm_for_switch_back(
 fn arm_the_stopped_frame(mutator: &mut Mutator<'_>, physical: ActivationReference, inlined: u16) {
     let heap = &mutator.heap;
     let mut scopes = Vec::new();
-    let mut frame = heap.top_activation();
-    for _ in 0..=inlined {
-        let Some(activation) = frame else {
-            return;
-        };
+    let mut stands = false;
+    for activation in heap.standing_activations().take(usize::from(inlined) + 1) {
         scopes.push(heap.activation_code(activation));
         if Heap::activation_offset(activation) == Heap::activation_offset(physical) {
-            scopes.reverse();
-            arm_for_switch_back(mutator, physical, &scopes);
-            return;
+            stands = true;
+            break;
         }
-        frame = heap.activation_sender(activation);
+    }
+    if stands {
+        scopes.reverse();
+        arm_for_switch_back(mutator, physical, &scopes);
     }
 }
 
@@ -6926,7 +6928,7 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
     let mut chain = vec![innermost];
     loop {
         let activation = *chain.last().expect("internal: the chain holds the frame");
-        if heap.activation_position(activation) < mutator.jit.run_floor {
+        if !heap.lies_above(activation, mutator.jit.run_floor) {
             return false;
         }
         let reified = heap.activation_reified(activation).is_some();
@@ -6957,7 +6959,7 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             return false;
         }
-        match heap.activation_sender(activation) {
+        match heap.activation_below(activation) {
             Some(sender) => chain.push(sender),
             None => return false,
         }
@@ -7156,11 +7158,11 @@ pub(crate) fn find_recompilee(
 fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
     let heap = &mutator.heap;
     let mut bodies = vec![heap.activation_code_id(activation)];
-    let mut frame = activation;
-    for _ in 0..RECOMPILEE_SEARCH_LENGTH {
-        let Some(sender) = heap.activation_sender(frame) else {
-            return false;
-        };
+    for sender in heap
+        .standing_from(activation)
+        .skip(1)
+        .take(RECOMPILEE_SEARCH_LENGTH)
+    {
         let code = heap.activation_code(sender);
         let key = activation_key(heap, &code, sender);
         if let Some(copy) = mutator.jit.optimized_for(&code, key)
@@ -7171,7 +7173,6 @@ fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationRefere
             return true;
         }
         bodies.push(heap.activation_code_id(sender));
-        frame = sender;
     }
     false
 }
@@ -7197,10 +7198,9 @@ fn sender_or_parent_of(
     activation: ActivationReference,
 ) -> Option<(ActivationReference, Step)> {
     let heap = &mutator.heap;
-    let position = heap.activation_position(activation);
-    let below = |home: Option<ActivationReference>| {
-        home.filter(|home| heap.activation_position(*home) < position)
-    };
+    let position = heap.position_of(activation);
+    let below =
+        |home: Option<ActivationReference>| home.filter(|home| !heap.lies_above(*home, position));
     if heap.activation_runs_a_block(activation) {
         let home = heap
             .activation_home(activation)
@@ -7210,25 +7210,24 @@ fn sender_or_parent_of(
         }
     } else {
         let argument_count = heap.activation_code(activation).argument_count;
-        let lowest = (0..argument_count)
-            .filter_map(|index| {
-                // One the method needs no more may have been dropped, and
-                // its block then runs no more below the method.
-                let closure = heap
-                    .activation_held(activation, index)?
-                    .as_object()
-                    .filter(|object| heap.is_closure(*object))?;
-                let home = heap
-                    .closure_home(closure)
-                    .and_then(|frame| heap.frame_activation(frame));
-                below(home)
-            })
-            .min_by_key(|home| heap.activation_position(*home));
-        if let Some(home) = lowest {
+        let scope = ScopeCursor::standing(activation);
+        let homes = (0..argument_count).filter_map(|index| {
+            // One the method needs no more may have been dropped, and its
+            // block then runs no more below the method.
+            let closure = scope
+                .held(heap, index)?
+                .as_object()
+                .filter(|object| heap.is_closure(*object))?;
+            let home = heap
+                .closure_home(closure)
+                .and_then(|frame| heap.frame_activation(frame));
+            below(home)
+        });
+        if let Some(home) = heap.outermost_of(homes) {
             return Some((home, Step::Home));
         }
     }
-    heap.activation_sender(activation)
+    heap.activation_below(activation)
         .map(|sender| (sender, Step::Sender))
 }
 
@@ -7240,14 +7239,11 @@ fn frames_between(
     upper: ActivationReference,
     lower: ActivationReference,
 ) -> Option<usize> {
-    let mut frame = upper;
-    for frames in 1..=RECOMPILEE_SEARCH_LENGTH + 1 {
-        frame = heap.activation_sender(frame)?;
-        if Heap::activation_offset(frame) == Heap::activation_offset(lower) {
-            return Some(frames);
-        }
-    }
-    None
+    heap.standing_from(upper)
+        .take(RECOMPILEE_SEARCH_LENGTH + 2)
+        .skip(1)
+        .position(|frame| Heap::activation_offset(frame) == Heap::activation_offset(lower))
+        .map(|between| between + 1)
 }
 
 /// A frame the walk may request (`recompilable`): its body, the feedback
@@ -9250,7 +9246,7 @@ pub(crate) fn at_back_edge(
     code: &Rc<CompiledCode>,
     register_base: RegisterBase,
     target: u32,
-    floor: usize,
+    floor: StackPosition,
 ) -> Option<(ActivationReference, Resumption)> {
     // `run_machine_code` would answer program counter 0 without room.
     if !mutator.jit.is_entered_here(code) || !native_stack_has_room() {
@@ -9368,14 +9364,12 @@ fn twin_wanted(
     mutator: &Mutator<'_>,
     innermost: ActivationReference,
     target: u32,
-    floor: usize,
+    floor: StackPosition,
 ) -> Option<u32> {
     let heap = &mutator.heap;
     let code_id = heap.activation_code_id(innermost);
-    let mut frame = Some(innermost);
-    for length in 1..=SWITCH_SEARCH_LENGTH + 1 {
-        let activation = frame?;
-        if heap.activation_position(activation) < floor {
+    for (length, activation) in (1..=SWITCH_SEARCH_LENGTH + 1).zip(heap.standing_from(innermost)) {
+        if !heap.lies_above(activation, floor) {
             return None;
         }
         if heap.activation_reified(activation).is_some() {
@@ -9386,7 +9380,6 @@ fn twin_wanted(
                 && has_standing_poll(copy, code_id, target, length))
             .then_some(index);
         }
-        frame = heap.activation_sender(activation);
     }
     None
 }
@@ -9406,7 +9399,7 @@ fn switched_into_optimized(
     mutator: &mut Mutator<'_>,
     innermost: ActivationReference,
     target: u32,
-    floor: usize,
+    floor: StackPosition,
 ) -> Option<(ActivationReference, Resumption)> {
     if !mutator.jit.switch_enabled {
         return None;
@@ -9502,7 +9495,7 @@ fn switch_into_optimized(
     mutator: &Mutator<'_>,
     innermost: ActivationReference,
     target: u32,
-    floor: usize,
+    floor: StackPosition,
 ) -> Result<OptimizedSwitch, Option<OptimizedSwitchRefusal>> {
     let heap = &mutator.heap;
     let code_id = heap.activation_code_id(innermost);
@@ -9511,7 +9504,7 @@ fn switch_into_optimized(
     let mut refusal = None;
     loop {
         let physical = *chain.last().expect("internal: the chain holds the frame");
-        if heap.activation_position(physical) < floor {
+        if !heap.lies_above(physical, floor) {
             break;
         }
         let reified = heap.activation_reified(physical).is_some();
@@ -9584,7 +9577,7 @@ fn switch_into_optimized(
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             break;
         }
-        match heap.activation_sender(physical) {
+        match heap.activation_below(physical) {
             Some(sender) => chain.push(sender),
             None => break,
         }

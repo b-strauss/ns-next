@@ -42,6 +42,7 @@ use std::rc::Rc;
 
 use crate::Value;
 use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
+use crate::heap::walk::StackPosition;
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, KeptForBlock, MachineFrame, MachineKind,
     ObjectReference, Word,
@@ -65,7 +66,7 @@ pub(crate) struct Walk {
     /// Where the last frame's send places its callee.
     callee: Option<Callee>,
     /// The top, at or past every materialized frame's window.
-    top: usize,
+    top: StackPosition,
     /// How many frames above the entry's the walk materialized.
     added: usize,
     /// The last frame materialized when its address lay in an inlined
@@ -474,7 +475,7 @@ impl Walk {
         sender_registers: u32,
         argument_base: u16,
         slots: u16,
-        top: usize,
+        top: StackPosition,
     ) {
         let start = sender_registers + u32::from(argument_base);
         *self = Walk {
@@ -516,7 +517,7 @@ impl Walk {
         } = self;
         *last = None;
         *callee = None;
-        *top = 0;
+        *top = StackPosition::OUTERMOST;
         *added = 0;
         *last_physical = None;
         *inlined = 0;
@@ -540,7 +541,7 @@ struct Callee {
     start: u32,
     slots: u32,
     caller: u32,
-    top: usize,
+    top: StackPosition,
     by_machine_code: bool,
 }
 
@@ -584,7 +585,7 @@ pub(crate) fn machine_frame(
     offset: u32,
     installed: &Installed,
     program_counter: u32,
-    caller: Option<(u32, usize)>,
+    caller: Option<(u32, StackPosition)>,
 ) -> MachineFrame {
     let Installed {
         code,
@@ -630,7 +631,7 @@ fn scope_frame(
     offset: u32,
     scope: &InlinedScope,
     program_counter: u32,
-    caller: Option<(u32, usize)>,
+    caller: Option<(u32, StackPosition)>,
 ) -> MachineFrame {
     let kind = match &scope.method {
         Some(method) => MachineKind::method(method.selector),
@@ -723,7 +724,7 @@ fn materialize_scopes(
                 "internal: an inlined scope's entered level is its current class's"
             );
         }
-        walk.top = walk.top.max(frame.window_end());
+        walk.top = walk.top.furthest(frame.window_end());
         walk.added += 1;
         walk.inlined += 1;
         caller = scope_offset;
@@ -923,7 +924,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
                 Some((callee.caller, callee.top)),
             );
             let physical = mutator.heap.write_machine_frame(&frame);
-            walk.top = walk.top.max(frame.window_end());
+            walk.top = walk.top.furthest(frame.window_end());
             walk.added += 1;
             (offset, offset - u32::from(code.argument_count), physical)
         }
@@ -1031,7 +1032,7 @@ pub(crate) fn materialize_innermost(
             Some((callee.caller, callee.top)),
         );
         let physical = mutator.heap.write_machine_frame(&frame);
-        walk.top = walk.top.max(frame.window_end());
+        walk.top = walk.top.furthest(frame.window_end());
         walk.added += 1;
         note_thrown_out(mutator, &installed, inlined.as_ref(), offset);
         record_innermost_floats(
