@@ -1215,6 +1215,15 @@ impl DeadSets {
         Some(sets)
     }
 
+    /// `registers` before the one instruction of a body, for a test.
+    #[cfg(test)]
+    pub(crate) fn of_one(registers: Vec<Range<u16>>) -> DeadSets {
+        DeadSets {
+            before: vec![registers],
+            in_send: vec![Vec::new()],
+        }
+    }
+
     /// How many ranges the sets hold together.
     pub(crate) fn range_count(&self) -> u64 {
         self.before

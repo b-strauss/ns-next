@@ -1839,9 +1839,13 @@ fn chain_registers_at(
             Some(sender) => {
                 for range in own {
                     let shared = range.start..range.end.min(shared_end);
+                    // The sender's that meet it alone, both ascending and
+                    // disjoint: a crafted sender has thousands beside them.
+                    let from = sender.partition_point(|other| other.end <= shared.start);
                     dead.extend(
-                        sender
+                        sender[from..]
                             .iter()
+                            .take_while(|other| other.start < shared.end)
                             .map(|other| shared.start.max(other.start)..shared.end.min(other.end)),
                     );
                     dead.push(range.start.max(shared_end)..range.end);
@@ -1857,6 +1861,66 @@ fn chain_registers_at(
 
 #[cfg(test)]
 mod tests {
+    /// The arguments of an inlined callee are its sender's slots, dead only
+    /// where neither needs them: what both say is joined within the ranges
+    /// they hold, never their product, however many each has.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_s_dead_arguments_are_joined_within_what_both_hold() {
+        use std::sync::Arc;
+
+        use super::{Asked, GraphScope, ScopeId, Standing, chain_registers_at};
+        use crate::jit::optimizing::snapshot::DeadSets;
+
+        /// One dead register in two below this in the sender, and in the
+        /// callee one in two of its arguments, which lie on the upper half.
+        const REGISTERS: u16 = 2_000;
+        let striped = |until: u16| (0..until).step_by(2).map(|index| index..index + 1);
+        let scope = |parent, offset, argument_count, dead: Vec<_>| GraphScope {
+            code_id: crate::heap::CodeId::from_raw(0),
+            parent,
+            offset,
+            argument_count,
+            register_count: REGISTERS,
+            dead: Arc::new(DeadSets::of_one(dead)),
+            nilled: None,
+            inlined_lifetimes: Box::default(),
+            entries_trapped: Vec::new(),
+            block: None,
+            eliminated_before: Vec::new(),
+            makes: Vec::new(),
+            class: None,
+        };
+        let half = REGISTERS / 2;
+        let scopes = [
+            scope(None, 0, 0, striped(REGISTERS).collect()),
+            scope(
+                Some((ScopeId::ROOT, 0)),
+                half,
+                half,
+                striped(half).collect(),
+            ),
+        ];
+        let found = chain_registers_at(
+            &scopes,
+            &[
+                (ScopeId(1), 0, Standing::Before),
+                (ScopeId::ROOT, 0, Standing::InSend),
+            ],
+            Asked::Dead,
+            &[],
+        );
+        let shared: Vec<_> = striped(REGISTERS)
+            .filter(|range| range.start >= half)
+            .collect();
+        assert_eq!(found[0], shared, "both have them dead");
+        assert!(
+            found[0].capacity() <= usize::from(2 * REGISTERS),
+            "room for {} ranges",
+            found[0].capacity()
+        );
+    }
+
     /// A node stays the size it had before frame nodes kept registers
     /// (`KeptRegisters`): every pass copies nodes, and the 24 bytes a
     /// `Vec` of them added to every node cost the optimizer 2 to 3% of its
