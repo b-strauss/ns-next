@@ -10043,13 +10043,11 @@ impl<'gc> Heap<'gc> {
     /// The divorce of the frame object at `frame` from the popped frame at
     /// stack offset `offset`, whose flags are `flags` and whose last stored
     /// program counter is the word `program_counter`. A frame that keeps
-    /// its registers keeps those its blocks name by reference
-    /// (`Asked::Returned`), which is all anything still reads of it, and
-    /// `Word::DEAD_REGISTER` for every other; one that keeps none leaves
-    /// the object's fields as they were made, `nil`. Inline into both of its
-    /// callers, the pop above all: outlined once machine code's return
-    /// became its second caller, it cost every pop of a reified frame a call
-    /// and its spills.
+    /// its registers has them copied out of line (`copy_retained_registers`);
+    /// one that keeps none leaves the object's fields as they were made,
+    /// `nil`. Inline into both of its callers, the pop above all: outlined
+    /// once machine code's return became its second caller, it cost every
+    /// pop of a reified frame a call and its spills.
     #[inline(always)]
     fn divorce(
         &mut self,
@@ -10058,57 +10056,9 @@ impl<'gc> Heap<'gc> {
         flags: FrameFlags,
         program_counter: u64,
     ) {
-        let start = offset - usize::from(flags.argument_count);
-        let end = self.stack.window_end(frames::stack_offset(offset));
-        let Heap {
-            space,
-            stack,
-            tables,
-            ..
-        } = self;
-        let holds_young = flags.retains_registers && {
-            let code_index = frames::number_as_usize(
-                stack.header_word(frames::stack_offset(offset), frame_header::CODE),
-            );
-            let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
-                unreachable!("internal: a running frame names a live code row")
-            };
-            // An inlined block's temporaries are never kept, wherever the
-            // frame returned: every block made inside one holds a copy or
-            // the evaluation's vector, so no closure reads them by
-            // reference once the frame returned, and a frame object that
-            // kept them would keep an ended evaluation's objects
-            // (`r[vm.compiler.inlined-temporaries-fresh]`). Their stretches
-            // are not asked, since the program counter a return leaves in
-            // the header may be the last send's.
-            let kept_every_variable;
-            let needed_no_more;
-            let dead = if stack.keeps_every_variable || stack.evaluation_runs {
-                let scratch = entry.code.local_count..u16::MAX;
-                let inlined = entry.code.inlined_lifetimes.iter();
-                kept_every_variable = std::iter::once(scratch)
-                    .chain(inlined.map(|lifetime| lifetime.registers.clone()))
-                    .collect::<Vec<_>>();
-                kept_every_variable.as_slice()
-            } else {
-                needed_no_more = tables
-                    .kept_sets
-                    .registers_at(&entry.code, 0, Asked::Returned);
-                &needed_no_more
-            };
-            let stack_words = stack.frames.words();
-            let space_words = space.words_mut();
-            let range = block_range(space_words, header_index(frame));
-            copy_registers_out(
-                stack_words,
-                start,
-                offset,
-                end,
-                dead.iter().cloned(),
-                &mut space_words[range][FIELDS + frame_field::COUNT..],
-            )
-        };
-        let space_words = space.words_mut();
+        let holds_young = flags.retains_registers
+            && self.copy_retained_registers(frame, offset, flags.argument_count);
+        let space_words = self.space.words_mut();
         let range = block_range(space_words, header_index(frame));
         let words = &mut space_words[range][FIELDS..];
         words[frame_field::PROGRAM_COUNTER] = program_counter;
@@ -10128,6 +10078,74 @@ impl<'gc> Heap<'gc> {
         if remember {
             self.remember(frame);
         }
+    }
+
+    /// The divorce's copy of the registers the popped frame at stack offset
+    /// `offset`, of `argument_count` arguments, keeps in its object at
+    /// `frame`: those its blocks name by reference (`Asked::Returned`),
+    /// which is all anything still reads of it, and `Word::DEAD_REGISTER`
+    /// for every other. Answers whether a copied word names a young object.
+    ///
+    /// Out of line, so that the lookup of those registers and what it keeps
+    /// borrowed take no room in the frame and the code of the pop, which
+    /// every return passes through; not `#[cold]`, since a method whose
+    /// block assigns one of its variables comes here at each return
+    /// (`docs/design/execution.md`, "Keeping the hot path in registers").
+    #[inline(never)]
+    fn copy_retained_registers(
+        &mut self,
+        frame: NonZeroU64,
+        offset: usize,
+        argument_count: u16,
+    ) -> bool {
+        let start = offset - usize::from(argument_count);
+        let end = self.stack.window_end(frames::stack_offset(offset));
+        let Heap {
+            space,
+            stack,
+            tables,
+            ..
+        } = self;
+        let code_index = frames::number_as_usize(
+            stack.header_word(frames::stack_offset(offset), frame_header::CODE),
+        );
+        let Some(entry) = tables.codes.get(code_index).and_then(Option::as_ref) else {
+            unreachable!("internal: a running frame names a live code row")
+        };
+        // An inlined block's temporaries are never kept, wherever the
+        // frame returned: every block made inside one holds a copy or
+        // the evaluation's vector, so no closure reads them by
+        // reference once the frame returned, and a frame object that
+        // kept them would keep an ended evaluation's objects
+        // (`r[vm.compiler.inlined-temporaries-fresh]`). Their stretches
+        // are not asked, since the program counter a return leaves in
+        // the header may be the last send's.
+        let kept_every_variable;
+        let needed_no_more;
+        let dead = if stack.keeps_every_variable || stack.evaluation_runs {
+            let scratch = entry.code.local_count..u16::MAX;
+            let inlined = entry.code.inlined_lifetimes.iter();
+            kept_every_variable = std::iter::once(scratch)
+                .chain(inlined.map(|lifetime| lifetime.registers.clone()))
+                .collect::<Vec<_>>();
+            kept_every_variable.as_slice()
+        } else {
+            needed_no_more = tables
+                .kept_sets
+                .registers_at(&entry.code, 0, Asked::Returned);
+            &needed_no_more
+        };
+        let stack_words = stack.frames.words();
+        let space_words = space.words_mut();
+        let range = block_range(space_words, header_index(frame));
+        copy_registers_out(
+            stack_words,
+            start,
+            offset,
+            end,
+            dead.iter().cloned(),
+            &mut space_words[range][FIELDS + frame_field::COUNT..],
+        )
     }
 
     /// The frame object for a live activation, created married to it on the

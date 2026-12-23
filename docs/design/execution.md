@@ -12468,6 +12468,12 @@ Four rules keep the path in registers, and a gate holds them.
   the out-of-line pieces of the loop, `vm::place_arguments` and
   `vm::run_wide`, are `#[inline(never)]`, since inlined they cost
   `vm::run` its registers ("What contiguous arguments moved").
+  The copy of the registers a returning frame retains for its blocks,
+  `Heap::copy_retained_registers`, is `#[inline(never)]` without
+  `#[cold]`: a method whose block assigns one of its variables comes
+  there at each return, but every other return passes only the pop, whose
+  code and stack frame the copy's lookup of what to keep would more than
+  double.
 - **The leaf dispatcher carries no heavy leaf.** Every leaf enters
   `builtins::execute`, and under Windows' calling convention a function
   saves and restores each of `xmm6`..`xmm15` it touches, so the

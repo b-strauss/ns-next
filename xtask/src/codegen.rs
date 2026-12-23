@@ -144,11 +144,12 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
         functions: 1,
     },
-    // Measured 362 and 0, once a pop stopped filling the registers it
-    // gives back.
+    // Measured 251 and 0, with the copy of the registers a frame retains
+    // out of line (`Heap::copy_retained_registers`): inline, what decides
+    // which of them are kept made it 573.
     Budget {
         function: "<ns_runtime::heap::Heap>::pop_activation",
-        instructions: 430,
+        instructions: 280,
         wide_loads: 2,
         never_calls: &[],
         functions: 1,
