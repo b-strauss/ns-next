@@ -5498,9 +5498,7 @@ pub(crate) mod inlining_tests {
         BlockId, Definition, End, Graph, HeaderBinding, IndexedKind, Node, ScopeId, ValueId,
         ValueKind,
     };
-    use crate::jit::optimizing::plan::{
-        ArmPlan, BlockPlan, FallThrough, InliningPlan, plan, plan_with,
-    };
+    use crate::jit::optimizing::plan::{ArmPlan, FallThrough, InliningPlan, plan, plan_with};
     use crate::jit::optimizing::snapshot::{Snapshot, SnapshotInstruction};
     use crate::jit::optimizing::tree::{CalleeFacts, SnapshotTree};
     use crate::jit::optimizing::verify::verify;
@@ -5797,6 +5795,7 @@ pub(crate) mod inlining_tests {
     /// What a compile of `tree` compares to find registers among ranges of
     /// dead ones, from its graph to the description of its interrupt points,
     /// and how many it could ask after: its registers at each of its steps.
+    #[cfg(ns_jit)]
     fn compared(tree: &SnapshotTree) -> (u64, u64, InliningPlan) {
         use crate::bytecode::leftovers::tests::COMPARED;
         use crate::jit::macro_assembler::{Abi, Roles};
@@ -5824,6 +5823,7 @@ pub(crate) mod inlining_tests {
     /// of a body with five hundred ranges, every register is asked after, and
     /// going over the ranges for each took a compile of a body of this shape
     /// seconds.
+    #[cfg(ns_jit)]
     // spec: image.untrusted
     #[test]
     fn a_register_is_found_among_the_dead_ones_by_a_binary_search() {
@@ -5837,9 +5837,12 @@ pub(crate) mod inlining_tests {
 
     /// What an eliminated block copied is taken out of the dead ranges in
     /// one pass over both, not each range against every register copied.
+    #[cfg(ns_jit)]
     // spec: image.untrusted
     #[test]
     fn what_an_eliminated_block_copied_is_kept_in_one_pass_over_the_ranges() {
+        use crate::jit::optimizing::plan::BlockPlan;
+
         let tree = tree_of_run(&striped(500, 40, "heavy", true), "run");
         let (compared, asked, plan) = compared(&tree);
         assert!(
