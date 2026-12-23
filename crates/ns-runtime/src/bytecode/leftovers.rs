@@ -410,8 +410,10 @@ impl RegisterSets {
     /// collector's pre-pass asks for every frame of the body its walk met
     /// and found no set for, so that a collection decodes and analyses a
     /// body once however many frames run it. A set kept already stays as it
-    /// is. `KeptSets` has made room for the answers, which bounds what the
-    /// passes hold as well.
+    /// is. `KeptSets` has made room for the answers, and a pass holds no more
+    /// than that room again: what the forward pass says, what the backward
+    /// pass says and the answers joined from both are there at once, so a
+    /// fill takes up to three times the room.
     #[cold]
     #[inline(never)]
     fn fill_all(&self, code: &CompiledCode, asks: &[(u32, Asked)]) {
