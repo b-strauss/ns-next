@@ -202,6 +202,8 @@ copy.
 | [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [444](0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md) | Every optimized frame is rebuilt before anything observes it | enhancement | jit, interpreter, memory | P2 |
 | [446](0446-the-collect-stress-run-takes-far-longer-than-in-november.md) | The collect stress run takes far longer than in November | investigation | tooling, memory | P2 |
+| [448](0448-a-builder-from-source-takes-no-edit-before-its-install.md) | A builder of a new class takes no edit before its first install | enhancement | library | P2 |
+| [449](0449-a-builder-adds-no-member-to-a-newspeaknext-class.md) | A builder adds no member to a NewspeakNext class | bug | library | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

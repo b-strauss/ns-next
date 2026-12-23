@@ -1622,8 +1622,12 @@ Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md
 a whole application cannot be developed in the debugger from an empty
 world;
 [issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md),
-a module declared from source is no module of the tools, and no Newspeak
-code makes its class object;
+a module declared from source is no module of the tools, no Newspeak
+code makes its class object, and how long it lives is not decided;
+[issue 448](../issues/0448-a-builder-from-source-takes-no-edit-before-its-install.md),
+a builder of a new class takes no edit before its first install;
+[issue 449](../issues/0449-a-builder-adds-no-member-to-a-newspeaknext-class.md),
+a builder adds no member to a NewspeakNext class;
 [issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md),
 no test pins a debugger evaluation at the install's collection
 safepoint;
