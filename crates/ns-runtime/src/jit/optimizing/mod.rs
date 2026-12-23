@@ -1477,6 +1477,86 @@ mod tests {
         )
     "};
 
+    /// A `Float64` that only registers two activations keep for a block of
+    /// their own each hold is in no word a frame going back in may take it
+    /// from: one of the activations may have dropped its word at the poll's
+    /// collection while the other keeps the `Float`. No frame goes back in
+    /// there.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn no_frame_goes_back_in_where_two_scopes_retain_a_float() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+
+        let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
+        let plan = super::plan::plan(&tree, super::Speculation::Traps);
+        let mut graph =
+            super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps, false);
+        super::represent::choose_representations(&mut graph, super::Speculation::Traps);
+        let (allocation, metadata) =
+            super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()));
+        let entries = super::metadata::entries_where_two_scopes_retain_a_float(
+            &graph,
+            &allocation,
+            &metadata,
+        );
+        assert!(!entries.is_empty(), "a poll holds such a Float64");
+        assert!(entries.iter().all(|entered| !entered), "{entries:?}");
+    }
+
+    /// `run:`'s loop hands `inner:turns:` its `x`, which the variable `y`
+    /// there names too: `x` and `y` are each named by a block of their own
+    /// scope by reference and read by nothing else at `inner:turns:`'s
+    /// loop.
+    const A_FLOAT_TWO_SCOPES_HOLD: &str = indoc! {"
+        class Subject = Object new (
+          |
+            keeper = Keeper new.
+            yes = true.
+          |
+        ) (
+          class Keeper = Object new () (
+            public ifTrue: block = (
+              ^nil.
+            )
+          )
+          public inner: value turns: turns = (
+            |
+              y ::= value.
+              turn ::= 0.
+            |
+            yes ifTrue: [
+              y:: value.
+              y
+            ].
+            [turn < turns] whileTrue: [turn:: turn + 1].
+            ^3.
+          )
+          public run: count = (
+            |
+              x ::= 0.5.
+              base ::= 0.5.
+              sum ::= 0.
+              index ::= 0.
+            |
+            keeper ifTrue: [
+              x:: x + 0.0.
+              (x * 2.0) asInteger
+            ].
+            [index < count] whileTrue: [
+              index:: index + 1.
+              base:: base + 1.0.
+              x:: base * 2.0.
+              sum:: sum + (self inner: x turns: 4).
+            ].
+            ^sum.
+          )
+          public run = (
+            ^run: 50.
+          )
+        )
+    "};
+
     /// A twin is an optimizing compile of its own: compiled from a tree of
     /// its own -- here the copy's, so that the feedback is the same -- it
     /// plans as the copy plans, and lays out every scope, arm and

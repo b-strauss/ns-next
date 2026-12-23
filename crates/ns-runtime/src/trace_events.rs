@@ -656,6 +656,10 @@ pub enum OptimizedSwitchRefusal {
     /// A frame among the poll's scopes is reified, which optimized code
     /// keeps no word for.
     FrameReified,
+    /// A frame a caller's copy would inline made a block that reads its
+    /// registers by reference, which the copy's code never does there and
+    /// keeps no mark of.
+    RegistersRetained,
     /// An activation is not the scope the poll stops in: another body,
     /// instruction, position, feedback base or continuation.
     ScopeChain,
@@ -682,6 +686,7 @@ impl OptimizedSwitchRefusal {
             OptimizedSwitchRefusal::NoPoll => "no-poll",
             OptimizedSwitchRefusal::EliminatedBlock => "eliminated-block",
             OptimizedSwitchRefusal::FrameReified => "frame-reified",
+            OptimizedSwitchRefusal::RegistersRetained => "registers-retained",
             OptimizedSwitchRefusal::ScopeChain => "scope-chain",
             OptimizedSwitchRefusal::ReceiverClass => "receiver-class",
             OptimizedSwitchRefusal::ValueKind => "value-kind",

@@ -150,6 +150,9 @@ struct RecordedExit {
     depth: usize,
     /// The activations the depth limit counts (`Heap::counted_depth`).
     counted: usize,
+    /// The bits of the innermost frame's first argument; `None` for one
+    /// that takes none.
+    first_argument: Option<u64>,
     inlined: bool,
     /// Whether the exit is a trap.
     trapped: bool,
@@ -202,11 +205,16 @@ pub(crate) fn record_exit(
     }
     let depth = mutator.heap.activation_depth();
     let counted = mutator.heap.counted_depth();
+    let first_argument = (mutator.heap.activation_code(innermost).argument_count > 0).then(|| {
+        let base = mutator.heap.activation_register_base(innermost);
+        mutator.heap.frame_word_bits(base, 0)
+    });
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.exits.push(RecordedExit {
             frames,
             depth,
             counted,
+            first_argument,
             inlined,
             trapped,
         });
@@ -3467,6 +3475,224 @@ mod polls {
             "an entry rewrote a lost word: {:?}",
             recorder.poll_reentries
         );
+    }
+
+    /// Hands `materialize_floats` a `Float64` two registers of a standing
+    /// frame are bound to, the first of which the pre-pass dropped while
+    /// the second holds its `Float`, and leaves the frame as it was.
+    fn exit_with_a_dropped_shadow(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        let base = mutator.heap.activation_register_base(stopped.physical);
+        let [dropped, holding] = [14, 15];
+        let before = [dropped, holding].map(|index| mutator.heap.frame_word_bits(base, index));
+        let float = mutator.new_float(1.5);
+        mutator
+            .heap
+            .set_walked_register(stopped.physical, holding, float);
+        let shadow = mutator.heap.frame_word_bits(base, holding);
+        mutator
+            .heap
+            .set_frame_word_bits(base, dropped, crate::heap::Word::DEAD_REGISTER_BITS);
+        crate::jit::materialize::materialize_one_float(
+            mutator,
+            crate::heap::Heap::activation_offset(stopped.physical),
+            &[dropped, holding],
+            1.5_f64.to_bits(),
+        );
+        for index in [dropped, holding] {
+            assert_eq!(mutator.heap.frame_word_bits(base, index), shadow);
+        }
+        for (index, bits) in [dropped, holding].into_iter().zip(before) {
+            mutator.heap.set_frame_word_bits(base, index, bits);
+        }
+    }
+
+    /// An exit takes a `Float64`'s shadow from a register that holds one,
+    /// not from one whose word a collection dropped before the frame went
+    /// back into its code.
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn an_exit_takes_no_dropped_word_for_a_shadow() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling(2_000, Some(exit_with_a_dropped_shadow));
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+    }
+
+    /// `of: box upTo: count`, which `run: count` inlines, reads `box` before
+    /// its loop alone: `run:`'s copy leaves the argument's word unwritten.
+    const AN_ARGUMENT_DEAD_IN_A_LOOP: &str = indoc! {"
+        class Subject = Object new () (
+          public of: box upTo: limit = (
+            |
+              index ::= box size.
+              last
+            |
+            [index < limit] whileTrue: [
+              last:: {index. index. index. index. index. index. index. index}.
+              index:: index + 1.
+            ].
+            ^index
+          )
+
+          public run: count = (
+            |
+              sum ::= 0.
+              round ::= 0.
+              box
+            |
+            [round < 2] whileTrue: [
+              box:: Array new: 3.
+              sum:: sum + (self of: box upTo: count).
+              round:: round + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+
+    /// An exit drops the register of an inlined scope that nothing needs
+    /// any more, where optimized code stored nothing: what lay in the word
+    /// before is no value of the frame's, and a walk over the senders reads
+    /// a method's arguments (`jit::sender_or_parent_of`).
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn an_exit_drops_an_argument_the_inlined_scope_needs_no_more() {
+        let Polled {
+            answer, recorder, ..
+        } = run_polling_with(
+            (AN_ARGUMENT_DEAD_IN_A_LOOP, 200),
+            2_000,
+            None,
+            (|_| {}, |_| {}),
+        );
+        assert_eq!(answer, 4_000);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        let selector = Some(Symbol::intern("of:upTo:"));
+        let words: Vec<Option<u64>> = recorder
+            .exits
+            .iter()
+            .filter(|exit| exit.inlined && exit.frames[0].selector == selector)
+            .map(|exit| exit.first_argument)
+            .collect();
+        assert!(!words.is_empty(), "a poll of the inlined loop exits");
+        assert!(
+            words
+                .iter()
+                .all(|word| *word == Some(crate::heap::Word::DEAD_REGISTER_BITS)),
+            "{words:x?}"
+        );
+    }
+
+    /// `run` hands `held:` a `WeakArray` and answers 1 where its slot is
+    /// `nil` once the loop there ends. `held:`, which `run`'s copy inlines,
+    /// makes no block that reads its registers by reference, `no` being
+    /// `false`, and its loop reads `object` no more.
+    const A_VARIABLE_NOTHING_READS_ON: &str = indoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            weak = platform kernel WeakArray new: 1.
+            no = false.
+          |
+        ) (
+          public held: slots = (
+            |
+              object ::= nil.
+              index ::= 0.
+            |
+            no ifTrue: [object:: nil].
+            [index < 4000] whileTrue: [
+              index:: index + 1.
+              {index}.
+            ].
+            ^slots at: 1
+          )
+
+          public run = (
+            ^(self held: weak) isNil ifTrue: [1] ifFalse: [0]
+          )
+        )
+    "};
+
+    /// The register of `held:`'s `object`: the first past its argument and
+    /// the header.
+    const OBJECT: u16 = 1 + crate::bytecode::HEADER_REGISTERS;
+
+    /// At the first poll, gives the innermost frame, `held:`'s, an array in
+    /// `object` that otherwise only the `WeakArray` holds, and has the
+    /// frame go on outside `run`'s copy, a copy like it installed for the
+    /// next backward jump to switch into.
+    fn hold_an_array(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        if mutator.jit.statistics.poll_deoptimizations > 0 {
+            return;
+        }
+        let innermost = mutator.heap.top_activation().expect("the frame stands");
+        let base = mutator.heap.activation_register_base(innermost);
+        let array = mutator.new_array(vec![crate::Value::nil()]);
+        let slots = mutator
+            .heap
+            .register(base, 0)
+            .as_object()
+            .expect("an array");
+        mutator
+            .heap
+            .weak_array_set_element(slots, 0, crate::Value::object(array));
+        mutator
+            .heap
+            .set_register(base, OBJECT, crate::Value::object(array));
+        install_the_copy_again(mutator, stopped);
+    }
+
+    /// `hold_an_array` for a frame that made a block reading its registers
+    /// by reference, as its own copy's code would have noted it.
+    fn hold_an_array_for_a_block(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        if mutator.jit.statistics.poll_deoptimizations == 0 {
+            let innermost = mutator.heap.top_activation().expect("the frame stands");
+            mutator.heap.retain_registers(innermost);
+        }
+        hold_an_array(mutator, stopped);
+    }
+
+    /// A frame that made a block reading its registers by reference is
+    /// folded into no copy whose code makes none in its scope: the copy's
+    /// exits write the scope's header without the mark, and the collector
+    /// would drop what the block still reads. One that made none is folded,
+    /// and its variable let go.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: runtime.memory.variable-lifetime
+    #[test]
+    fn a_frame_that_retains_its_registers_is_folded_into_no_scope_that_notes_none() {
+        for (hook, retained) in [
+            (hold_an_array as Hook, false),
+            (hold_an_array_for_a_block, true),
+        ] {
+            let (mut interpreter, _, instance) = subject_of(A_VARIABLE_NOTHING_READS_ON, true);
+            interpreter.set_switch_stress(true);
+            for _ in 0..6 {
+                assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
+            }
+            interpreter.set_scavenge_threshold(16 * 1024);
+            interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(hook));
+            let before = interpreter.jit_statistics();
+            let answer = send_for_integer(&mut interpreter, &instance, "run");
+            let after = interpreter.jit_statistics();
+            if a_stress_mode_is_on() {
+                continue;
+            }
+            assert_eq!(
+                after.poll_deoptimizations - before.poll_deoptimizations,
+                1,
+                "retained: {retained}"
+            );
+            let folded = after.optimized_switches_folding - before.optimized_switches_folding;
+            assert_eq!(answer, i64::from(!retained), "{folded} folded");
+            assert_eq!(folded > 0, !retained, "{folded} folded");
+        }
     }
 
     /// A frame goes back into its optimized code at the poll it left after

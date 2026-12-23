@@ -467,6 +467,7 @@ fn replay(
         .unwrap_or(0);
     let register_count = named_registers.max(lives.register_count);
     let survivors = &allocation.allocatable[..allocation.survive_leaf_calls];
+    let reads = ReadsOn::of_graph(graph);
     let mut points = allocation.dirty_at.iter().zip(&metadata.points);
     let float_survivors = &allocation.float_allocatable
         [allocation.float_allocatable.len() - allocation.float_survive_leaf_calls..];
@@ -856,12 +857,12 @@ fn replay(
             interrupt(&stopped, graph, *block, point.kind, described)?;
             // A frame that goes back into the code at the poll.
             if let (Some(restores), Some(head)) = (
-                poll_restores(graph, allocation, described, end_use),
+                poll_restores(graph, allocation, described, end_use, &reads),
                 poll_target(graph, *block),
             ) {
                 replay_reentry(
                     &stopped,
-                    graph,
+                    &reads,
                     allocation,
                     described,
                     &restores,
@@ -900,8 +901,9 @@ fn replay(
 /// Where a poll's entry reads a value back from (`poll_restores`): a frame
 /// word the frame kept, a constant's word, or, for a value no code past the
 /// poll reads, a frame word the pre-pass may have dropped (`retained_at`),
-/// taken as it stands, `Word::DEAD_REGISTER` included, or `nil`. For a `Float64` the word is a `Float`'s, which the
-/// entry decodes (`PollRestore::decode`).
+/// taken as it stands, `Word::DEAD_REGISTER` included, or `nil`. For a
+/// `Float64` the word is a `Float`'s, which the entry decodes
+/// (`PollRestore::decode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PollSource {
     Frame(u16),
@@ -1024,18 +1026,47 @@ fn retained_at(graph: &Graph, described: &InterruptPoint) -> Vec<(u16, RetainedB
     retained
 }
 
+/// The values the nodes and the blocks' ends of a graph name, found once a
+/// graph and only where a poll asks whether one is read on.
+pub(crate) struct ReadsOn<'graph> {
+    graph: &'graph Graph,
+    named: std::cell::OnceCell<std::collections::HashSet<ValueId>>,
+}
+
+impl<'graph> ReadsOn<'graph> {
+    pub(crate) fn of_graph(graph: &'graph Graph) -> ReadsOn<'graph> {
+        ReadsOn {
+            graph,
+            named: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn named(&self, value: ValueId) -> bool {
+        self.named
+            .get_or_init(|| {
+                self.graph
+                    .blocks
+                    .iter()
+                    .flat_map(|block| {
+                        block
+                            .nodes
+                            .iter()
+                            .flat_map(|node| node.uses().into_iter())
+                            .chain(block.end.uses())
+                    })
+                    .collect()
+            })
+            .contains(&value)
+    }
+}
+
 /// Whether code that goes on into `head` may read `value` before it is
 /// defined again: whether a way from there leads, without passing its
 /// definition, to a node or a block's end that names it, or into a phi
 /// whose value one of them names. What an exit writes of it is no read of
 /// the code's.
-fn read_from(graph: &Graph, value: ValueId, head: BlockId) -> bool {
-    let named = |value: ValueId| {
-        graph.blocks.iter().any(|block| {
-            block.nodes.iter().any(|node| node.uses().contains(&value))
-                || block.end.uses() == Some(value)
-        })
-    };
+fn read_from(reads: &ReadsOn<'_>, value: ValueId, head: BlockId) -> bool {
+    let graph = reads.graph;
     // The phis `value` flows into, through others, and whether one is
     // named.
     let phi_is_read = |phi: ValueId| {
@@ -1043,7 +1074,7 @@ fn read_from(graph: &Graph, value: ValueId, head: BlockId) -> bool {
         let mut next = 0;
         while let Some(&value) = asked.get(next) {
             next += 1;
-            if named(value) {
+            if reads.named(value) {
                 return true;
             }
             for phi in graph.blocks.iter().flat_map(|block| &block.phis) {
@@ -1145,9 +1176,23 @@ pub(crate) fn poll_restores(
     allocation: &Allocation,
     described: &InterruptPoint,
     position: u32,
+    reads: &ReadsOn<'_>,
 ) -> Option<Vec<PollRestore>> {
     let kept = kept_at(graph, described);
     let retained = retained_at(graph, described);
+    let head = poll_target(graph, described_block(allocation, position)?)?;
+    // The first of the retained registers bound to a value: `None` where two
+    // activations keep them, one of which may have dropped its word while
+    // the other holds it.
+    let retained_of = |bound: &[u16]| {
+        let mut holding = retained
+            .iter()
+            .filter(|(register, _)| bound.contains(register));
+        let first = holding.next();
+        holding
+            .all(|(_, other)| first.is_some_and(|(_, first)| first == other))
+            .then_some(first.map(|(register, _)| *register))
+    };
     let mut restores = Vec::new();
     for polled in allocation.poll_values.get(&position)? {
         // A `Float64` is in a float register or a raw slot, which the
@@ -1168,8 +1213,10 @@ pub(crate) fn poll_restores(
                                 .bound
                                 .iter()
                                 .all(|register| retained.iter().any(|(each, _)| each == register));
-                        let head = poll_target(graph, described_block(allocation, position)?)?;
-                        if !only_retained || read_from(graph, polled.value, head) {
+                        // The next exit takes the first of its words that
+                        // is no mark for all of them.
+                        retained_of(&polled.bound)?;
+                        if !only_retained || read_from(reads, polled.value, head) {
                             return None;
                         }
                         PollSource::Nil
@@ -1223,20 +1270,12 @@ pub(crate) fn poll_restores(
             Some(register) => PollSource::Frame(*register),
             None => match graph.constant_word(polled.value) {
                 Some(word) => PollSource::Word(word),
-                None if !polled.read_on => {
-                    let mut holding = retained
-                        .iter()
-                        .filter(|(register, _)| polled.bound.contains(register));
-                    match holding.next() {
-                        None => PollSource::Nil,
-                        // Two activations may keep the word in one and not
-                        // in the other.
-                        Some((_, first)) if holding.any(|(_, other)| other != first) => {
-                            return None;
-                        }
-                        Some((register, _)) => PollSource::Retained(*register),
-                    }
-                }
+                None if !polled.read_on => match retained_of(&polled.bound)? {
+                    None => PollSource::Nil,
+                    // The word may be a dropped one, which no code may read.
+                    Some(_) if read_from(reads, polled.value, head) => return None,
+                    Some(register) => PollSource::Retained(register),
+                },
                 None => return None,
             },
         };
@@ -1302,6 +1341,13 @@ pub(crate) struct ScopeFact {
 pub(crate) struct WordFact {
     pub(crate) register: u16,
     pub(crate) holds: Holds,
+    /// Where the word is one only a block that reads the frame by reference
+    /// may still read: the activation that must have made one for the fact
+    /// to be asked. A frame that made none enters whatever the word holds,
+    /// a dropped one's `Word::DEAD_REGISTER` included, since neither the
+    /// code nor anything after an exit reads it: refusing it would keep a
+    /// frame out for good that a collection met.
+    pub(crate) retained_by: Option<RetainedBy>,
 }
 
 /// What a frame word must hold for the value the code takes it for: a
@@ -1352,7 +1398,11 @@ pub(crate) type KnownOfScope<'plan> = &'plan dyn Fn(
 /// the frame holds -- one the leftover analysis leaves to it, or a
 /// scope's receiver or current class -- names a fact: the first of a
 /// value's the value's kind or word, every other its sameness with the
-/// first. A value none of them holds is restored from a constant or is
+/// first. So does every register only a block reading the frame by
+/// reference may still read (`retained_at`), for a frame that made one
+/// (`WordFact::retained_by`), the first of them standing for the value
+/// where the frame keeps none: the code writes one word into all of them at
+/// its exit. A value none of them holds is restored from a constant or is
 /// read by nothing past the poll (`poll_restores`).
 pub(crate) fn entry_facts(
     graph: &Graph,
@@ -1412,60 +1462,62 @@ pub(crate) fn entry_facts(
             .collect();
         registers.sort_unstable();
         registers.dedup();
-        let Some((&first, others)) = registers.split_first() else {
-            continue;
-        };
+        // Those the frame keeps, then those it may keep for a block: the
+        // first stands for the value.
+        let bound: Vec<(u16, Option<RetainedBy>)> = registers
+            .into_iter()
+            .map(|register| (register, None))
+            .chain(
+                retained
+                    .iter()
+                    .filter(|(register, _)| polled.bound.contains(register))
+                    .map(|(register, retained_by)| (*register, Some(*retained_by))),
+            )
+            .collect();
         let constant = graph
             .constant_word(polled.value)
             .or_else(|| float_constant_word(graph, polled.value));
-        let holds = match constant {
+        let kind = match constant {
             Some(word) => Some(Holds::Word(word)),
-            // The code past the poll takes the word for the value's
-            // shadow, so any `Float` may be there: the head's join makes
-            // every register the entry restores a `Float64` from hold the
-            // shadow or the mark. One it took for nothing of the value
-            // would box a `Float` the program has seen again, so such a
-            // poll is entered by no frame.
-            None if graph.is_float(polled.value) => {
-                let shadowed = polled
-                    .shadowed
-                    .iter()
-                    .any(|register| checked.contains(register));
-                debug_assert!(
-                    shadowed,
-                    "internal: a loop's head takes a restored Float64's word for its shadow"
-                );
-                refused |= !shadowed;
-                Some(Holds::Float)
-            }
+            None if graph.is_float(polled.value) => Some(Holds::Float),
             None => match graph.kind(polled.value) {
                 ValueKind::SmallInteger => Some(Holds::SmallInteger),
                 ValueKind::Boolean => Some(Holds::Boolean),
                 ValueKind::Unknown => None,
             },
         };
-        if let Some(holds) = holds {
-            words.push(WordFact {
-                register: first,
-                holds,
-            });
-        }
-        words.extend(others.iter().map(|register| WordFact {
-            register: *register,
-            holds: Holds::SameAs(first),
-        }));
-        // The entry writes the value's word into these where the code reads
-        // it on (`PollRestore::lost`). A frame that made no block reading it
-        // by reference may have dropped the word, and is refused for it.
-        words.extend(
-            retained
+        // The code past the poll takes the word for the value's shadow, so
+        // any `Float` may be there: the head's join makes every register
+        // the entry restores a `Float64` from hold the shadow or the mark.
+        // One it took for nothing of the value would box a `Float` the
+        // program has seen again, so such a poll is entered by no frame.
+        if kind == Some(Holds::Float) && !bound.is_empty() {
+            let shadowed = polled
+                .shadowed
                 .iter()
-                .filter(|(register, _)| polled.bound.contains(register))
-                .map(|(register, _)| WordFact {
-                    register: *register,
-                    holds: Holds::SameAs(first),
-                }),
-        );
+                .any(|register| bound.iter().any(|(each, _)| each == register));
+            debug_assert!(
+                shadowed,
+                "internal: a loop's head takes a restored Float64's word for its shadow"
+            );
+            refused |= !shadowed;
+        }
+        for (index, (register, retained_by)) in bound.iter().enumerate() {
+            // The first register that holds the value whenever this one
+            // must: one the frame keeps, or one kept for the same blocks.
+            let reference = bound[..index]
+                .iter()
+                .find(|(_, other)| other.is_none() || other == retained_by);
+            let holds = match reference {
+                Some((first, _)) => Some(Holds::SameAs(*first)),
+                None => kind,
+            };
+            words.extend(holds.map(|holds| WordFact {
+                register: *register,
+                holds,
+                retained_by: *retained_by,
+            }));
+        }
     }
     EntryFacts {
         scopes,
@@ -1494,13 +1546,14 @@ const RESTORED_NIL: ValueId = ValueId(u32::MAX);
 /// is.
 fn replay_reentry(
     stopped: &Replay<'_>,
-    graph: &Graph,
+    reads: &ReadsOn<'_>,
     allocation: &Allocation,
     described: &InterruptPoint,
     restores: &[PollRestore],
     (block, head): (BlockId, BlockId),
     (end_use, end_definition, live_at_head): (u32, u32, &[ValueId]),
 ) -> Result<(), VerifyError> {
+    let graph = reads.graph;
     let kept = kept_at(graph, described);
     let mut reentered = stopped.clone();
     // The exit boxed every `Float64` the point describes in its raw slot
@@ -1586,7 +1639,7 @@ fn replay_reentry(
                         position: end_use,
                     });
                 }
-                if read_from(graph, restore.value, head) {
+                if read_from(reads, restore.value, head) {
                     return Err(VerifyError::Misplaced {
                         value: restore.value,
                         position: end_use,
@@ -1598,7 +1651,7 @@ fn replay_reentry(
             // No code reads it, and an exit takes the words bound to it
             // as they are.
             PollSource::Nil if restore.decode => {
-                let head_reads = read_from(graph, restore.value, head);
+                let head_reads = read_from(reads, restore.value, head);
                 if head_reads {
                     return Err(VerifyError::Misplaced {
                         value: restore.value,
@@ -2191,4 +2244,41 @@ pub(crate) fn replay_with_leaf_calls(
 ) -> Result<(), VerifyError> {
     let lives = intervals_knowing(graph, &allocation.positions.order);
     replay(graph, allocation, metadata, &lives, leaf_calls)
+}
+
+/// For each poll of `metadata` whose code holds a `Float64` it never reads
+/// on, bound to registers two activations of the chain keep for a block
+/// alone and to none the frame needs, whether a frame may go back in there.
+#[cfg(test)]
+pub(crate) fn entries_where_two_scopes_retain_a_float(
+    graph: &Graph,
+    allocation: &Allocation,
+    metadata: &Metadata,
+) -> Vec<bool> {
+    let reads = ReadsOn::of_graph(graph);
+    let mut entries = Vec::new();
+    for (point, dirty) in metadata.points.iter().zip(&allocation.dirty_at) {
+        let Some(values) = allocation.poll_values.get(&dirty.position) else {
+            continue;
+        };
+        let retained = retained_at(graph, point);
+        let head = poll_target(graph, dirty.block).expect("a poll's block jumps to a head");
+        let held_by_two = values.iter().any(|polled| {
+            let keepers: Vec<_> = polled
+                .bound
+                .iter()
+                .map(|register| retained.iter().find(|(each, _)| each == register))
+                .collect();
+            graph.is_float(polled.value)
+                && keepers.iter().all(Option::is_some)
+                && keepers.windows(2).any(|pair| {
+                    pair[0].map(|(_, keeper)| keeper) != pair[1].map(|(_, keeper)| keeper)
+                })
+                && !read_from(&reads, polled.value, head)
+        });
+        if held_by_two {
+            entries.push(poll_restores(graph, allocation, point, dirty.position, &reads).is_some());
+        }
+    }
+    entries
 }

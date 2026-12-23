@@ -9810,7 +9810,9 @@ impl<'gc> Heap<'gc> {
     /// what it held (`trace_stack`): what looks into a frame from outside it
     /// asks, a debugger or a walk over the senders. A tainted register may
     /// hold a word that is no value of the frame's and is the caller's to
-    /// leave out (`CompiledCode::tainted_before`); an argument never is one.
+    /// leave out (`CompiledCode::tainted_before`). An argument is a value or
+    /// dropped: a push stores it, and an exit of optimized code drops one it
+    /// stored nothing in (`drop_walked_register`).
     pub(crate) fn activation_held(
         &self,
         activation: ActivationReference,
@@ -10642,6 +10644,15 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
+    /// Writes `bits` into the word `frame_word_bits` reads, whatever they
+    /// are.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn set_frame_word_bits(&mut self, base: RegisterBase, index: u16, bits: u64) {
+        self.stack
+            .frames
+            .set_committed_word(base.index as usize + index as usize, bits);
+    }
+
     /// The value of physical register `index` of `activation`, or, past its
     /// arguments, of its header's receiver word: the words an exit's walk
     /// boxes a `Float64` into (`jit::materialize`'s `materialize_floats`),
@@ -10692,6 +10703,17 @@ impl<'gc> Heap<'gc> {
             self.check_register(base, index);
             read(base.index as usize + index as usize)
         }
+    }
+
+    /// Drops the register in the stack word `slot`, of a frame an exit of
+    /// optimized code materializes: the code stores nothing in a register
+    /// the frame needs no more, whose word may be another frame's that lay
+    /// there before (`jit::materialize`).
+    #[cfg(ns_jit)]
+    pub(crate) fn drop_walked_register(&mut self, slot: u32) {
+        self.stack
+            .frames
+            .set_committed_word(slot as usize, Word::DEAD_REGISTER.bits());
     }
 
     /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the

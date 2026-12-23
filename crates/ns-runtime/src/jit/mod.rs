@@ -3804,18 +3804,6 @@ impl InlinedAt {
         &self.metadata.points[self.point].scopes
     }
 
-    /// Whether a scope the point stops in notes that it made an eliminated
-    /// block naming its registers by reference.
-    #[cfg(ns_jit)]
-    pub(crate) fn notes_retained(&self) -> bool {
-        self.chain().iter().any(
-            |stopped| match &self.metadata.scopes[stopped.scope.0 as usize] {
-                Some(scope) => scope.notes_retained,
-                None => self.metadata.notes_retained,
-            },
-        )
-    }
-
     /// Whether the point lies in an inlined scope: one of the body's own
     /// is named only for the blocks it holds.
     #[cfg(ns_jit)]
@@ -6992,7 +6980,8 @@ fn may_take(
 /// Whether the switch's refusal `reason` stands for as long as the frames
 /// it judged live: what they are -- their bodies, places and program
 /// counters further out, their receivers and classes, their feedback
-/// bases, a reified frame, which never unreifies -- and what the copy is,
+/// bases, a reified frame, which never unreifies, one that made a block
+/// reading its registers by reference -- and what the copy is,
 /// a poll it lacks or one holding an eliminated block. A value's kind, a
 /// constant, a shared value and the room can change at the next turn.
 #[cfg(ns_jit)]
@@ -7001,6 +6990,7 @@ fn refusal_lasts(reason: OptimizedSwitchRefusal) -> bool {
         OptimizedSwitchRefusal::NoPoll
         | OptimizedSwitchRefusal::EliminatedBlock
         | OptimizedSwitchRefusal::FrameReified
+        | OptimizedSwitchRefusal::RegistersRetained
         | OptimizedSwitchRefusal::ScopeChain
         | OptimizedSwitchRefusal::ReceiverClass
         | OptimizedSwitchRefusal::FeedbackBase => true,
@@ -8588,14 +8578,16 @@ struct OptimizedInstall {
 /// method -- when the tree was taken, at a copy's safepoint or a twin's
 /// switch, right before the compile, and `None` for each scope the graph
 /// laid no code out for (`optimizing::laid_out_scopes`); `None` for code
-/// that has no such point, and for one whose body `heap` no longer
-/// names, which no compile right after its tree meets.
+/// that has no such point and eliminated none, and for one whose body
+/// `heap` no longer names, which no compile right after its tree meets.
 #[cfg(ns_jit)]
 fn optimized_metadata(
     heap: &Heap<'_>,
     optimized: &mut optimizing::emit::OptimizedBody,
 ) -> Result<Option<Rc<OptimizedMetadata>>, Refusal> {
-    if optimized.sites.is_empty() {
+    // A block eliminated where no point finds it live still has its home
+    // note that it made it, which an exit's walk asks the metadata.
+    if optimized.sites.is_empty() && optimized.eliminated.is_empty() {
         return Ok(None);
     }
     let mut scopes = vec![None];
@@ -9616,6 +9608,24 @@ fn switch_refusal<'gc>(
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
+    // An inlined scope's header is written afresh at every exit and leaf
+    // call, keeping whether the frame made a block that reads its registers
+    // by reference only for a scope whose code may note it: a frame that
+    // made one before would lose the mark in any other, and the collector
+    // drop what the block still reads.
+    let notes_retained = |scope: &optimizing::metadata::ScopeFact| {
+        body.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.scopes[scope.scope.0 as usize].as_ref())
+            .is_some_and(|scope| scope.notes_retained)
+    };
+    if inner
+        .iter()
+        .zip(&facts.scopes)
+        .any(|(activation, scope)| heap.retains_registers(*activation) && !notes_retained(scope))
+    {
+        return Some(OptimizedSwitchRefusal::RegistersRetained);
+    }
     if !heap.inlined_scopes_stand(physical, inlined, true) {
         return Some(OptimizedSwitchRefusal::ScopeChain);
     }
@@ -9667,7 +9677,18 @@ fn switch_refusal<'gc>(
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
     let word = |register: u16| heap.frame_word_bits(physical_base, register);
+    // Whether an activation made a block that may still read the word, as the
+    // collector's pre-pass asks before it drops one.
+    let made_a_block = |retained_by: optimizing::metadata::RetainedBy| {
+        let scope = usize::from(retained_by.scope);
+        chain[scope..=scope + usize::from(retained_by.shared)]
+            .iter()
+            .any(|activation| heap.retains_registers(*activation))
+    };
     facts.words.iter().find_map(|fact| {
+        if !fact.retained_by.is_none_or(made_a_block) {
+            return None;
+        }
         let bits = word(fact.register);
         let (holds, refusal) = match fact.holds {
             Holds::SmallInteger => (

@@ -120,10 +120,10 @@ impl Word {
     /// such a register's field, so that a debugger attached later can say
     /// that the variable there was dropped; and what a debug build writes
     /// besides into a register no instruction has written since its frame
-    /// was pushed or its callee returned (`heap.rs`'s
-    /// `FrameStack::give_back_dead_registers`): a word no `Value` can be, under the
-    /// tag no constructor makes. Every tracer passes over it as a word
-    /// that names no object (`object_offset` answers `None`), and the
+    /// was pushed or its callee returned (`heap/frames.rs`'s
+    /// `FrameStack::give_back_dead_registers`): a word no `Value` can be,
+    /// under the tag no constructor makes. Every tracer passes over it as a
+    /// word that names no object (`object_offset` answers `None`), and the
     /// header checks as one that is no number, so the collector and the
     /// stack's own checks meet it safely; an instruction's read of it, which
     /// the analysis says there is none of, is refused in a debug build.
@@ -132,15 +132,9 @@ impl Word {
     /// `DEAD_REGISTER`'s bits, which machine code compares a loaded
     /// register with, so that a compiled read of a dead register is
     /// refused as the interpreter's is (`jit::macro_assembler`'s
-    /// `load_frame_register`).
-    #[cfg(debug_assertions)]
-    #[cfg_attr(
-        not(ns_jit),
-        expect(
-            dead_code,
-            reason = "machine code is emitted only where `cfg(ns_jit)` is set"
-        )
-    )]
+    /// `load_frame_register`), and an exit a `Float64`'s frame word, which
+    /// is no shadow then (`jit::materialize`).
+    #[cfg(ns_jit)]
     pub(crate) const DEAD_REGISTER_BITS: u64 = Word::DEAD_REGISTER.0;
 
     /// Whether this is a dead register's word.

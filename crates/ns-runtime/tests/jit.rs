@@ -3060,6 +3060,16 @@ const LIFETIMES: &str = indoc! {"
         ^gone.
       )
 
+      public assignedBrieflyUnless: receiver = (
+        |
+          object ::= {nil}.
+        |
+        weak at: 1 put: object.
+        receiver ifTrue: [object:: object].
+        kernel garbageCollect.
+        ^weak at: 1.
+      )
+
       private assignedByABlock = (
         |
           object ::= nil.
@@ -3110,6 +3120,19 @@ const LIFETIMES: &str = indoc! {"
         ^sum.
       )
 
+      public assignedBriefly: count = (
+        |
+          sum ::= 0.
+          round ::= 0.
+          receiver = NoBoolean new.
+        |
+        [round < count] whileTrue: [
+          round:: round + 1.
+          (self assignedBrieflyUnless: receiver) isNil ifTrue: [sum:: sum + 1].
+        ].
+        ^sum.
+      )
+
       public assignedByABlock: count = (
         |
           sum ::= 0.
@@ -3140,7 +3163,10 @@ ns_runtime::for_each_lowering! {
         for (selector, kept) in [
             ("named:", by_reference),
             ("assignedUnderTrue:", by_reference),
+            // The first exits as a frame called from machine code, the
+            // second as a scope its caller's copy inlined.
             ("assignedUnderNoBoolean:", true),
+            ("assignedBriefly:", true),
             ("assignedByABlock:", by_reference),
             ("held:", true),
         ] {
@@ -3167,6 +3193,119 @@ ns_runtime::for_each_lowering! {
                     send_integer(&mut interpreter, &subject, selector, 200),
                     if kept { 0 } else { 200 },
                     "{selector} {tier}"
+                );
+            }
+        }
+    }
+}
+
+/// `x` and `y` are read by nothing but the block `keeper`, no Boolean,
+/// keeps, and hold one value on every pass while `flag` is `true` and two
+/// values while it is not. `floats` is the same over `Float`s.
+const TWO_VARIABLES_OF_ONE_VALUE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeper = Keeper new.
+      |
+    ) (
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+        |
+      ) (
+        public ifTrue: block = (
+          kept:: block.
+          ^nil.
+        )
+        public run = (
+          ^kept value.
+        )
+      )
+
+      private other: value = (
+        ^value + 2.
+      )
+
+      private integers: flag times: times = (
+        |
+          x ::= 1.
+          y ::= 2.
+          index ::= 0.
+        |
+        keeper ifTrue: [
+          x:: x + 0.
+          y:: y + 0.
+          x * 10 + y
+        ].
+        [index < times] whileTrue: [
+          index:: index + 1.
+          x:: index \\\\ 7.
+          y:: flag ifTrue: [x] ifFalse: [other: x].
+        ].
+        ^keeper run.
+      )
+
+      private floats: flag times: times = (
+        |
+          x ::= 1.5.
+          y ::= 2.5.
+          index ::= 0.
+        |
+        keeper ifTrue: [
+          x:: x + 0.0.
+          y:: y + 0.0.
+          (x * 10.0 + y) asInteger
+        ].
+        [index < times] whileTrue: [
+          index:: index + 1.
+          x:: index * 1.0.
+          y:: flag ifTrue: [x] ifFalse: [other: x].
+        ].
+        ^keeper run.
+      )
+
+      public integersOfOne: times = (
+        ^integers: true times: times.
+      )
+
+      public integersOfTwo: times = (
+        ^integers: false times: times.
+      )
+
+      public floatsOfOne: times = (
+        ^floats: true times: times.
+      )
+
+      public floatsOfTwo: times = (
+        ^floats: false times: times.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Code compiled where two variables held one value takes no frame in
+    /// which they hold two, though nothing but a block that reads them by
+    /// reference reads either: the frame made that block, and would answer
+    /// it one variable's value for the other's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_no_copy_that_took_two_of_its_variables_for_one(lowering) {
+        for (one, two, answer) in [
+            ("integersOfOne:", "integersOfTwo:", 24),
+            ("floatsOfOne:", "floatsOfTwo:", 24),
+        ] {
+            let (mut interpreter, class) = load_with(TWO_VARIABLES_OF_ONE_VALUE, lowering);
+            interpreter.set_optimization_budget(5_000);
+            interpreter.set_jit_stress(true);
+            interpreter.set_switch_stress(true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for _ in 0..5 {
+                send_integer(&mut interpreter, &subject, one, 100_000);
+            }
+            for round in 0..2 {
+                assert_eq!(
+                    send_integer(&mut interpreter, &subject, two, 2),
+                    answer,
+                    "{two} round {round}"
                 );
             }
         }
@@ -10121,8 +10260,8 @@ ns_runtime::for_each_lowering! {
 /// An exit at one point after another of code that eliminated blocks
 /// naming their frame's registers by reference, one of them made inside
 /// another, whose scope then runs a block with no closure yet: the exit
-/// makes the closures and reifies the frames that made such blocks, and the
-/// answers are the interpreter's.
+/// makes the closures, the frames that made such blocks stay on the stack
+/// marked to retain their registers, and the answers are the interpreter's.
 #[cfg(debug_assertions)]
 // spec: vm.machine.optimized-frame-is-interpreters
 // spec: vm.machine.eliminated-block-made-once

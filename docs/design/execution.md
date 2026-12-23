@@ -13600,8 +13600,13 @@ frame word, and `nilled`, taking none as made, which says what the
 collector's pre-pass may drop and a poll's entry must therefore not read
 back (`metadata::kept_at`) -- but for a value no code reads on, whose word it
 takes as it stands, dropped or not (`PollSource::Retained`), so that a store
-at the merge writes the same word again. A word in between is written as the interpreter
-writes it and read by the block alone. The frame's `retains_registers` flag
+at the merge writes the same word again. Where two activations of the chain
+keep such a word for blocks of their own, one of them may have dropped its
+word at the poll's collection while the other holds the object, so that no
+word stands for the value and the poll has no entry; and an exit takes a
+dropped word for no `Float64`'s shadow. A word in between is written as the
+interpreter writes it and read by the block alone. The frame's
+`retains_registers` flag
 tells the collector which form holds, so optimized code sets it where the
 interpreter would even if the compile eliminated the block
 (`Node::NoteRetained`), and an exit carries it into the frame it leaves.
@@ -14617,6 +14622,15 @@ push records them, its register count and a `nil` reified word. The
 innermost goes on at the point's program counter, every other at its
 send, and the depth count holds every scope, the call's adjustment
 having counted those below a call and the walk adding the innermost's.
+Every register the point does not list is dropped
+(`drop_unlisted_registers`), as the collector's pre-pass drops one: the
+frame needs it no more, so the code stored nothing there, and the word is
+whatever lay in it before, in an inlined scope's argument another frame's,
+which a walk over the senders would take for a value. A register two
+scopes share is listed where either needs it, and the arguments of the
+body's own frame, which its sender stored, stay as they are. A point no
+site describes inlines nothing, and its frame's words are its push's and
+its own.
 Then the blocks are made, and every scope is an activation going on
 in its own baseline code, as after any exit. An exit at the stretch's
 own entry frame, which the exit stub walks none of, is written by
@@ -15023,7 +15037,15 @@ only in four ways, and each is derived where the compile has it:
    interrupt point's metadata leaves to the frame
    (`InterruptPoint::kept_at`), or a scope's receiver or current class --
    names a fact: the first of a value's its kind or word, every other
-   its sameness with the first (`Holds`). A value no kept word holds is
+   its sameness with the first (`Holds`). So does every register only a
+   block reading the frame by reference still reads
+   (`metadata::retained_at`), the first of them standing for the value
+   where the frame keeps no other, since the code's exits write one word
+   into all of them. Such a fact is asked only of a frame that made a
+   block (`WordFact::retained_by`): in one that made none the words may be
+   dropped already, whose kind or sameness would keep every such frame out
+   for good, and nothing reads them, neither the code, which reads no such
+   value on, nor a block, as there is none. A value no such word holds is
    a constant the entry restores or is read by nothing past the poll,
    as the poll's re-entry already requires.
 2. **A binding**: which registers hold one value, the sameness above.
@@ -15033,9 +15055,12 @@ only in four ways, and each is derived where the compile has it:
    and their snapshots), checked against the activations from the
    frame at the jump up to the copy's frame -- each delivering to the
    next, none of those inlined reified, `Heap::inlined_scopes_stand` as
-   at a poll's re-entry, and the copy's own reified exactly where the
-   code is the copy's optimized twin -- and the root's key guaranteed by
-   the lookup through the frame's own key.
+   at a poll's re-entry, none that made a block reading its registers by
+   reference where the scope's code notes none (`registers-retained`:
+   every exit writes a scope's header afresh, and keeps the mark only
+   where the code may set it), and the copy's own reified exactly where
+   the code is the copy's optimized twin -- and the root's key guaranteed
+   by the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 

@@ -41,7 +41,7 @@
 use std::rc::Rc;
 
 use crate::Value;
-use crate::bytecode::{CodeKind, CompiledCode};
+use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, KeptForBlock, MachineFrame, MachineKind,
     ObjectReference, Word,
@@ -372,12 +372,15 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
             && !words
                 .iter()
                 .any(|(raw_slot, _)| *raw_slot == float.raw_slot)
-            && mutator
-                .heap
-                .frame_word_bits(base_of(mutator, float), float.register)
-                != Word::NO_SHADOW_BITS
         {
-            words.push((float.raw_slot, index));
+            let bits = mutator
+                .heap
+                .frame_word_bits(base_of(mutator, float), float.register);
+            // Nor is a word the pre-pass dropped before the frame went back
+            // into its code: another register's may be the `Float`.
+            if bits != Word::NO_SHADOW_BITS && bits != Word::DEAD_REGISTER_BITS {
+                words.push((float.raw_slot, index));
+            }
         }
     }
     let mut cleared: Vec<u32> = Vec::new();
@@ -413,6 +416,31 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
     }
     mutator.jit.raw_walk.floats = floats;
     mutator.jit.raw_walk.floats.clear();
+}
+
+/// `materialize_floats` for one `Float64` of `bits` that `registers` of the
+/// frame whose header lies at `offset` are bound to, each holding its shadow
+/// unless it holds the mark, on a stack where no exit runs.
+#[cfg(test)]
+pub(crate) fn materialize_one_float(
+    mutator: &mut Mutator<'_>,
+    offset: u32,
+    registers: &[u16],
+    bits: u64,
+) {
+    debug_assert!(mutator.jit.raw_walk.floats.is_empty());
+    mutator
+        .jit
+        .raw_walk
+        .floats
+        .extend(registers.iter().map(|register| PendingFloat {
+            offset,
+            register: *register,
+            bits,
+            raw_slot: (offset, 0),
+            unless_shadow: true,
+        }));
+    materialize_floats(mutator);
 }
 
 /// A frame of optimized code stopped at an interrupt point that holds
@@ -641,7 +669,7 @@ fn materialize_scopes(
     below: bool,
     walk: &mut Walk,
 ) -> (u32, u32, Rc<CompiledCode>) {
-    if inlined.holds_eliminated_blocks() || inlined.notes_retained() {
+    if inlined.holds_eliminated_blocks() {
         walk.blocks.push(BlocksAt {
             offset,
             register_base,
@@ -702,6 +730,62 @@ fn materialize_scopes(
         innermost = (scope_offset, scope_base, Rc::clone(&scope.code));
     }
     innermost
+}
+
+/// Drops every register of a scope of the chain `inlined` names that its
+/// point does not list, in the frame of `physical` whose register 0 is at
+/// `register_base`, below `callee`, where the frame of the callee it called
+/// begins, if it called one: the code stored nothing there, so that the
+/// word is whatever lay in it -- of a frame that ran on those slots before,
+/// or a value the collector no longer kept current -- and becomes the word
+/// the collector's pre-pass drops a register by, which every reader of the
+/// frame knows (`Heap::activation_held`).
+///
+/// A register two scopes share is dropped where neither needs it: an
+/// inlined scope's arguments lie on its sender's slots, and the point lists
+/// one for the scope where either does. The body's own arguments are its
+/// sender's slots likewise and stay as they are: the sender stored them,
+/// and whether it still needs one this point does not say. A point no site
+/// describes needs none of this: its frame is the body's own, whose words
+/// its push and its own stores wrote.
+fn drop_unlisted_registers(
+    mutator: &mut Mutator<'_>,
+    inlined: &InlinedAt,
+    (register_base, physical): (u32, &Rc<CompiledCode>),
+    callee: Option<u32>,
+) {
+    let mut above = callee.unwrap_or(u32::MAX);
+    for stopped in inlined.chain() {
+        let (code, inlined_scope) = match &inlined.metadata.scopes[stopped.scope.0 as usize] {
+            Some(scope) => (&scope.code, true),
+            None => (physical, false),
+        };
+        let base = register_base + u32::from(stopped.offset);
+        let header = u32::from(code.argument_count);
+        let first_above = header + u32::from(HEADER_REGISTERS);
+        let count = u32::try_from(code.registers_above_header())
+            .expect("internal: a body's registers are numbered in 16 bits");
+        let arguments = 0..if inlined_scope { header } else { 0 };
+        let end = (first_above + count).min(above.saturating_sub(base));
+        debug_assert!(
+            stopped
+                .locations
+                .is_sorted_by_key(|(register, _)| *register),
+            "internal: a point lists a scope's registers in their order"
+        );
+        let mut listed = stopped
+            .locations
+            .iter()
+            .map(|(register, _)| u32::from(*register))
+            .peekable();
+        for register in arguments.chain(first_above..end) {
+            while listed.next_if(|each| *each < register).is_some() {}
+            if listed.next_if_eq(&register).is_none() {
+                mutator.heap.drop_walked_register(base + register);
+            }
+        }
+        above = base;
+    }
 }
 
 /// The current class of the inlined scope whose header the walk wrote at
@@ -882,6 +966,10 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         }
     };
     let (start, slots) = callee_of_call(&code, program_counter, register_base);
+    if let Some(inlined) = &inlined {
+        let physical = Heap::activation_offset(physical) - u32::from(installed.code.argument_count);
+        drop_unlisted_registers(mutator, inlined, (physical, &installed.code), Some(start));
+    }
     walk.last = Some((offset, register_base));
     walk.callee = Some(Callee {
         start,
@@ -956,6 +1044,7 @@ pub(crate) fn materialize_innermost(
             // from here on, counted as the interpreter's pushes count them.
             Some(inlined) => {
                 let register_base = offset - u32::from(installed.code.argument_count);
+                drop_unlisted_registers(mutator, inlined, (register_base, &installed.code), None);
                 let (innermost, _, _) = materialize_scopes(
                     mutator,
                     inlined,
@@ -1032,6 +1121,7 @@ pub(crate) fn materialize_at_entry(
         (Some(inlined), installed.optimized),
         (Heap::activation_offset(entry), register_base),
     );
+    drop_unlisted_registers(mutator, inlined, (register_base, &installed.code), None);
     if !inlined.inlines() {
         materialize_floats(mutator);
         let mut blocks = vec![BlocksAt {
@@ -1215,22 +1305,6 @@ pub(crate) fn materialize_blocks(mutator: &mut Mutator<'_>, points: &[BlocksAt])
                 home,
                 stopped_at.below,
             );
-        }
-        // A frame that made a block naming its registers by reference is
-        // reified in the interpreter, whose `MakeClosure` made the closure
-        // over it, and so goes on in its body's twin, which keeps the flag. Last, since a
-        // frame that runs an eliminated block names its closure only now.
-        for stopped in chain {
-            let notes = match &metadata.scopes[stopped.scope.0 as usize] {
-                Some(scope) => scope.notes_retained,
-                None => metadata.notes_retained,
-            };
-            if notes
-                && let Some(activation) = activations[stopped.scope.0 as usize]
-                && mutator.heap.retains_registers(activation)
-            {
-                let _ = mutator.heap.reify(activation);
-            }
         }
     }
 }

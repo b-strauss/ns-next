@@ -727,16 +727,14 @@ impl Emitter<'_> {
     }
 
     /// The site the code of the interrupt point `point` records its
-    /// addresses with: its index, for a point inside an inlined scope or
+    /// addresses with: its index, for a point inside an inlined scope,
     /// where a block the compile eliminated is live, whose closure the exit
-    /// makes, or a scope notes whether it made one (`Node::NoteRetained`),
-    /// which the exit reads; none for any other point of the body's own scope, whose
-    /// addresses name the body.
+    /// makes, or where a raw slot holds a register's `Float64`; none for any
+    /// other point of the body's own scope, whose addresses name the body.
     fn site_of(&self, point: usize) -> Option<u32> {
         let described = &self.metadata.points[point];
         (described.scopes.len() > 1
             || described.holds_eliminated_blocks()
-            || self.graph.scope(described.scopes[0].scope).notes_retained()
             || (!self.graph.float_free && described.holds_raw_slots()))
         .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
     }
@@ -2279,6 +2277,7 @@ impl Emitter<'_> {
     /// safepoint is served (`PollEntry`), for a poll whose every live
     /// value it can restore (`metadata::poll_restores`).
     fn emit_polls(&mut self, body: &mut BodyAssembler) {
+        let reads = super::metadata::ReadsOn::of_graph(self.graph);
         for poll in std::mem::take(&mut self.polls) {
             body.macro_assembler.assembler().bind(poll.label);
             // The poll exits in its point's innermost scope, at the loop's
@@ -2310,6 +2309,7 @@ impl Emitter<'_> {
                 self.allocation,
                 &self.metadata.points[poll.point],
                 poll.position,
+                &reads,
             ) else {
                 continue;
             };
