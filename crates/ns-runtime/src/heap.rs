@@ -24610,6 +24610,71 @@ mod tests {
             }
         }
 
+        /// An ordinary body met where the sets held for good leave it no room
+        /// shares room from then on, and the walk that finds it out fills it
+        /// among the sharing ones at once, so that the trace meets every
+        /// frame of it with its set kept.
+        // spec: vm.activation.dead-registers-nilled
+        // spec: image.untrusted
+        #[test]
+        fn a_body_past_the_limit_for_good_is_filled_among_those_that_share() {
+            use crate::bytecode::leftovers::KeptSets;
+            const LOADS: u16 = 6;
+            let mut heap = Heap::new();
+            let code = body(
+                (0..LOADS)
+                    .map(|index| load(FIRST + index))
+                    .chain([Instruction::Return {
+                        register: FIRST + LOADS - 1,
+                    }])
+                    .collect(),
+                0,
+                0,
+                FIRST + LOADS,
+            );
+            let registers: Vec<u16> = (FIRST..FIRST + LOADS).collect();
+            let activations: Vec<ActivationReference> = (0..=usize::from(LOADS))
+                .map(|program_counter| {
+                    let header = ActivationHeader {
+                        then: Continuation::Reexecute,
+                        ..running(Rc::clone(&code))
+                    };
+                    let activation = heap
+                        .push_activation(header, Arguments::NONE, code.registers_above_header())
+                        .expect("the stack holds the frame");
+                    heap.activation_set_program_counter(activation, program_counter);
+                    activation
+                })
+                .collect();
+            heap.tables.kept_sets.exhaust_what_is_held_for_good();
+            assert!(!KeptSets::shares_room(&code), "an ordinary body");
+
+            for round in 0..2 {
+                for activation in &activations {
+                    write_integers(&mut heap, *activation, &registers);
+                }
+                heap.collect_for_test(&mut []);
+                assert!(KeptSets::shares_room(&code), "round {round}");
+                for (program_counter, activation) in activations.iter().enumerate() {
+                    // Only the register the return reads outlives its load.
+                    let live = (program_counter == usize::from(LOADS)).then_some(FIRST + LOADS - 1);
+                    let expected: Vec<u16> = registers
+                        .iter()
+                        .copied()
+                        .filter(|register| Some(*register) != live)
+                        .collect();
+                    assert_eq!(
+                        dead_registers(&heap, *activation, &registers),
+                        expected,
+                        "round {round}, at {program_counter}"
+                    );
+                }
+            }
+            for activation in activations.into_iter().rev() {
+                heap.pop_activation(activation);
+            }
+        }
+
         /// Several crafted bodies without room for every set share one room:
         /// a trace that meets them all, their frames taking turns, keeps no
         /// more sets over all of them than there is room for, fills for as

@@ -514,6 +514,13 @@ pub(crate) struct KeptSets {
 pub(crate) type BodyAsks<'code> = (&'code Rc<CompiledCode>, Vec<(u32, Asked)>);
 
 impl KeptSets {
+    /// Counts as much as may be held for good as held, as the bodies of a
+    /// crafted image come to.
+    #[cfg(test)]
+    pub(crate) fn exhaust_what_is_held_for_good(&self) {
+        self.for_good.set(ANSWER_LIMIT);
+    }
+
     /// How much room the bodies that share it have.
     pub(crate) fn shared_room() -> u64 {
         #[cfg(test)]
