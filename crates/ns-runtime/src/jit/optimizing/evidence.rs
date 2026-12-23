@@ -1,0 +1,240 @@
+//! What a body's own code says of a frame running it, which the replay
+//! holds a compile's descriptions to (`metadata::verify_allocation`):
+//! taken from the instructions and the leftover analysis when the body is
+//! snapshotted, beside what the compile reads and by none of it, so that
+//! a register, a value or a header word the passes leave out by mistake is
+//! not left out of the check as well.
+
+use std::ops::Range;
+
+use crate::bytecode::leftovers::{self, ANSWER_LIMIT, Asked};
+use crate::bytecode::{CodeKind, CompiledCode, Instruction, register_written};
+use crate::heap::Heap;
+
+/// A header word that may hold a pointer and that code of a frame reads,
+/// beside the receiver, which every description places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderWord {
+    CurrentClass,
+    /// The operand, which in a block's frame is its closure.
+    Closure,
+    /// The frame object.
+    Reified,
+}
+
+/// The header words the template of `instruction`, or the routine it
+/// calls, reads of the frame running it, `Reified` only where the frame is
+/// reified. No `_` arm, so that a new instruction must decide.
+fn header_words_read(instruction: &Instruction, kind: CodeKind) -> &'static [HeaderWord] {
+    match instruction {
+        // The class the walk out starts at, or the superclass is taken of.
+        Instruction::LoadEnclosingObject { .. }
+        | Instruction::SendLexical { .. }
+        | Instruction::SendSuper { .. }
+        | Instruction::CheckAppliedClause { .. }
+        | Instruction::InitializeSuperclass { .. }
+        | Instruction::InitializeAppliedLevel { .. } => &[HeaderWord::CurrentClass],
+        // A block's class is its home's; a block's block finds its home
+        // through the closure, and a frame it reifies says what it runs.
+        Instruction::MakeClosure { .. } if kind == CodeKind::Block => {
+            &[HeaderWord::CurrentClass, HeaderWord::Closure]
+        }
+        Instruction::MakeClosure { .. } => &[HeaderWord::CurrentClass],
+        // The home's frame is the closure's captured one; a `^` whose own
+        // body is no block exits, and its frame is its own home.
+        Instruction::NonLocalReturn { .. } if kind != CodeKind::Block => &[],
+        Instruction::LoadOuterLocal { .. }
+        | Instruction::StoreOuterLocal { .. }
+        | Instruction::NonLocalReturn { .. } => &[HeaderWord::Closure],
+        // The divorce.
+        Instruction::Return { .. } | Instruction::ImplicitReturn { .. } => &[HeaderWord::Reified],
+        Instruction::LoadLiteral { .. }
+        | Instruction::LoadSelf { .. }
+        | Instruction::Move { .. }
+        | Instruction::StoreLocal { .. }
+        | Instruction::SendPublic { .. }
+        | Instruction::SendInlinable { .. }
+        | Instruction::SendMirror { .. }
+        | Instruction::MakeArray { .. }
+        | Instruction::MakeVector { .. }
+        | Instruction::LoadVector { .. }
+        | Instruction::StoreVector { .. }
+        | Instruction::InitializeSlot { .. }
+        | Instruction::ReturnSlotIfFilled { .. }
+        | Instruction::MakeFuture { .. }
+        | Instruction::ResolveFuture { .. }
+        | Instruction::LoadOwnSlot { .. }
+        | Instruction::InitializeSlotProvisionally { .. }
+        | Instruction::SignalNonBoolean { .. }
+        | Instruction::Jump { .. }
+        | Instruction::JumpIfNotBoolean { .. }
+        | Instruction::BranchIfFalse { .. }
+        | Instruction::BranchIfTrue { .. }
+        | Instruction::IntegerBinary { .. }
+        | Instruction::AllocateInstance { .. }
+        | Instruction::InitializeInstance { .. }
+        | Instruction::CompleteInstance { .. } => &[],
+    }
+}
+
+/// The registers a frame needs no more at each instruction, before it and
+/// in its send, in one of the two forms.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Dead {
+    before: Vec<Vec<Range<u16>>>,
+    in_send: Vec<Vec<Range<u16>>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BodyEvidence {
+    argument_count: u16,
+    kind: CodeKind,
+    /// For a frame that made no block naming its registers by reference,
+    /// and for one that did; alike while every variable is kept.
+    dead: [Dead; 2],
+    /// The register each instruction writes.
+    written: Vec<Option<u16>>,
+    /// The registers each `MakeClosure` copies, and whether its block names
+    /// registers by reference.
+    closures: Vec<(Vec<u16>, bool)>,
+}
+
+impl BodyEvidence {
+    /// What `code` says; `keeps_every_variable` as the heap does
+    /// (`dead_sets_of`). `None` for a crafted body whose answers are more
+    /// than a compile may hold.
+    pub(crate) fn of_code(code: &CompiledCode, keeps_every_variable: bool) -> Option<BodyEvidence> {
+        let instructions = code.instructions();
+        let count = u32::try_from(instructions.len()).ok()?;
+        // Asked at every instruction, whichever push a callee.
+        let asks: Vec<(u32, Asked)> = (0..count)
+            .flat_map(|program_counter| {
+                let asked = if keeps_every_variable {
+                    vec![Asked::Tainted]
+                } else {
+                    vec![
+                        Asked::Before { retaining: false },
+                        Asked::Before { retaining: true },
+                        Asked::InSend { retaining: false },
+                        Asked::InSend { retaining: true },
+                    ]
+                };
+                asked.into_iter().map(move |asked| (program_counter, asked))
+            })
+            .collect();
+        let answers = code.answer_registers_at(&asks, ANSWER_LIMIT)?;
+        let mut dead = [Dead::default(), Dead::default()];
+        for ((program_counter, asked), registers) in asks.iter().zip(answers) {
+            let registers = leftovers::with_ended_temporaries(
+                registers,
+                &code.inlined_lifetimes,
+                *program_counter,
+            );
+            match asked {
+                Asked::Before { retaining } => {
+                    dead[usize::from(*retaining)].before.push(registers);
+                }
+                Asked::InSend { retaining } => {
+                    dead[usize::from(*retaining)].in_send.push(registers);
+                }
+                Asked::Tainted | Asked::Returned => {
+                    for form in &mut dead {
+                        form.before.push(registers.clone());
+                        form.in_send.push(registers.clone());
+                    }
+                }
+            }
+        }
+        let evidence = BodyEvidence {
+            argument_count: code.argument_count,
+            kind: code.kind,
+            dead,
+            written: instructions.iter().map(register_written).collect(),
+            closures: instructions
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    Instruction::MakeClosure { code, copied, .. } => {
+                        Some((copied.clone(), code.outer_reach > 0))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        };
+        let kept = evidence.header_words(true);
+        for word in instructions
+            .iter()
+            .flat_map(|instruction| header_words_read(instruction, code.kind))
+        {
+            assert!(
+                kept.contains(&evidence.register_of(*word)),
+                "internal: {word:?} is read in a {} and kept in none",
+                code.kind.word()
+            );
+        }
+        Some(evidence)
+    }
+
+    fn register_of(&self, word: HeaderWord) -> u16 {
+        match word {
+            HeaderWord::CurrentClass => Heap::current_class_register(self.argument_count),
+            HeaderWord::Closure => Heap::operand_register(self.argument_count),
+            HeaderWord::Reified => Heap::machine_divorce(self.argument_count).reified_register,
+        }
+    }
+
+    /// The registers of the header words, beside the receiver's, that a
+    /// frame of the body's own keeps for its code and for whoever rebuilds
+    /// it: its class, a block's closure, and the frame object of one that
+    /// is `reified`, whose word holds anything in every other.
+    pub(crate) fn header_words(&self, reified: bool) -> Vec<u16> {
+        let mut words = vec![HeaderWord::CurrentClass];
+        if self.kind == CodeKind::Block {
+            words.push(HeaderWord::Closure);
+        }
+        if reified {
+            words.push(HeaderWord::Reified);
+        }
+        words
+            .into_iter()
+            .map(|word| self.register_of(word))
+            .collect()
+    }
+
+    /// Whether the body's activation holds a closure.
+    pub(crate) fn runs_a_block(&self) -> bool {
+        self.kind == CodeKind::Block
+    }
+
+    /// Whether a frame still needs `register` before the instruction at
+    /// `program_counter`, or, `in_send`, while its callee runs; `retaining`
+    /// where it made a block naming registers by reference.
+    pub(crate) fn keeps(
+        &self,
+        program_counter: u32,
+        in_send: bool,
+        retaining: bool,
+        register: u16,
+    ) -> bool {
+        let form = &self.dead[usize::from(retaining)];
+        let sets = if in_send { &form.in_send } else { &form.before };
+        !leftovers::holds(&sets[program_counter as usize], register)
+    }
+
+    /// The register the instruction at `program_counter` writes.
+    pub(crate) fn written(&self, program_counter: u32) -> Option<u16> {
+        self.written[program_counter as usize]
+    }
+
+    /// Whether the body makes a block over `copied`, naming registers by
+    /// reference if it `retains`.
+    pub(crate) fn makes(&self, copied: &[u16], retains: bool) -> bool {
+        self.closures
+            .iter()
+            .any(|(made_over, by_reference)| made_over == copied && *by_reference == retains)
+    }
+
+    /// Whether the body makes a block naming registers by reference.
+    pub(crate) fn makes_retaining_block(&self) -> bool {
+        self.closures.iter().any(|(_, retains)| *retains)
+    }
+}

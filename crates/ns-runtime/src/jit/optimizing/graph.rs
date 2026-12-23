@@ -17,13 +17,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::bytecode::leftovers::{self, SortedRanges};
-use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
+use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
 use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
 use crate::types::BuiltinClass;
 
+use super::evidence::BodyEvidence;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::{DeadSets, SnapshotInstruction};
 
@@ -121,6 +122,9 @@ pub(crate) struct Graph {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GraphScope {
     pub(crate) code_id: CodeId,
+    /// What kind of body it is (`BodyFacts::kind`): a block's activation
+    /// holds its closure in its header.
+    pub(crate) kind: CodeKind,
     /// The scope that sends it and the program counter of the send;
     /// `None` for the root.
     pub(crate) parent: Option<(ScopeId, u32)>,
@@ -153,6 +157,13 @@ pub(crate) struct GraphScope {
     pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
+    /// Whether the body makes a block that names registers by reference
+    /// at all, in this code or out of it
+    /// (`SnapshotInstruction::retains`).
+    pub(crate) makes_retaining_block: bool,
+    /// What the body's own code says of its frames, by which the replay
+    /// checks a compile's descriptions (`Snapshot::evidence`).
+    pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// How an inlined scope's current class is found, `None` for the root,
     /// whose header its call wrote: computed before each of its frame
     /// nodes, whose templates read it, and by the exit's walk, which writes
@@ -208,6 +219,7 @@ impl GraphScope {
     pub(crate) fn alone(register_count: u16) -> GraphScope {
         GraphScope {
             code_id: CodeId::from_raw(0),
+            kind: CodeKind::Method,
             parent: None,
             offset: 0,
             argument_count: 0,
@@ -220,6 +232,8 @@ impl GraphScope {
             block: None,
             eliminated_before: Vec::new(),
             makes: Vec::new(),
+            makes_retaining_block: false,
+            evidence: None,
             class: None,
         }
     }
@@ -1498,6 +1512,40 @@ impl Graph {
         registers_at(&self.scopes, scope, program_counter, standing, Asked::Lost)
     }
 
+    /// The physical registers a frame needs no more where, of its scopes,
+    /// `retaining` alone made a block naming its registers by reference, or
+    /// none did (`Asked::Unneeded`).
+    pub(crate) fn unneeded_at(
+        &self,
+        scope: ScopeId,
+        program_counter: u32,
+        standing: Standing,
+        retaining: Option<ScopeId>,
+    ) -> SortedRanges {
+        if self.scopes.is_empty() {
+            return SortedRanges::default();
+        }
+        registers_at(
+            &self.scopes,
+            scope,
+            program_counter,
+            standing,
+            Asked::Unneeded { retaining },
+        )
+    }
+
+    /// Whether the run of this code decides whether a frame of `scope`
+    /// retains its registers: where the scope notes a block the compile
+    /// eliminated, and in an optimized twin's own scope, whose
+    /// `MakeClosure`s make theirs. In any other scope a `MakeClosure`
+    /// leaves the copy, and the frame that made a block is reified and
+    /// enters a twin.
+    pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
+        let owner = self.scope(scope);
+        owner.notes_retained()
+            || (self.reifying && scope == ScopeId::ROOT && owner.makes_retaining_block)
+    }
+
     /// `lost_at` at the top of `block`, at its `stands_at`.
     pub(crate) fn lost_at_top(&self, block: BlockId) -> SortedRanges {
         let (scope, program_counter) = self.block(block).stands_at;
@@ -1719,6 +1767,11 @@ enum Asked {
     /// stretches have ended, which `Dead` leaves out since a stretch does
     /// not follow control flow (`r[vm.compiler.inlined-temporaries-fresh]`).
     Nilled,
+    /// Those a frame needs no more where `retaining` alone of its scopes
+    /// made a block naming its registers by reference, or none did,
+    /// whichever blocks the compile eliminated: what a description lists
+    /// the rest of, a retaining scope's apart from every scope's.
+    Unneeded { retaining: Option<ScopeId> },
 }
 
 /// The physical registers nothing needs any more before the instruction at
@@ -1837,6 +1890,7 @@ fn chain_registers_at(
         let retains = made.clone().any(|made| made.retains);
         let sets = match (asked, &owner.nilled) {
             (Asked::Nilled, Some(nilled)) if !retains => nilled,
+            (Asked::Unneeded { retaining }, Some(nilled)) if retaining != Some(*id) => nilled,
             _ => &owner.dead,
         };
         let own = match standing {

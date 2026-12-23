@@ -14711,24 +14711,52 @@ reads each back as it compiles.
 call the frame waits for (`ResultKind`), and innermost first each scope
 the frame stands for -- its number, its program counter, whether a value
 is delivered to it or its instruction runs again, its receiver, the word
-its guard lies in where its code addresses its own slots, the block it
-runs where that was never made, and every register it still needs with its
-place. A register not named is dead. Which are named is the rule of the
-collector's pre-pass (`r[vm.activation.dead-registers-nilled]`), taken as
-in a frame whose blocks that name registers by reference were made, since
-a description belongs to the code and cannot know whether they were. A
-place (`DescribedPlace`) is a tagged word of the frame, a word of its raw
-area, a tagged word that may hold the shadow with the raw word behind it,
-a constant, a machine register, or a block the compile eliminated, which
+its guard lies in where its code addresses its own slots, for a block its
+closure -- the object of a block that was never made, or the word the
+call wrote it into -- and every register it still needs with its place. A
+register not named is dead. Which are named is the rule of the
+collector's pre-pass (`r[vm.activation.dead-registers-nilled]`) for a
+frame that made no block naming its registers by reference. A place
+(`DescribedPlace`) is a tagged word of the frame, a word of its raw area,
+a tagged word that may hold the shadow with the raw word behind it, a
+constant, a machine register, or a block the compile eliminated, which
 the point lists with its body, its home and the places of the values it
 copied (`VirtualObject`). Today a register's place is its own frame word
 or its raw slot, for the frame is the interpreter's; no place is a
 constant or a machine register. The current class is no place: it follows
 from the receiver and the scope.
 
+**What a block made by reference keeps** stands apart. Such a block keeps
+the registers it names from its making to its frame's end
+(`r[runtime.memory.variable-lifetime]`), which the code alone does not
+say of a frame. For most copies it does: a lean copy's `MakeClosure`
+leaves the copy, and a frame that made the block is reified and enters a
+twin only, so that a conditional whose receiver was a Boolean keeps
+nothing for the blocks in its text. Where the run decides -- a scope that
+notes a block the compile eliminated (`Node::NoteRetained`), and a twin's
+own scope, whose `MakeClosure`s make theirs
+(`Graph::run_decides_retention`) -- the scope also lists the registers
+only such a block still reads, with the word and the bit that say whether
+the frame made one (`RetainedRegisters`, `NotedWord`). A reader asks the
+word and adds them or leaves them out. The word is the scope's flags word
+today, and is named and not assumed. No push writes an inlined scope's,
+nor a lean copy's prologue its own in a build without debug assertions, so
+the scope's code clears the bit before the scope's first point; a frame
+that enters at a poll, and a twin's, bring their own, which the
+interpreter or an exit wrote.
+
 `Descriptions::tagged_slots` answers which words of the frame are tagged
 there, a bit a word from register 0: every tagged word a place names, and
-the current class of the body's own scope, which the code reads.
+of the header of the body's own scope the two more its code reads after a
+call -- its current class, and in a twin the frame object, which its
+return divorces. In any other copy that word holds whatever the stack
+did, so it is never named. Beside that map, for each scope whose run
+decides, stands a second with the word and the bit, of what the frame
+holds then and not otherwise, left out where that is nothing. The
+header's other words hold no pointer the code reads: numbers, `nil`, and
+in a body that is no block an operand that follows from the class. An
+inlined scope's current class is computed before each instruction that
+reads it.
 
 One address can be met in two ways. A call returns to it, and the value is
 delivered: the callee has its arguments, and the caller needs them no
@@ -14757,20 +14785,33 @@ tagged words costs a few bytes whatever its length, a raw place about
 three, and a call is written twice. Offsets into the stream are 32 bits,
 checked as they are made, a compile past them refused. Over the 180
 copies the Are We Fast Yet programs and Ton80's Richards and DeltaBlue
-install in one verified run each, the descriptions take 241,501 bytes
-beside 1,231,856 bytes of code, 19.6%: 98,680 the tables, 98,493 the
-streams, 44,328 the maps (a count, not a timing).
+install in one verified run each, the descriptions take 244,580 bytes
+beside 1,231,856 bytes of code, 19.9%: 98,680 the tables, 96,460 the
+streams, 49,440 the maps (a count, not a timing).
 
 **No address is left out.** The macro assembler records an address with
 the point its code belongs to, and optimized code between two points is
 marked as having none (`macro_assembler::Site`): an address handed over
 there fails the compile, and so does a call whose return address no point
 describes. Not described are the prologue's addresses, where the frame is
-not there yet, and the return's divorce, where it ends.
+not there yet, the return's divorce, where it ends, and the return
+address of a `^`'s call of the cut stub, which is no safepoint: the cut
+runs no Newspeak code and never collects, it is handed the frame in a
+register and walks the native stack from the caller's return address
+outwards, and it returns there only for the exit, whose own address is
+described.
 `metadata::verify_allocation` reads every description back at its point
 and holds it to the replayed frame: the scopes, exactly the registers the
-rule keeps, each place against the value the interpreter would hold there,
-the blocks and the map.
+rule keeps in either part, each place against the value the interpreter
+would hold there, the closures, the blocks and the maps, and the noted
+words, which every way to the point must have written. What it expects it
+takes from each body's own code (`BodyEvidence`): the leftover analysis
+asked of the body itself, the register each instruction writes, the
+header words each reads and the blocks it makes, none of it through what
+the passes read, so that an omission of theirs is not repeated in the
+check. Which instructions call a callee, and where it lies, is one
+`match` (`SnapshotInstruction::callee`), which the descriptions, the
+calls' slots and the dead registers of a waiting frame are all read off.
 
 ### The recompilee walk
 

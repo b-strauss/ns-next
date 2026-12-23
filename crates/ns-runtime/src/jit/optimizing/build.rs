@@ -1295,6 +1295,7 @@ fn graph_scope_of(
 ) -> GraphScope {
     GraphScope {
         code_id: snapshot.code_id,
+        kind: snapshot.facts.kind,
         parent,
         offset,
         argument_count: snapshot.facts.argument_count,
@@ -1308,6 +1309,11 @@ fn graph_scope_of(
         block,
         eliminated_before,
         makes: Vec::new(),
+        makes_retaining_block: snapshot
+            .instructions
+            .iter()
+            .any(SnapshotInstruction::retains),
+        evidence: snapshot.evidence.clone(),
         class: None,
     }
 }
@@ -4342,6 +4348,7 @@ mod tests {
                 .collect(),
             dead,
             nilled,
+            evidence: crate::jit::optimizing::snapshot::evidence_of(&code, false),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: Vec::new(),
             fallback_taken: vec![false; code.instructions().len()],

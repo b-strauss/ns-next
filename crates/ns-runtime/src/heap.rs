@@ -8495,6 +8495,17 @@ impl<'gc> Heap<'gc> {
         self.machine_words.get(word)
     }
 
+    /// Writes `bits` into the first `count` words of the stack above its
+    /// top, as frames popped since leave theirs there, for a test of what
+    /// code takes from a word no push wrote.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn fill_above_the_top(&mut self, count: usize, bits: u64) {
+        let top = self.stack.frames.top();
+        for index in top..self.stack.frames.committed_words().min(top + count) {
+            self.stack.frames.set_committed_word(index, bits);
+        }
+    }
+
     /// The frame stack's ordinary end, for a test.
     #[cfg(test)]
     pub(crate) fn ordinary_stack_end(&self) -> usize {

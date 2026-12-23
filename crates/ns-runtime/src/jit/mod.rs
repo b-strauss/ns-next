@@ -3791,10 +3791,10 @@ pub(crate) struct Installed {
     /// The body's index in `JitState::bodies`.
     pub(crate) index: u32,
     /// Whether the code is optimized code with a point the exit's walk
-    /// needs its metadata at (`InterruptPoint::needs_a_walk`): the only code a leaf's frame is looked
-    /// up in the metadata for, found with the body, so that every other
-    /// leaf call pays nothing for it and this one one probe of the
-    /// metadata's table.
+    /// needs its metadata at (`InterruptPoint::needs_a_walk`): the only
+    /// code a leaf's frame is looked up in the metadata for, found with the
+    /// body, so that every other leaf call pays nothing for it and this one
+    /// one probe of the metadata's table.
     pub(crate) described: bool,
     /// The words of the code's raw area (`InstalledBody::raw_words`).
     pub(crate) raw_words: u16,

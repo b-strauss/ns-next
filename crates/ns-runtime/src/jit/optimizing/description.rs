@@ -3,10 +3,13 @@
 //! descriptions"): at each call's return address, and at each address its
 //! code hands an exit or a leaf, the scopes the frame stands for, each
 //! register they still need and its place, the blocks the compile
-//! eliminated, and which words of the frame are tagged. `Descriptions` is
-//! one a copy, and counts from the copy's start and from the frame's
-//! register 0 only: it holds no address and no handle, so that neither a
-//! compaction of the code zone nor a collection changes it.
+//! eliminated, and which words of the frame are tagged; and apart from
+//! those, where only the run knows whether a scope made a block that names
+//! its registers by reference, what the frame holds for such a block alone
+//! and the word that says whether it does. `Descriptions` is one a copy,
+//! and counts from the copy's start and from the frame's register 0 only:
+//! it holds no address and no handle, so that neither a compaction of the
+//! code zone nor a collection changes it.
 //!
 //! The form is a stream of variable-length numbers in which an equal
 //! record -- a scope's with the scopes it is inlined into, a point's
@@ -108,6 +111,28 @@ pub(crate) struct ProtectedScope {
     pub(crate) registers: Vec<(u16, FrameSlot)>,
 }
 
+/// The word of a frame that says at run time whether a scope of it made a
+/// block naming its registers by reference, and the bit of the tagged word
+/// that does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct NotedWord {
+    pub(crate) slot: FrameSlot,
+    pub(crate) bit: u8,
+}
+
+/// What a scope needs beside its registers where its frame made a block
+/// naming some by reference, and only there
+/// (`r[runtime.memory.variable-lifetime]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RetainedRegisters {
+    /// Whether it made one.
+    pub(crate) noted: NotedWord,
+    /// Each register only such a block still reads, ascending, and its
+    /// place, in the scope's numbering: the arguments of the callee it
+    /// waits for among them, which are its own registers too.
+    pub(crate) registers: Vec<(u16, DescribedPlace)>,
+}
+
 /// A scope a frame stands for at a point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeDescription {
@@ -119,13 +144,19 @@ pub(crate) struct ScopeDescription {
     /// The word its recorded guard lies in, for a scope whose code
     /// addresses its own slots.
     pub(crate) guard: Option<FrameSlot>,
-    /// For a block's scope whose block was never made, the number of that
-    /// object: its activation's closure.
-    pub(crate) runs: Option<u16>,
+    /// For a block's scope, its activation's closure: the object of a
+    /// block that was never made, or the frame word the call of one that
+    /// was wrote it into.
+    pub(crate) runs: Option<DescribedPlace>,
     pub(crate) protected: Vec<ProtectedScope>,
-    /// Each register the frame still needs, ascending, and its place; one
-    /// not named is dead.
+    /// Each register the frame still needs whichever blocks it made,
+    /// ascending, and its place; one named neither here nor in `retained`
+    /// is dead.
     pub(crate) registers: Vec<(u16, DescribedPlace)>,
+    /// Those it needs only where it made a block naming them by reference,
+    /// for a scope whose run decides whether it does; `None` for one that
+    /// makes none in this code.
+    pub(crate) retained: Option<RetainedRegisters>,
 }
 
 /// What a frame is at one address of its code.
@@ -138,48 +169,83 @@ pub(crate) struct Point {
     pub(crate) objects: Vec<VirtualObject>,
 }
 
-impl Point {
-    /// Every tagged word of the frame a place of the point names.
-    fn tagged_slots(&self) -> impl Iterator<Item = FrameSlot> + '_ {
-        let of_scopes = self.scopes.iter().flat_map(|scope| {
-            std::iter::once(scope.receiver).chain(scope.registers.iter().map(|(_, place)| *place))
-        });
-        let of_objects = self.objects.iter().flat_map(|object| {
-            let VirtualObject::Block { copied, .. } = object;
-            copied.iter().copied()
-        });
-        let protected = self
-            .scopes
-            .iter()
-            .flat_map(|scope| &scope.protected)
-            .flat_map(|protected| protected.registers.iter().map(|(_, slot)| *slot));
-        of_scopes
-            .chain(of_objects)
-            .filter_map(|place| match place {
-                DescribedPlace::Tagged(slot) | DescribedPlace::ShadowOrRaw { tagged: slot, .. } => {
-                    Some(slot)
+/// The tagged words `places` name, those of each block they name among
+/// `objects` and of the blocks it copied with them.
+fn tagged_words_of(
+    places: impl Iterator<Item = DescribedPlace>,
+    objects: &[VirtualObject],
+) -> Vec<FrameSlot> {
+    let mut slots = Vec::new();
+    let mut followed = vec![false; objects.len()];
+    let mut pending: Vec<DescribedPlace> = places.collect();
+    while let Some(place) = pending.pop() {
+        match place {
+            DescribedPlace::Tagged(slot) | DescribedPlace::ShadowOrRaw { tagged: slot, .. } => {
+                slots.push(slot);
+            }
+            DescribedPlace::Virtual(number) => {
+                let number = usize::from(number);
+                if !std::mem::replace(&mut followed[number], true) {
+                    let VirtualObject::Block { copied, .. } = &objects[number];
+                    pending.extend(copied);
                 }
-                DescribedPlace::Raw(_)
-                | DescribedPlace::Constant(_)
-                | DescribedPlace::Register(_)
-                | DescribedPlace::FloatRegister(_)
-                | DescribedPlace::Virtual(_) => None,
+            }
+            DescribedPlace::Raw(_)
+            | DescribedPlace::Constant(_)
+            | DescribedPlace::Register(_)
+            | DescribedPlace::FloatRegister(_) => {}
+        }
+    }
+    slots
+}
+
+impl Point {
+    /// Every tagged word of the frame a place of the point names, but for
+    /// those only a retaining scope needs.
+    fn tagged_slots(&self) -> Vec<FrameSlot> {
+        let places = self.scopes.iter().flat_map(|scope| {
+            std::iter::once(scope.receiver)
+                .chain(scope.runs)
+                .chain(scope.registers.iter().map(|(_, place)| *place))
+                .chain(scope.protected.iter().flat_map(|protected| {
+                    protected
+                        .registers
+                        .iter()
+                        .map(|(_, slot)| DescribedPlace::Tagged(*slot))
+                }))
+        });
+        tagged_words_of(places, &self.objects)
+    }
+
+    /// For each scope whose run decides whether it retains its registers,
+    /// the word that says so and the tagged words it then needs.
+    fn retained_slots(&self) -> impl Iterator<Item = (NotedWord, Vec<FrameSlot>)> + '_ {
+        self.scopes
+            .iter()
+            .filter_map(|scope| scope.retained.as_ref())
+            .map(|retained| {
+                let places = retained.registers.iter().map(|(_, place)| *place);
+                (retained.noted, tagged_words_of(places, &self.objects))
             })
-            .chain(protected)
     }
 }
 
 /// How many slots a word of a `SlotMap` covers.
 const SLOTS_A_WORD: u16 = 64;
 
-/// The tagged words of a frame at one address of its code, a bit a word
-/// from the frame's register 0.
+/// Tagged words of a frame, a bit a word from the frame's register 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SlotMap<'descriptions> {
     words: &'descriptions [u64],
 }
 
 impl<'descriptions> SlotMap<'descriptions> {
+    fn holds(self, slot: FrameSlot) -> bool {
+        self.words
+            .get(usize::from(slot.0 / SLOTS_A_WORD))
+            .is_some_and(|word| word >> (slot.0 % SLOTS_A_WORD) & 1 == 1)
+    }
+
     /// The slots, ascending.
     pub(crate) fn slots(self) -> impl Iterator<Item = FrameSlot> + 'descriptions {
         (0_u16..).zip(self.words).flat_map(|(index, word)| {
@@ -193,6 +259,41 @@ impl<'descriptions> SlotMap<'descriptions> {
                 left &= left - 1;
                 Some(FrameSlot(index * SLOTS_A_WORD + bit))
             })
+        })
+    }
+}
+
+/// The tagged words of a frame at one address of its code, as the pool of
+/// maps holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaggedWords<'descriptions> {
+    /// Those it holds whichever blocks it made.
+    pub(crate) always: SlotMap<'descriptions>,
+    /// How many maps of retained registers follow, and they.
+    retained_count: u64,
+    retained: &'descriptions [u64],
+}
+
+impl<'descriptions> TaggedWords<'descriptions> {
+    /// Beside those, for each scope whose registers only a block naming
+    /// them by reference may keep, the word that says whether the frame
+    /// made one and the tagged words it then holds too, none of which
+    /// `always` names. A scope no word is kept for so has none.
+    pub(crate) fn retained(
+        self,
+    ) -> impl Iterator<Item = (NotedWord, SlotMap<'descriptions>)> + 'descriptions {
+        let mut left = self.retained;
+        (0..self.retained_count).map(move |_| {
+            let (head, rest) = left.split_first().expect(AS_WRITTEN);
+            let (length, noted) = read_map_head(*head);
+            let (words, rest) = rest.split_at(length);
+            left = rest;
+            let narrow = |bits: u64| u16::try_from(bits & u64::from(u16::MAX)).expect(AS_WRITTEN);
+            let noted = NotedWord {
+                slot: FrameSlot(narrow(noted)),
+                bit: u8::try_from(narrow(noted >> u16::BITS)).expect(AS_WRITTEN),
+            };
+            (noted, SlotMap { words })
         })
     }
 }
@@ -241,9 +342,9 @@ impl PointDescriptions {
     }
 
     /// The tagged words of the frame at the point `number`.
-    pub(crate) fn tagged_slots(&self, number: usize, way: Way) -> Option<SlotMap<'_>> {
+    pub(crate) fn tagged_slots(&self, number: usize, way: Way) -> Option<TaggedWords<'_>> {
         let described = self.described(number, way)?;
-        Some(read_map(&self.maps, described.map))
+        Some(read_maps(&self.maps, described.map))
     }
 }
 
@@ -341,9 +442,9 @@ impl Descriptions {
                       the interpreter's frames, whose words the collector traces"
         )
     )]
-    pub(crate) fn tagged_slots(&self, return_offset: u32) -> Option<SlotMap<'_>> {
+    pub(crate) fn tagged_slots(&self, return_offset: u32) -> Option<TaggedWords<'_>> {
         self.address(return_offset)
-            .map(|address| read_map(&self.maps, address.here.map))
+            .map(|address| read_maps(&self.maps, address.here.map))
     }
 
     /// What a frame is at `return_offset`: at a call's return address, one
@@ -398,6 +499,7 @@ mod flag {
     pub(super) const DELIVERS: u64 = 1;
     pub(super) const GUARD: u64 = 1 << 1;
     pub(super) const RUNS: u64 = 1 << 2;
+    pub(super) const RETAINED: u64 = 1 << 3;
 }
 
 /// The unwind markers, by number.
@@ -569,19 +671,27 @@ fn write_scope(into: &mut Vec<u8>, scope: &ScopeDescription, sender: u64) {
     if scope.runs.is_some() {
         flags |= flag::RUNS;
     }
+    if scope.retained.is_some() {
+        flags |= flag::RETAINED;
+    }
     write_number(into, flags);
     write_single(into, scope.receiver);
     if let Some(guard) = scope.guard {
         write_number(into, u64::from(guard.0));
     }
-    if let Some(block) = scope.runs {
-        write_number(into, u64::from(block));
+    if let Some(closure) = scope.runs {
+        write_single(into, closure);
     }
     write_number(into, scope.protected.len() as u64);
     for protected in &scope.protected {
         write_protected(into, protected);
     }
     write_registers(into, &scope.registers);
+    if let Some(retained) = &scope.retained {
+        write_number(into, u64::from(retained.noted.slot.0));
+        into.push(retained.noted.bit);
+        write_registers(into, &retained.registers);
+    }
 }
 
 fn write_objects(into: &mut Vec<u8>, objects: &[VirtualObject]) {
@@ -608,7 +718,7 @@ pub(crate) struct DescriptionWriter {
     written: PointDescriptions,
     /// Where each record of the stream begins, by its bytes.
     records: HashMap<Box<[u8]>, u32>,
-    /// Where each map of the pool begins, by its words.
+    /// Where the maps of an address begin in the pool, by their words.
     maps: HashMap<Box<[u64]>, u32>,
     /// The record being written.
     scratch: Vec<u8>,
@@ -620,17 +730,12 @@ const STREAM_BOUND: &str =
 
 impl DescriptionWriter {
     /// Adds the next point, as its instruction runs again, and as the value
-    /// of the call it makes is delivered, if it makes one. `current_class`
-    /// is the word of the frame's current class, which no place names and
+    /// of the call it makes is delivered, if it makes one. `header` names
+    /// the tagged words of the body's own header that no place names and
     /// the code reads.
-    pub(crate) fn add(
-        &mut self,
-        again: &Point,
-        delivered: Option<&Point>,
-        current_class: FrameSlot,
-    ) {
-        let again = self.describe(again, current_class);
-        let delivered = delivered.map(|point| self.describe(point, current_class));
+    pub(crate) fn add(&mut self, again: &Point, delivered: Option<&Point>, header: &[FrameSlot]) {
+        let again = self.describe(again, header);
+        let delivered = delivered.map(|point| self.describe(point, header));
         self.written.points.push((again, delivered));
     }
 
@@ -638,8 +743,8 @@ impl DescriptionWriter {
         self.written
     }
 
-    fn describe(&mut self, point: &Point, current_class: FrameSlot) -> Described {
-        let map = self.map(point.tagged_slots().chain([current_class]));
+    fn describe(&mut self, point: &Point, header: &[FrameSlot]) -> Described {
+        let map = self.maps(point, header);
         // Outermost first: a scope's record names the one it is inlined
         // into, so that two points inside one send name one record of it.
         let mut sender = 0;
@@ -676,33 +781,79 @@ impl DescriptionWriter {
         start
     }
 
-    /// Where the map of `slots` begins in the pool: its length in words,
-    /// then the words up to the last that is not 0.
-    fn map(&mut self, slots: impl Iterator<Item = FrameSlot>) -> u32 {
-        let mut words: Vec<u64> = Vec::new();
-        for slot in slots {
-            let index = usize::from(slot.0 / SLOTS_A_WORD);
-            if index >= words.len() {
-                words.resize(index + 1, 0);
-            }
-            words[index] |= 1 << (slot.0 % SLOTS_A_WORD);
+    /// Where the maps of `point` begin in the pool: that of the words the
+    /// frame always holds, `header` among them, then for each scope whose
+    /// run decides whether it retains its registers that of the words it
+    /// then holds beside those, left out where there is none.
+    fn maps(&mut self, point: &Point, header: &[FrameSlot]) -> u32 {
+        let always = map_of(
+            point
+                .tagged_slots()
+                .into_iter()
+                .chain(header.iter().copied()),
+        );
+        let retained: Vec<(NotedWord, Vec<u64>)> = point
+            .retained_slots()
+            .map(|(noted, slots)| {
+                let beside = slots
+                    .into_iter()
+                    .filter(|slot| !(SlotMap { words: &always }).holds(*slot));
+                (noted, map_of(beside))
+            })
+            .filter(|(_, words)| !words.is_empty())
+            .collect();
+        let mut words = vec![map_head(always.len(), retained.len() as u64)];
+        words.extend(always);
+        for (noted, map) in retained {
+            let noted = u64::from(noted.slot.0) | u64::from(noted.bit) << u16::BITS;
+            words.push(map_head(map.len(), noted));
+            words.extend(map);
         }
         if let Some(start) = self.maps.get(words.as_slice()) {
             return *start;
         }
         let start = u32::try_from(self.written.maps.len()).expect(STREAM_BOUND);
-        self.written.maps.push(words.len() as u64);
         self.written.maps.extend_from_slice(&words);
         self.maps.insert(words.into(), start);
         start
     }
 }
 
-fn read_map(maps: &[u64], start: u32) -> SlotMap<'_> {
-    let start = start as usize;
-    let length = usize::try_from(maps[start]).expect("internal: a map's length fits");
-    SlotMap {
-        words: &maps[start + 1..][..length],
+/// The map of `slots`: its words up to the last that is not 0.
+fn map_of(slots: impl Iterator<Item = FrameSlot>) -> Vec<u64> {
+    let mut words: Vec<u64> = Vec::new();
+    for slot in slots {
+        let index = usize::from(slot.0 / SLOTS_A_WORD);
+        if index >= words.len() {
+            words.resize(index + 1, 0);
+        }
+        words[index] |= 1 << (slot.0 % SLOTS_A_WORD);
+    }
+    words
+}
+
+/// The word before a map of `length` words in the pool, which holds the
+/// length, at most the 1,024 words that cover every `FrameSlot`, and above
+/// it `beside`: for the first map of an address how many follow it, for
+/// each of those its scope's `NotedWord`.
+fn map_head(length: usize, beside: u64) -> u64 {
+    length as u64 | beside << u16::BITS
+}
+
+/// The length and what stands beside it in the word `map_head` made.
+fn read_map_head(head: u64) -> (usize, u64) {
+    let length = usize::try_from(head & u64::from(u16::MAX)).expect(AS_WRITTEN);
+    (length, head >> u16::BITS)
+}
+
+fn read_maps(maps: &[u64], start: u32) -> TaggedWords<'_> {
+    let (head, rest) = maps[start as usize..].split_first().expect(AS_WRITTEN);
+    let (length, retained_count) = read_map_head(*head);
+    let (words, retained) = rest.split_at(length);
+    TaggedWords {
+        always: SlotMap { words },
+        retained_count,
+        retained,
     }
 }
 
@@ -836,7 +987,7 @@ impl Reader<'_> {
         let flags = self.number();
         let receiver = self.single();
         let guard = (flags & flag::GUARD != 0).then(|| FrameSlot(self.narrow()));
-        let runs = (flags & flag::RUNS != 0).then(|| self.narrow());
+        let runs = (flags & flag::RUNS != 0).then(|| self.single());
         let protected = self.number();
         let described = ScopeDescription {
             scope,
@@ -851,6 +1002,13 @@ impl Reader<'_> {
             runs,
             protected: (0..protected).map(|_| self.protected()).collect(),
             registers: self.registers(),
+            retained: (flags & flag::RETAINED != 0).then(|| RetainedRegisters {
+                noted: NotedWord {
+                    slot: FrameSlot(self.narrow()),
+                    bit: self.byte(),
+                },
+                registers: self.registers(),
+            }),
         };
         (described, sender)
     }

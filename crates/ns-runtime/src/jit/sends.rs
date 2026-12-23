@@ -31,7 +31,7 @@ use crate::trace_events::Annotation;
 use super::baseline::{BodyAssembler, BodyRole, Lowering};
 use super::leaves::Leaf;
 use super::macro_assembler::{KnownLevel, MacroAssembler, Operand};
-use super::optimizing::snapshot::{BodyFacts, SnapshotInstruction};
+use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
 /// The bytes of a frame register.
@@ -515,41 +515,29 @@ pub(crate) fn call_slots_of(
     facts: &BodyFacts,
     instruction: &SnapshotInstruction,
 ) -> Option<CallSlots> {
-    let selector = match instruction {
-        SnapshotInstruction::SendLexical { selector, .. }
-        | SnapshotInstruction::SendPublic { selector, .. }
-        | SnapshotInstruction::SendSuper { selector, .. } => {
+    match instruction.callee() {
+        Callee::OnSlots { selector } => {
             let (argument_base, sources) = instruction.argument_slots()?;
-            return Some(CallSlots {
+            Some(CallSlots {
                 argument_base,
                 argument_count: crate::heap::register_number(sources.len()),
-                selector: *selector,
-            });
+                selector,
+            })
         }
-        SnapshotInstruction::InitializeSuperclass { selector, .. } => *selector,
-        SnapshotInstruction::InitializeAppliedLevel { .. } => Symbol::NEW,
-        SnapshotInstruction::InitializeInstance { .. } => {
-            return Some(CallSlots {
-                argument_base: facts.window_end(),
-                argument_count: facts.argument_count,
-                selector: Symbol::NEW,
-            });
-        }
-        SnapshotInstruction::ResolveFuture { .. } => {
-            return Some(CallSlots {
-                argument_base: facts.window_end(),
-                argument_count: 0,
-                selector: Symbol::RESOLVE,
-            });
-        }
-        _ => return None,
-    };
-    let (argument_base, sources) = instruction.argument_slots()?;
-    Some(CallSlots {
-        argument_base,
-        argument_count: crate::heap::register_number(sources.len()),
-        selector,
-    })
+        Callee::AboveWindow {
+            selector,
+            takes_own_arguments,
+        } => Some(CallSlots {
+            argument_base: facts.window_end(),
+            argument_count: if takes_own_arguments {
+                facts.argument_count
+            } else {
+                0
+            },
+            selector,
+        }),
+        Callee::Interpreters | Callee::None => None,
+    }
 }
 
 /// One past the last register of a frame running `code`: its window's

@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::evidence::BodyEvidence;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
@@ -632,20 +633,79 @@ impl SnapshotInstruction {
             .is_none_or(|instruction| crate::bytecode::falls_through(&instruction))
     }
 
+    /// Whether the instruction makes a block that names registers of frames
+    /// by reference, so that a frame that ran it retains its own
+    /// (`Heap::retain_registers`).
+    pub(crate) fn retains(&self) -> bool {
+        matches!(self, SnapshotInstruction::MakeClosure { retains: true, .. })
+    }
+
+    /// What the instruction lays arguments out for or pushes above the
+    /// frame, which every list of the instructions that call is read off:
+    /// `calls`, the call's slots (`sends::call_slots_of`) and the dead
+    /// registers of a frame waiting in one (`DeadSets::of_code`). No `_`
+    /// arm, so that a new instruction must decide once for all of them.
+    pub(crate) fn callee(&self) -> Callee {
+        match self {
+            SnapshotInstruction::SendLexical { selector, .. }
+            | SnapshotInstruction::SendPublic { selector, .. }
+            | SnapshotInstruction::SendSuper { selector, .. }
+            | SnapshotInstruction::InitializeSuperclass { selector, .. } => Callee::OnSlots {
+                selector: *selector,
+            },
+            SnapshotInstruction::InitializeAppliedLevel { .. } => Callee::OnSlots {
+                selector: Symbol::NEW,
+            },
+            SnapshotInstruction::InitializeInstance { .. } => Callee::AboveWindow {
+                selector: Symbol::NEW,
+                takes_own_arguments: true,
+            },
+            SnapshotInstruction::ResolveFuture { .. } => Callee::AboveWindow {
+                selector: Symbol::RESOLVE,
+                takes_own_arguments: false,
+            },
+            SnapshotInstruction::SendInlinable { .. } | SnapshotInstruction::SendMirror { .. } => {
+                Callee::Interpreters
+            }
+            SnapshotInstruction::MakeClosure { .. }
+            | SnapshotInstruction::LoadLiteral { .. }
+            | SnapshotInstruction::LoadSelf { .. }
+            | SnapshotInstruction::LoadEnclosingObject { .. }
+            | SnapshotInstruction::Move { .. }
+            | SnapshotInstruction::StoreLocal { .. }
+            | SnapshotInstruction::LoadOuterLocal { .. }
+            | SnapshotInstruction::StoreOuterLocal { .. }
+            | SnapshotInstruction::MakeArray { .. }
+            | SnapshotInstruction::MakeVector { .. }
+            | SnapshotInstruction::LoadVector { .. }
+            | SnapshotInstruction::StoreVector { .. }
+            | SnapshotInstruction::InitializeSlot { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            | SnapshotInstruction::MakeFuture { .. }
+            | SnapshotInstruction::LoadOwnSlot { .. }
+            | SnapshotInstruction::InitializeSlotProvisionally { .. }
+            | SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::NonLocalReturn { .. }
+            | SnapshotInstruction::SignalNonBoolean { .. }
+            | SnapshotInstruction::Jump { .. }
+            | SnapshotInstruction::JumpIfNotBoolean { .. }
+            | SnapshotInstruction::BranchIfFalse { .. }
+            | SnapshotInstruction::BranchIfTrue { .. }
+            | SnapshotInstruction::IntegerBinary { .. }
+            | SnapshotInstruction::AllocateInstance { .. }
+            | SnapshotInstruction::CompleteInstance { .. }
+            | SnapshotInstruction::CheckAppliedClause { .. } => Callee::None,
+        }
+    }
+
     /// Whether the instruction's template calls a callee's machine code,
-    /// which returns past the call: what `sends::call_slots` places the
-    /// arguments of.
+    /// which returns past the call.
     pub(crate) fn calls(&self) -> bool {
-        matches!(
-            self,
-            SnapshotInstruction::SendLexical { .. }
-                | SnapshotInstruction::SendPublic { .. }
-                | SnapshotInstruction::SendSuper { .. }
-                | SnapshotInstruction::InitializeSuperclass { .. }
-                | SnapshotInstruction::InitializeAppliedLevel { .. }
-                | SnapshotInstruction::InitializeInstance { .. }
-                | SnapshotInstruction::ResolveFuture { .. }
-        )
+        match self.callee() {
+            Callee::OnSlots { .. } | Callee::AboveWindow { .. } => true,
+            Callee::Interpreters | Callee::None => false,
+        }
     }
 
     /// The slots the instruction lays a callee's arguments on, as
@@ -690,6 +750,27 @@ impl SnapshotInstruction {
             _ => None,
         }
     }
+}
+
+/// What an instruction pushes (`SnapshotInstruction::callee`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Callee {
+    /// Nothing.
+    None,
+    /// One machine code calls, on the instruction's argument slots
+    /// (`SnapshotInstruction::argument_slots`), whose leaves read
+    /// `selector` as the message.
+    OnSlots { selector: Symbol },
+    /// One machine code calls, above the frame's window, passing the
+    /// frame's own arguments on or none.
+    AboveWindow {
+        selector: Symbol,
+        takes_own_arguments: bool,
+    },
+    /// One on the argument slots that only the interpreter ever pushes,
+    /// the template having left for it: a conditional's fallback send, and
+    /// a mirror row's that sends.
+    Interpreters,
 }
 
 /// `SnapshotInstruction::of_instruction` with a `MakeClosure`'s block id asked of
@@ -1069,6 +1150,10 @@ pub(crate) struct Snapshot {
     /// block, where they are more than `dead` says; `None` where they are
     /// the same.
     pub(crate) nilled: Option<Arc<DeadSets>>,
+    /// What the body's code says of its frames, read by no pass, for the
+    /// replay to check the compile's descriptions by; `None` where the
+    /// compile replays nothing (`internal_failures::replays_allocation`).
+    pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
     /// pre-pass nils those registers too, so a frame keeps no word of
@@ -1192,30 +1277,26 @@ impl RangesLeft {
 }
 
 impl DeadSets {
-    /// The sets of `code`: as an activation that `retaining` says made a
-    /// block naming its registers by reference needs them, or, for `None`,
-    /// the tainted registers alone, while every variable is kept
+    /// The sets of `code`, whose instructions push a callee where `pushes`
+    /// says: as an activation that `retaining` says made a block naming its
+    /// registers by reference needs them, or, for `None`, the tainted registers alone, while every variable is kept
     /// (`Heap::keeps_every_variable`). `None` for a body whose sets are too
     /// many to hold at once, or too many for what is `left`
     /// (`leftovers::RegisterSets::answer`).
     fn of_code(
         code: &CompiledCode,
+        pushes: &[bool],
         retaining: Option<bool>,
         left: &RangesLeft,
     ) -> Option<DeadSets> {
         let mut asks = Vec::with_capacity(code.instruction_count() * 2);
-        for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
+        for (program_counter, pushes) in (0u32..).zip(pushes) {
             let Some(retaining) = retaining else {
                 asks.push((program_counter, Asked::Tainted));
                 continue;
             };
             asks.push((program_counter, Asked::Before { retaining }));
-            if instruction.argument_slots().is_some()
-                || matches!(
-                    instruction,
-                    Instruction::InitializeInstance { .. } | Instruction::ResolveFuture { .. }
-                )
-            {
+            if *pushes {
                 asks.push((program_counter, Asked::InSend { retaining }));
             }
         }
@@ -1295,11 +1376,21 @@ pub(crate) fn dead_sets_of(
         .created_blocks()
         .any(|block| block.code.outer_reach > 0);
     let form = (!keeps_every_variable).then_some(retaining);
+    // A closure's creation, the one instruction without this form, pushes
+    // nothing.
+    let pushes: Vec<bool> = code
+        .instructions()
+        .iter()
+        .map(|instruction| {
+            SnapshotInstruction::of_unclosed(instruction)
+                .is_some_and(|instruction| instruction.callee() != Callee::None)
+        })
+        .collect();
     let mut after = RangesLeft(left.0);
-    let dead = DeadSets::of_code(code, form, &after)?;
+    let dead = DeadSets::of_code(code, &pushes, form, &after)?;
     after.charge(&dead);
     let nilled = if form == Some(true) {
-        let nilled = DeadSets::of_code(code, Some(false), &after)?;
+        let nilled = DeadSets::of_code(code, &pushes, Some(false), &after)?;
         after.charge(&nilled);
         Some(Arc::new(nilled))
     } else {
@@ -1307,6 +1398,21 @@ pub(crate) fn dead_sets_of(
     };
     *left = after;
     Some((Arc::new(dead), nilled))
+}
+
+/// `Snapshot::evidence` of `code`, taken in a unit test in every build,
+/// since one may replay an allocation itself.
+pub(crate) fn evidence_of(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+) -> Option<Arc<BodyEvidence>> {
+    #[cfg(ns_jit)]
+    if cfg!(test) || super::internal_failures::replays_allocation() {
+        return BodyEvidence::of_code(code, keeps_every_variable).map(Arc::new);
+    }
+    #[cfg(not(ns_jit))]
+    let _ = (code, keeps_every_variable);
+    None
 }
 
 impl Snapshot {
@@ -1360,6 +1466,7 @@ impl Snapshot {
             return false;
         };
         (self.dead, self.nilled) = (dead, nilled);
+        self.evidence = evidence_of(code, heap.keeps_every_variable());
         true
     }
 
@@ -1398,6 +1505,7 @@ impl Snapshot {
                 .collect(),
             dead: Arc::default(),
             nilled: None,
+            evidence: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),
             fallback_taken,

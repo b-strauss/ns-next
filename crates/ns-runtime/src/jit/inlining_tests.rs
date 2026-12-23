@@ -2953,6 +2953,175 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     );
 }
 
+/// Whether the environment turns a stress mode on, each of which changes
+/// which code runs, or leaves it at every poll.
+fn a_stress_mode_is_on() -> bool {
+    std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    })
+}
+
+/// `lightly:until:` and `heavily:until:` make a block that names `count`
+/// by reference where `chooser` is a `Keeper`, no Boolean, and none where
+/// it is `false`, and then loop over polls, 100,000 times where they made
+/// one and 90,000 times where not, making arrays that fill eden.
+/// Each `run` method sends one of them once, for the caller of a frame
+/// that polled goes on in its baseline code: the first inlined, the second
+/// called, too heavy to inline. They read the chooser from a slot `keep`
+/// and `refuse` write, so that no compile knows it.
+const A_BLOCK_MADE_OR_NOT: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | keeper = Keeper new. chooser ::= false. bound ::= 0. |
+    ) (
+      class Keeper = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      lightly: chooser until: bound = (
+        |
+          count ::= 1.
+          index ::= 0.
+        |
+        chooser ifTrue: [count:: 2].
+        [index < bound] whileTrue: [
+          index:: index + 1.
+          {index. index. index. index. index. index. index. index}.
+        ].
+        ^index
+      )
+      heavily: chooser until: bound = (
+        |
+          count ::= 1.
+          index ::= 0.
+        |
+        chooser ifTrue: [count:: 2].
+        [index < bound] whileTrue: [
+          index:: index + 1.
+          {index. index. index. index. index. index. index. index}.
+          self add: index to: index.
+          self add: index to: index.
+          self add: index to: index.
+          self add: index to: index.
+          self add: index to: index.
+          self add: index to: index.
+        ].
+        ^index
+      )
+      add: first to: second = (
+        ^first + second
+      )
+      public keep = (
+        chooser:: keeper.
+        bound:: 100000.
+        ^bound
+      )
+      public refuse = (
+        chooser:: false.
+        bound:: 90000.
+        ^bound
+      )
+      public runLightly = (
+        ^self lightly: chooser until: bound
+      )
+      public runHeavily = (
+        ^self heavily: chooser until: bound
+      )
+    )
+"};
+
+thread_local! {
+    /// For each poll a frame that may make a block by reference left
+    /// its copy at, whether the copy inlined it, whether it was asked
+    /// to make the block, and whether it was marked as one that did.
+    static MARKS: std::cell::RefCell<std::collections::BTreeSet<(bool, bool, bool)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+fn record_the_mark(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+    let innermost = mutator.heap.top_activation().expect("the frame stands");
+    let code = mutator.heap.activation_code(innermost);
+    let makes_one = code.instructions().iter().any(|instruction| {
+        matches!(instruction, crate::bytecode::Instruction::MakeClosure { code, .. }
+            if code.outer_reach > 0)
+    });
+    if !makes_one {
+        return;
+    }
+    let base = mutator.heap.activation_register_base(innermost);
+    let crate::ValueKind::SmallInteger(bound) = mutator.heap.register(base, 1).kind() else {
+        panic!("`bound` is a small integer");
+    };
+    let mark = mutator.heap.retains_registers(innermost);
+    let inlined = !stopped.physical().same(innermost);
+    MARKS.with_borrow_mut(|marks| marks.insert((inlined, bound == 100_000, mark)));
+}
+
+/// The word that says whether a scope made a block naming its registers
+/// by reference says no at every poll of one that made none, whatever
+/// the frames that lay there before left in it, and yes where it did:
+/// in a scope a copy inlined, whose word no push wrote, as in the
+/// copy's own, whose prologue writes none in a build without debug
+/// assertions. What a description names the word by rests on it.
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
+    // Each stress mode changes which code runs.
+    if a_stress_mode_is_on() {
+        return;
+    }
+    let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
+    interpreter.set_switch_stress(true);
+    let run = |interpreter: &mut Interpreter| {
+        for (choice, selector) in [
+            ("keep", "runLightly"),
+            ("refuse", "runLightly"),
+            ("keep", "runHeavily"),
+            ("refuse", "runHeavily"),
+        ] {
+            let turns = send_for_integer(interpreter, &instance, choice);
+            // Every frame of the run lies where one that made a block left
+            // its word.
+            let divorce = Heap::machine_divorce(0);
+            let marked =
+                divorce.no_flags | u64::from(divorce.retains_registers_bit.cast_unsigned());
+            interpreter.enter(|mutator| mutator.heap.fill_above_the_top(1_000, marked));
+            assert_eq!(send_for_integer(interpreter, &instance, selector), turns);
+        }
+    };
+    for _ in 0..2 {
+        run(&mut interpreter);
+    }
+    // A copy compiled before `lightly:until:` had run sends it; the next
+    // inlines it.
+    interpreter.enter(|mutator| {
+        crate::jit::invalidate_all_optimized(
+            mutator,
+            crate::trace_events::InvalidationCause::BulkForward,
+        );
+    });
+    for _ in 0..2 {
+        run(&mut interpreter);
+    }
+    // From here on every frame enters its copy at the entry, and none at the
+    // head of a loop, past it.
+    interpreter.set_switch_stress(false);
+    interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(record_the_mark));
+    for _ in 0..2 {
+        run(&mut interpreter);
+    }
+    let marks: Vec<(bool, bool, bool)> = MARKS.take().into_iter().collect();
+    assert_eq!(
+        marks,
+        [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, true)
+        ]
+    );
+}
+
 /// A poll's light exit and the frame going back into its optimized code
 /// there, or not, once the safepoint is served. Debug builds only, where
 /// a test sets the scavenge threshold.
@@ -3108,16 +3277,6 @@ mod polls {
             counted: (counted_before, counted_after),
             scavenges,
         }
-    }
-
-    /// Whether the environment turns a stress mode on, each of which changes
-    /// which code runs, or leaves it at every poll.
-    pub(super) fn a_stress_mode_is_on() -> bool {
-        std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
     }
 
     /// The exits recorded inside `to:do:`'s scope inlined into `run:`: those
@@ -4102,7 +4261,7 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     work(&mut interpreter, &second, 40);
     let after = interpreter.jit_statistics();
     let held_after = interpreter.enter(|mutator| mutator.jit.held_compiles);
-    if polls::a_stress_mode_is_on() {
+    if a_stress_mode_is_on() {
         return;
     }
     // The collection's exit armed the row, `burn:`'s run-out had the walk
@@ -4400,7 +4559,7 @@ mod leftover_armings {
         subject.set("collectingWithin");
         subject.set("changing");
         let (before, after, scavenges) = subject.run(60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(scavenges >= 1, "{scavenges} scavenges");
@@ -4430,7 +4589,7 @@ mod leftover_armings {
         subject.set("none");
         subject.set("changing");
         let (_, trapped, _) = subject.run(60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(after.switch_back_armings - before.switch_back_armings >= 2);
@@ -4460,7 +4619,7 @@ mod leftover_armings {
         subject.set("late");
         subject.set("changing");
         let (before, after, _) = subject.run(3_050);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(after.optimized_bodies > before.optimized_bodies);
@@ -4491,7 +4650,7 @@ mod leftover_armings {
             let copies = code.jit.copies.borrow();
             copies.iter().filter(|copy| copy.body != NO_BODY).count()
         };
-        if !polls::a_stress_mode_is_on() {
+        if !a_stress_mode_is_on() {
             assert_eq!([copies(&calling), copies(&allocate)], [1, 0]);
         }
         subject
@@ -4513,7 +4672,7 @@ mod leftover_armings {
             .interpreter
             .enter(|mutator| budgets::spend_down_to(mutator, &allocate, 3_000));
         let (before, after, _) = subject.answered("calling:", 60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(after.traps, before.traps);
@@ -4534,7 +4693,7 @@ mod leftover_armings {
         let mut subject = installed_calling();
         subject.set("poking");
         let (before, after, _) = subject.answered("calling:", 60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         // The 40 turns' own, and the one that switches the caller back.
@@ -4554,7 +4713,7 @@ mod leftover_armings {
         subject.set("pokingLate");
         subject.set("changing");
         let (before, after, _) = subject.answered("calling:", 60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(after.traps - before.traps, 1);
@@ -4579,7 +4738,7 @@ mod leftover_armings {
             .interpreter
             .enter(|mutator| assert!(budgets::arm_switch_back(mutator, &run)));
         let (before, after, _) = subject.run(60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(after.traps > before.traps);
@@ -4606,7 +4765,7 @@ mod leftover_armings {
         subject.interpreter.set_scavenge_threshold(8);
         subject.set("changing");
         let (before, after, scavenges) = subject.answered("making:", 35);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(scavenges, 1);
@@ -4627,7 +4786,7 @@ mod leftover_armings {
         subject.run(60);
         subject.set("restoring");
         let (before, after, scavenges) = subject.run(60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(scavenges >= 1, "{scavenges} scavenges");
@@ -4677,7 +4836,7 @@ mod leftover_armings {
         }
         let inner = subject.code("inner:then:");
         let run = subject.code("run:");
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         subject.interpreter.set_optimization_budget(PLAIN_BUDGET);
@@ -5915,7 +6074,7 @@ mod trapped_frames {
     fn a_trap_in_the_frame_s_own_scope_keeps_it_out() {
         let mut subject = Subject::warmed("own:", PLAIN_BUDGET);
         let done = subject.run("ownOdd:", 200);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 0]);
@@ -5929,7 +6088,7 @@ mod trapped_frames {
         let mut subject = Subject::warmed("polling:", PLAIN_BUDGET);
         let before_the_trap = subject.run("polling:", 30);
         let done = subject.run("pollingOdd:", 300);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert!(done.scavenges >= before_the_trap.scavenges + 2);
@@ -5949,7 +6108,7 @@ mod trapped_frames {
             let counts = (done.counts(), armings, budget_exits);
             (counts, subject.wait_beside_the_first_s_arming())
         });
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         let [(short, short_wait), (long, long_wait)] = runs;
@@ -5975,7 +6134,7 @@ mod trapped_frames {
             let budget_exits = done.after.budget_exits - done.before.budget_exits;
             (done.counts(), budget_exits)
         });
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(runs, [([1, 0, 0], 0), ([1, 0, 1], 1)]);
@@ -5988,7 +6147,7 @@ mod trapped_frames {
     fn an_inlined_scope_s_loop_keeps_its_trapped_caller_out() {
         let mut subject = Subject::warmed("scoped:", PLAIN_BUDGET);
         let done = subject.run("scopedOdd:", 60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 0]);
@@ -6002,7 +6161,7 @@ mod trapped_frames {
         let mut subject = Subject::warmed("scoped:", 20_000);
         subject.set("longer");
         let done = subject.run("scopedOdd:", 32);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 1]);
@@ -6024,7 +6183,7 @@ mod trapped_frames {
         let mut subject = Subject::warmed("late:", PLAIN_BUDGET);
         subject.set("reifying");
         let done = subject.run("lateOdd:", 200);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 0]);
@@ -6039,7 +6198,7 @@ mod trapped_frames {
         let mut subject = Subject::warmed("blocks:", 20_000);
         subject.run("blocks:", 20_200);
         let done = subject.run("blocksOdd:", 20_200);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 1]);
@@ -6063,7 +6222,7 @@ mod trapped_frames {
             let budget_exits = done.after.budget_exits - done.before.budget_exits;
             (done.counts(), armings, budget_exits)
         });
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         // The arming sends no held frame to the interpreter, only the
@@ -6080,7 +6239,7 @@ mod trapped_frames {
     fn a_loop_below_a_withheld_arming_takes_its_caller_s_caller_s_copy() {
         let mut subject = Subject::warmed("driving:", PLAIN_BUDGET);
         let done = subject.run("drivingHeld:", 21);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         let armings = done.after.switch_back_armings - done.before.switch_back_armings;
@@ -6104,7 +6263,7 @@ mod trapped_frames {
         let mut subject = Subject::warmed("loopsLeaving:", PLAIN_BUDGET);
         // Leaves at its 51st turn, past the 41st, where the arming is made.
         let done = subject.run("nestedLeaving:", 1_000);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         let armings = done.after.switch_back_armings - done.before.switch_back_armings;
@@ -6128,7 +6287,7 @@ mod trapped_frames {
             let exits = done.after.exits - done.before.exits;
             (turns, done.counts(), armings, budget_exits, exits)
         });
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         for (turns, counts, armings, budget_exits, exits) in runs {
@@ -6148,7 +6307,7 @@ mod trapped_frames {
     fn an_install_s_arming_a_trapped_frame_takes_stays_for_its_own() {
         let mut subject = Subject::warmed("onlyFirst:", PLAIN_BUDGET);
         let done = subject.run("installed:", 60);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(
@@ -6180,7 +6339,7 @@ mod trapped_frames {
             .interpreter
             .enter(|mutator| mutator.heap.take_every_optimization_budget_row());
         let done = subject.run("ownOdd:", 200);
-        if polls::a_stress_mode_is_on() {
+        if a_stress_mode_is_on() {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 1]);
@@ -6242,7 +6401,7 @@ mod trapped_frames {
                 assert!(!held(installation));
             }
             mutator.heap.pop_activation(activation);
-            assert!(polls::a_stress_mode_is_on() || installation.is_some());
+            assert!(a_stress_mode_is_on() || installation.is_some());
         });
     }
 }
@@ -6368,7 +6527,7 @@ fn a_body_with_too_many_dead_registers_is_neither_optimized_nor_inlined() {
             MOST_ANSWERED.set(None);
             assert_eq!(snapshotted, !limited);
             #[cfg(debug_assertions)]
-            if polls::a_stress_mode_is_on() {
+            if a_stress_mode_is_on() {
                 continue;
             }
             assert!(looping > 0, "the body around it is optimized");
@@ -6483,6 +6642,8 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
                 *retains = true;
             }
         }
+        // The body's own code says nothing of the block put there.
+        tree.root.evidence = None;
         tree.blocks = std::collections::HashMap::from([(snapshot.code_id, snapshot)]);
         let mut optimized = crate::jit::optimizing::compile_tree(
             &tree,
