@@ -65,10 +65,11 @@ impl StackPosition {
     }
 
     /// The position in words from the activation stack's base, as the entry
-    /// block hands it to machine code: the one way out of the type to a
-    /// bare number. Outside `heap` only `jit/mod.rs` may take it
-    /// (`tests/frame_walk_split.rs`), and nothing may compare what it
-    /// answers with another position's.
+    /// block hands it to machine code: the one way a position itself leaves
+    /// the type as a bare number, `register_at` answering a register's
+    /// number, which counts from a frame. Outside `heap` only `jit/mod.rs`
+    /// may take it (`tests/frame_walk_split.rs`), and nothing may compare
+    /// what it answers with another position's.
     pub(crate) fn as_machine_words(self) -> u64 {
         u64::from(self.0)
     }
@@ -318,7 +319,10 @@ impl<'gc> ScopeCursor<'gc> {
     /// which lies nowhere on it.
     #[inline(always)]
     pub(crate) fn below(self, heap: &Heap<'gc>) -> Option<ScopeCursor<'gc>> {
-        let activation = self.activation()?;
+        let activation = match self.scope {
+            Scope::Standing(activation) => activation,
+            Scope::Suspended(_) => return None,
+        };
         heap.check_activation(activation);
         let below = heap.stack.caller(activation.offset)?;
         Some(ScopeCursor {
@@ -360,8 +364,10 @@ impl<'gc> ScopeCursor<'gc> {
     /// Whether the scope stands at `floor` or above it on the stack
     /// (`Heap::lies_above`), which a suspended one does not.
     pub(crate) fn lies_above(self, heap: &Heap<'gc>, floor: StackPosition) -> bool {
-        self.activation()
-            .is_some_and(|activation| heap.lies_above(activation, floor))
+        match self.scope {
+            Scope::Standing(activation) => heap.lies_above(activation, floor),
+            Scope::Suspended(_) => false,
+        }
     }
 
     /// Whether the two stand at the same scope. A cursor held while its

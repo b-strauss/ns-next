@@ -13,9 +13,10 @@
 //!
 //! What a local holds the scan cannot see, so the types carry the rule: a
 //! frame's offset and its register 0 leave `heap` as a `PhysicalFrame` and
-//! a `StackPosition`, which have no order. The one conversion to a bare
-//! number, `as_machine_words`, for the entry block's word, may be written
-//! in `CONVERTING_FILES` alone.
+//! a `StackPosition`, which have no order. The one conversion of a
+//! position to a bare number, `as_machine_words`, for the entry block's
+//! word, may be written in `CONVERTING_FILES` alone; the register number
+//! `register_at` answers counts from a frame, not from the stack's end.
 //!
 //! The limit: a machine address (`frame_address`, a `u64` machine code
 //! hands over, and `Heap::machine_address_of`'s answer) is not typed, and neither is the number the
