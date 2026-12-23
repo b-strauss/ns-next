@@ -1622,6 +1622,17 @@ run by a callee lying on its home's slots could store over that callee's
 caller word or register count, which its pop reads
 (`a_block_storing_into_its_homes_scratch_under_a_live_callee_is_refused_at_load`).
 
+**No instruction names an inlined block's register by reference.** Such a
+register is dead outside its inlined lifetimes, where the pre-pass nils it,
+and a block that names it can be stored and run there, so an outer load or
+store of one is refused wherever it or its `MakeClosure` stands
+(`OuterLocalInlined`; `r[bytecode.verify.outer-locals]`;
+`an_inlined_register_named_by_reference_is_refused`). A declaration's code
+names none: a block is handed the temporary or its vector
+([compiler.md](compiler.md), "Control-flow inlining"). The register is found
+by a binary search of the lifetimes, which are in canonical order, so the
+check allocates nothing and costs a logarithm of their number an access.
+
 **No instruction writes an argument register.** Parameters are immutable
 (§3.6), so no compiled body writes one, and an argument register is its
 sender's slot, which a setter's sender reads back after the send: a

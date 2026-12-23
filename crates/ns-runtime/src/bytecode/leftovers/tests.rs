@@ -1440,28 +1440,21 @@ fn broken_equations(
 }
 
 /// Holds what `dead_before` answers of `code`, in both forms, to the oracle
-/// and to the equations. Answers how many registers broke one as they may:
-/// an inlined block's temporary named by reference, which only a crafted
-/// body does (`an_inlined_temporary_named_by_reference_breaks_an_equation`).
-fn holds(code: &CompiledCode) -> Result<usize, String> {
-    let excused = inlined_temporaries_named_by_reference(code);
-    let mut broken = 0;
+/// and to the equations.
+fn holds(code: &CompiledCode) -> Result<(), String> {
     for retaining in [false, true] {
         dead_sets_agree(code, retaining)?;
-        for (register, message) in
-            broken_equations(code, retaining, &every_dead_set(code, retaining))
-        {
-            if !excused.contains(&register) {
-                return Err(message);
-            }
-            broken += 1;
+        let broken = broken_equations(code, retaining, &every_dead_set(code, retaining));
+        if let Some((_, message)) = broken.into_iter().next() {
+            return Err(message);
         }
     }
-    Ok(broken)
+    Ok(())
 }
 
 /// The inlined blocks' registers a block of `code`, or `code` itself, names
-/// by reference in `code`'s frame.
+/// by reference in `code`'s frame. The decoder refuses a body with any
+/// (`DecodeError::OuterLocalInlined`), which `check` alone does not.
 fn inlined_temporaries_named_by_reference(code: &CompiledCode) -> BTreeSet<u16> {
     let mut named = BTreeSet::new();
     // One level out from a block is this frame, none from the body itself.
@@ -2068,8 +2061,8 @@ struct Crafted {
     mirror_sends: u32,
     initializers: u32,
     two_stretches: u32,
-    /// Those that name an inlined block's temporary by reference where it
-    /// is dead.
+    /// Those `check` accepts and the decoder refuses, since they name an
+    /// inlined block's temporary by reference; none of the accepted.
     named_temporaries: u32,
 }
 
@@ -2092,6 +2085,10 @@ fn crafted_needs_agree(
         if check_code(&code).is_err() {
             continue;
         }
+        if !inlined_temporaries_named_by_reference(&code).is_empty() {
+            crafted.named_temporaries += 1;
+            continue;
+        }
         crafted.accepted += 1;
         let instructions = code.instructions();
         let has = |wanted: fn(&Instruction) -> bool| u32::from(instructions.iter().any(wanted));
@@ -2106,13 +2103,12 @@ fn crafted_needs_agree(
                 .expect("a small body is within the bound")
                 .peak_open_loops,
         );
-        match holds(&code) {
-            Ok(broken) => crafted.named_temporaries += u32::from(broken > 0),
-            Err(message) => panic!(
+        if let Err(message) = holds(&code) {
+            panic!(
                 "round {round}: {message}\n{:?}\n{}",
                 code.inlined_lifetimes,
                 crate::bytecode::disassemble(&code, "body")
-            ),
+            );
         }
     }
     eprintln!("{crafted:?}");
@@ -2186,7 +2182,7 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
     // its own frame to the lifetimes, so it accepts the body, but the
     // collector nils r14 outside the stretch whatever a block may still
     // read. The leftover wins in `dead_before` too, as the frame holds
-    // nothing there to keep. No lowering emits such a block.
+    // nothing there to keep. So the decoder refuses the name itself.
     let naming = block(vec![
         Instruction::LoadOuterLocal {
             destination: 13,
@@ -2208,6 +2204,10 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
     );
     code.inlined_lifetimes = vec![lifetime(14..15, 1..3)].into_boxed_slice();
     assert_eq!(check_code(&code), Ok(()));
+    assert_eq!(
+        inlined_temporaries_named_by_reference(&code),
+        BTreeSet::from([14])
+    );
     assert_eq!(dead_at(&code, true, 14), vec![0, 3]);
     let broken = broken_equations(&code, true, &every_dead_set(&code, true));
     assert_eq!(
@@ -2246,20 +2246,26 @@ fn the_needed_registers_agree_with_the_oracle() {
     for _ in 0..20 {
         let code = deepest_loops_over_few_registers(&mut generator);
         assert_eq!(measure_needs(&code, "deep").peak_open_loops, LOOP_LIMIT);
-        assert_eq!(holds(&code), Ok(0));
+        assert_eq!(holds(&code), Ok(()));
     }
 
     let mut bodies = 0usize;
     let mut kept_by_reference = 0usize;
+    let mut with_lifetimes = 0usize;
     let mut most_work = (0u64, String::new());
     let mut largest = Largest::default();
     for_each_compiled_body(|label, code| {
         bodies += 1;
-        // No compiled body names an inlined block's temporary where it is
-        // dead, so nothing is excused.
+        with_lifetimes += usize::from(!code.inlined_lifetimes.is_empty());
+        // What the decoder refuses of an image, no declaration compiles to.
+        assert_eq!(
+            inlined_temporaries_named_by_reference(code),
+            BTreeSet::new(),
+            "{label}"
+        );
         let held = holds(code);
         assert!(
-            held == Ok(0),
+            held == Ok(()),
             "{label}: {held:?}\n{}",
             crate::bytecode::disassemble(code, "body")
         );
@@ -2281,6 +2287,10 @@ fn the_needed_registers_agree_with_the_oracle() {
     eprintln!("most work of an ask {} ({})", most_work.0, most_work.1);
     assert!(bodies > 10_000, "only {bodies} bodies");
     assert!(kept_by_reference > 0, "no body makes a block by reference");
+    assert!(
+        with_lifetimes > 50,
+        "only {with_lifetimes} bodies with lifetimes"
+    );
 }
 
 /// Asks what `code` needs at every instruction and holds the backward pass

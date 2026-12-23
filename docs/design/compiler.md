@@ -1396,12 +1396,14 @@ Both know only the readers the register effects and the list above name.
 `many_blocks_cost_an_answer_no_more_than_one` hold the pass to its bound,
 and hand-built bodies in `leftovers/tests.rs` pin each case above.
 
-A crafted image can break an equation in one way: a block names an inlined
-block's temporary by reference. `check` holds to the lifetimes only the
-registers an instruction names in its own frame, so the decoder accepts
-the body, and the temporary is dead outside its stretches all the same, as
-the collector nils it there. No compiled body has such a block
-(`an_inlined_temporary_named_by_reference_breaks_an_equation`).
+A body that named an inlined block's temporary by reference would break
+the equations: `check` holds to the lifetimes only the registers an
+instruction names in its own frame, and the temporary is dead outside its
+stretches all the same, as the collector nils it there
+(`an_inlined_temporary_named_by_reference_breaks_an_equation`). No body
+compiled from a declaration has one
+(`the_needed_registers_agree_with_the_oracle`), and the decoder refuses one
+(`OuterLocalInlined`; `r[bytecode.verify.outer-locals]`).
 
 ## Compilation cannot fail
 

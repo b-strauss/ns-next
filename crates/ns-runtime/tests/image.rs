@@ -9714,6 +9714,218 @@ fn an_outer_local_in_the_enclosing_frames_scratch_is_refused() {
     );
 }
 
+/// The register of `inlined_naming_table`'s method that is an inlined
+/// block's, live in the first two of its instructions alone, and the one
+/// after it, a named local no lifetime covers.
+const INLINED: u16 = HEADER_REGISTERS + 1;
+const OUTLIVING: u16 = HEADER_REGISTERS + 2;
+
+/// A table whose last body is a method that writes register `INLINED`, runs
+/// `within`, both inside that register's one lifetime, and then `past`,
+/// outside it, and whose other bodies are `blocks`, a block before the body
+/// that makes it.
+fn inlined_naming_table(
+    blocks: Vec<Rc<CompiledCode>>,
+    within: Instruction,
+    past: Instruction,
+) -> decode::DecodedCodeTable {
+    let nil = |destination| Instruction::LoadLiteral {
+        destination,
+        literal: Literal::Nil,
+    };
+    let mut method = (*code_with(
+        CodeKind::Method,
+        0,
+        HEADER_REGISTERS + 4,
+        vec![
+            nil(INLINED),
+            within,
+            past,
+            nil(HEADER_REGISTERS),
+            Instruction::Return {
+                register: HEADER_REGISTERS,
+            },
+        ],
+    ))
+    .clone();
+    method.local_count = HEADER_REGISTERS + 3;
+    method.inlined_lifetimes = vec![lifetime(INLINED..INLINED + 1, 0..2)].into_boxed_slice();
+    let mut codes = blocks;
+    codes.push(Rc::new(method));
+    table_of(codes)
+}
+
+/// The block that makes `access`, and nothing else, of an outer local.
+fn block_making(access: Instruction) -> Rc<CompiledCode> {
+    code_with(
+        CodeKind::Block,
+        0,
+        HEADER_REGISTERS + 1,
+        vec![
+            Instruction::LoadSelf {
+                destination: HEADER_REGISTERS,
+            },
+            access,
+            Instruction::ImplicitReturn {
+                register: HEADER_REGISTERS,
+            },
+        ],
+    )
+}
+
+fn closure_of(block: &Rc<CompiledCode>) -> Instruction {
+    Instruction::MakeClosure {
+        destination: HEADER_REGISTERS,
+        parameters: Rc::new(vec![]),
+        code: Rc::clone(block),
+        copied: Vec::new(),
+    }
+}
+
+/// An outer load and an outer store of `index`, `depth` levels out.
+fn outer_accesses(depth: u16, index: u16) -> [Instruction; 2] {
+    [
+        Instruction::LoadOuterLocal {
+            destination: HEADER_REGISTERS,
+            depth,
+            index,
+        },
+        Instruction::StoreOuterLocal {
+            source: HEADER_REGISTERS,
+            depth,
+            index,
+        },
+    ]
+}
+
+/// The tables in which `access` names a register of the method it reaches:
+/// from a block the method makes, from a block that block makes, and from
+/// the method itself -- a depth past the nesting ends there too --, each
+/// where the method's inlined register is live and where it is dead.
+fn tables_naming(index: u16) -> Vec<(u16, decode::DecodedCodeTable)> {
+    let idle = Instruction::LoadSelf {
+        destination: HEADER_REGISTERS,
+    };
+    let mut tables = Vec::new();
+    let mut both_places = |depth, blocks: Vec<Rc<CompiledCode>>, naming: Instruction| {
+        for (within, past) in [
+            (naming.clone(), idle.clone()),
+            (idle.clone(), naming.clone()),
+        ] {
+            tables.push((depth, inlined_naming_table(blocks.clone(), within, past)));
+        }
+    };
+    for access in outer_accesses(1, index) {
+        let block = block_making(access);
+        both_places(1, vec![Rc::clone(&block)], closure_of(&block));
+    }
+    for access in outer_accesses(2, index) {
+        let inner = block_making(access);
+        let outer = block_making(closure_of(&inner));
+        both_places(2, vec![inner, Rc::clone(&outer)], closure_of(&outer));
+    }
+    for depth in [0, 3] {
+        for access in outer_accesses(depth, index) {
+            both_places(depth, vec![], access);
+        }
+    }
+    tables
+}
+
+/// An inlined block's register is dead outside its lifetimes, and a block
+/// that names it by reference may be stored and run there, after the
+/// collector set it to nil: a body that names one is refused wherever the
+/// name stands, a load or a store, from a block, from a block inside a
+/// block and from the body's own frame. A named local beside it is not.
+// spec: bytecode.verify.outer-locals
+// spec: bytecode.register.inlined-lifetimes
+#[test]
+fn an_inlined_register_named_by_reference_is_refused() {
+    for (depth, table) in tables_naming(INLINED) {
+        let error = decode::verify_code_table(&table).expect_err("an inlined register named");
+        assert_eq!(
+            error,
+            decode::DecodeError::OuterLocalInlined {
+                depth,
+                index: INLINED,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "outer local r14 at depth {depth} is an inlined block's temporary, which is dead outside its inlined lifetimes"
+            )
+        );
+    }
+    for (_, table) in tables_naming(OUTLIVING) {
+        assert_eq!(decode::verify_code_table(&table), Ok(()));
+    }
+}
+
+/// The body's lifetimes are searched for the register an outer access
+/// names, before the check of their order has read the body when a block
+/// names it: each of several is found, the registers between them are not,
+/// and lifetimes out of order are refused as such.
+// spec: bytecode.verify.outer-locals
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn every_inlined_register_is_found_among_several_lifetimes() {
+    let first = HEADER_REGISTERS;
+    let table = |index, lifetimes: Vec<InlinedLifetime>| {
+        let block = block_making(outer_accesses(1, index)[0].clone());
+        let mut method = (*code_with(
+            CodeKind::Method,
+            0,
+            first + 9,
+            vec![
+                Instruction::MakeClosure {
+                    destination: first + 8,
+                    parameters: Rc::new(vec![]),
+                    code: Rc::clone(&block),
+                    copied: Vec::new(),
+                },
+                Instruction::LoadSelf {
+                    destination: first + 8,
+                },
+                Instruction::LoadSelf {
+                    destination: first + 8,
+                },
+                Instruction::Return {
+                    register: first + 8,
+                },
+            ],
+        ))
+        .clone();
+        method.local_count = first + 8;
+        method.inlined_lifetimes = lifetimes.into_boxed_slice();
+        table_of(vec![block, Rc::new(method)])
+    };
+    let lifetimes = vec![
+        lifetime(first + 1..first + 3, 0..1),
+        lifetime(first + 1..first + 3, 2..3),
+        lifetime(first + 3..first + 4, 0..2),
+        lifetime(first + 6..first + 7, 1..2),
+    ];
+    for offset in 0..8 {
+        let expected = if [1, 2, 3, 6].contains(&offset) {
+            Err(decode::DecodeError::OuterLocalInlined {
+                depth: 1,
+                index: first + offset,
+            })
+        } else {
+            Ok(())
+        };
+        assert_eq!(
+            decode::verify_code_table(&table(first + offset, lifetimes.clone())),
+            expected,
+            "offset {offset}"
+        );
+        let mut reversed = lifetimes.clone();
+        reversed.reverse();
+        assert!(decode::verify_code_table(&table(first + offset, reversed)).is_err());
+    }
+}
+
 /// What makes the refusal above sound: a send's slots, and so its callee's
 /// header, start at or above its body's `local_count`, which is itself
 /// inside the register file.

@@ -133,9 +133,13 @@ dead: outside every entry of its registers, at an instruction a path
 reaches from outside them -- a jump from outside, or a loop's back edge
 when an entry of them inside the loop ends inside it -- before a write
 of it inside the entry, or after a write of it outside every entry,
-which the collector may nil before the next instruction. A compiled body
-and an image are held to this rule
-([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes)).
+which the collector may nil before the next instruction. No
+`LoadOuterLocal` or `StoreOuterLocal` of the body or of a block nested in
+it names one of them at all: a block is handed the temporary, or the
+vector it lives in, when it is made. A body of an image, and every body
+compiled from a declaration, is held to this rule
+([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes),
+[`bytecode.verify.outer-locals`](#r-bytecode.verify.outer-locals)).
 The entries are in canonical order: by their registers' start, then by
 their instructions' start; two entries with the same registers have
 instruction ranges apart -- not even touching, since two that touch are
@@ -1319,8 +1323,12 @@ r[bytecode.verify.outer-locals]
 8. An outer local's index, counted in the body `depth` steps out -- the
    outermost body when the depth exceeds the nesting -- is below that
    body's local count, and so below its register count, is none of its
-   header's numbers, and, for `StoreOuterLocal`, is not one of its
-   arguments.
+   header's numbers, is in no inlined lifetime's range of registers, and,
+   for `StoreOuterLocal`, is not one of its arguments. An inlined block's
+   register is refused wherever the access or the `MakeClosure` stands,
+   within an entry's instructions too: the block may be stored and run
+   once they ended, where the register is dead
+   ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
 
 r[bytecode.verify.leftovers]
 9. No instruction reads a dead register
