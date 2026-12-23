@@ -70,7 +70,7 @@ impl Random {
     }
 }
 
-const KINDS: u64 = 7;
+const KINDS: u64 = 8;
 
 /// How many objects a random point has at least, any of which a place of
 /// it may name.
@@ -91,6 +91,10 @@ fn random_place(random: &mut Random, kind: u64) -> DescribedPlace {
         }),
         4 => DescribedPlace::Register(u8::try_from(random.below(256)).expect("a byte")),
         5 => DescribedPlace::FloatRegister(u8::try_from(random.below(256)).expect("a byte")),
+        6 => DescribedPlace::ShadowOrFloatRegister {
+            tagged: FrameSlot(random.number()),
+            register: u8::try_from(random.below(256)).expect("a byte"),
+        },
         _ => DescribedPlace::Virtual(random.number() % OBJECTS),
     }
 }
@@ -198,7 +202,7 @@ fn random_point(random: &mut Random, callers: &[ScopeDescription]) -> Point {
                 copied: (0..random.below(5))
                     .map(|_| {
                         let kind = random.below(KINDS);
-                        random_place(random, kind)
+                        (random.number(), random_place(random, kind))
                     })
                     .collect(),
             })
@@ -213,12 +217,14 @@ fn reached(point: &Point, places: &[DescribedPlace]) -> BTreeSet<FrameSlot> {
     let mut pending = places.to_vec();
     while let Some(place) = pending.pop() {
         match place {
-            DescribedPlace::Tagged(slot) | DescribedPlace::ShadowOrRaw { tagged: slot, .. } => {
+            DescribedPlace::Tagged(slot)
+            | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
+            | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => {
                 slots.insert(slot);
             }
             DescribedPlace::Virtual(number) if objects.insert(number) => {
                 let VirtualObject::Block { copied, .. } = &point.objects[usize::from(number)];
-                pending.extend(copied);
+                pending.extend(copied.iter().map(|(_, place)| *place));
             }
             _ => {}
         }
@@ -676,7 +682,7 @@ fn a_running_block_s_captured_values_are_listed_at_its_home() {
             .iter()
             .find(|(register, _)| *register == captured)
             .expect("the captured value is listed");
-        assert_eq!(*place, copied[0]);
+        assert_eq!((captured, *place), copied[0]);
         found += 1;
     }
     assert!(found > 0, "no point inside the block");
@@ -1010,7 +1016,16 @@ fn the_replay_refuses_a_description_of_scopes_that_are_not_the_frame_s() {
     captures.refuses("another value copied", &|(again, _, _)| {
         let own = again.scopes[again.scopes.len() - 1].receiver;
         for VirtualObject::Block { copied, .. } in &mut again.objects {
-            copied.fill(own);
+            for (_, place) in copied {
+                *place = own;
+            }
+        }
+    });
+    captures.refuses("a value copied from another register", &|(again, _, _)| {
+        for VirtualObject::Block { copied, .. } in &mut again.objects {
+            for (register, _) in copied {
+                *register += 1;
+            }
         }
     });
     captures.refuses("no value copied", &|(again, _, _)| {
@@ -1127,6 +1142,67 @@ fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
         each(again, &|place| {
             if let DescribedPlace::ShadowOrRaw { tagged, .. } = place {
                 *place = DescribedPlace::Tagged(*tagged);
+            }
+        });
+    });
+}
+
+/// Of a trap that leaves values in machine registers, it refuses a
+/// register that is another's, of either kind, and a word where the value
+/// lies in a register alone.
+// spec: vm.machine.optimized-frame-is-interpreters
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn the_replay_refuses_a_register_that_is_not_the_value_s() {
+    const COUNTS_AND_SUMS: &str = indoc! {"
+        class Counts = () (
+          public run = (
+            | sum index total |
+            sum:: 0.5.
+            index:: 0.
+            total:: 0.
+            [index < 40] whileTrue: [
+              sum:: sum * 1.5.
+              total:: total + index.
+              index:: index + 1.
+            ].
+            ^sum + total
+          )
+        )
+    "};
+    let tree = crate::jit::optimizing::tree_of_run(COUNTS_AND_SUMS, "run");
+    let replayed = Replayed::of_tree(&tree, false);
+    assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
+    let each = |point: &mut Point, change: &dyn Fn(u16, &mut DescribedPlace)| {
+        for (register, place) in &mut point.scopes[0].registers {
+            change(*register, place);
+        }
+    };
+    replayed.refuses("another machine register", &|(again, _, _)| {
+        each(again, &|_, place| {
+            if let DescribedPlace::Register(number) = place {
+                *number ^= 1;
+            }
+        });
+    });
+    replayed.refuses("another float register", &|(again, _, _)| {
+        each(again, &|_, place| {
+            if let DescribedPlace::FloatRegister(number)
+            | DescribedPlace::ShadowOrFloatRegister {
+                register: number, ..
+            } = place
+            {
+                *number ^= 1;
+            }
+        });
+    });
+    replayed.refuses("the word of a value in a register", &|(again, _, _)| {
+        each(again, &|register, place| {
+            if matches!(
+                place,
+                DescribedPlace::Register(_) | DescribedPlace::FloatRegister(_)
+            ) {
+                *place = DescribedPlace::Tagged(FrameSlot(register));
             }
         });
     });

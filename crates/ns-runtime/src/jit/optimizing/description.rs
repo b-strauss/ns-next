@@ -35,14 +35,6 @@ pub(crate) struct FrameSlot(pub(crate) u16);
 impl FrameSlot {
     /// Where the word lies in `frame`, whose body takes `argument_count`
     /// arguments.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the exit reads its metadata and the collector the frame words, neither yet a \
-                      description, which both find a frame's words by"
-        )
-    )]
     pub(crate) fn position(self, frame: PhysicalFrame, argument_count: u16) -> StackPosition {
         frame
             .register_base(argument_count)
@@ -76,6 +68,9 @@ pub(crate) enum DescribedPlace {
     Register(u8),
     /// In the float register of this number.
     FloatRegister(u8),
+    /// In the tagged word where that holds a value, else in the float
+    /// register of this number (`r[vm.machine.float-shadow]`).
+    ShadowOrFloatRegister { tagged: FrameSlot, register: u8 },
     /// Nowhere: its value is the point's object of this number, which the
     /// code has not made.
     Virtual(u16),
@@ -94,11 +89,13 @@ pub(crate) enum ResultKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VirtualObject {
     /// The block of the body `code_id` whose `MakeClosure` the scope `home`
-    /// runs, over the values at `copied`.
+    /// runs, over the values at `copied`, each with the register of `home`
+    /// it was copied from, which keeps the value while the block is not
+    /// made (`Heap::keep_for_blocks`).
     Block {
         code_id: CodeId,
         home: u16,
-        copied: Vec<DescribedPlace>,
+        copied: Vec<(u16, DescribedPlace)>,
     },
 }
 
@@ -180,14 +177,14 @@ fn tagged_words_of(
     let mut pending: Vec<DescribedPlace> = places.collect();
     while let Some(place) = pending.pop() {
         match place {
-            DescribedPlace::Tagged(slot) | DescribedPlace::ShadowOrRaw { tagged: slot, .. } => {
-                slots.push(slot);
-            }
+            DescribedPlace::Tagged(slot)
+            | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
+            | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => slots.push(slot),
             DescribedPlace::Virtual(number) => {
                 let number = usize::from(number);
                 if !std::mem::replace(&mut followed[number], true) {
                     let VirtualObject::Block { copied, .. } = &objects[number];
-                    pending.extend(copied);
+                    pending.extend(copied.iter().map(|(_, place)| *place));
                 }
             }
             DescribedPlace::Raw(_)
@@ -449,13 +446,6 @@ impl Descriptions {
 
     /// What a frame is at `return_offset`: at a call's return address, one
     /// waiting for the call's value.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the exit's walk rebuilds the frames from the metadata it keeps"
-        )
-    )]
     pub(crate) fn point(&self, return_offset: u32) -> Option<Point> {
         self.address(return_offset)
             .map(|address| read_point(&self.stream, address.here.point))
@@ -465,13 +455,6 @@ impl Descriptions {
     /// before its callee was pushed (`ExitKind::PushRefused`): the send
     /// runs again and still needs its arguments. `None` for any other
     /// address.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the exit's walk rebuilds the frames from the metadata it keeps"
-        )
-    )]
     pub(crate) fn refused(&self, return_offset: u32) -> Option<Point> {
         self.address(return_offset)?
             .refused
@@ -492,6 +475,7 @@ mod kind {
     pub(super) const REGISTER: u64 = 4;
     pub(super) const FLOAT_REGISTER: u64 = 5;
     pub(super) const VIRTUAL: u64 = 6;
+    pub(super) const SHADOW_OR_FLOAT_REGISTER: u64 = 7;
 }
 
 /// The bits of a scope record's flags.
@@ -545,6 +529,7 @@ fn kind_of(place: DescribedPlace) -> u64 {
         DescribedPlace::Register(_) => kind::REGISTER,
         DescribedPlace::FloatRegister(_) => kind::FLOAT_REGISTER,
         DescribedPlace::Virtual(_) => kind::VIRTUAL,
+        DescribedPlace::ShadowOrFloatRegister { .. } => kind::SHADOW_OR_FLOAT_REGISTER,
     }
 }
 
@@ -560,6 +545,13 @@ fn write_place(into: &mut Vec<u8>, place: DescribedPlace, register: u16) {
         DescribedPlace::Constant(bits) => write_number(into, bits),
         DescribedPlace::Register(number) | DescribedPlace::FloatRegister(number) => {
             into.push(number);
+        }
+        DescribedPlace::ShadowOrFloatRegister {
+            tagged,
+            register: held,
+        } => {
+            write_distance(into, tagged, register);
+            into.push(held);
         }
         DescribedPlace::Virtual(number) => write_number(into, u64::from(number)),
     }
@@ -705,8 +697,10 @@ fn write_objects(into: &mut Vec<u8>, objects: &[VirtualObject]) {
         write_number(into, code_id.index() as u64);
         write_number(into, u64::from(*home));
         write_number(into, copied.len() as u64);
-        for place in copied {
-            write_single(into, *place);
+        for (register, place) in copied {
+            write_number(into, u64::from(*register));
+            write_number(into, kind_of(*place));
+            write_place(into, *place, *register);
         }
     }
 }
@@ -908,6 +902,10 @@ impl Reader<'_> {
             kind::REGISTER => DescribedPlace::Register(self.byte()),
             kind::FLOAT_REGISTER => DescribedPlace::FloatRegister(self.byte()),
             kind::VIRTUAL => DescribedPlace::Virtual(self.narrow()),
+            kind::SHADOW_OR_FLOAT_REGISTER => DescribedPlace::ShadowOrFloatRegister {
+                tagged: self.slot(register),
+                register: self.byte(),
+            },
             _ => panic!("{AS_WRITTEN}"),
         }
     }
@@ -1023,7 +1021,13 @@ impl Reader<'_> {
                 VirtualObject::Block {
                     code_id,
                     home,
-                    copied: (0..copied).map(|_| self.single()).collect(),
+                    copied: (0..copied)
+                        .map(|_| {
+                            let register = self.narrow();
+                            let kind = self.number();
+                            (register, self.place(kind, register))
+                        })
+                        .collect(),
                 }
             })
             .collect()

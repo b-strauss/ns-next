@@ -44,7 +44,8 @@
 > a body whose budget, spent by its baseline code, runs out is
 > snapshotted and compiled at the next safepoint into an SSA
 > graph, its values kept in machine registers by a linear scan between
-> interrupt points and written back into the frame before each, every
+> interrupt points and written back into the frame before each but a
+> trap, every
 > instruction it does not lower as register arithmetic emitted by the
 > baseline's template; its code is installed beside the baseline code,
 > entered at pushes and compiled calls, left for the baseline code
@@ -13272,7 +13273,8 @@ sees.
   (`CodeGenerator::updateDebuggingInfo`, `compiler/codeGenerator.cpp:782-787`),
   Cog its pc map at every call's return address. At each, a chain of
   scope descriptions, innermost first (`optimizing::metadata`'s
-  `InterruptPoint` and `ScopeAtPoint`), each giving its code id, its
+  `InterruptPoint` and `ScopeAtPoint`, described for the exit by
+  `optimizing::description`), each giving its code id, its
   program counter, which of the two ways it resumes, its offset in the
   physical frame, and for every register of its body the leftover
   analysis does not taint where its value is: its frame word, or an
@@ -13615,12 +13617,15 @@ any number of live taggings and `Float64`s compiles.
 
 A binding is **dirty** from the node that makes it until its value is
 stored into the register's frame word, and **no store is left out**:
-before every interrupt point -- every frame node, every back edge's poll,
-the poll's stores on its cold path alone -- every dirty binding is
-written back (`DirtyPoint`), and where control meets and a register's
-binding does not carry on, it is written back on its way in, unless the
-frame no longer needs the register there (`Binding::STALE`). So at
-every interrupt point the frame is the interpreter's word for word
+before every interrupt point but a trap -- every frame node, every back
+edge's poll, the poll's stores on its cold path alone -- every dirty
+binding is written back (`DirtyPoint`), and where control meets and a
+register's binding does not carry on, it is written back on its way in,
+unless the frame no longer needs the register there (`Binding::STALE`).
+A trap stores nothing, and its description names the machine register
+instead (`DirtyPoint::left_in_registers`), since nothing reads the frame
+before the exit rebuilds it. So at every other interrupt point the frame
+is the interpreter's word for word
 (`r[vm.machine.optimized-frame-is-interpreters]`), and
 what the collector traces is what baseline code would have left: a store
 left out would keep an object alive that a `WeakArray` shows gone
@@ -13791,12 +13796,12 @@ kept beside it (`InstalledBody::polls`), serve a frame that left at that poll
 and a frame switched at the backward jump to that poll's loop head once the
 facts the copy was compiled on are checked against it (`jit::at_back_edge`).
 Leaving optimized code is therefore going on in baseline code or the
-interpreter, which the frame's words, written back, make exact ("Between the
-tiers"), but for a frame that left at a poll and goes back in there, or that
-switches into the copy at a loop's head ("Inlining", "Back into optimized code
-at a poll", "On-stack replacement into optimized code"). The exit's walk
-(`jit/materialize.rs`) and the leaves find an optimized frame's send by the
-call's return address, as a baseline frame's.
+interpreter, in the frames the exit rebuilds from the point's description
+("The descriptions"), but for a frame that left at a poll and goes back in
+there, or that switches into the copy at a loop's head ("Inlining", "Back into
+optimized code at a poll", "On-stack replacement into optimized code"). The
+exit's walk (`jit/materialize.rs`) and the leaves find an optimized frame's send
+by the call's return address, as a baseline frame's.
 
 ### Exits, abandonment and the code zone
 
@@ -14121,11 +14126,14 @@ Strongtalk's `isNotUncommonAt` and HotSpot's `too_many_traps` give a
 site that trapped (`opto/compile.cpp:5046-5074`).
 
 **A trap is an exit that runs the instruction again**
-(`ExitKind::Trap`), its write-back on its cold path alone, as a poll's
-is, so that at a trap the frame is the interpreter's word for word:
-the metadata says the frame resumes by running the instruction
-(`Resumes::Reexecute`), and a debug build's allocation verifier replays
-the cold write-back. The exit names its site in the entry block
+(`ExitKind::Trap`), which stores nothing on its way out: the exit stub
+saves every machine and every float register into the entry block
+(`stubs::SavedRegisters`), and the point's description says which of them
+holds which register of the frame, so that the exit rebuilds the frame
+the interpreter would have. The description says the frame resumes by
+running the instruction (`Resumes::Reexecute`), and a debug build's
+allocation verifier holds each place to the replayed value. The exit
+names its site in the entry block
 (`BlockWord::ExitTrapSite`), and `resumption_after_exit` counts it
 against the copy the frame ran (`count_trap`), never against an exit
 budget: a trap says the feedback has widened, which the instruction run
@@ -14147,7 +14155,7 @@ a `Float` result's box in `Node::FloatOperation` or an
 `IntegerBinary`'s mixed operation -- finds eden without room under its
 limit once every few scavenges' worth of allocations however right its
 speculation is. It leaves by `ExitKind::EdenFull`, from the same
-interrupt point and through the same cold write-back as its trap, and
+interrupt point as its trap, described alike, and
 the interpreter runs the send again, whose leaf allocates and requests
 the scavenge; but `resumption_after_exit` counts nothing against the
 copy -- no trapped bit, no trap, no exit budget -- so the next entry,
@@ -14608,8 +14616,8 @@ register at any shift.
 scope's recipe, `graph::ClassRecipe`), as a compiled call computes its
 callee's from the chain's start and the target's level, and an exit's walk
 computes it for every scope it writes (`materialize::scope_class`) before the
-scope's header, whose write records the guard and entered level of that class;
-a debug build asserts the order in `materialize_scopes`. A scope whose code
+scope's header, whose write records the guard and entered level of that class
+(`materialize::write_headers`). A scope whose code
 addresses its own slots has its own-slot guard word reset at its entry
 (`Node::ResetOwnSlotGuard`), as a push records none. The prologue of a copy
 that inlines checks its deepest chain against the depth limit and its deepest
@@ -14659,7 +14667,7 @@ type-case reads one (`build::eliminated_block_read`). **An exit that finds it
 live makes it** (`r[vm.machine.eliminated-block-made-once]`), after the walk,
 in the order the blocks depend on each other, so that its home goes on in its
 twin, with the operand of the scope that runs it
-(`materialize::materialize_blocks`). A block that escapes is created by its
+(`materialize::make_blocks`). A block that escapes is created by its
 `MakeClosure` in the outermost scope, which transfers the frame into the twin
 -- or exits, where an eliminated block is live, since the transfer writes no
 register; in an inlined scope the plan sends the callee instead, and a
@@ -14669,35 +14677,55 @@ retires the copy (`a_block_made_on_a_way_not_run_traps`).
 
 ### The exit that writes the scopes
 
-A copy with a point inside an inlined scope, with an eliminated block
-or with a raw slot (`InterruptPoint::needs_a_walk`) keeps its interrupt
-points (`jit::OptimizedMetadata`): each one's chain of
-scopes, innermost first, by the offset of its return address or exit
-site in the body, so that a compaction moves it with the code, and per
-scope its code, its method and its feedback base (`InlinedScope`). The
-exit's walk (`r[vm.machine.exit-writes-every-scope]`) stops the physical
-frame at the send its outermost inlined
-scope is inlined at, and writes every other scope's header in place,
-outermost first (`materialize_scopes`): its code, its program counter,
-its caller and top, its flags -- counted, its kind, its argument count
--- its feedback base, `Deliver`, its guard and entered level as the
-push records them, its register count and a `nil` reified word. The
-innermost goes on at the point's program counter, every other at its
-send, and the depth count holds every scope, the call's adjustment
-having counted those below a call and the walk adding the innermost's.
-Every register the point does not list is dropped
-(`drop_unlisted_registers`), as the collector's pre-pass drops one: the
-frame needs it no more, so the code stored nothing there, and the word is
-whatever lay in it before, in an inlined scope's argument another frame's,
-which a walk over the senders would take for a value. A register two
-scopes share is listed where either needs it, and the arguments of the
-body's own frame, which its sender stored, stay as they are. An address
-the table of the walk leaves out inlines nothing, and its frame's words
-are its push's and its own.
-Then the blocks are made, and every scope is an activation going on
-in its own baseline code, as after any exit. An exit at the stretch's
-own entry frame, which the exit stub walks none of, is written by
-`materialize_at_entry`.
+An exit rebuilds every frame of optimized code it finds from the
+description of the address the frame stopped at ("The descriptions"
+below), and from nothing else (`materialize::rebuild`): the point says
+what the frame stands for, a machine frame of one scope or of many, and
+what stands beside the description per scope is what the scope is
+whatever the point -- its code, its method, its feedback base and where
+its register 0 lies (`jit::InlinedScope`). The exit's walk hands it the
+frames of its stretch outermost first
+(`r[vm.machine.exit-writes-every-scope]`), each with its raw area, copied
+while the native stack stands; the innermost is the one frame whose
+values may lie in machine registers, which the exit stub saved into the
+entry block.
+
+**Every place is read before any word is written**
+(`materialize::Places`), since a value may lie in the very word another
+is written to. Then come, in this order:
+
+1. The doubles that no word shadows, each boxed once however many
+   registers name it, where no `SmallFloat64` holds it.
+2. The headers, outermost first (`write_headers`): the physical frame
+   stops at the send its outermost inlined scope is inlined at, and
+   every other scope's header is written in place -- its code, its
+   program counter, its caller and top, its flags -- counted, its kind,
+   its argument count, the retention the description's noted word says
+   -- its feedback base, `Deliver`, its guard and entered level as the
+   push records them, its register count and a `nil` reified word. The
+   innermost goes on at the point's program counter, every other at its
+   send, and the depth count holds every scope, the call's adjustment
+   having counted those below a call and the walk adding the
+   innermost's.
+3. Every register the point names. One it does not name is dropped
+   (`drop_unwritten_registers`), as the collector's pre-pass drops one:
+   the frame needs it no more, so the code stored nothing there, and the
+   word is whatever lay in it before, in an inlined scope's argument
+   another frame's, which a walk over the senders would take for a
+   value. A register two scopes share is written where either needs it,
+   and the arguments of the body's own frame, which its sender stored,
+   stay as they are.
+4. The blocks no one has made, each after its home, and each word that
+   holds one (`make_blocks`).
+5. The result of the call the frame waited for, where `rebuild` is
+   handed one.
+
+Nothing on the way collects or runs Newspeak code: an object eden has no
+room for is allocated old and born remembered
+(`r[vm.heap.old-allocations-born-remembered]`). Then every scope is an
+activation going on in its own baseline code, as after any exit. An exit
+at the stretch's own entry frame, which the exit stub walks none of, is
+rebuilt by `materialize_at_entry`.
 
 ### The descriptions
 
@@ -14705,11 +14733,12 @@ Every copy of optimized code says what its frame is at each address
 somebody may meet it at (`jit/optimizing/description.rs`,
 `Descriptions`): at the return address of every call, and at every
 address its code hands an exit or a leaf -- a poll, a trap, a frame
-node's exits, the count at its entry. Nothing in the running VM reads
-one: the exit's walk goes by the metadata above, and no frame of optimized
-code stands at a collection. They are what a standing frame is to be
-read by ("Standing optimized frames", decision 2), and a debug build
-reads each back as it compiles.
+node's exits, the count at its entry. An exit rebuilds the interpreter's
+frames from it ("The exit that writes the scopes"). No frame of optimized
+code stands at a collection, so nothing reads the maps of tagged words
+below: they are what a standing frame is to be traced by ("Standing
+optimized frames", decision 2). A debug build reads each description back
+as it compiles.
 
 `Descriptions::point` answers a `Point`: what becomes of the value of the
 call the frame waits for (`ResultKind`), and innermost first each scope
@@ -14722,13 +14751,17 @@ register not named is dead. Which are named is the rule of the
 collector's pre-pass (`r[vm.activation.dead-registers-nilled]`) for a
 frame that made no block naming its registers by reference. A place
 (`DescribedPlace`) is a tagged word of the frame, a word of its raw area,
-a tagged word that may hold the shadow with the raw word behind it, a
-constant, a machine register, or a block the compile eliminated, which
-the point lists with its body, its home and the places of the values it
-copied (`VirtualObject`). Today a register's place is its own frame word
-or its raw slot, for the frame is the interpreter's; no place is a
-constant or a machine register. The current class is no place: it follows
-from the receiver and the scope.
+a tagged word that may hold the shadow with the raw word or the float
+register behind it, a constant, a machine register, a float register, or
+a block the compile eliminated, which the point lists with its body, its
+home and, for each value it copied, the home's register it was copied
+from and its place (`VirtualObject`). A register's place is its own frame
+word or its raw slot, and at a trap, which stores nothing, the machine
+register of a value its word does not hold; no place is a constant. The
+numbers of the machine registers are the processor's own, and one
+function says where the exit stub saved each
+(`stubs::SavedRegisters::word_of`, `word_of_float`). The current class is
+no place: it follows from the receiver and the scope.
 
 **What a block made by reference keeps** stands apart. Such a block keeps
 the registers it names from its making to its frame's end
@@ -14886,7 +14919,7 @@ hot later.
 2026-11-07), after the safepoint, at that poll: without it, every scavenge
 would send a loop's frame into its baseline code until its next push. The
 poll's exit is light: the walk writes the scopes' headers as at every exit but
-defers the frame's eliminated blocks (`materialize::defer_the_poll_s_blocks`),
+defers the frame's eliminated blocks (`materialize::defer_blocks`),
 and the run loop records the stop (`StoppedAtPoll`). The values such a block
 copied then lie in its home's registers alone, which the home may need no
 more, so the collections of that safepoint keep those registers
@@ -15780,9 +15813,9 @@ solves for every node after such a merge (below, and
 5. **Across a send a `Float64` lives raw in the raw area, and the exit
    writes it.** A send the code did not inline stores a live `Float64`
    raw into its code's raw area and loads it after: its frame word is
-   not written, and the send's metadata describe the register as a raw
-   value in a raw slot. A trap, a poll and an exit describe a `Float64`
-   in a register or a raw slot alike. The exit's walk, while the native
+   not written, and the send's description names the raw slot. A poll's
+   does so too, and a trap's, which stores nothing, the raw slot or the
+   float register the value is in. The exit's walk, while the native
    stack stands, finds every compiled frame's return address past the
    raw areas below it and copies the exiting frame's area
    (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
@@ -15791,35 +15824,32 @@ solves for every node after such a merge (below, and
    (`JitState::return_call`), since an exit walks every compiled frame
    of its stretch -- a run that signals walks many of baseline code at
    every exit, whose second look-up of each made `bench_signal` 3%
-   slower ("What unboxed floats moved"); materializing each frame
-   records the values of its raw slots, and once every frame is the
-   stack's Rust writes each into its frame word through the heap's
-   store -- an inlined scope's receiver among them, whose current class
-   the walk computes before that as a `Float`'s (`materialize::scope_class`)
-   -- boxed where it is no `SmallFloat64`, before it makes the
-   blocks the compile eliminated (`materialize_floats`,
-   `materialize_blocks`), as V8 materializes its heap numbers after
-   writing the frames (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing
-   reads a frame before an exit, so every observer reads it as the
-   interpreter's. A poll's cold path stores its `Float64`s raw and
-   leaves by the exit, which boxes each into the frame words bound to
-   it; the poll's entry decodes it again from one of those words --
-   or from its constant's `SmallFloat64` -- into its float register and
-   its raw slot, wherever the code past the poll holds it, never from
-   the raw area the frame left, which the entry reserves afresh
-   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s
-   `decode_float`). A frame switching in at the loop's head is checked
-   first to hold a `Float` in each such word (`Holds::Float`, decision
-   3), so the decode cannot fail; a `Float64` the code holds that no
-   kept word and no constant gives leaves the poll without an entry.
-   A loop's entry check (`Node::TaggedToFloat`)
-   rests on no site (`jit::NO_SITE`): no cache's trapped bit is set,
-   but the copy records it among its trapped sites as any other, so a
-   copy whose loop entry traps twice is made not entrant, and the body
-   records the loop's head (`JitSlot::entries_trapped`), so that its
-   recompile leaves the loop's phis tagged (decision 3). Rejected: tagging every live float into its frame word
-   at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
-   instructions a float a send and a box a send outside the range.
+   slower ("What unboxed floats moved"); rebuilding each frame reads
+   the values of its raw slots and float registers with its other places and
+   boxes each that is no `SmallFloat64` before it writes the first word
+   -- an inlined scope's receiver among them, whose class is a `Float`'s
+   (`materialize::scope_class`) -- and before it makes the blocks the
+   compile eliminated (`materialize::rebuild`), where V8 materializes its
+   heap numbers after writing the frames
+   (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing reads a frame before an
+   exit, so every observer reads it as the interpreter's. A poll's cold path
+   stores its `Float64`s raw and leaves by the exit, which boxes each into the
+   frame words bound to it; the poll's entry decodes it again from one of those
+   words -- or from its constant's `SmallFloat64` -- into its float register and
+   its raw slot, wherever the code past the poll holds it, never from the raw
+   area the frame left, which the entry reserves afresh
+   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s `decode_float`).
+   A frame switching in at the loop's head is checked first to hold a `Float` in
+   each such word (`Holds::Float`, decision 3), so the decode cannot fail; a
+   `Float64` the code holds that no kept word and no constant gives leaves the
+   poll without an entry. A loop's entry check (`Node::TaggedToFloat`) rests on
+   no site (`jit::NO_SITE`): no cache's trapped bit is set, but the copy records
+   it among its trapped sites as any other, so a copy whose loop entry traps
+   twice is made not entrant, and the body records the loop's head
+   (`JitSlot::entries_trapped`), so that its recompile leaves the loop's phis
+   tagged (decision 3). Rejected: tagging every live float into its frame word
+   at every send, Oil's way (`spillLiveAt`, `:49047`), about 13 instructions a
+   float a send and a box a send outside the range.
 
    The graph lets no value live across a frame node: the builder
    unbinds every register there and reads it back from its frame word
@@ -15935,29 +15965,29 @@ solves for every node after such a merge (below, and
    the value keeps the shadow -- the code reads a value only through a
    register bound to it, which no pre-pass nils before that read -- as
    the allocation and its replay assert at every frame node
-   (`r[vm.activation.dead-registers-nilled]`). The metadata describe a
-   register holding the shadow as its frame word, one holding the
-   shadow or the mark as its raw slot unless the word holds the shadow
-   (`Location::ShadowOrRawSlot`) -- and, among them, every register
+   (`r[vm.activation.dead-registers-nilled]`). The description names a
+   register holding the shadow by its frame word, one holding the
+   shadow or the mark by that word with the raw slot or the float
+   register behind it (`DescribedPlace::ShadowOrRaw`,
+   `ShadowOrFloatRegister`) -- and, among them, every register
    holding the shadow of a value another register holds nothing of --
    and the exit boxes only a value without one, once for every register
-   its raw slot stands for, and writes `nil` over any mark left in a
-   register no description names (`materialize_floats`,
-   `Heap::clear_shadow_marks`), so that no reader of an interpreter's
-   frame finds a word no value is. The replay
-   (`metadata::verify_allocation`) holds the allocation to it: a
-   tagging's source holds the shadow and every tagging keeps its word in
-   a frame word, no mark goes over a shadow, and no exit boxes a value
-   whose shadow a register described by its frame word holds. Maglev keeps a value's
-   representations side by side as the alternatives of its node's
-   information, the tagged one among them, and reuses it for every
-   later tagged use (`NodeInfo::AlternativeNodes`,
-   `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
-   `maglev/maglev-reducer-inl.h:1474`). Decided with the user on
-   2026-12-08, from a `Float` a `WeakArray` held that optimized code
-   boxed again and let go: rejected, tagging again past a leaf call (a
-   second box of the same double) and keeping the shadow in a machine
-   register, which a frame node's collection would leave stale.
+   its raw slot or float register stands for, and drops every register no
+   description names, a mark left in it with it
+   (`materialize::drop_unwritten_registers`), so that no reader of an
+   interpreter's frame finds a word no value is. The replay
+   (`metadata::verify_allocation`) holds the allocation to it: a tagging's
+   source holds the shadow and every tagging keeps its word in a frame word, no
+   mark goes over a shadow, and no exit boxes a value whose shadow a register
+   described by its frame word holds. Maglev keeps a value's representations
+   side by side as the alternatives of its node's information, the tagged one
+   among them, and reuses it for every later tagged use
+   (`NodeInfo::AlternativeNodes`, `maglev/maglev-known-node-aspects.h:68-84`;
+   `GetTaggedValue`, `maglev/maglev-reducer-inl.h:1474`). Decided with the user
+   on 2026-12-08, from a `Float` a `WeakArray` held that optimized code boxed
+   again and let go: rejected, tagging again past a leaf call (a second box of
+   the same double) and keeping the shadow in a machine register, which a frame
+   node's collection would leave stale.
 
 **A copy computing no `Float` pays nothing for the representations.**
 Every `Float64` begins at a node the pass marks first -- a float
@@ -16194,8 +16224,8 @@ observer simple, and it costs:
   and escape analysis
   ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md))
   have nowhere to put the values they make;
-- every dirty binding is written back before every interrupt point, a
-  dead one included.
+- every dirty binding is written back before every interrupt point but a
+  trap, a dead one included.
 
 ### The ten decisions
 
@@ -17915,23 +17945,23 @@ goes on, with no pop and no second reading of the send.
   promotes to a static (`leaves::table`); a return is answered before
   the exit is decoded.
 - **The entry block** (`ns_memory::EntryBlock`;
-  `r[vm.machine.entry-block-current]`): the thirty-five words
-  machine code is entered with are `Cell`s in place outside the
-  mutator, which `JitState` holds and keeps from one entry to the next,
-  as the machine words are ("The machine words" below, which gives the
-  argument): Rust reads and writes them only through shared references,
-  and machine code through the address `CodeZone::enter` hands it. An entry writes `RegisterBase`,
-  `MachineEntry` and, while counting, the counters' zero
-  (`prepared_block`). The lasting words -- the object space's and the
-  activation stack's bases, the machine words' address, the exit stub,
-  the site cells, the polymorphic stub and blocks, the global cache's
-  rows and mask (`lasting_block_words`) -- are written only when what
-  they name changes: `JitState::mark_block_stale` marks the block, and
-  the next entry writes them all, wherever a zone is made or replaced
-  (`set_enabled`, `replace_zone`) or the global cache resized
-  (`Interpreter::set_global_cache_size`). A new lasting word, or a new
-  way to replace what one names, calls it too: a debug build compares
-  every lasting word with what it names at every entry and panics on a
+  `r[vm.machine.entry-block-current]`): the words machine code
+  is entered with, and the thirty-two and thirty-two behind them the exit
+  stub saves every machine and float register in, are `Cell`s in place
+  outside the mutator, which `JitState` holds and keeps from one entry to the
+  next, as the machine words are ("The machine words" below, which gives the
+  argument): Rust reads and writes them only through shared references, and
+  machine code through the address `CodeZone::enter` hands it. An entry writes
+  `RegisterBase`, `MachineEntry` and, while counting, the counters' zero
+  (`prepared_block`). The lasting words -- the object space's and the activation
+  stack's bases, the machine words' address, the exit stub, the site cells, the
+  polymorphic stub and blocks, the global cache's rows and mask
+  (`lasting_block_words`) -- are written only when what they name changes:
+  `JitState::mark_block_stale` marks the block, and the next entry writes them
+  all, wherever a zone is made or replaced (`set_enabled`, `replace_zone`) or
+  the global cache resized (`Interpreter::set_global_cache_size`). A new lasting
+  word, or a new way to replace what one names, calls it too: a debug build
+  compares every lasting word with what it names at every entry and panics on a
   missed mark, while a release build would run on with the stale word.
 
 Open: [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md),

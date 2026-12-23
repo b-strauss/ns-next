@@ -1259,6 +1259,7 @@ fn registers_held_at(allocation: &super::Allocation, position: u32) -> Vec<ns_as
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
                 | Location::RawSlot(_)
+                | Location::ShadowOrFloatRegister(_)
                 | Location::ShadowOrRawSlot(_) => None,
             }
         })

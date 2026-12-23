@@ -5,9 +5,10 @@
 //! allocation chose, and each frame node, after the write-back of every
 //! value its frame word does not hold yet, by the very template function
 //! the baseline's arm for its instruction calls (`baseline::lower`). So at
-//! every interrupt point the frame is the interpreter's word for word, and
-//! a frame that leaves optimized code there goes on in baseline code or
-//! the interpreter at its program counter.
+//! every interrupt point the description says where each value of the
+//! interpreter's frame is (`description`), and a frame that leaves
+//! optimized code there, rebuilt from it, goes on in baseline code or the
+//! interpreter at its program counter.
 //!
 //! An inlined scope lies in the physical frame where the interpreter would
 //! push its activation (`docs/design/execution.md`, "Inlining"): around
@@ -27,9 +28,11 @@
 //! point describes fails the compile (`macro_assembler::Site`).
 //!
 //! A guard that fails traps (`MacroAssembler::trap`), running its
-//! instruction again in the interpreter: its write-back, as a poll's,
-//! lies on its way out alone, laid out after the body (`emit_traps`), so
-//! that a guard that holds stores nothing; a send never executed traps
+//! instruction again in the interpreter: its way out, laid out after the
+//! body (`emit_traps`), stores nothing, and neither does a guard that
+//! holds, since the exit reads each value where the trap left it, in a
+//! machine register or a frame word (`jit::materialize::rebuild`); a poll's
+//! write-back lies on its way out alone. A send never executed traps
 //! where it would be made. A value of a known kind (`ValueKind`) is tested
 //! for nothing it is known to be.
 //!
@@ -190,6 +193,8 @@ pub(crate) struct LaidOutScope {
     pub(crate) code_id: CodeId,
     pub(crate) feedback_base: FeedbackBase,
     pub(crate) block: Option<super::plan::EliminatedId>,
+    /// Where its register 0 lies in the physical frame.
+    pub(crate) offset: u16,
     /// How its current class is found, which the exit's walk writes
     /// (`graph::GraphScope::class`); `None` for the root.
     pub(crate) class: Option<super::graph::ClassRecipe>,
@@ -565,20 +570,18 @@ struct MixedPath {
 
 /// A guard's trap, or an allocation's exit for a full eden, out of line:
 /// the label its failed test jumps to, the shift of the frame register
-/// there, the stores it owes the frame, its interrupt point, the
-/// instruction it runs again and which exit it is.
+/// there, its interrupt point, the instruction it runs again and which
+/// exit it is.
 struct Trap {
     label: Label,
     shift: i32,
-    stores: Vec<(u16, Register)>,
-    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
     scope: ScopeId,
     program_counter: u32,
     exit: TrapExit,
 }
 
-/// Which exit a `Trap` takes once it has written the frame back.
+/// Which exit a `Trap` takes.
 #[derive(Clone, Copy)]
 enum TrapExit {
     /// The trap of a speculation resting on the site
@@ -638,7 +641,8 @@ impl Emitter<'_> {
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
             | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_) => {
+            | Location::ShadowOrRawSlot(_)
+            | Location::ShadowOrFloatRegister(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
         }
@@ -881,7 +885,8 @@ impl Emitter<'_> {
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
             | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_) => None,
+            | Location::ShadowOrRawSlot(_)
+            | Location::ShadowOrFloatRegister(_) => None,
         };
         match node {
             // A read only a frame node takes is not loaded: the frame
@@ -950,10 +955,9 @@ impl Emitter<'_> {
                 );
                 // The fast path's failure goes to its fallback, entered
                 // with the frame register at the physical register 0, or
-                // else to its trap, whose write-back lies on that way
-                // alone; a mixed operation's box with eden full to the
-                // fallback, or else to the exit that is no trap, which
-                // shares the trap's write-back.
+                // else to its trap; a mixed operation's box with eden
+                // full to the fallback, or else to the exit that is no
+                // trap, which shares the trap's interrupt point.
                 let (fallback, eden_full) = match fallback {
                     Some(fallback) => {
                         Self::shift_to(body, 0);
@@ -1060,9 +1064,8 @@ impl Emitter<'_> {
                     defined_in(*value).map(FloatAnswer::Tagged)
                 };
                 // An operand's decline goes to the trap, a box with eden
-                // full to the exit that is no trap, whose write-backs lie
-                // on those ways alone. A raw answer is boxed nowhere, so
-                // no exit for a full eden is laid out for it.
+                // full to the exit that is no trap. A raw answer is boxed
+                // nowhere, so no exit for a full eden is laid out for it.
                 let scope = self.graph.block(block_id).scope;
                 let trap = self.trap_out_of_line(body, use_position, *program_counter, scope, None);
                 let boxes =
@@ -1971,15 +1974,6 @@ impl Emitter<'_> {
                 site,
             } => {
                 let (point, _) = self.points[&end_use];
-                // Every `Float64` the point names raw into its slot, and
-                // every other dirty value into its frame word.
-                for (from, slot) in self.trap_raw_stores(end_use) {
-                    body.macro_assembler.store_float(slot, from);
-                }
-                let stores = self.trap_stores(end_use);
-                for (register, from) in stores {
-                    body.macro_assembler.store_physical_register(register, from);
-                }
                 self.leave_at(body, point);
                 body.macro_assembler.trap(*program_counter, *site);
                 body.macro_assembler.set_site(Site::Undescribed);
@@ -2118,7 +2112,8 @@ impl Emitter<'_> {
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
                 | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_) => {
+                | Location::ShadowOrRawSlot(_)
+                | Location::ShadowOrFloatRegister(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })
@@ -2146,49 +2141,9 @@ impl Emitter<'_> {
         });
     }
 
-    /// The stores the trap at `position` owes the frame, each from the
-    /// register its value is in.
-    fn trap_stores(&self, position: u32) -> Vec<(u16, Register)> {
-        let (_, point) = self.points[&position];
-        debug_assert!(
-            matches!(point.kind, PointKind::Trap { .. }),
-            "internal: a trap's write-back is its own"
-        );
-        point
-            .stores
-            .iter()
-            .map(|(register, _, location)| match location {
-                Location::Register(from) => (*register, *from),
-                Location::FrameWord
-                | Location::EliminatedBlock(_)
-                | Location::FloatRegister(_)
-                | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_) => {
-                    panic!("internal: a value not in its frame word is in a register")
-                }
-            })
-            .collect()
-    }
-
-    /// The raw stores the trap at `position` owes its description, each
-    /// from the float register its value is in.
-    fn trap_raw_stores(&self, position: u32) -> Vec<(FloatRegister, u16)> {
-        // A graph without a `Float64` owes none, and is spared the lookup.
-        if self.graph.float_free {
-            return Vec::new();
-        }
-        let (_, point) = self.points[&position];
-        point
-            .raw_stores
-            .iter()
-            .map(|(_, from, slot)| (*from, *slot))
-            .collect()
-    }
-
     /// The label of the trap at `position`, which runs the instruction at
-    /// `program_counter` of `scope` again, its write-back and exit laid
-    /// out after the body (`emit_traps`), so that a guard that holds
-    /// stores nothing. Its site is `site`, or the one the scope's own
+    /// `program_counter` of `scope` again, its exit laid out after the body
+    /// (`emit_traps`). Its site is `site`, or the one the scope's own
     /// snapshot records at the instruction.
     fn trap_out_of_line(
         &mut self,
@@ -2215,8 +2170,8 @@ impl Emitter<'_> {
 
     /// The label of the exit at `position` for an allocation that found
     /// eden full, which runs the instruction at `program_counter` of
-    /// `scope` again as a trap does, its write-back the trap's, laid out
-    /// after the body (`emit_traps`); but no speculation failed, so the
+    /// `scope` again as a trap does, laid out after the body
+    /// (`emit_traps`); but no speculation failed, so the
     /// run loop counts nothing against the copy (`ExitKind::EdenFull`).
     fn eden_full_out_of_line(
         &mut self,
@@ -2228,8 +2183,8 @@ impl Emitter<'_> {
         self.push_trap(body, position, program_counter, scope, TrapExit::EdenFull)
     }
 
-    /// Lays out, after the body, the write-back of the trap point at
-    /// `position` and `exit`, answering the label that reaches them.
+    /// Lays out, after the body, `exit` at the trap point at `position`,
+    /// answering the label that reaches it.
     fn push_trap(
         &mut self,
         body: &mut BodyAssembler,
@@ -2239,12 +2194,14 @@ impl Emitter<'_> {
         exit: TrapExit,
     ) -> Label {
         let label = body.macro_assembler.assembler().label();
-        let (point, _) = self.points[&position];
+        let (point, dirty) = self.points[&position];
+        debug_assert!(
+            matches!(dirty.kind, PointKind::Trap { .. }),
+            "internal: a trap exits at a point of its own"
+        );
         self.traps.push(Trap {
             label,
             shift: body.macro_assembler.frame_shift(),
-            stores: self.trap_stores(position),
-            raw_stores: self.trap_raw_stores(position),
             point,
             scope,
             program_counter,
@@ -2254,8 +2211,10 @@ impl Emitter<'_> {
     }
 
     /// Each guard's way to its trap, and each allocation's to its exit for
-    /// a full eden: the write-back, then the exit, which runs the
-    /// instruction again in the interpreter.
+    /// a full eden, which runs the instruction again in the interpreter.
+    /// Nothing is stored on the way: the point's description says where
+    /// each value is, in a machine register as well, and the exit reads it
+    /// there (`materialize::rebuild`).
     fn emit_traps(&mut self, body: &mut BodyAssembler) {
         for trap in std::mem::take(&mut self.traps) {
             body.macro_assembler.assembler().bind(trap.label);
@@ -2267,12 +2226,6 @@ impl Emitter<'_> {
             );
             self.record_position(body, Some((trap.scope, trap.program_counter)));
             body.macro_assembler.assume_frame_shift(trap.shift);
-            for (from, slot) in trap.raw_stores {
-                body.macro_assembler.store_float(slot, from);
-            }
-            for (register, from) in trap.stores {
-                body.macro_assembler.store_physical_register(register, from);
-            }
             self.leave_at(body, trap.point);
             match trap.exit {
                 TrapExit::Speculation { site } => {
@@ -2518,6 +2471,47 @@ mod tests {
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
         machine.run(entry, frame, 0, false, &mut (), &[]).0
+    }
+
+    /// `run` of `snapshot`, which traps, and what the description of the
+    /// trap says each register of its frame holds, each place read as the
+    /// exit reads it: a frame word, a constant or a machine register the
+    /// exit stub saved.
+    fn run_to_a_trap(snapshot: &Snapshot, frame: &mut [u64]) -> (MachineExit, Vec<(u16, u64)>) {
+        use crate::jit::optimizing::description::DescribedPlace;
+        use crate::jit::stubs::{BlockWord, SavedRegisters};
+
+        let optimized = compile(
+            snapshot,
+            MacroAssembler::new(Abi::host()),
+            BodyRole::Method,
+            false,
+            Speculation::Traps,
+        )
+        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        let mut machine = Machine::new();
+        let start = machine.install(&optimized.code);
+        let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        let (exit, block) = machine.run(entry, frame, 0, false, &mut (), &[]);
+        let offset = block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+        let point = optimized
+            .descriptions
+            .point(u32::try_from(offset).expect("inside the body"))
+            .expect("a trap is described");
+        let held = point.scopes[0]
+            .registers
+            .iter()
+            .map(|(register, place)| {
+                let bits = match place {
+                    DescribedPlace::Tagged(slot) => frame[usize::from(slot.0)],
+                    DescribedPlace::Constant(bits) => *bits,
+                    DescribedPlace::Register(number) => block[SavedRegisters::word_of(*number)],
+                    other => panic!("no float is here: {other:?}"),
+                };
+                (*register, bits)
+            })
+            .collect();
+        (exit, held)
     }
 
     /// `r13 := 0; loop: r13 := r13 + 1; r14 := r13 < 1000; BranchIfTrue
@@ -3121,11 +3115,13 @@ mod tests {
         assert_eq!(tag_tests(&add_then_compare(true), Speculation::None), 4);
     }
 
-    /// A trap goes where the fallback would: the frame written back, the
-    /// destination untouched, and the exit naming the instruction to run
-    /// again and the site the speculation rested on.
+    /// A trap goes where the fallback would: every register the frame needs
+    /// where the description says, the destination untouched, and the exit
+    /// naming the instruction to run again and the site the speculation
+    /// rested on. Nothing is stored on the way.
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_overflow_whose_fallback_never_ran_traps_with_the_frame_written_back() {
+    fn an_overflow_whose_fallback_never_ran_traps_with_the_frame_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 literal(13, SMALL_INTEGER_MAX),
@@ -3148,15 +3144,20 @@ mod tests {
         let receiver = usize::from(crate::heap::Heap::receiver_register(0));
         frame[receiver] = 0x40;
         frame[15] = 0x5A5A;
+        frame[13] = 0x5A5A;
+        let (exit, held) = run_to_a_trap(&snapshot, &mut frame);
         assert_eq!(
-            run(&snapshot, &mut frame, false),
+            exit,
             MachineExit::Trap {
                 program_counter: 2,
                 site: 5
             }
         );
-        assert_eq!(frame[13], small_integer(SMALL_INTEGER_MAX), "written back");
-        assert_eq!(frame[14], 0x40, "written back");
+        assert!(
+            held.contains(&(13, small_integer(SMALL_INTEGER_MAX))),
+            "{held:x?}"
+        );
+        assert_eq!(frame[13], 0x5A5A, "the way out stores nothing");
         assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
         // On operands it answers, it answers.
         snapshot.instructions[0] =
@@ -3215,10 +3216,11 @@ mod tests {
         );
     }
 
-    /// A send never executed is not made: its block writes the frame back
-    /// and traps at it.
+    /// A send never executed is not made: its block traps at it, its
+    /// arguments where the description says.
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn a_send_never_executed_traps_with_its_arguments_written_back() {
+    fn a_send_never_executed_traps_with_its_arguments_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 literal(13, 7),
@@ -3229,14 +3231,15 @@ mod tests {
         );
         unrun_site(&mut snapshot, 1, 2);
         let mut frame = [0u64; 64];
+        let (exit, held) = run_to_a_trap(&snapshot, &mut frame);
         assert_eq!(
-            run(&snapshot, &mut frame, false),
+            exit,
             MachineExit::Trap {
                 program_counter: 1,
                 site: 2
             }
         );
-        assert_eq!(frame[13], small_integer(7), "written back");
+        assert!(held.contains(&(13, small_integer(7))), "{held:x?}");
     }
 
     /// Every body of the corpus and of the shipped library, every site

@@ -1957,8 +1957,8 @@ fn copy_registers_out(
             }
         }
     }
-    // A mark is no value: every exit of optimized code writes nil over
-    // the marks it leaves (`Heap::clear_shadow_marks`), so no divorce
+    // A mark is no value: every exit of optimized code writes a value or
+    // the dead word over each (`jit::materialize::rebuild`), so no divorce
     // copies one into a frame object a mirror or the image encoder reads
     // (`r[vm.machine.float-shadow]`).
     #[cfg(all(ns_jit, debug_assertions))]
@@ -9883,7 +9883,7 @@ impl<'gc> Heap<'gc> {
     /// hold a word that is no value of the frame's and is the caller's to
     /// leave out (`Heap::tainted_before`). An argument is a value or
     /// dropped: a push stores it, and an exit of optimized code drops one it
-    /// stored nothing in (`drop_walked_register`).
+    /// stored nothing in (`jit::materialize::rebuild`).
     pub(crate) fn activation_held(
         &self,
         activation: ActivationReference,
@@ -10723,100 +10723,19 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
-    /// Writes `bits` into the word `frame_word_bits` reads, whatever they
-    /// are.
-    #[cfg(all(test, debug_assertions, ns_jit))]
-    pub(crate) fn set_frame_word_bits(&mut self, base: RegisterBase, index: u16, bits: u64) {
-        self.stack
-            .frames
-            .set_committed_word(base.index as usize + index as usize, bits);
+    /// The word at `slot` of a frame an exit of optimized code rebuilds
+    /// (`jit::materialize`), above the top or below it: a value, a word the
+    /// collector's pre-pass dropped or a `Float64`'s mark.
+    #[cfg(ns_jit)]
+    pub(crate) fn walked_word(&self, slot: StackPosition) -> u64 {
+        self.stack.frames.committed_word(slot.words())
     }
 
-    /// The value of physical register `index` of `activation`, or, past its
-    /// arguments, of its header's receiver word: the words an exit's walk
-    /// boxes a `Float64` into (`jit::materialize`'s `materialize_floats`),
-    /// an inlined scope's receiver among them, which the scope's
-    /// description names as a register of its own.
+    /// Writes `bits` into the slot `walked_word` reads. A frame's words are
+    /// roots, which no store barrier guards.
     #[cfg(ns_jit)]
-    pub(crate) fn walked_register(
-        &self,
-        activation: ActivationReference,
-        index: u16,
-    ) -> Value<'gc> {
-        self.load(Word::from_bits(self.walked_register_slot(
-            activation,
-            index,
-            |slot| self.stack.frames.committed_word(slot),
-        )))
-    }
-
-    /// Writes `value` into the word `walked_register` reads.
-    #[cfg(ns_jit)]
-    pub(crate) fn set_walked_register(
-        &mut self,
-        activation: ActivationReference,
-        index: u16,
-        value: Value<'gc>,
-    ) {
-        let word = self.store(value).bits();
-        let slot = self.walked_register_slot(activation, index, |slot| slot);
-        self.stack.frames.set_committed_word(slot, word);
-    }
-
-    /// The stack word of `walked_register`'s register, handed to `read`:
-    /// a register `register_slot` takes, or the receiver word, never
-    /// another of the header's.
-    #[cfg(ns_jit)]
-    fn walked_register_slot<T>(
-        &self,
-        activation: ActivationReference,
-        index: u16,
-        read: impl Fn(usize) -> T,
-    ) -> T {
-        let base = self.activation_register_base(activation);
-        let argument_count = self.stack.flags(activation.offset).argument_count;
-        if index == Self::receiver_register(argument_count) {
-            read(activation.offset as usize + frame_header::RECEIVER)
-        } else {
-            #[cfg(debug_assertions)]
-            self.check_register(base, index);
-            read(base.index as usize + index as usize)
-        }
-    }
-
-    /// Drops the register at `slot`, of a frame an exit of
-    /// optimized code materializes: the code stores nothing in a register
-    /// the frame needs no more, whose word may be another frame's that lay
-    /// there before (`jit::materialize`).
-    #[cfg(ns_jit)]
-    pub(crate) fn drop_walked_register(&mut self, slot: StackPosition) {
-        self.stack
-            .frames
-            .set_committed_word(slot.words(), Word::DEAD_REGISTER.bits());
-    }
-
-    /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the
-    /// registers of `activation`, a frame an exit of optimized code just
-    /// materialized: a mark the exit did not box in its place lies in a
-    /// register no instruction reads before it writes it, which the
-    /// collector's pre-pass would nil, and no reader of an interpreter's
-    /// frame -- a reification, a mirror, the image encoder -- may find a
-    /// word no value is (`r[vm.machine.float-shadow]`).
-    #[cfg(ns_jit)]
-    pub(crate) fn clear_shadow_marks(&mut self, activation: ActivationReference) {
-        self.check_activation(activation);
-        let offset = activation.offset as usize;
-        let base = self.activation_register_base(activation).index as usize;
-        // The arguments below the header and the registers above it, never
-        // the header's own words.
-        let registers = (base..offset)
-            .chain(offset + frame_header::COUNT..self.stack.window_end(activation.offset));
-        for word_index in registers {
-            if self.stack.frames.committed_word(word_index) == Word::NO_SHADOW_BITS {
-                let nil = self.store(Value::nil()).bits();
-                self.stack.frames.set_word(word_index, nil);
-            }
-        }
+    pub(crate) fn set_walked_word(&mut self, slot: StackPosition, bits: u64) {
+        self.stack.frames.set_committed_word(slot.words(), bits);
     }
 
     /// Whether physical register `index` of the frame whose registers
@@ -10949,40 +10868,29 @@ impl<'gc> Heap<'gc> {
         self.activation_entered_level_of(activation.offset)
     }
 
-    /// The receiver and the current class `frame`'s header holds, a frame
-    /// the exit's walk is writing above the stack's top, which it adopts
-    /// once the walk is done (`jit::materialize`): no handle names it yet.
+    /// The current class `frame`'s header holds, a frame an exit rebuilds
+    /// (`jit::materialize`), whose handle no one has yet.
     #[cfg(ns_jit)]
-    pub(crate) fn walked_receiver_and_current_class(
-        &self,
-        frame: PhysicalFrame,
-    ) -> (Value<'gc>, Option<ClassReference<'gc>>) {
-        let offset = frame.offset() as usize;
-        let word = |field: usize| Word::from_bits(self.stack.frames.committed_word(offset + field));
-        let (receiver, current_class) = (
-            word(frame_header::RECEIVER),
-            word(frame_header::CURRENT_CLASS),
-        );
-        (
-            self.load(receiver),
-            current_class
-                .object_offset()
-                .map(|class| self.object_handle(class)),
+    pub(crate) fn walked_current_class(&self, frame: PhysicalFrame) -> Option<ClassReference<'gc>> {
+        Word::from_bits(
+            self.stack
+                .frames
+                .committed_word(frame.offset() as usize + frame_header::CURRENT_CLASS),
         )
+        .object_offset()
+        .map(|class| self.object_handle(class))
     }
 
-    /// The application `frame`'s header records it entered at, a frame the
-    /// exit's walk is writing
-    /// (`walked_receiver_and_current_class`).
+    /// The application `frame`'s header records it entered at, a frame an
+    /// exit rebuilds (`walked_current_class`).
     #[cfg(all(ns_jit, debug_assertions))]
     pub(crate) fn walked_entered_level(&self, frame: PhysicalFrame) -> ApplicationIndex {
         self.activation_entered_level_of(frame.offset())
     }
 
-    /// Writes `class` as the current class in `frame`'s header, a frame the
-    /// exit's walk is writing (`walked_receiver_and_current_class`): the
-    /// walk computes an inlined scope's, which optimized code computes only
-    /// before a frame node of the scope.
+    /// Writes `class` as the current class in `frame`'s header, a frame an
+    /// exit rebuilds: it computes an inlined scope's, which optimized code
+    /// computes only before a frame node of the scope.
     #[cfg(ns_jit)]
     pub(crate) fn set_walked_current_class(
         &mut self,
@@ -13260,6 +13168,13 @@ impl<'gc> Heap<'gc> {
     /// empties it.
     pub(crate) fn tenure_all_requested(&self) -> bool {
         self.tenure_all_requested
+    }
+
+    /// Whether `object` lies in the old space and the remembered set holds
+    /// it, as an allocation eden had no room for does.
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    pub(crate) fn lies_old_and_remembered(&self, object: ObjectReference<'gc>) -> bool {
+        !space::is_young(object.offset) && self.header(object).remembered()
     }
 
     /// Asserts that every old object naming a young one is remembered, and
@@ -19611,50 +19526,6 @@ mod tests {
         assert!(
             heap.frame_local(unretained_frame, first_above_header(1))
                 .is_nil()
-        );
-    }
-
-    /// A mark an exit of optimized code leaves in a register no description
-    /// names is written over with `nil` before the frame goes on, so the
-    /// divorce of its reified frame copies no word that is no value into
-    /// the frame object, where a mirror or the image encoder would read it;
-    /// a debug build's divorce refuses a mark.
-    #[cfg(ns_jit)]
-    // spec: vm.machine.float-shadow
-    #[test]
-    fn a_frame_divorced_after_an_exit_holds_no_mark() {
-        let mut heap = frame_heap();
-        let class = named_class(&mut heap, "Marked");
-        top_level_frame(&mut heap, 2);
-        let activation = heap
-            .push_activation(
-                suspendable_header(class, 1, first_above_header(1) + 1),
-                Arguments::Values(&[Value::small_integer(7)].as_slice()),
-                1,
-            )
-            .expect("the stack holds the frame");
-        let frame = heap.reify(activation);
-        heap.retain_registers(activation);
-        let slot = heap.register_slot(activation.offset, first_above_header(1));
-        heap.stack.frames.set_word(slot, Word::NO_SHADOW_BITS);
-        let mut root = Value::object(heap.frame_object(frame));
-
-        heap.clear_shadow_marks(activation);
-        heap.pop_activation(activation);
-
-        heap.collect_for_test(&mut [&mut root]);
-        let frame = heap
-            .object_frame(root.as_object().expect("an object"))
-            .expect("a frame");
-        assert!(heap.frame_registers_kept(frame));
-        assert_eq!(
-            heap.frame_local(frame, 0).as_small_integer(),
-            Some(7),
-            "a value stays"
-        );
-        assert!(
-            heap.frame_local(frame, first_above_header(1)).is_nil(),
-            "the mark is nil"
         );
     }
 

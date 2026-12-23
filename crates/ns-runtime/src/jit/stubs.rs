@@ -194,7 +194,39 @@ impl BlockWord {
     }
 }
 
-const _: () = assert!((BlockWord::LiteralRows as usize) < ENTRY_BLOCK_WORDS);
+/// Where the exit stub leaves the registers the exiting code held values
+/// in, past the block's named words: a word for each general-purpose
+/// register, by its number, then one for each float register, by its. The
+/// exit that rebuilds the frames reads a place a description says to be a
+/// register from there (`SavedRegisters`), and nothing else reads them:
+/// they are of the last exit alone, and a word among them that names an
+/// object is not traced, since no collection runs before the exit has read
+/// it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SavedRegisters;
+
+/// The most registers of a kind an architecture the JIT has numbers.
+const REGISTER_NUMBERS: usize = 32;
+
+const SAVED_REGISTERS: usize = BlockWord::LiteralRows as usize + 1;
+const SAVED_FLOAT_REGISTERS: usize = SAVED_REGISTERS + REGISTER_NUMBERS;
+const _: () = assert!(SAVED_FLOAT_REGISTERS + REGISTER_NUMBERS == ENTRY_BLOCK_WORDS);
+
+impl SavedRegisters {
+    /// The index in the block of the word the general-purpose register of
+    /// this number is saved in.
+    pub(crate) fn word_of(number: u8) -> usize {
+        debug_assert!(usize::from(number) < REGISTER_NUMBERS);
+        SAVED_REGISTERS + usize::from(number)
+    }
+
+    /// The index in the block of the word the float register of this
+    /// number is saved in.
+    pub(crate) fn word_of_float(number: u8) -> usize {
+        debug_assert!(usize::from(number) < REGISTER_NUMBERS);
+        SAVED_FLOAT_REGISTERS + usize::from(number)
+    }
+}
 
 /// Why machine code left, as the exit stub answers it in `ExitKind`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -541,21 +573,22 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// The exit stub, which a body jumps to with the exit's kind, program
 /// counter and an address inside it in the roles' `exit_kind`,
 /// `exit_program_counter` and `exit_code_address`: it writes the three
-/// into the block; when compiled frames lie above the frame the entry stub
-/// called -- the stack pointer below the entry's return address -- or the
-/// exiting frame has a raw area, it has their return addresses found from
-/// the innermost frame's down (`Leaf::WalkExit`), stepping over each
-/// frame's raw area, then materializes each frame, outermost first
+/// into the block, and first of all every register the exiting code may
+/// hold a value in (`MacroAssembler::save_registers`), since a description
+/// may say that a value lies there; when compiled frames lie above the
+/// frame the entry stub called -- the stack pointer below the entry's return
+/// address -- or the exiting frame has a raw area, it has their return
+/// addresses found from the innermost frame's down (`Leaf::WalkExit`), stepping
+/// over each frame's raw area, then materializes each frame, outermost first
 /// (`Leaf::MaterializeFrame`), then the innermost
-/// (`Leaf::MaterializeInnermost`), so that every frame reads as an
-/// interpreted one before the run loop or any observer runs. The callee
-/// the call stub called is a compiled frame too, whose walk `jit::called`
-/// seeded: the walk starts at the return address of its own send, or,
-/// with none above it, materializes it as the innermost. Then it
-/// resets the stack pointer to the one the entry stub saved -- dropping
-/// every return address a body pushed -- restores the registers the entry
-/// stub saved, the float ones among them, and returns the kind to
-/// `enter`'s caller.
+/// (`Leaf::MaterializeInnermost`), so that every frame reads as an interpreted
+/// one before the run loop or any observer runs. The callee the call stub
+/// called is a compiled frame too, whose walk `jit::called` seeded: the walk
+/// starts at the return address of its own send, or, with none above it,
+/// materializes it as the innermost. Then it resets the stack pointer to the
+/// one the entry stub saved -- dropping every return address a body pushed --
+/// restores the registers the entry stub saved, the float ones among them, and
+/// returns the kind to `enter`'s caller.
 pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     let mut macro_assembler = MacroAssembler::new(abi);
     let roles = macro_assembler.roles();
@@ -566,6 +599,7 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     let cursor = macro_assembler.block_word(BlockWord::WalkCursor);
     let scratch = roles.idiom_scratch;
     // Jumped to, never called: no return address of its own to save.
+    macro_assembler.save_registers();
     let assembler = macro_assembler.assembler();
     let (walk, next, innermost, done) = (
         assembler.label(),
@@ -1021,28 +1055,30 @@ mod host_float_tests {
     use ns_assembler::{Assembled, FloatRegister};
 
     use super::{
-        assemble_call_stub, assemble_closure_call_stub, assemble_entry_stub, assemble_exit_stub,
+        SavedRegisters, assemble_call_stub, assemble_closure_call_stub, assemble_entry_stub,
+        assemble_exit_stub,
     };
     use crate::jit::macro_assembler::{Abi, Roles};
 
     /// The stores and the loads of float registers through the stack
     /// pointer in `assembled`, each with its displacement, in order; and,
     /// on x64, the stack pointer's depth below the stub's caller's at the
-    /// first store, so that the save's room can be checked aligned.
+    /// first store, so that the save's room can be checked aligned; and
+    /// apart from those the stores of whole registers into the entry block,
+    /// each register's number with its displacement.
+    #[derive(Default)]
     struct Accesses {
         stores: Vec<(FloatRegister, i64)>,
         loads: Vec<(FloatRegister, i64)>,
         depth_at_first_store: Option<i64>,
+        general_into_the_block: Vec<(u8, i64)>,
+        floats_into_the_block: Vec<(u8, i64)>,
     }
 
     fn x64_accesses(assembled: &Assembled) -> Accesses {
         use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
-        let mut accesses = Accesses {
-            stores: Vec::new(),
-            loads: Vec::new(),
-            depth_at_first_store: None,
-        };
+        let mut accesses = Accesses::default();
         // The return address the caller's `call` pushed.
         let mut depth = 8_i64;
         let float = |register: Register| {
@@ -1073,6 +1109,28 @@ mod host_float_tests {
                         instruction.memory_displacement64().cast_signed(),
                     ));
                 }
+                Mnemonic::Mov
+                    if instruction.op0_kind() == OpKind::Memory
+                        && instruction.op1_kind() == OpKind::Register
+                        && instruction.memory_base() == Register::R14 =>
+                {
+                    let register = instruction.op1_register();
+                    let number = (register as u32)
+                        .checked_sub(Register::RAX as u32)
+                        .and_then(|number| u8::try_from(number).ok())
+                        .filter(|number| *number < 16);
+                    accesses.general_into_the_block.push((
+                        number.expect("a whole register"),
+                        instruction.memory_displacement64().cast_signed(),
+                    ));
+                }
+                Mnemonic::Movsd if instruction.memory_base() == Register::R14 => {
+                    assert_eq!(instruction.op0_kind(), OpKind::Memory);
+                    accesses.floats_into_the_block.push((
+                        float(instruction.op1_register()).0,
+                        instruction.memory_displacement64().cast_signed(),
+                    ));
+                }
                 Mnemonic::Movsd | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa => {
                     panic!("a float register saved otherwise: {instruction}");
                 }
@@ -1084,22 +1142,41 @@ mod host_float_tests {
 
     fn aarch64_accesses(assembled: &Assembled) -> Accesses {
         use yaxpeax_arch::{Decoder, U8Reader};
-        use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand, SIMDSizeCode};
+        use yaxpeax_arm::armv8::a64::{
+            InstDecoder, Instruction, Opcode, Operand, SIMDSizeCode, SizeCode,
+        };
 
         /// The stack pointer's number as a memory operand's base.
         const STACK_POINTER: u16 = 31;
+        /// `x20`'s, the entry block's register (`Roles::context`).
+        const CONTEXT: u16 = 20;
 
-        let mut accesses = Accesses {
-            stores: Vec::new(),
-            loads: Vec::new(),
-            depth_at_first_store: None,
-        };
+        let mut accesses = Accesses::default();
         let decoder = InstDecoder::default();
         for word in assembled.bytes.chunks(4) {
             let mut instruction = Instruction::default();
             decoder
                 .decode_into(&mut instruction, &mut U8Reader::new(word))
                 .expect("every word decodes");
+            if let (
+                Opcode::STR | Opcode::STUR,
+                Operand::RegPreIndex(CONTEXT, displacement, false),
+            ) = (instruction.opcode, instruction.operands[1])
+            {
+                let displacement = i64::from(displacement);
+                match instruction.operands[0] {
+                    Operand::Register(SizeCode::X, number) => {
+                        let number = u8::try_from(number).expect("a register");
+                        accesses.general_into_the_block.push((number, displacement));
+                    }
+                    Operand::SIMDRegister(SIMDSizeCode::D, number) => {
+                        let number = u8::try_from(number).expect("a float register");
+                        accesses.floats_into_the_block.push((number, displacement));
+                    }
+                    _ => panic!("a part of a register saved: {instruction}"),
+                }
+                continue;
+            }
             // Only a memory access of a float register is a save or a
             // restore; any other float instruction is no concern here.
             let accessed = match instruction.opcode {
@@ -1174,11 +1251,46 @@ mod host_float_tests {
             let exit = accesses(abi, &assemble_exit_stub(abi));
             assert!(
                 exit.stores.is_empty(),
-                "{abi:?}: the exit stub saves nothing"
+                "{abi:?}: the exit stub saves nothing for the host"
             );
             let restored: Vec<FloatRegister> =
                 exit.loads.iter().map(|(register, _)| *register).collect();
             assert_eq!(restored, preserved, "{abi:?}: the exit stub restores");
+        }
+    }
+
+    /// The exit stub stores every register a value may be allocated to, and
+    /// every other but the ones no code holds a value in, whole, each into
+    /// the entry block's word for its number.
+    // spec: vm.machine.exit-writes-every-scope
+    #[test]
+    fn the_exit_stub_saves_every_register_a_value_may_be_in() {
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let roles = Roles::of_abi(abi);
+            let exit = accesses(abi, &assemble_exit_stub(abi));
+            let displacement = |word: usize| i64::try_from(word * 8).expect("small");
+            let first = displacement(SavedRegisters::word_of(0));
+            let general: Vec<(u8, i64)> = exit
+                .general_into_the_block
+                .into_iter()
+                .filter(|(_, into)| *into >= first)
+                .collect();
+            for (number, into) in &general {
+                assert_eq!(*into, displacement(SavedRegisters::word_of(*number)));
+            }
+            for (number, into) in &exit.floats_into_the_block {
+                assert_eq!(*into, displacement(SavedRegisters::word_of_float(*number)));
+            }
+            let named = |saved: &[(u8, i64)], number| saved.iter().any(|(each, _)| *each == number);
+            for register in roles.allocatable.iter().chain(roles.scratch) {
+                assert!(named(&general, register.0), "{abi:?}: {register:?}");
+            }
+            for register in roles.float_allocatable.iter().chain(&roles.float_scratch) {
+                assert!(
+                    named(&exit.floats_into_the_block, register.0),
+                    "{abi:?}: {register:?}"
+                );
+            }
         }
     }
 }
@@ -1192,7 +1304,7 @@ mod tests {
     use ns_memory::Leaf;
 
     use super::testing::Machine;
-    use super::{BlockWord, ExitKind, MachineExit};
+    use super::{BlockWord, ExitKind, MachineExit, SavedRegisters};
     use crate::jit::macro_assembler::{
         Abi, LeafIndex, MacroAssembler, Operand, Roles, leaf_call_argument_registers,
     };
@@ -1202,6 +1314,56 @@ mod tests {
     fn scratch<const COUNT: usize>() -> [Register; COUNT] {
         let roles = Roles::of_abi(Abi::host());
         std::array::from_fn(|index| roles.scratch[index])
+    }
+
+    /// What every allocatable register holds where a body leaves through
+    /// the exit stub is what the block holds for it once the entry has
+    /// returned, whatever the leaves the stub called did to the registers.
+    // spec: vm.machine.exit-writes-every-scope
+    #[test]
+    fn an_exit_leaves_what_every_register_held_in_the_block() {
+        fn walks_nothing(_: &mut u64, _: [u64; 3]) -> u64 {
+            0
+        }
+        let roles = Roles::of_abi(Abi::host());
+        let general = |register: Register| 0x5A5A_0000_0000_0000 | u64::from(register.0);
+        let double = |number: u8| f64::from(number) + 0.5;
+        let mut machine = Machine::new();
+        let body = machine.body(|macro_assembler| {
+            // A raw area, so that the stub calls the walk's leaf.
+            macro_assembler.reserve_raw_area(2);
+            for register in roles.float_allocatable {
+                macro_assembler
+                    .assembler()
+                    .move_immediate(roles.idiom_scratch, double(register.0).to_bits());
+                macro_assembler.store_raw_word(0, roles.idiom_scratch);
+                macro_assembler.load_float_raw(*register, 0);
+            }
+            for register in roles.allocatable {
+                macro_assembler
+                    .assembler()
+                    .move_immediate(*register, general(*register));
+            }
+            macro_assembler.exit(ExitKind::Reexecute, 5);
+        });
+        let leaves: Vec<Leaf<u64>> =
+            vec![walks_nothing; crate::jit::leaves::Leaf::WalkExit as usize + 1];
+        let (exit, block) = machine.run(body, &mut [0; 4], 0, false, &mut 0, &leaves);
+        assert_eq!(exit, MachineExit::Reexecute { program_counter: 5 });
+        for register in roles.allocatable {
+            assert_eq!(
+                block[SavedRegisters::word_of(register.0)],
+                general(*register),
+                "{register:?}"
+            );
+        }
+        for register in roles.float_allocatable {
+            assert_eq!(
+                block[SavedRegisters::word_of_float(register.0)],
+                double(register.0).to_bits(),
+                "{register:?}"
+            );
+        }
     }
 
     #[test]

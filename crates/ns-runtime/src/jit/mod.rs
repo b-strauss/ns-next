@@ -448,7 +448,7 @@ pub struct JitStatistics {
     /// only by an exit that finds it live (`materialized_blocks`).
     pub eliminated_blocks: u64,
     /// Closures an exit made of blocks optimized code eliminated, which it
-    /// found live (`materialize::materialize_blocks`): one per block per
+    /// found live (`materialize::make_blocks`): one per block per
     /// exit, however many registers held it.
     pub materialized_blocks: u64,
     /// Frames returned to (`resumed`) of a body with optimized code, which
@@ -1913,9 +1913,9 @@ pub(crate) struct JitState {
     stopped_at_poll: Option<StoppedAtPoll>,
     /// The blocks the light exit of the poll the walk is leaving defers:
     /// those of the frame that left, which the frame makes only if it
-    /// cannot go back in (`materialize::defer_the_poll_s_blocks`).
+    /// cannot go back in (`materialize::defer_blocks`).
     #[cfg(ns_jit)]
-    pub(crate) deferred_blocks: Option<materialize::BlocksAt>,
+    pub(crate) deferred_blocks: Vec<materialize::UnmadeBlock>,
     /// Where the next stretch enters the frame `resumed_at_poll` sent back
     /// into its optimized code (`entered_at_poll`).
     #[cfg(ns_jit)]
@@ -2424,7 +2424,7 @@ impl JitState {
             exited_physical: None,
             stopped_at_poll: None,
             #[cfg(ns_jit)]
-            deferred_blocks: None,
+            deferred_blocks: Vec::new(),
             #[cfg(ns_jit)]
             poll_entry: None,
             #[cfg(ns_jit)]
@@ -3067,12 +3067,11 @@ impl JitState {
         Some((upgraded(body, call.body)?, call.program_counter))
     }
 
-    /// The interrupt point of an inlined scope an address inside optimized
-    /// code belongs to -- an address `body_of` takes, or a call's return
-    /// address -- if it lies in one: what the exit's walk and the leaves
-    /// read of a frame standing for several scopes. Out of line, and asked
-    /// only of optimized code, so that a leaf of baseline code pays
-    /// nothing for it.
+    /// The scope an address inside optimized code belongs to -- an address
+    /// `body_of` takes, or a call's return address --, where an exit there
+    /// writes more than its frame's header
+    /// (`OptimizedMetadata::by_address`): what the cut asks of a caller it
+    /// would pop. Out of line, and asked only of optimized code.
     #[cfg(ns_jit)]
     #[inline(never)]
     pub(crate) fn inlined_at(&self, address: usize) -> Option<InlinedAt> {
@@ -3081,11 +3080,25 @@ impl JitState {
             None => self.installed_body_at(address)?,
         };
         let metadata = body.metadata.as_ref()?;
-        let point = metadata.by_address.get(&self.offset_in(body, address)?)?;
+        let scope = metadata.by_address.get(&self.offset_in(body, address)?)?;
         Some(InlinedAt {
             metadata: Rc::clone(metadata),
-            point: *point,
+            scope: *scope,
         })
+    }
+
+    /// The metadata of the copy of optimized code installed at `index` of
+    /// `bodies` (`Installed::index`), and the offset of `address` in its
+    /// code, by which its descriptions name it.
+    #[cfg(ns_jit)]
+    pub(crate) fn copy_and_offset(
+        &self,
+        index: u32,
+        address: usize,
+    ) -> Option<(Rc<OptimizedMetadata>, u32)> {
+        let body = self.live_body(index)?;
+        let metadata = body.metadata.as_ref()?;
+        Some((Rc::clone(metadata), self.offset_in(body, address)?))
     }
 
     /// `inlined_at` for `address` in the code of the installed body at
@@ -3099,10 +3112,10 @@ impl JitState {
     pub(crate) fn inlined_in(&self, index: u32, address: usize) -> Option<InlinedAt> {
         let body = self.live_body(index)?;
         let metadata = body.metadata.as_ref()?;
-        let point = metadata.by_address.get(&self.offset_in(body, address)?)?;
+        let scope = metadata.by_address.get(&self.offset_in(body, address)?)?;
         Some(InlinedAt {
             metadata: Rc::clone(metadata),
-            point: *point,
+            scope: *scope,
         })
     }
 
@@ -3141,8 +3154,8 @@ impl JitState {
         Some(self.code_running_at(self.body_at_code_address(address)?, address))
     }
 
-    /// `installed`'s code, or the innermost inlined scope's whose point
-    /// `address` is.
+    /// `installed`'s code, or the innermost inlined scope's `address` lies
+    /// in.
     #[cfg(ns_jit)]
     fn code_running_at(&self, installed: Installed, address: usize) -> Rc<CompiledCode> {
         match installed
@@ -3151,7 +3164,7 @@ impl JitState {
             .flatten()
             .filter(InlinedAt::inlines)
         {
-            Some(inlined) => Rc::clone(&inlined.scope(inlined.chain()[0].scope).code),
+            Some(inlined) => Rc::clone(&inlined.scope().code),
             None => installed.code,
         }
     }
@@ -3722,7 +3735,7 @@ impl JitState {
             exited_physical: None,
             stopped_at_poll: None,
             #[cfg(ns_jit)]
-            deferred_blocks: None,
+            deferred_blocks: Vec::new(),
             #[cfg(ns_jit)]
             poll_entry: None,
             #[cfg(ns_jit)]
@@ -3799,11 +3812,11 @@ pub(crate) struct Installed {
     pub(crate) optimized: bool,
     /// The body's index in `JitState::bodies`.
     pub(crate) index: u32,
-    /// Whether the code is optimized code with a point the exit's walk
-    /// needs its metadata at (`InterruptPoint::needs_a_walk`): the only
-    /// code a leaf's frame is looked up in the metadata for, found with the
-    /// body, so that every other leaf call pays nothing for it and this one
-    /// one probe of the metadata's table.
+    /// Whether the code is optimized code with an address
+    /// `OptimizedMetadata::by_address` names: the only code a leaf's frame
+    /// is looked up in the metadata for, found with the body, so that every
+    /// other leaf call pays nothing for it and this one one probe of the
+    /// metadata's table.
     pub(crate) described: bool,
     /// The words of the code's raw area (`InstalledBody::raw_words`).
     pub(crate) raw_words: u16,
@@ -3811,99 +3824,66 @@ pub(crate) struct Installed {
     pub(crate) notes_retained: bool,
 }
 
-/// An address inside an inlined scope of an installed copy of optimized
-/// code: the copy's metadata, and the index of the interrupt point the
-/// address belongs to.
+/// An address of an installed copy of optimized code that
+/// `OptimizedMetadata::by_address` names: the copy's metadata, and the
+/// innermost scope the address lies in.
 #[derive(Clone)]
 pub(crate) struct InlinedAt {
     pub(crate) metadata: Rc<OptimizedMetadata>,
-    pub(crate) point: usize,
+    pub(crate) scope: optimizing::graph::ScopeId,
 }
 
 impl InlinedAt {
-    /// The chain of scopes the point stops in, innermost first, the body's
-    /// own last.
-    #[cfg(ns_jit)]
-    pub(crate) fn chain(&self) -> &[optimizing::metadata::ScopeAtPoint] {
-        &self.metadata.points[self.point].scopes
-    }
-
-    /// Whether the point lies in an inlined scope: one of the body's own
-    /// is named only for the blocks it holds.
+    /// Whether the address lies in an inlined scope: one of the body's own
+    /// is named only for what an exit there makes.
     #[cfg(ns_jit)]
     pub(crate) fn inlines(&self) -> bool {
-        self.chain().len() > 1
+        self.scope != optimizing::graph::ScopeId::ROOT
     }
 
-    /// Whether a scope of the point's chain holds a block the copy
-    /// eliminated, or runs one, which an exit there makes.
+    /// The body, method and feedback base of the inlined scope the address
+    /// lies in.
     #[cfg(ns_jit)]
-    pub(crate) fn holds_eliminated_blocks(&self) -> bool {
-        self.metadata.points[self.point].holds_eliminated_blocks()
-            || self.chain().iter().any(|stopped| {
-                self.metadata.scopes[stopped.scope.0 as usize]
-                    .as_ref()
-                    .is_some_and(|scope| scope.block.is_some())
-            })
-    }
-
-    /// The body, method and feedback base of the scope `scope` of the copy.
-    #[cfg(ns_jit)]
-    pub(crate) fn scope(&self, scope: optimizing::graph::ScopeId) -> &InlinedScope {
-        self.metadata.scopes[scope.0 as usize]
+    pub(crate) fn scope(&self) -> &InlinedScope {
+        self.metadata.scopes[self.scope.0 as usize]
             .as_ref()
-            .expect("internal: a point's inlined scope is recorded")
+            .expect("internal: an address's inlined scope is recorded")
     }
 }
 
-/// What an installed copy of optimized code keeps of its interrupt points
+/// What an installed copy of optimized code keeps
 /// (`docs/design/execution.md`, "The descriptions", "Inlining"): what its
-/// frame is at every address of its code, and for a copy with a point the
-/// exit's walk writes more than the frame's header at
-/// (`InterruptPoint::needs_a_walk`), or that eliminated a block, each
-/// point's chain of scopes, the point every address of such a point
-/// belongs to -- an exit's, a leaf call's and a call's return address, by
-/// its offset from the copy's start, which a compaction keeps --, the body
-/// each inlined scope runs and what each eliminated block is made from.
-/// An exit there leaves the physical frame standing for every scope of the
-/// chain, each of whose headers the exit's walk writes in place, and makes
-/// every block the point holds (`jit::materialize`).
+/// frame is at every address of its code, which an exit rebuilds the
+/// interpreter's frames from (`jit::materialize`), and what each inlined
+/// scope runs.
 #[cfg(ns_jit)]
 pub(crate) struct OptimizedMetadata {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the exit's walk rebuilds the frames from the points beside it, and no \
-                      frame of optimized code stands at a collection"
-        )
-    )]
     pub(crate) descriptions: optimizing::description::Descriptions,
-    /// Empty for a copy without such a point that eliminated no block.
-    pub(crate) points: Vec<optimizing::metadata::InterruptPoint>,
-    /// The addresses of the points that need the walk alone, so that a leaf
-    /// of a copy without one asks nothing (`Installed::described`).
-    pub(crate) by_address: IdentityMap<u32, usize>,
+    /// The innermost scope of every address an exit at which writes more
+    /// than the frame's header: one in an inlined scope, and one of the
+    /// body's own where a block the compile eliminated is live or a raw
+    /// slot holds a value (`InterruptPoint::needs_a_walk`). An exit's, a
+    /// leaf call's and a call's return address, by its offset from the
+    /// copy's start, which a compaction keeps. Asked where a description
+    /// would be decoded for one number: by a leaf called in a scope, whose
+    /// frame it reads, by the profile, and by the cut, which pops no such
+    /// frame.
+    pub(crate) by_address: IdentityMap<u32, optimizing::graph::ScopeId>,
     /// Each scope's body, by its `ScopeId`; `None` for the copy's own,
     /// which its installed body names.
     pub(crate) scopes: Vec<Option<InlinedScope>>,
-    /// Each block the copy eliminated, by its `EliminatedId`, which an
-    /// exit that finds it live makes (`materialize::materialize_blocks`).
-    pub(crate) blocks: Vec<EliminatedBlock>,
     /// Whether the copy's own scope notes that it retains its registers
     /// (`InlinedScope::notes_retained`).
     pub(crate) notes_retained: bool,
 }
 
-/// A block a copy of optimized code eliminated, as an exit makes it: its
-/// body, held strongly, the scope whose `MakeClosure` it is, whose frame
-/// the closure captures, and the registers of that scope its values are
-/// copied from.
 #[cfg(ns_jit)]
-pub(crate) struct EliminatedBlock {
-    pub(crate) code: Rc<CompiledCode>,
-    pub(crate) home: optimizing::graph::ScopeId,
-    pub(crate) copied: Vec<u16>,
+impl OptimizedMetadata {
+    /// The inlined scope of this number, which a description names; `None`
+    /// for the copy's own.
+    pub(crate) fn inlined_scope(&self, scope: u16) -> Option<&InlinedScope> {
+        self.scopes[usize::from(scope)].as_ref()
+    }
 }
 
 /// Without a JIT there is no copy.
@@ -3993,10 +3973,9 @@ pub(crate) struct InlinedScope {
     /// The method whose body it runs; `None` for a block's scope.
     pub(crate) method: Option<Rc<MixinMethod>>,
     pub(crate) feedback_base: FeedbackBase,
-    /// For a block's scope, the eliminated block whose `value` it runs:
-    /// its activation's closure, which the exit makes.
-    pub(crate) block: Option<optimizing::plan::EliminatedId>,
-    /// How its current class is found, which the exit's walk computes and
+    /// Where its register 0 lies in the physical frame.
+    pub(crate) offset: u16,
+    /// How its current class is found, which an exit computes and
     /// writes: optimized code computes it only before a frame node.
     pub(crate) class: optimizing::graph::ClassRecipe,
     /// Whether its code notes in its flags word that it made an eliminated
@@ -5978,8 +5957,7 @@ fn install_body(
     for call in &body.map.returns {
         // A call made inside an inlined scope is its scope's body's send.
         let scope_code = metadata.as_ref().and_then(|metadata| {
-            let point = metadata.by_address.get(&call.machine_offset)?;
-            let scope = metadata.points[*point].scopes[0].scope;
+            let scope = metadata.by_address.get(&call.machine_offset)?;
             metadata.scopes[scope.0 as usize]
                 .as_ref()
                 .map(|scope| Rc::clone(&scope.code))
@@ -8625,39 +8603,29 @@ struct OptimizedInstall {
 }
 
 /// What a copy of `optimized` keeps of its interrupt points
-/// (`OptimizedMetadata`), each scope's body and each eliminated block's
-/// found in `heap`, which registered them -- a method's body with its
-/// method -- when the tree was taken, at a copy's safepoint or a twin's
-/// switch, right before the compile, and `None` for each scope the graph
-/// laid no code out for (`optimizing::laid_out_scopes`). Refused where
-/// `heap` no longer names a body, which no compile right after its tree
-/// meets.
+/// (`OptimizedMetadata`), each scope's body and the body of each block it
+/// eliminated found in `heap`, which registered them -- a method's body with
+/// its method -- when the tree was taken, at a copy's safepoint or a twin's
+/// switch, right before the compile, and `None` for each scope the graph laid
+/// no code out for (`optimizing::laid_out_scopes`). Refused where `heap` no
+/// longer names a body, which no compile right after its tree meets.
 #[cfg(ns_jit)]
 fn optimized_metadata(
     heap: &Heap<'_>,
     optimized: &mut optimizing::emit::OptimizedBody,
 ) -> Result<Rc<OptimizedMetadata>, Refusal> {
-    let by_address: IdentityMap<u32, usize> = optimized
+    let by_address: IdentityMap<u32, optimizing::graph::ScopeId> = optimized
         .sites
         .iter()
-        .map(|(offset, point)| (*offset, *point as usize))
-        .filter(|(_, point)| {
+        .filter_map(|(offset, point)| {
             // The entry's exit is no interrupt point: its frame is the
             // interpreter's.
-            optimized
-                .metadata
-                .points
-                .get(*point)
-                .is_some_and(optimizing::metadata::InterruptPoint::needs_a_walk)
+            let point = optimized.metadata.points.get(*point as usize)?;
+            point
+                .needs_a_walk()
+                .then(|| (*offset, point.scopes[0].scope))
         })
         .collect();
-    // A block eliminated where no point finds it live still has its home
-    // note that it made it, which an exit's walk asks the metadata.
-    let points = if by_address.is_empty() && optimized.eliminated.is_empty() {
-        Vec::new()
-    } else {
-        std::mem::take(&mut optimized.metadata.points)
-    };
     let mut scopes = vec![None];
     for scope in optimized.scopes.iter().skip(1) {
         // A scope the graph laid no code out for has no point to name it,
@@ -8681,96 +8649,37 @@ fn optimized_metadata(
             code,
             method,
             feedback_base: scope.feedback_base,
-            block: scope.block,
+            offset: scope.offset,
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
             notes_retained: false,
         }));
     }
     let mut notes_retained = false;
-    let blocks = optimized
-        .eliminated
-        .iter()
-        .map(|block| {
-            let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
-            if code.outer_reach > 0 {
-                match &mut scopes[block.home.0 as usize] {
-                    Some(home) => home.notes_retained = true,
-                    None => notes_retained |= block.home == optimizing::graph::ScopeId::ROOT,
-                }
-            }
-            Ok(EliminatedBlock {
-                code,
-                home: block.home,
-                copied: block.copied.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
-    let metadata = OptimizedMetadata {
-        descriptions: std::mem::take(&mut optimized.descriptions),
-        points,
-        by_address,
-        scopes,
-        blocks,
-        notes_retained,
-    };
-    #[cfg(debug_assertions)]
-    if !metadata.points.is_empty() {
-        verify_blocks_at_poll_entries(&metadata, &optimized.polls);
-    }
-    Ok(Rc::new(metadata))
-}
-
-/// Holds every block a poll with an entry finds live to copied values
-/// the frame keeps there: a frame that does not go back in makes the
-/// block after the safepoint's collection (`deoptimize_at_poll`), whose
-/// pre-pass nils every register the frame no longer needs at the poll but
-/// those its unmade blocks copied (`Heap::keep_for_blocks`), so that a
-/// source the frame does not hold there would make the closure over `nil`.
-/// The plan keeps the sources unwritten while the block lives (`plan`'s
-/// `copied_source_written`); this says so wherever the reliance is new.
-#[cfg(all(ns_jit, debug_assertions))]
-fn verify_blocks_at_poll_entries(
-    metadata: &OptimizedMetadata,
-    polls: &[optimizing::emit::PollEntry],
-) {
-    use optimizing::allocate::Location;
-
-    for poll in polls {
-        let chain = &metadata.points[poll.point as usize].scopes;
-        let held = chain.iter().flat_map(|stopped| {
-            stopped
-                .locations
+    // A block naming its home's registers by reference has the home note
+    // that it made it.
+    for block in &optimized.eliminated {
+        debug_assert!(
+            optimized
+                .relied_on
+                .bodies
                 .iter()
-                .filter_map(|(_, location)| match location {
-                    Location::EliminatedBlock(block) => Some(*block),
-                    _ => None,
-                })
-        });
-        let run = chain.iter().filter_map(|stopped| {
-            metadata.scopes[stopped.scope.0 as usize]
-                .as_ref()
-                .and_then(|scope| scope.block)
-        });
-        for block in held.chain(run) {
-            let facts = &metadata.blocks[block.0 as usize];
-            let home = chain
-                .iter()
-                .find(|stopped| stopped.scope == facts.home)
-                .expect("internal: a live block's home is a scope of the point's chain");
-            for register in &facts.copied {
-                assert!(
-                    home.locations.iter().any(|(own, location)| {
-                        own == register
-                            && matches!(
-                                location,
-                                Location::FrameWord | Location::EliminatedBlock(_)
-                            )
-                    }),
-                    "internal: a block live at a poll copies r{register}, which the frame does not keep there"
-                );
+                .any(|(code_id, _)| *code_id == block.code_id),
+            "internal: a copy keeps the bodies of its blocks named"
+        );
+        let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
+        if code.outer_reach > 0 {
+            match &mut scopes[block.home.0 as usize] {
+                Some(home) => home.notes_retained = true,
+                None => notes_retained |= block.home == optimizing::graph::ScopeId::ROOT,
             }
         }
     }
+    Ok(Rc::new(OptimizedMetadata {
+        descriptions: std::mem::take(&mut optimized.descriptions),
+        by_address,
+        scopes,
+        notes_retained,
+    }))
 }
 
 #[cfg(not(ns_jit))]
@@ -8851,7 +8760,7 @@ pub(crate) struct StoppedAtPoll {
     /// The blocks the light exit left unmade, which the frame makes when
     /// it does not go back in.
     #[cfg(ns_jit)]
-    blocks: Option<materialize::BlocksAt>,
+    blocks: Vec<materialize::UnmadeBlock>,
     /// Where the copy started in the zone when the frame left it, which
     /// a test compares with where it is entered again.
     #[cfg(all(test, ns_jit))]
@@ -9740,7 +9649,14 @@ fn switch_refusal<'gc>(
     {
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
-    let word = |register: u16| heap.frame_word_bits(physical_base, register);
+    let position = |register: optimizing::metadata::ScopeRegister| {
+        let activation = chain[usize::from(register.scope)];
+        (heap.activation_register_base(activation), register.register)
+    };
+    let word = |register| {
+        let (base, register) = position(register);
+        heap.frame_word_bits(base, register)
+    };
     // Whether an activation made a block that may still read the word, as the
     // collector's pre-pass asks before it drops one.
     let made_a_block = |retained_by: optimizing::metadata::RetainedBy| {
@@ -9763,10 +9679,13 @@ fn switch_refusal<'gc>(
                 bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits(),
                 OptimizedSwitchRefusal::ValueKind,
             ),
-            Holds::Float => (
-                heap.frame_word_is_float(physical_base, fact.register),
-                OptimizedSwitchRefusal::ValueKind,
-            ),
+            Holds::Float => {
+                let (base, register) = position(fact.register);
+                (
+                    heap.frame_word_is_float(base, register),
+                    OptimizedSwitchRefusal::ValueKind,
+                )
+            }
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
             Holds::SameAs(other) => (bits == word(other), OptimizedSwitchRefusal::SharedValue),
         };
@@ -9810,7 +9729,7 @@ fn recipe_class<'gc>(
 /// Records the frame of optimized code the poll's exit `block` describes
 /// left, `physical` the copy's frame, for the run loop's safepoint to send
 /// back into the code there (`resumed_at_poll`), with the blocks its light
-/// exit left unmade (`materialize::defer_the_poll_s_blocks`); a stress
+/// exit left unmade (`materialize::defer_blocks`); a stress
 /// mode's forced exit there makes them at once and goes on in baseline
 /// code, as that mode's exits everywhere else do, so that its runs keep
 /// covering the polls' materialization. Nothing for a poll no frame goes
@@ -9822,7 +9741,7 @@ fn stop_at_poll(
     physical: ActivationReference,
     forced: bool,
 ) {
-    let blocks = mutator.jit.deferred_blocks.take();
+    let blocks = std::mem::take(&mut mutator.jit.deferred_blocks);
     let Ok(address) = usize::try_from(block.get(stubs::BlockWord::ExitCodeAddress.index())) else {
         unreachable!("internal: machine code's addresses fit the pointer width");
     };
@@ -9839,16 +9758,13 @@ fn stop_at_poll(
         })
     else {
         debug_assert!(
-            blocks.is_none(),
+            blocks.is_empty(),
             "internal: only a poll a frame goes back in at defers its blocks"
         );
         mutator.jit.statistics.polls_without_an_entry += 1;
         return;
     };
-    let scopes = mutator
-        .jit
-        .inlined_at(address)
-        .map_or(1, |inlined| inlined.chain().len());
+    let scopes = poll.facts.scopes.len();
     let stopped = StoppedAtPoll {
         physical,
         code_id: mutator.heap.activation_code_id(physical),
@@ -9869,8 +9785,8 @@ fn stop_at_poll(
         deoptimize_at_poll(mutator, stopped);
         return;
     }
-    if let Some(blocks) = &stopped.blocks {
-        let kept = materialize::captured_of_the_home(blocks);
+    if !stopped.blocks.is_empty() {
+        let kept = materialize::captured_of_the_homes(&stopped.blocks);
         mutator.heap.keep_for_blocks(kept);
     }
     mutator.jit.stopped_at_poll = Some(stopped);
@@ -10009,9 +9925,7 @@ fn poll_reentry(
 /// the exit left it.
 #[cfg(ns_jit)]
 fn deoptimize_at_poll(mutator: &mut Mutator<'_>, stopped: StoppedAtPoll) {
-    if let Some(blocks) = stopped.blocks {
-        materialize::materialize_blocks(mutator, std::slice::from_ref(&blocks));
-    }
+    materialize::make_blocks(mutator, &stopped.blocks, false);
     mutator.heap.forget_kept_for_blocks();
     mutator.jit.statistics.poll_deoptimizations += 1;
 }
@@ -10313,13 +10227,11 @@ fn call_through(
     let zone_code = Rc::clone(zone.writer.zone());
     let call_stub = stub(zone);
     let sender_registers = Heap::register_base_position(register_base);
-    let top = mutator.heap.activation_stack_top();
     mutator.jit.walk.seed_call(
         Heap::physical_frame_of(sender),
         sender_registers,
         argument_base,
         slots,
-        top,
     );
     let block = prepared_block(
         mutator,
@@ -11992,13 +11904,14 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
         };
         // An optimized twin's are its own, since its plan is.
         let dependencies = &body.dependencies;
-        let held = metadata
-            .scopes
-            .iter()
-            .flatten()
-            .map(|scope| &scope.code)
-            .chain(metadata.blocks.iter().map(|block| &block.code));
-        for held in held {
+        assert!(
+            dependencies
+                .code_ids
+                .iter()
+                .all(|code_id| mutator.heap.code(*code_id).is_some()),
+            "internal: a code id a live copy names was reclaimed"
+        );
+        for held in metadata.scopes.iter().flatten().map(|scope| &scope.code) {
             assert!(
                 dependencies.code_ids.iter().any(|code_id| {
                     mutator

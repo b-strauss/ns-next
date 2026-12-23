@@ -1056,7 +1056,7 @@ impl Node {
     /// again, and the checked conversion at a loop's entry. An
     /// allocation's exit for a full eden -- a float operation's box, a new
     /// Array's, a tagging's (`FloatToTagged`) -- runs its instruction again
-    /// from the same interrupt point, its write-back the trap's, but is no
+    /// from the same interrupt point, described as the trap is, but is no
     /// trap: it counts nothing against the copy (`ExitKind::EdenFull`).
     pub(crate) fn trap(&self) -> Option<u32> {
         match self {

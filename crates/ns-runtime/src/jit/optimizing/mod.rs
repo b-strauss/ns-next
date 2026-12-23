@@ -487,6 +487,7 @@ fn compile_planned(
                     code_id: scope.snapshot.code_id,
                     feedback_base: scope.snapshot.feedback_base,
                     block: graph_scope.block,
+                    offset: graph_scope.offset,
                 })
             })
             .collect(),
@@ -1463,7 +1464,7 @@ mod tests {
             let write_backs = allocation
                 .dirty_at
                 .iter()
-                // A trap's write-back lies on its cold way alone.
+                // A trap stores nothing.
                 .filter(|point| !matches!(point.kind, super::allocate::PointKind::Trap { .. }))
                 .filter(|point| {
                     point
@@ -1825,7 +1826,7 @@ mod tests {
                     .words
                     .iter()
                     .filter(|fact| fact.holds == super::metadata::Holds::Float)
-                    .map(|fact| fact.register)
+                    .map(|fact| fact.register.register)
                     .collect()
             })
             .collect()

@@ -9,7 +9,7 @@
 use ns_assembler::aarch64::{
     D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20,
     D21, D22, D23, D24, D25, D26, D27, D28, D29, D30, D31, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8,
-    X9, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
+    X9, X15, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
@@ -23,7 +23,7 @@ use ns_assembler::{
 
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
-use super::stubs::{BlockWord, ExitKind};
+use super::stubs::{BlockWord, ExitKind, SavedRegisters};
 use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{MachineWord, MachineWords};
 use crate::trace_events::{Annotation, Architecture};
@@ -180,6 +180,24 @@ impl Abi {
             Abi::Windows64 => &[RBX, RBP, RDI, RSI, R12, R13, R14, R15],
             Abi::SystemV => &[RBX, RBP, R12, R13, R14, R15],
             Abi::Aapcs64 => &[X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29],
+        }
+    }
+
+    /// The numbers of the general-purpose and of the float registers
+    /// machine code may hold a value in: every one but the native stack
+    /// pointer and, on AArch64, those the encoder keeps for itself, `x16`
+    /// to `x18` and `x30`.
+    fn registers_of_values(self) -> (Vec<u8>, std::ops::Range<u8>) {
+        match self {
+            Abi::Windows64 | Abi::SystemV => {
+                let every = RAX.0..=R15.0;
+                (every.filter(|number| *number != RSP.0).collect(), {
+                    XMM0.0..XMM15.0 + 1
+                })
+            }
+            Abi::Aapcs64 => ((X0.0..=X15.0).chain(X19.0..=X29.0).collect(), {
+                D0.0..D31.0 + 1
+            }),
         }
     }
 
@@ -1437,6 +1455,32 @@ impl MacroAssembler {
             };
             self.assembler.store_preserved_float(slot, *register);
             displacement += each;
+        }
+    }
+
+    /// Stores every register machine code may hold a value in into the
+    /// entry block's word for it (`stubs::SavedRegisters`), whole, as it is
+    /// where this stands: the exit stub's first act, before any leaf it
+    /// calls clobbers one. The registers left out hold no value of the
+    /// code's: the native stack pointer, and those AArch64's encoder keeps
+    /// for itself. Keeps the flags and every register.
+    pub(crate) fn save_registers(&mut self) {
+        let (registers, floats) = self.abi.registers_of_values();
+        for number in registers {
+            let word = self.saved_register(SavedRegisters::word_of(number));
+            self.assembler.store(Width::Word64, word, Register(number));
+        }
+        for number in floats {
+            let word = self.saved_register(SavedRegisters::word_of_float(number));
+            self.assembler.store_float(word, FloatRegister(number));
+        }
+    }
+
+    fn saved_register(&self, word: usize) -> Memory {
+        Memory {
+            base: self.roles.context,
+            displacement: i32::try_from(word * 8)
+                .expect("internal: the entry block is smaller than a page"),
         }
     }
 

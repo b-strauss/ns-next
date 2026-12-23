@@ -326,10 +326,11 @@ debugging API at the safepoint". What it and the later stages build on:
 - **The JIT** materializes every compiled frame of its stretch into the
   interpreter's frames at an exit (`r[vm.machine.observers-after-exit]`;
   `jit/materialize.rs`); a frame running
-  machine code is the interpreter's word for word at every interrupt
-  point, with one exception: a poll's exit in optimized code is light. It
+  machine code reads as the interpreter's word for word once an exit has
+  written it, with one exception: a poll's exit in optimized code is
+  light. It
   writes the inlined scopes' headers but defers making the blocks the copy
-  eliminated (`materialize::defer_the_poll_s_blocks`), and once the
+  eliminated (`materialize::defer_blocks`), and once the
   safepoint is served the frame goes back into its optimized code at the
   poll (`vm::after_safepoint`, `jit::resumed_at_poll`), restoring what the
   code past the poll reads from frame words or from the code's constants

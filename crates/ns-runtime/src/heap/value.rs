@@ -109,9 +109,9 @@ impl Word {
     /// register's -- so that no `Float` is ever taken for it, and that every
     /// tracer passes over as a word that names no object. Only optimized
     /// code and the exit that boxes the value in its place read it; the
-    /// exit writes `nil` over every mark it leaves
-    /// (`Heap::clear_shadow_marks`), so no reader of an interpreter's frame
-    /// finds one.
+    /// exit writes a value or the dead word over every mark it finds
+    /// (`jit::materialize::rebuild`), so no reader of an interpreter's
+    /// frame finds one.
     #[cfg(ns_jit)]
     pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
 

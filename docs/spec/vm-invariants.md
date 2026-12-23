@@ -217,8 +217,10 @@ reads a **snapshot** of the body and of its callees, builds an **SSA
 graph** -- whose **frame nodes** store values into the frame -- inlines
 callees as **inlined scopes** behind a **type-case** on the receiver's
 application, and records at each interrupt point the **write-backs**
-that make the frame the interpreter's; a guard that fails **traps**,
-leaving the copy for the baseline code. A **stretch** is the run of
+that make the frame the interpreter's, or, for a guard that fails and
+**traps**, leaving the copy for the baseline code, which machine
+registers still hold its values; the point's **description** says where
+each value is. A **stretch** is the run of
 compiled frames machine code pushed since it was entered, at its **entry
 frame**. A body that keeps exiting is **abandoned** -- its code freed --
 and **revived** later. A method body's **dispatching word**, among its
@@ -2464,23 +2466,24 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 r[vm.machine.optimized-frame-is-interpreters]
 An inlined scope lies where the interpreter would push its activation,
 and at every interrupt point of optimized code every scope's words are
-the interpreter's: before it every value not yet stored into its frame
-word is stored, its receiver and current class written back like
-registers, where control meets a binding that does not carry on is
-stored on its way in unless the register is dead there, and the point's
-metadata names, for every register the frame still needs, a block that
-reads it by reference taken as made where the body can make one,
-its frame word, an eliminated block or a raw slot -- a `Float64` the
-point stored into its frame's raw area (`vm.machine.raw-area`), which an
-exit writes into its frame word, boxed where it is no `SmallFloat64`,
-before anything reads the frame. A register the metadata does not name is
-one the frame needs no more, in which the code may have stored nothing: an
-exit at a point it describes drops every such register of the frame and its
-inlined scopes, but the arguments the body's own sender stored, so that no
-reader of a frame meets a word that is no value of it. A frame is marked to
-retain its registers exactly where the interpreter would have marked it, by
-a store in the code where the block that names them was eliminated, and
-every exit and leaf that writes its header keeps the mark.
+the interpreter's, or are made so by the exit before anything reads the
+frame: before the point every value not yet stored into its frame word is
+stored, its receiver and current class written back like registers, but
+at a trap, which stores nothing; where control meets a binding that does
+not carry on is stored on its way in unless the register is dead there;
+and the point's description names, for every register the frame still
+needs, a block that reads it by reference taken as made where the body can
+make one, the place that holds its value: its frame word, an eliminated
+block, at a trap the machine register that holds it, or for a `Float64`
+its slot of the frame's raw area (`vm.machine.raw-area`) or at a trap its
+float register, from which an exit writes the frame word. A register the
+description does not name is one the frame needs no more, in which the code may
+have stored nothing: an exit at a point it describes drops every such register
+of the frame and its inlined scopes, but the arguments the body's own sender
+stored, so that no reader of a frame meets a word that is no value of it. A
+frame is marked to retain its registers exactly where the interpreter would have
+marked it, by a store in the code where the block that names them was
+eliminated, and every exit and leaf that writes its header keeps the mark.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2507,7 +2510,7 @@ or outer send, an own slot's access -- so that the header holds the
 tagged word the interpreter's would -- in a graph that is no twin's,
 whose frame is reified; it lives across the node in its raw slot
 (`vm.machine.raw-area`), the reads of the register after the node read
-the value, and the node's metadata name the raw slot. Every other
+the value, and the node's description names the raw slot. Every other
 `Float64` bound at a frame node is tagged and written back before it.
 
 Protects:
@@ -2551,15 +2554,21 @@ Protects:
 [`bytecode.register.arguments`](bytecode.md#r-bytecode.register.arguments)
 
 r[vm.machine.exit-writes-every-scope]
-The exit's walk writes every inlined scope's header in place, outermost
-first -- its code, program counter, caller and top, flags, feedback
-base, continuation, guard and entered level, register count and an empty
-reified word -- from metadata kept by offset within the body so a
-compaction moves it with the code, and the depth count then holds every
+An exit rebuilds every frame of optimized code it finds from the
+description of the address the frame stopped at, kept by offset within
+the body so a compaction moves it with the code. Every place the
+description names -- a frame word, a raw slot, or in the innermost frame
+a machine register, which the exit stub saves every one of before
+anything else runs -- is read before any word of the frame is written,
+since a value may lie in the word another belongs in. Then every inlined
+scope's header is written in place, outermost first -- its code, program
+counter, caller and top, flags, feedback base, continuation, guard and
+entered level, register count and an empty reified word -- and every
+register the description names, and the depth count then holds every
 scope. A scope's current class is computed from its receiver, or from a
-scope further out, before the `Float`s the walk found in raw slots are
-written: a receiver that is one of them is a `Float`, whose word no
-class is read from.
+scope further out: a receiver that is a value held raw is a `Float`.
+Nothing on the way collects or runs Newspeak code, since the values read
+are in no root.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2649,19 +2658,19 @@ at a push or at a poll reserve it, and every way out of the frame gives
 it back before it leaves: a return, the transfer into the reifying twin,
 the exit, whose stub resets the stack pointer, and the cut, which pops
 each frame with its area as its return would. Each such value is stored
-raw into its slot before the interrupt point, and nothing but the
-exit's walk reads the area: it finds every compiled frame's return
-address past the areas below it, and writes each value into its frame
-word through the heap's store, boxed where it is no `SmallFloat64`,
-before any block the exit makes copies a register or anything else
-reads the frame. A value bound to no frame register that no machine
-register is free for between two frame nodes waits in a raw slot of its
-own as its tagged word, which no interrupt point's description names
-and no collection reads, since none runs before the next frame node.
-The moves on a way into a merge are one parallel move: each reads what
-its place -- a register, a frame word or a raw slot -- held before any
-of them wrote, so that a loop's phis that take one another's values on
-its back edge each take the value of the turn before.
+raw into its slot before the interrupt point, but at a trap, which
+leaves it in its float register, and nothing but the exit's walk reads
+the area: it finds every compiled frame's return address past the areas
+below it, and each value goes into its frame word as the word of a
+`Float`, boxed where it is no `SmallFloat64`, before any block the exit
+makes copies a register or anything else reads the frame. A value bound to no
+frame register that no machine register is free for between two frame nodes
+waits in a raw slot of its own as its tagged word, which no interrupt point's
+description names and no collection reads, since none runs before the next frame
+node. The moves on a way into a merge are one parallel move: each reads what its
+place -- a register, a frame word or a raw slot -- held before any of them
+wrote, so that a loop's phis that take one another's values on its back edge
+each take the value of the turn before.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2800,8 +2809,8 @@ of the send at its stored program counter is delivered to that send's
 destination, or the instruction at it runs again, after a failed guard,
 a trap, an optimized allocation that found eden full or a non-Boolean
 conditional; nothing resumes inside an instruction, and a trap and an
-allocation's exit for a full eden are exits whose write-back leaves the
-frame the interpreter's word for word.
+allocation's exit for a full eden are exits whose description says where
+every value of the interpreter's frame is before the instruction.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
@@ -3056,30 +3065,28 @@ A frame word of a register bound to a `Float64` holds the shadow, the
 shadow or the mark -- a word no value is, stored where ways with and
 without the shadow meet, on a back edge before its poll and before a
 frame node that keeps the register -- or nothing of the value, and the
-metadata say which. A loop's head takes a frame entering at a poll's
+description says which. A loop's head takes a frame entering at a poll's
 entry as a way in whose words hold the shadows, so that a frame
 switching in or going back in keeps the `Float`s it holds. An exit boxes
 a value only where no frame word described among its registers holds
-its shadow, once for every register its raw slot stands for, and writes
-`nil` over every mark left in a register no description names, in every
-frame of optimized code it walks, a point no site describes among them;
-a frame of baseline code holds none in a register it reads before it
-writes it, a mark a popped frame left in a dead register being nilled
-by the collector's pre-pass and by a divorce's copy. A
-register the frame needs no more, taken as one that made every block its
-body can make, holds nothing of its value from there on. One only such a
-block may still read keeps its shadow, which the collector's pre-pass drops
-in a frame that made none: there nobody reads it, and a poll's entry
-restores nothing from it that the code reads on. Every other register keeps
-its shadow: since the code reads a value
-only through a register bound to it, a `Float64` live past a frame node
-whose shadow a frame word held before the node keeps a frame word that
-holds it after. A debug build asserts that in the allocation and its
-replay (`metadata::verify_allocation`), which also refuses a tagging
-whose source does not hold the shadow or that keeps its word nowhere, a
-mark over a shadow, and an exit that would box a value a register
-described by its frame word holds the shadow of; and a debug build's
-divorce refuses to copy a mark into a frame object.
+its shadow, once for every register its raw slot or float register
+stands for, and drops every register no description names, a mark left
+in it with it, in every frame of optimized code it walks; a frame of baseline
+code holds none in a register it reads before it writes it, a mark a popped
+frame left in a dead register being nilled by the collector's pre-pass and by a
+divorce's copy. A register the frame needs no more, taken as one that made every
+block its body can make, holds nothing of its value from there on. One only such
+a block may still read keeps its shadow, which the collector's pre-pass drops in
+a frame that made none: there nobody reads it, and a poll's entry restores
+nothing from it that the code reads on. Every other register keeps its shadow:
+since the code reads a value only through a register bound to it, a `Float64`
+live past a frame node whose shadow a frame word held before the node keeps a
+frame word that holds it after. A debug build asserts that in the allocation and
+its replay (`metadata::verify_allocation`), which also refuses a tagging whose
+source does not hold the shadow or that keeps its word nowhere, a mark over a
+shadow, and an exit that would box a value a register described by its frame
+word holds the shadow of; and a debug build's divorce refuses to copy a mark
+into a frame object.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
@@ -3195,11 +3202,12 @@ site cells, the polymorphic stub and blocks, the global cache's rows and
 mask -- are written only when what they name changes, every such change
 marking the block stale so the next entry writes them all; they name
 only stubs at the zone's base, which never move, and no handle. The
-words the entry writes and the leaf shim dereferences -- the context,
-the shim, the leaf table and its length -- and the stack pointer of the
-running leaf call, which bounds what a leaf reads of the native stack,
-are written by the entry and the code it enters alone, every other
-writer refused.
+words the exit stub saves the machine's registers in are the last exit's
+alone: the exit reads them before anything can collect, and nothing
+reads them after. The words the entry writes and the leaf shim dereferences --
+the context, the shim, the leaf table and its length -- and the stack pointer of
+the running leaf call, which bounds what a leaf reads of the native stack, are
+written by the entry and the code it enters alone, every other writer refused.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.invoke`](runtime.md#r-runtime.invoke)

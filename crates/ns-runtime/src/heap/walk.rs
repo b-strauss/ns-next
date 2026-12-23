@@ -105,15 +105,6 @@ impl StackPosition {
         PhysicalFrame(StackPosition(self.0 + u32::from(argument_count)))
     }
 
-    /// How many of the first `count` registers of the frame whose register
-    /// 0 lies here lie before the frame above it, which begins at `above`:
-    /// a callee laid on its sender's slots cuts the sender's window short.
-    /// All of them where nothing lies above.
-    #[cfg(ns_jit)]
-    pub(crate) fn registers_before(self, count: u32, above: Option<StackPosition>) -> u32 {
-        above.map_or(count, |above| count.min(above.0.saturating_sub(self.0)))
-    }
-
     /// The one of the two that lies further from the outermost end.
     #[cfg(ns_jit)]
     pub(crate) fn furthest(self, other: StackPosition) -> StackPosition {
@@ -1053,20 +1044,12 @@ mod tests {
         assert!(heap.lies_above_the_top(below));
     }
 
-    /// A frame's registers end where a callee laid on its slots begins;
-    /// one that begins at the window's end or past it, or none at all,
-    /// leaves them whole, and one that begins where the frame does leaves
-    /// none.
+    /// A register's position and its number in a frame say the same, a
+    /// position before the frame none.
     #[cfg(ns_jit)]
-    // spec: vm.activation.dead-registers-nilled
     #[test]
-    fn a_callee_cuts_its_senders_registers_short() {
+    fn a_position_is_the_register_it_was_made_from() {
         let base = StackPosition::of_words(100);
-        assert_eq!(base.registers_before(20, None), 20);
-        assert_eq!(base.registers_before(20, Some(base.register(16))), 16);
-        assert_eq!(base.registers_before(20, Some(base.register(20))), 20);
-        assert_eq!(base.registers_before(20, Some(base.register(33))), 20);
-        assert_eq!(base.registers_before(20, Some(base)), 0);
         assert_eq!(base.register_at(base.register(16)), Some(16));
         assert_eq!(base.register(16).register_at(base), None);
         assert_eq!(base.register(16).base_of_register(16), Some(base));
