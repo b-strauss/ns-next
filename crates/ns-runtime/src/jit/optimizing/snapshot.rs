@@ -710,7 +710,9 @@ impl SnapshotInstruction {
     }
 
     /// The slots the instruction lays a callee's arguments on, as
-    /// `Instruction::argument_slots` answers them.
+    /// `Instruction::argument_slots` answers them. No `_` arm, so that a
+    /// new instruction whose callee lies on its slots cannot be left out
+    /// here, and its call described as none.
     pub(crate) fn argument_slots(&self) -> Option<(u16, &[u16])> {
         match self {
             SnapshotInstruction::SendLexical {
@@ -748,7 +750,37 @@ impl SnapshotInstruction {
                 argument_sources,
                 ..
             } => Some((*argument_base, argument_sources)),
-            _ => None,
+            SnapshotInstruction::MakeClosure { .. }
+            | SnapshotInstruction::LoadLiteral { .. }
+            | SnapshotInstruction::LoadSelf { .. }
+            | SnapshotInstruction::LoadEnclosingObject { .. }
+            | SnapshotInstruction::Move { .. }
+            | SnapshotInstruction::StoreLocal { .. }
+            | SnapshotInstruction::LoadOuterLocal { .. }
+            | SnapshotInstruction::StoreOuterLocal { .. }
+            | SnapshotInstruction::MakeArray { .. }
+            | SnapshotInstruction::MakeVector { .. }
+            | SnapshotInstruction::LoadVector { .. }
+            | SnapshotInstruction::StoreVector { .. }
+            | SnapshotInstruction::InitializeSlot { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            | SnapshotInstruction::MakeFuture { .. }
+            | SnapshotInstruction::ResolveFuture { .. }
+            | SnapshotInstruction::LoadOwnSlot { .. }
+            | SnapshotInstruction::InitializeSlotProvisionally { .. }
+            | SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::NonLocalReturn { .. }
+            | SnapshotInstruction::SignalNonBoolean { .. }
+            | SnapshotInstruction::Jump { .. }
+            | SnapshotInstruction::JumpIfNotBoolean { .. }
+            | SnapshotInstruction::BranchIfFalse { .. }
+            | SnapshotInstruction::BranchIfTrue { .. }
+            | SnapshotInstruction::IntegerBinary { .. }
+            | SnapshotInstruction::AllocateInstance { .. }
+            | SnapshotInstruction::InitializeInstance { .. }
+            | SnapshotInstruction::CompleteInstance { .. }
+            | SnapshotInstruction::CheckAppliedClause { .. } => None,
         }
     }
 }
@@ -1281,7 +1313,8 @@ impl RangesLeft {
 impl DeadSets {
     /// The sets of `code`, whose instructions push a callee where `pushes`
     /// says: as an activation that `retaining` says made a block naming its
-    /// registers by reference needs them, or, for `None`, the tainted registers alone, while every variable is kept
+    /// registers by reference needs them, or, for `None`, the tainted
+    /// registers alone, while every variable is kept
     /// (`Heap::keeps_every_variable`). `None` for a body whose sets are too
     /// many to hold at once, or too many for what is `left`
     /// (`leftovers::RegisterSets::answer`).

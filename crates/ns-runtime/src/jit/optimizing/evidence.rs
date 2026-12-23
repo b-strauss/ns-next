@@ -34,12 +34,17 @@ fn header_words_read(instruction: &Instruction, kind: CodeKind) -> &'static [Hea
         | Instruction::CheckAppliedClause { .. }
         | Instruction::InitializeSuperclass { .. }
         | Instruction::InitializeAppliedLevel { .. } => &[HeaderWord::CurrentClass],
-        // A block's class is its home's; a block's block finds its home
-        // through the closure, and a frame it reifies says what it runs.
-        Instruction::MakeClosure { .. } if kind == CodeKind::Block => {
-            &[HeaderWord::CurrentClass, HeaderWord::Closure]
-        }
-        Instruction::MakeClosure { .. } => &[HeaderWord::CurrentClass],
+        // The frame object it captures, where the frame has one. Otherwise
+        // it makes one, which names the class and what the frame runs: a
+        // block's closure, and an initializer's, a factory's and a
+        // superclass clause's class, the current class once more, never
+        // read off the operand (`kind_tag::runs_for_its_current_class`).
+        Instruction::MakeClosure { .. } if kind == CodeKind::Block => &[
+            HeaderWord::CurrentClass,
+            HeaderWord::Closure,
+            HeaderWord::Reified,
+        ],
+        Instruction::MakeClosure { .. } => &[HeaderWord::CurrentClass, HeaderWord::Reified],
         // The home's frame is the closure's captured one; a `^` whose own
         // body is no block exits, and its frame is its own home.
         Instruction::NonLocalReturn { .. } if kind != CodeKind::Block => &[],
@@ -185,7 +190,13 @@ impl BodyEvidence {
     /// The registers of the header words, beside the receiver's, that a
     /// frame of the body's own keeps for its code and for whoever rebuilds
     /// it: its class, a block's closure, and the frame object of one that
-    /// is `reified`, whose word holds anything in every other.
+    /// is `reified`, whose word holds anything in every other. The operand
+    /// of one that is no block's is none of them: it is a number or `nil`,
+    /// or the class again, which whoever rebuilds the frame writes from
+    /// the current class (`Heap::restore_class_operand`,
+    /// `Heap::write_machine_frame`). That nothing reads a word left out is
+    /// held to the code itself by filling it after every call
+    /// (`MacroAssembler::set_unlisted_words`).
     pub(crate) fn header_words(&self, reified: bool) -> Vec<u16> {
         let mut words = vec![HeaderWord::CurrentClass];
         if self.kind == CodeKind::Block {

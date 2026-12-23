@@ -6669,3 +6669,240 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
         assert!(metadata.notes_retained);
     });
 }
+
+/// Every kind of body with a call to come back from -- a method, a block,
+/// an initializer and a superclass clause's receiver --, each of which
+/// sends in a loop, which its copy is entered at, then makes a block that
+/// outlives it, or sends `collected`, at whose return a full collection
+/// finds every frame of the run as an exit left it; or, where it may, ends
+/// by a `return` out of a block a callee evaluates. A block made before the
+/// loop reifies the frame, which then enters the copy's twin. `blockOfClause` and its neighbours answer the block the last
+/// body of the kind made.
+const EVERY_KIND_OF_BODY: &str = indoc! {"
+    NewspeakNext
+    class Subject usingPlatform: platform {
+      |
+        kernel = platform kernel.
+        kept ::= nil.
+        total ::= 0.
+      |
+    } {
+      public class Base {} {
+        public method weight {
+          return 1.
+        }
+      }
+
+      class Holder {} {
+        public class Making extends
+          (keep: ({more \\\\ 7 > 0} whileTrue: {more}) with: {more}) Base {} {}
+        public class MakingTwice extends
+          (keep: {more} and: ({more \\\\ 7 > 0} whileTrue: {more}) with: {more}) Base {} {}
+        public class Collecting extends
+          (keep: ({more \\\\ 7 > 0} whileTrue: {more}) with: collected) Base {} {}
+        public class CollectingReified extends
+          (keep: {more} and: ({more \\\\ 7 > 0} whileTrue: {more}) with: collected) Base {} {}
+        public class Returning extends
+          (evaluate: {more. return Base} after: ({more \\\\ 7 > 0} whileTrue: {more})) Base {} {}
+      }
+
+      class Making {
+        |
+          first = hold: {more}.
+          looped = {more \\\\ 7 > 0} whileTrue: {more}.
+          second = hold: {first}.
+          third = more.
+        |
+      } {}
+
+      class Collecting {
+        |
+          looped = {more \\\\ 7 > 0} whileTrue: {more}.
+          second = collected.
+          held = hold: {second}.
+          loopedAgain = {more \\\\ 7 > 0} whileTrue: {more}.
+          third = collected.
+        |
+      } {}
+
+      method more {
+        total:: total + 1.
+        return total.
+      }
+
+      method hold: block {
+        kept:: block.
+        return block.
+      }
+
+      method keep: value with: block {
+        kept:: block.
+        return self.
+      }
+
+      method keep: first and: value with: block {
+        kept:: block.
+        return self.
+      }
+
+      method evaluate: block after: value {
+        block value.
+        return self.
+      }
+
+      method collected {
+        kernel garbageCollect.
+        return more.
+      }
+
+      method making {
+        hold: {more}.
+        {more \\\\ 7 > 0} whileTrue: {more}.
+        hold: {more}.
+        return more.
+      }
+
+      method collecting {
+        {more \\\\ 7 > 0} whileTrue: {more}.
+        collected.
+        hold: {more}.
+        {more \\\\ 7 > 0} whileTrue: {more}.
+        collected.
+        return more.
+      }
+
+      method returning {
+        {more \\\\ 7 > 0} whileTrue: {more}.
+        evaluate: {more. return more} after: more.
+        return 0.
+      }
+
+      method making: count {
+        | made ::= nil. |
+        1 to: count do: {:each | more. hold: {more. each}. made:: more}.
+        return made.
+      }
+
+      method evaluated: block {
+        return block value: more.
+      }
+
+      public method blockOfClause {
+        1 to: 40 do: {:each | Holder new Making new. Holder new MakingTwice new}.
+        return kept.
+      }
+
+      public method blockOfInitializer {
+        1 to: 40 do: {:each | Making new}.
+        return kept.
+      }
+
+      public method blockOfMethod {
+        1 to: 40 do: {:each | making}.
+        return kept.
+      }
+
+      public method blockOfBlock {
+        1 to: 40 do: {:each | 
+          evaluated: {:value | hold: {more}. {more \\\\ 7 > 0} whileTrue: {more}. hold: {value}. more}
+        }.
+        return kept.
+      }
+
+      public method run {
+        total:: 0.
+        1 to: 40 do: {:each |
+          total:: total + Holder new Collecting new weight.
+          total:: total + Holder new CollectingReified new weight.
+          total:: total + Holder new Returning new weight.
+          Collecting new.
+          collecting.
+          returning.
+          making: 3.
+          evaluated: {:value | {more \\\\ 7 > 0} whileTrue: {more}. collected. more}.
+        }.
+        return total.
+      }
+    }
+"};
+
+thread_local! {
+    /// Each role optimized code was compiled in, in the lean copy or the
+    /// twin, with a call after which some header word was filled.
+    static FILLED: std::cell::RefCell<std::collections::BTreeSet<(String, bool)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Records that a copy of `role`, a twin where `twin` says, fills `words`.
+pub(crate) fn record_filled(role: crate::jit::baseline::BodyRole, twin: bool, words: &[Vec<u16>]) {
+    if words.iter().any(|words| !words.is_empty()) {
+        FILLED.with_borrow_mut(|filled| filled.insert((format!("{role:?}"), twin)));
+    }
+}
+
+/// What a frame's description leaves out of its header is read by no one
+/// after the call: with each such word filled with an object of another
+/// kind as the call returns, every kind of body goes on, makes a block,
+/// exits, is collected and returns out of a block as the interpreter does,
+/// and the frame object of the block's home names the class its activation
+/// ran for.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn a_header_word_no_description_lists_is_read_by_no_one() {
+    let run = |filled: Option<bool>| {
+        let (mut interpreter, _, instance) = subject_of(EVERY_KIND_OF_BODY, filled.is_some());
+        if filled == Some(true) {
+            interpreter.enter(|mutator| mutator.jit.fill_unlisted_words = true);
+        }
+        if filled.is_some() {
+            interpreter.set_switch_stress(true);
+        }
+        let mut answers = Vec::new();
+        for _ in 0..3 {
+            answers.push(send_for_integer(&mut interpreter, &instance, "run"));
+        }
+        for selector in [
+            "blockOfClause",
+            "blockOfInitializer",
+            "blockOfMethod",
+            "blockOfBlock",
+        ] {
+            let block = expect_ok(
+                interpreter.send(&instance, Symbol::intern(selector), &[]),
+                selector,
+            );
+            interpreter.enter(|mutator| {
+                let block = mutator.fetch(&block).as_object().expect("a block");
+                let heap = &mutator.heap;
+                let home = heap.closure_captured_frame(block).expect("its home");
+                let named = match heap.frame_kind(home) {
+                    crate::types::FrameKind::SuperclassClause(class)
+                    | crate::types::FrameKind::Initializer(class, _) => class,
+                    _ => return,
+                };
+                let current = heap.frame_current_class(home).expect("a class");
+                assert!(
+                    named.same(current),
+                    "{selector}: the frame object names another class"
+                );
+            });
+        }
+        answers
+    };
+    let interpreted = run(None);
+    assert_eq!(run(Some(false)), interpreted);
+    FILLED.take();
+    assert_eq!(run(Some(true)), interpreted);
+    let filled = FILLED.take();
+    if a_stress_mode_is_on() {
+        return;
+    }
+    let copied_as = |role: &str, twin| filled.contains(&(role.to_owned(), twin));
+    assert!(
+        ["Initializer", "EnteredOnly"]
+            .into_iter()
+            .all(|role| copied_as(role, false) && copied_as(role, true))
+            && copied_as("Factory", false),
+        "{filled:?}"
+    );
+}

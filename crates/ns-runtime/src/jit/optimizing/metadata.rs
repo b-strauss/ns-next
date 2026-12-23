@@ -540,6 +540,50 @@ fn header_words(graph: &Graph) -> Vec<FrameSlot> {
     words
 }
 
+/// For each point of `metadata`, the words of its scopes' headers that hold
+/// a pointer and that its description, as a call returns there, does not
+/// list. Two are left out because a frame the run loop pushed keeps them
+/// as its push wrote them, and no collection changes them: a method's
+/// operand, its selector's number, and the `nil` of a lean copy's frame
+/// object.
+#[cfg(test)]
+pub(crate) fn unlisted_header_words(
+    graph: &Graph,
+    metadata: &Metadata,
+    role: crate::jit::baseline::BodyRole,
+) -> Vec<Vec<u16>> {
+    use crate::jit::baseline::BodyRole;
+    (0..metadata.points.len())
+        .map(|number| {
+            let Some(listed) = metadata.descriptions.tagged_slots(number, Way::Delivered) else {
+                return Vec::new();
+            };
+            let listed: Vec<u16> = listed.always.slots().map(|slot| slot.0).collect();
+            metadata.points[number]
+                .scopes
+                .iter()
+                .flat_map(|stopped| {
+                    let scope = graph.scope(stopped.scope);
+                    let inlined = stopped.scope != ScopeId::ROOT;
+                    let count = scope.argument_count;
+                    let mut words = vec![
+                        Heap::receiver_register(count),
+                        Heap::current_class_register(count),
+                    ];
+                    if inlined || role != BodyRole::Method {
+                        words.push(Heap::operand_register(count));
+                    }
+                    if inlined || graph.reifying {
+                        words.push(Heap::machine_divorce(count).reified_register);
+                    }
+                    words.into_iter().map(move |word| scope.offset + word)
+                })
+                .filter(|word| !listed.contains(word))
+                .collect()
+        })
+        .collect()
+}
+
 /// The point the code's entry stands at: the body's own scope before its
 /// first instruction, every register in its frame word.
 fn entry_point(graph: &Graph) -> InterruptPoint {

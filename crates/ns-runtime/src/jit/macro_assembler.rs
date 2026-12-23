@@ -788,6 +788,11 @@ pub(crate) struct MacroAssembler {
     /// (`set_refuse_poll_entries`).
     #[cfg(test)]
     refuse_poll_entries: bool,
+    /// For each interrupt point of optimized code, the header words its
+    /// description leaves out, which a test fills after the point's call
+    /// (`set_unlisted_words`); `None` where none asks.
+    #[cfg(test)]
+    unlisted_words: Option<Vec<Vec<u16>>>,
     /// Whether optimized code counts its interrupt points down to a
     /// forced exit (`count_down_to_deoptimize`), as under
     /// `NS_NEXT_STRESS_DEOPT` -- and under `NS_NEXT_STRESS_INVALIDATE`,
@@ -908,6 +913,8 @@ impl MacroAssembler {
             exit_at_every_poll: super::stress_exit_from_env(),
             #[cfg(test)]
             refuse_poll_entries: false,
+            #[cfg(test)]
+            unlisted_words: None,
             deoptimize_by_countdown: false,
             count_down_at_entry: false,
             count_back_edges: false,
@@ -1221,6 +1228,44 @@ impl MacroAssembler {
     #[cfg(test)]
     pub(crate) fn set_refuse_poll_entries(&mut self, refuse: bool) {
         self.refuse_poll_entries = refuse;
+    }
+
+    /// Makes optimized code fill, after each call, the header words of its
+    /// frame that the call's description leaves out -- `words`, by the
+    /// point -- with a word no reader of them can take for its own: what
+    /// code goes on to read there, a collection under the call would have
+    /// left stale.
+    #[cfg(test)]
+    pub(crate) fn set_unlisted_words(&mut self, words: Option<Vec<Vec<u16>>>) {
+        self.unlisted_words = words;
+    }
+
+    /// Whether `set_unlisted_words` asked for the words to be filled.
+    #[cfg(test)]
+    pub(crate) fn fills_unlisted_words(&self) -> bool {
+        self.unlisted_words.is_some()
+    }
+
+    /// Fills the words `set_unlisted_words` gave the call just returned
+    /// from, once the frame register is the sender's again. The word is
+    /// `true`, an object the collector may trace and no class, closure or
+    /// frame object.
+    #[cfg(test)]
+    pub(crate) fn fill_unlisted_words(&mut self) {
+        let Site::Point(point) = self.site else {
+            return;
+        };
+        let words = self
+            .unlisted_words
+            .as_ref()
+            .and_then(|words| words.get(point as usize))
+            .cloned()
+            .unwrap_or_default();
+        let filler = i32::try_from(crate::heap::Immediate::boolean(true).bits())
+            .expect("internal: a Boolean is a small word");
+        for word in words {
+            self.store_physical_immediate(word, filler);
+        }
     }
 
     /// Whether `set_refuse_poll_entries` asked for no poll entries.

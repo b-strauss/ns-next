@@ -1278,8 +1278,8 @@ pub(crate) struct MachineFrame {
 /// superclass clause's tag -- or what the frame itself holds, written by
 /// its prologue -- an initializer's tag, which its code does not say,
 /// since one code can be two of its mixin's bodies, and a closure's
-/// operand, the closure the call handed over -- or the current class the
-/// call handed over, a factory's and an initializer's operand.
+/// operand, the closure the call handed over -- or the frame's current
+/// class, a factory's, an initializer's and a superclass clause's operand.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct MachineKind {
@@ -1353,12 +1353,12 @@ impl MachineKind {
         }
     }
 
-    /// A superclass clause's activation, on the class its operand names,
-    /// which the frame holds as a closure's holds its closure.
+    /// A superclass clause's activation, for the declaring class, its
+    /// current class.
     pub(crate) fn superclass_clause() -> MachineKind {
         MachineKind {
             tag: MachineKindTag::Constant(kind_tag::SUPERCLASS_CLAUSE),
-            operand: MachineOperand::Recorded,
+            operand: MachineOperand::CurrentClass,
         }
     }
 
@@ -9500,6 +9500,11 @@ impl<'gc> Heap<'gc> {
             .current_class
             .map_or(Word::NIL, |class| self.store(Value::object(class)));
         let (kind_tag, operand) = self.kind_words(header.kind);
+        debug_assert!(
+            !kind_tag::runs_for_its_current_class(kind_tag)
+                || operand.bits() == current_class.bits(),
+            "internal: a frame that runs for a class has it as its current class"
+        );
         // Only code that addresses its own slots pays for these reads; a
         // send to any other method tests one flag. The receiver's guard is
         // recorded only when its chain contains the entered level: a
@@ -11442,12 +11447,19 @@ impl<'gc> Heap<'gc> {
         self.check_activation(activation);
         let offset = activation.offset;
         let tag = self.stack.flags(offset).kind_tag;
-        let operand = self.stack.header_word(offset, frame_header::OPERAND);
+        let operand = self.stack.header_word(
+            offset,
+            if kind_tag::runs_for_its_current_class(tag) {
+                frame_header::CURRENT_CLASS
+            } else {
+                frame_header::OPERAND
+            },
+        );
         let object = || {
             self.object_handle(
                 operand
                     .object_offset()
-                    .expect("internal: the operand of a closure's or a class's frame names it"),
+                    .expect("internal: a closure's or a class's frame names it"),
             )
         };
         match tag {
@@ -11921,10 +11933,9 @@ impl<'gc> Heap<'gc> {
         argument_count + current_class
     }
 
-    /// The register number machine code reads a frame's operand at: the
-    /// header word `OPERAND` -- a block's frame's closure, a superclass
-    /// clause's class -- placed as `receiver_register` places the
-    /// receiver.
+    /// The register number machine code reads the closure of a block's
+    /// frame at: the header word `OPERAND`, placed as `receiver_register`
+    /// places the receiver.
     #[cfg(ns_jit)]
     pub(crate) fn operand_register(argument_count: u16) -> u16 {
         let Ok(operand) = u16::try_from(frame_header::OPERAND) else {
@@ -12654,6 +12665,35 @@ impl<'gc> Heap<'gc> {
             frame_header::PROGRAM_COUNTER,
             frames::number_word(u64::from(program_counter)),
         );
+    }
+
+    /// Fills the operand of `activation` with `true`, an object no reader
+    /// of an operand can take for its own: the word a collection under a
+    /// call of optimized code would leave stale.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn spoil_operand(&mut self, activation: ActivationReference) {
+        self.stack.set_header_word(
+            activation.offset,
+            frame_header::OPERAND,
+            Value::boolean(true).word(),
+        );
+    }
+
+    /// Writes the operand of `activation`, a frame the run loop entered
+    /// machine code at and an exit left, from its current class where its
+    /// kind runs for one: optimized code keeps the current class alone,
+    /// and from here on the collector traces every word of the header. The
+    /// header of a frame machine code pushed is written whole by the exit
+    /// (`write_machine_frame`).
+    #[cfg(ns_jit)]
+    pub(crate) fn restore_class_operand(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        let offset = activation.offset;
+        if kind_tag::runs_for_its_current_class(self.stack.flags(offset).kind_tag) {
+            let class = self.stack.header_word(offset, frame_header::CURRENT_CLASS);
+            self.stack
+                .set_header_word(offset, frame_header::OPERAND, class);
+        }
     }
 
     /// `Leaf::Divorce`: the divorce of `activation`'s frame object as its
@@ -13399,6 +13439,14 @@ impl<'gc> Heap<'gc> {
         loop {
             let start = stack.frame_start(offset);
             let header = offset as usize;
+            debug_assert!(
+                !kind_tag::runs_for_its_current_class(stack.flags(offset).kind_tag)
+                    || stack.header_word(offset, frame_header::OPERAND).bits()
+                        == stack
+                            .header_word(offset, frame_header::CURRENT_CLASS)
+                            .bits(),
+                "internal: a frame that runs for a class names another in its operand"
+            );
             let end = stack.window_end(offset);
             let (code_index, program_counter) = stack.stands_at(offset);
             let asked = stack.asks(stack.flags(offset).retains_registers, callee_delivers);
@@ -17819,6 +17867,52 @@ mod tests {
             notes_retained: false,
             caller,
         }
+    }
+
+    /// The operand of a frame that runs for a class is read by no one
+    /// while optimized code keeps the current class alone: the frame's kind
+    /// names that class, and an exit writes the operand from it, in the
+    /// header it writes whole and in one a push wrote.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn a_class_carrying_operand_is_taken_from_the_current_class() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Declaring");
+        let activation = heap
+            .push_activation(
+                ActivationHeader {
+                    kind: ActivationKind::SuperclassClause(class),
+                    ..suspendable_header(class, 1, first_above_header(1) + 1)
+                },
+                Arguments::Values(&[Value::small_integer(1)].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        let words = |heap: &Heap<'_>| {
+            [frame_header::OPERAND, frame_header::CURRENT_CLASS]
+                .map(|field| heap.stack.header_word(activation.offset, field).bits())
+        };
+
+        heap.spoil_operand(activation);
+        let ActivationKind::SuperclassClause(named) = heap.activation_kind(activation) else {
+            panic!("the frame runs a clause");
+        };
+        assert!(named.same(class));
+
+        heap.restore_class_operand(activation);
+        let [operand, current_class] = words(&heap);
+        assert_eq!(operand, current_class, "restored at an exit");
+
+        heap.spoil_operand(activation);
+        let written = MachineFrame {
+            kind: MachineKind::superclass_clause(),
+            ..machine_frame_of(&mut heap, activation, false, None)
+        };
+        let _ = heap.write_machine_frame(&written);
+        let [operand, current_class] = words(&heap);
+        assert_eq!(operand, current_class, "written with the header");
+        heap.pop_activation(activation);
     }
 
     /// A frame whose code reifies it keeps, when its header is written
@@ -23856,6 +23950,7 @@ mod tests {
                 .heap
                 .push_activation(
                     ActivationHeader {
+                        current_class: Some(object),
                         kind: ActivationKind::Factory(object),
                         ..header()
                     },

@@ -1933,6 +1933,11 @@ pub(crate) struct JitState {
     /// (`MacroAssembler::set_refuse_poll_entries`).
     #[cfg(all(test, ns_jit))]
     pub(crate) refuse_poll_entries: bool,
+    /// Whether optimized code compiled from now on fills the header words
+    /// no description lists after every call
+    /// (`MacroAssembler::set_unlisted_words`).
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fill_unlisted_words: bool,
     /// Whether every optimized twin compiled from now on is refused, as
     /// a compile the zone could never hold is, so that a test reaches a
     /// copy whose twin was refused for good (`optimized_twin`).
@@ -2428,6 +2433,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
+            #[cfg(all(test, ns_jit))]
+            fill_unlisted_words: false,
             #[cfg(all(test, ns_jit))]
             refuse_optimized_twins: false,
             #[cfg(all(test, ns_jit))]
@@ -3724,6 +3731,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
+            #[cfg(all(test, ns_jit))]
+            fill_unlisted_words: false,
             #[cfg(all(test, ns_jit))]
             refuse_optimized_twins: false,
             #[cfg(all(test, ns_jit))]
@@ -7871,6 +7880,8 @@ fn optimize(
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
+    #[cfg(test)]
+    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Vec::new));
     let role = baseline::BodyRole::of_code(code, method.is_some());
     // What the copy inlined -- its scopes, type-case arms, eliminated
     // blocks and sites -- counted once it is installed.
@@ -8462,6 +8473,8 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
+    #[cfg(test)]
+    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Vec::new));
     let started = std::time::Instant::now();
     let tree = optimizing::tree::SnapshotTree::take(
         &code,
@@ -10113,6 +10126,7 @@ fn enter_machine_code(
             value: block.get(BlockWord::ExitProgramCounter.index()),
         };
     }
+    mutator.heap.restore_class_operand(activation);
     // The innermost frame the exit materialized, or the entry's when no
     // compiled frame lay above it.
     let (innermost, optimized) = match mutator.jit.take_walked() {
@@ -14741,6 +14755,77 @@ mod tests {
             // which a retained frame keeps.
             code.local_count = 14;
             Rc::new(code)
+        }
+
+        /// The frame object machine code makes of a superclass clause's
+        /// frame names the class the frame has as its current class, not
+        /// what its operand holds.
+        // spec: vm.machine.optimized-frame-is-interpreters
+        #[test]
+        fn a_clauses_frame_object_names_its_current_class() {
+            let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
+            interpreter.set_jit_enabled(true);
+            interpreter.enter(|mutator| {
+                let method = body_making_a_closure();
+                let instructions = method.instructions();
+                let code = Rc::new(CompiledCode::new(
+                    CodeKind::SuperclassClause,
+                    instructions[2..].to_vec(),
+                    0,
+                    14,
+                    0,
+                    Vec::new(),
+                    ns_syntax::Span::new(0, 0),
+                ));
+                for _ in 0..2 {
+                    note_entry(
+                        &mut mutator.jit,
+                        &code,
+                        FeedbackBase::NOT_ASSIGNED,
+                        None,
+                        None,
+                        crate::trace_events::CompileTrigger::Entry,
+                    );
+                }
+                let class = mutator.builtin_class(crate::types::BuiltinClass::Object);
+                let activation = mutator
+                    .heap
+                    .push_activation(
+                        crate::heap::ActivationHeader {
+                            receiver: crate::Value::nil(),
+                            current_class: Some(class),
+                            kind: crate::types::ActivationKind::SuperclassClause(class),
+                            method: None,
+                            feedback_base: FeedbackBase::NOT_ASSIGNED,
+                            code: Rc::clone(&code),
+                            then: crate::types::Continuation::Deliver,
+                            counted: true,
+                        },
+                        crate::interpreter::Arguments::NONE,
+                        code.registers_above_header(),
+                    )
+                    .unwrap_or_else(|_| panic!("the stack holds the frame"));
+                mutator.heap.spoil_operand(activation);
+                let register_base = mutator.heap.activation_register_base(activation);
+                let crate::jit::Resumption::Returned { .. } =
+                    crate::jit::entered(mutator, activation, &code, register_base)
+                else {
+                    panic!("the body makes its block and returns in machine code");
+                };
+                let base = mutator.heap.activation_register_base(activation);
+                let block = mutator.heap.register(base, 13).as_object();
+                let block = block.expect("the block the body made");
+                let frame = mutator.heap.closure_captured_frame(block);
+                let frame = frame.expect("the block's home");
+                let crate::types::FrameKind::SuperclassClause(named) =
+                    mutator.heap.frame_kind(frame)
+                else {
+                    panic!("the frame object is a clause's");
+                };
+                assert!(named.same(class), "it names the declaring class");
+                mutator.heap.restore_class_operand(activation);
+                mutator.heap.pop_activation(activation);
+            });
         }
 
         /// The return of a frame running its body's twin divorces the

@@ -14756,10 +14756,21 @@ return divorces. In any other copy that word holds whatever the stack
 did, so it is never named. Beside that map, for each scope whose run
 decides, stands a second with the word and the bit, of what the frame
 holds then and not otherwise, left out where that is nothing. The
-header's other words hold no pointer the code reads: numbers, `nil`, and
-in a body that is no block an operand that follows from the class. An
-inlined scope's current class is computed before each instruction that
-reads it.
+header's other words hold nothing anyone reads as a pointer: numbers,
+`nil`, and the operand of an initializer's, a factory's or a superclass
+clause's frame, which is its current class once more
+(`kind_tag::runs_for_its_current_class`). Whoever asks such a frame what
+it runs reads the current class -- its kind (`Heap::activation_kind`),
+the frame object machine code makes of it -- and an exit writes the
+operand from it, in the header it writes whole and in the one the run
+loop's push wrote (`Heap::restore_class_operand`), since from there on
+the collector traces every word; a debug build holds the two equal at
+each push and each trace. An inlined scope's current class is computed
+before each instruction that reads it. A test fills every such word the
+description leaves out as each call returns, in the lean copy and the
+twin of every kind of body that gets one, and the program answers what
+the interpreter does
+(`a_header_word_no_description_lists_is_read_by_no_one`).
 
 One address can be met in two ways. A call returns to it, and the value is
 delivered: the callee has its arguments, and the caller needs them no

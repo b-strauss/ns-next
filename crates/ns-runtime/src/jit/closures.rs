@@ -403,9 +403,9 @@ fn reify_frame(body: &mut BodyAssembler, site: usize, registers: &ClosureRegiste
 /// program counter just stored; the body's code id; the kind and its
 /// operand, as the frame's machine kind says them (`MachineKind`) -- a
 /// method's, a factory's and a superclass clause's constants, an
-/// initializer's from its flags word, a factory's and an initializer's
-/// operand the current class, a block's and a clause's the header's
-/// operand; continuable; married to the frame's own offset.
+/// initializer's from its flags word, a factory's, an initializer's and a
+/// clause's operand the current class, a block's the header's operand;
+/// continuable; married to the frame's own offset.
 fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureRegisters) {
     let layout = Heap::machine_layout();
     let kinds = Heap::machine_frame_kinds();
@@ -492,7 +492,7 @@ fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureR
             macro_assembler
                 .assembler()
                 .move_immediate(value, kinds.superclass_clause);
-            Some(operand)
+            Some(current_class)
         }
     };
     let assembler = macro_assembler.assembler();

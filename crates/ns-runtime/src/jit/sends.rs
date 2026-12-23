@@ -1160,6 +1160,8 @@ pub(super) fn call_decided(
     macro_assembler
         .assembler()
         .add_immediate(roles.frame, -slots);
+    #[cfg(test)]
+    macro_assembler.fill_unlisted_words();
     #[cfg(debug_assertions)]
     give_back_dead_registers(body, argument_base.saturating_add(count));
     #[cfg(not(debug_assertions))]
@@ -1448,6 +1450,8 @@ fn send_through_cell(
     macro_assembler
         .assembler()
         .add_immediate(roles.frame, -slots);
+    #[cfg(test)]
+    macro_assembler.fill_unlisted_words();
     #[cfg(debug_assertions)]
     give_back_dead_registers(body, argument_base + count);
     #[cfg(not(debug_assertions))]

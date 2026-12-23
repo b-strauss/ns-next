@@ -93,7 +93,8 @@ pub(super) mod frame_header {
     /// The class object, or nil for a top-level activation.
     pub const CURRENT_CLASS: usize = 1;
     /// The closure object of a block frame, the class of a class-carrying
-    /// kind, the selector as a `SmallInteger` of a method frame, nil
+    /// kind, its current class again
+    /// (`kind_tag::runs_for_its_current_class`), the selector as a `SmallInteger` of a method frame, nil
     /// otherwise.
     pub const OPERAND: usize = 2;
     /// The married frame object, or nil.
@@ -158,6 +159,22 @@ pub(super) mod kind_tag {
     pub const SUPERCLASS_CLAUSE: u8 = 6;
     /// `ActivationKind::Factory`; the operand holds the class.
     pub const FACTORY: u8 = 7;
+
+    /// Whether the operand of a frame of the kind `tag` is the class it
+    /// runs for, which every push hands it as its current class too, and
+    /// which nothing changes in the one word alone: whoever asks reads the
+    /// current class, the one of the two a frame of optimized code keeps
+    /// (`jit/optimizing/description.rs`).
+    pub const fn runs_for_its_current_class(tag: u8) -> bool {
+        matches!(
+            tag,
+            INITIALIZER_FULL
+                | INITIALIZER_OWN_PART
+                | INITIALIZER_STANDALONE
+                | SUPERCLASS_CLAUSE
+                | FACTORY
+        )
+    }
 }
 
 /// Where each field of `FrameFlags` sits in the flags word's
