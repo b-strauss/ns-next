@@ -8519,12 +8519,12 @@ The geometric mean over the twenty-three sources is -54.6% against
   build a side, where three iterations took 283 and 248.
 - **A lookup by a code address remembers the body it found** (`5ba66627`;
   `r[vm.machine.frame-names-body-by-code]`; "The code zone", the lookup by an
-  address inside the code). The step, initializer and own-slot leaves find
-  their calling body by the code's own address, which the return-address table
-  does not hold, so each searched the installed bodies; DeltaBlue made about
-  2.7 million such lookups a run and spent about a sixth of its time in the
-  search, which the twins lengthened. DeltaBlue is 12.6% faster than t15, and
-  CD, Json and DeltaBlueTon80 3.7% to 4.2%, by the same table.
+  address inside the code). A leaf that finds its calling body by the code's
+  own address, which the return-address table does not hold, searched the
+  installed bodies; DeltaBlue made about 2.7 million such lookups a run and
+  spent about a sixth of its time in the search, which the twins lengthened.
+  DeltaBlue is 12.6% faster than t15, and CD, Json and DeltaBlueTon80 3.7% to
+  4.2%, by the same table.
 - **A frame reifies only in its body's twin.** `bench_recursion`'s
   `fib:` runs lean on its Boolean path, 2.7% faster than t15, which paid
   the reifying prologue and the stored program counters there.
@@ -12537,10 +12537,10 @@ Four rules keep the path in registers, and a gate holds them.
   a callee it cannot see, so a function may also be held to never
   calling a named callee: `materialize::leaf_frame`, which every leaf
   that works in its compiled frame passes through, calls neither
-  `JitState::body_of` nor `upgraded`, both `#[inline(always)]`, since through memory their
-  `Option<Installed>` -- written field by field, read back as one word
-  -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
-  tier's foundation moved").
+  `JitState::body_of` nor `upgraded`, both `#[inline(always)]`, since
+  through memory their `Option<Installed>` -- written field by field,
+  read back as one word -- stalled a tenth of `bench_new2`'s samples
+  ("What the optimizing tier's foundation moved").
 
 Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
 three values of the send, push and return path cross by value through
@@ -18986,13 +18986,13 @@ that make everything that grows reclaimable (plan
   - A freed body is skipped by every lookup (`installed`,
     `installed_body_at`, `body_of`, `return_site`) until the next
     compaction reclaims its bytes.
-  - A lookup by an address inside the code -- which the step,
-    initializer and own-slot leaves make, handed the code's own address
-    rather than a call's return address, which `returns` records --
-    goes through a direct-mapped table of 256 remembered answers
-    (`jit::BodyLookup`) before it searches the installed bodies. An
-    answer is only a hint: it is taken when the body it names still
-    holds the address and is not freed, which only the body holding it
+  - A lookup by an address inside the code -- which the step and
+    initializer leaves make, handed the code's own address rather than a
+    call's return address, which `returns` records -- goes through a
+    direct-mapped table of 256 remembered answers (`jit::BodyLookup`)
+    before it searches the installed bodies. An answer is only a hint:
+    it is taken when the body it names still holds the address and is not
+    freed, which only the body holding it
     can be, since installed bodies never overlap, so no compaction, free
     or zone replacement has to clear the table. DeltaBlue made about 2.7
     million such lookups a run and spent about a sixth of its time in

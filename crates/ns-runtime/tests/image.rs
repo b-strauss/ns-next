@@ -2206,18 +2206,19 @@ const OWN_SLOTS_OVER_A_BASE: &str = indoc! {"
 "};
 
 /// `source`, `OWN_SLOTS_OVER_A_BASE` or a variant of it, as `image::load`
-/// answers it with `doctor`'s edit of `Derived`, its bodies optimized after
-/// a few turns where `optimized` says so and interpreted otherwise, with an
-/// instance of `Derived` and the class.
+/// answers it with `doctor`'s edit of the nested class `doctored`, its bodies
+/// optimized after a few turns where `optimized` says so and interpreted
+/// otherwise, with an instance of `Derived` and that class.
 fn loaded_over_a_base(
     source: &str,
+    doctored: &str,
     doctor: impl FnOnce(Mixin) -> Mixin,
     optimized: bool,
 ) -> (image::LoadedImage, Root, Root) {
     let (mut interpreter, class) = load(source);
     let bytes = interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        let doctored = with_nested(mutator.heap(), class, "Derived", doctor);
+        let doctored = with_nested(mutator.heap(), class, doctored, doctor);
         install_mixin(mutator, class, doctored);
         snapshot_one(mutator, false, "t.ns", class, &[]).expect("snapshot")
     });
@@ -2264,9 +2265,13 @@ fn run_over_a_base(loaded: &mut image::LoadedImage, derived: &Root, number: i64)
         .enter(|mutator| mutator.fetch(&answer).as_small_integer())
 }
 
-/// `OWN_SLOTS_OVER_A_BASE` loaded with a `store` that stores each number
-/// of `stores` into the own slot beside it and answers the last.
-fn loaded_storing(stores: &[(u32, i64)], optimized: bool) -> (image::LoadedImage, Root, Root) {
+/// `source` loaded with a `store` in its class `declaring` that stores each
+/// number of `stores` into the own slot beside it and answers the last.
+fn loaded_storing(
+    (source, declaring): (&str, &str),
+    stores: &[(u32, i64)],
+    optimized: bool,
+) -> (image::LoadedImage, Root, Root) {
     let mut instructions = Vec::new();
     for (own_index, number) in stores {
         instructions.push(Instruction::LoadLiteral {
@@ -2292,21 +2297,30 @@ fn loaded_storing(stores: &[(u32, i64)], optimized: bool) -> (image::LoadedImage
         Span::new(0, 0),
     ));
     loaded_over_a_base(
-        OWN_SLOTS_OVER_A_BASE,
-        |derived| with_method_code(derived, "store", body),
+        source,
+        declaring,
+        |mixin| with_method_code(mixin, "store", body),
         optimized,
     )
 }
 
-/// Holds an optimized `run:`, `store` a store into `b` inlined in it, to
-/// the interpreter's answer for each of `numbers`.
-fn an_inlined_store_stays_in_its_level(numbers: impl Iterator<Item = i64>) {
-    let (mut interpreted, reference, _) = loaded_storing(&[(0, 99)], false);
-    let (mut optimized, derived, class) = loaded_storing(&[(0, 99)], true);
+/// Holds an optimized `run:` of `source`, `store` of its class `declaring`
+/// inlined in it with every body on the way there, `bodies` in all, to the
+/// interpreter's answer for each of `numbers`, which is `answer`. `store`
+/// stores 99 into the first slot its class declares.
+fn an_inlined_store_stays_in_its_level(
+    (source, declaring): (&str, &str),
+    bodies: usize,
+    answer: i64,
+    numbers: impl Iterator<Item = i64>,
+) {
+    let stores = [(0, 99)];
+    let (mut interpreted, reference, _) = loaded_storing((source, declaring), &stores, false);
+    let (mut optimized, derived, class) = loaded_storing((source, declaring), &stores, true);
     let mut inlined = false;
     for number in numbers {
         let expected = run_over_a_base(&mut interpreted, &reference, number);
-        assert_eq!(expected, Some(1_099_003), "interpreted, {number}");
+        assert_eq!(expected, Some(answer), "interpreted, {number}");
         assert_eq!(
             run_over_a_base(&mut optimized, &derived, number),
             expected,
@@ -2317,7 +2331,7 @@ fn an_inlined_store_stays_in_its_level(numbers: impl Iterator<Item = i64>) {
             &class,
             MethodSide::Instance,
             Symbol::intern("run:"),
-        ) > 0;
+        ) >= bodies;
     }
     if optimized.interpreter.jit_unavailable().is_none() {
         assert!(inlined, "`store` is inlined into `run:`");
@@ -2332,7 +2346,8 @@ fn an_inlined_store_stays_in_its_level(numbers: impl Iterator<Item = i64>) {
 // spec: vm.machine.inlined-scope-current-class
 #[test]
 fn an_inlined_own_slot_store_ignores_an_ancestor_s_id_a_popped_frame_left() {
-    an_inlined_store_stays_in_its_level(0..700);
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    an_inlined_store_stays_in_its_level(store, 1, 1_099_003, 0..700);
 }
 
 /// The same where the number is no application's id, one past 32 bits.
@@ -2340,7 +2355,103 @@ fn an_inlined_own_slot_store_ignores_an_ancestor_s_id_a_popped_frame_left() {
 // spec: vm.machine.inlined-scope-current-class
 #[test]
 fn an_inlined_own_slot_store_ignores_a_number_past_every_id_a_popped_frame_left() {
-    an_inlined_store_stays_in_its_level([1 << 40, 1 << 32, -1].into_iter());
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    let numbers = [1 << 40, 1 << 32, -1].into_iter();
+    an_inlined_store_stays_in_its_level(store, 1, 1_099_003, numbers);
+}
+
+/// `OWN_SLOTS_OVER_A_BASE` with a `store` in `Base` too, `run:` sending
+/// `send` where it sends `self store`.
+fn with_a_store_in_the_base(send: &str) -> String {
+    OWN_SLOTS_OVER_A_BASE
+        .replacen(
+            "public a ::= 1. |\n  ) ()",
+            "public a ::= 1. |\n  ) (\n    store = (\n      ^1\n    )\n  )",
+            1,
+        )
+        .replace("self store.", send)
+}
+
+/// The same where the lookup finds the method in the superclass: it stores
+/// into the slot of its own class, `a`, never into the receiver's class's,
+/// whose id a popped frame left there among the numbers.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_found_in_a_superclass_takes_the_superclass_s_level() {
+    let source = with_a_store_in_the_base("self store.").replace(
+        "    store = (\n      ^1\n    )\n    public run:",
+        "    public run:",
+    );
+    assert_eq!(source.matches(" store = (").count(), 1, "`Base`'s alone");
+    an_inlined_store_stays_in_its_level((&source, "Base"), 1, 99_002_003, 0..700);
+}
+
+/// The same where a `super` send finds it, past the receiver's class's own
+/// method of the selector.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_a_super_send_finds_takes_the_level_above() {
+    let source = with_a_store_in_the_base("super store.");
+    assert_eq!(source.matches(" store = (").count(), 2, "one in each class");
+    an_inlined_store_stays_in_its_level((&source, "Base"), 1, 99_002_003, 0..700);
+}
+
+/// `Storing`, whose own slot is `b`, applied twice below `Derived`: over
+/// `Base` by `Once`, whose `below` answers and `storeBelow` stores into the
+/// lower application's `b`, and over `Once` by `Derived`. `run:` sends what
+/// stands for `self store` and answers the digits of `a`, the lower `b` and
+/// the upper one.
+fn with_a_mixin_applied_twice(send: &str) -> String {
+    let derived = "public class Derived = Base new (\n    \
+                   | public b ::= 2. public c ::= 3. |\n  ) (";
+    let own_store = "    store = (\n      ^1\n    )\n";
+    let source = OWN_SLOTS_OVER_A_BASE;
+    assert!(source.contains(derived) && source.contains(own_store));
+    let twice = indoc! {"
+        public class Storing = Object new (
+          | public b ::= 2. |
+        ) (
+          store = (
+            ^1
+          )
+        )
+        public class Once = Base new <: Storing new () (
+          below = (
+            ^super b
+          )
+          storeBelow = (
+            ^super store
+          )
+        )
+        public class Derived = Once new <: Storing new () (
+    "};
+    source
+        .replace(own_store, "")
+        .replace(derived, twice.trim_end())
+        .replace("(b * 1000) + c", "(self below * 1000) + b")
+        .replace("self store.", send)
+}
+
+/// The same where the method's mixin is applied twice in the chain: a send
+/// to `self` finds the upper application, whose slot alone it stores into.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_of_a_mixin_applied_twice_takes_the_upper_level() {
+    let source = with_a_mixin_applied_twice("self store.");
+    an_inlined_store_stays_in_its_level((&source, "Storing"), 1, 1_002_099, 0..700);
+}
+
+/// And a `super` send from between the two applications finds the lower one,
+/// its scope inlined in an inlined scope whose own level is another.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_of_a_mixin_applied_twice_takes_the_lower_level() {
+    let source = with_a_mixin_applied_twice("self storeBelow.");
+    an_inlined_store_stays_in_its_level((&source, "Storing"), 2, 1_099_002, 0..700);
 }
 
 /// `code`, each block in it at any depth that only answers a literal made to
@@ -2400,6 +2511,7 @@ fn an_own_slot_store_of_an_inlined_block_takes_its_current_class_s_level() {
     let load = |optimized| {
         loaded_over_a_base(
             &source,
+            "Derived",
             |derived| {
                 let selector = Symbol::intern("run:");
                 let run =
@@ -2433,8 +2545,9 @@ fn an_own_slot_store_of_an_inlined_block_takes_its_current_class_s_level() {
 #[test]
 fn an_exit_out_of_an_inlined_own_slot_scope_goes_on_at_its_level() {
     let stores = [(0, 99), (1, 77), (0, 98), (1, 76)];
-    let (mut interpreted, reference, _) = loaded_storing(&stores, false);
-    let (mut optimized, derived, _) = loaded_storing(&stores, true);
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    let (mut interpreted, reference, _) = loaded_storing(store, &stores, false);
+    let (mut optimized, derived, _) = loaded_storing(store, &stores, true);
     // The caches say what each send reaches before the first body is
     // optimized.
     optimized.interpreter.set_optimization_budget(i64::MAX);

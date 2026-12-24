@@ -3991,15 +3991,15 @@ const BODY_LOOKUP_ENTRIES: usize = 256;
 
 /// The bodies the last lookups by an address inside the code found, one
 /// per entry an offset hashes to, each its index in `JitState::bodies`
-/// plus one, 0 for none. The step, initializer and own-slot leaves are
-/// handed the code's own address, which the call returns do not record,
-/// and DeltaBlue spent about a sixth of its time in the binary search
-/// over the installed bodies their lookups made, a search a twin per
-/// closure-making body lengthened. An entry is a hint, never trusted: it
-/// answers only when the body it names still holds the offset and is not
-/// freed, and only the body holding an offset can, since live installed
-/// bodies never overlap -- so a compaction, a free or a replaced zone,
-/// which move, free or drop bodies, need not clear it.
+/// plus one, 0 for none. The step and initializer leaves look their body
+/// up by the code's own address, which the call returns do not record, and
+/// DeltaBlue spent about a sixth of its time in the binary search over the
+/// installed bodies such lookups made, a search a twin per closure-making
+/// body lengthened. An entry is a hint, never trusted: it answers only
+/// when the body it names still holds the offset and is not freed, and
+/// only the body holding an offset can, since live installed bodies never
+/// overlap -- so a compaction, a free or a replaced zone, which move, free
+/// or drop bodies, need not clear it.
 struct BodyLookup {
     entries: [Cell<u32>; BODY_LOOKUP_ENTRIES],
     /// The lookups that searched `bodies`, every one the entries did not
@@ -12832,10 +12832,10 @@ mod tests {
             }
         }
 
-        /// A lookup by an address inside the code, which the step,
-        /// initializer and own-slot leaves make, searches the installed
-        /// bodies once per address, and its remembered answer is never
-        /// trusted past the body's being freed.
+        /// A lookup by an address inside the code, which the step and
+        /// initializer leaves make, searches the installed bodies once per
+        /// address, and its remembered answer is never trusted past the
+        /// body's being freed.
         #[test]
         fn a_lookup_by_a_code_address_searches_once_and_never_answers_a_freed_body() {
             let mut state = JitState::for_test(1 << 16, false);
