@@ -12135,11 +12135,13 @@ from its own start (`Reservation::suffix_split_mut`), leaves them within
 about 2% (measured 2026-12-24, `NS_NEXT_NO_JIT=1`, three builds a side, an
 interim measurement: `bench_recursion.ns` -0.1%, `bench_loop.ns` -1.3%,
 Richards +1.0%, DeltaBlue +0.9%, `bench_while.ns` +2.0%, `bench_signal.ns`
-+2.2%), and compiled code, which addresses either way in one instruction and
-whose prologue lost four, level or faster but for `bench_signal.ns`, whose
-handler search the interpreter runs (+2.2%). It is no pointer: it
-survives the stack's reservation committing more and a move, which touches no
-register window, and so it sits in `FrameRegisters` across a safepoint. It
++2.2%). Compiled code, which addresses either way in one instruction and
+whose prologue lost three to four, ran between 8.8% faster
+(`bench_running_maximum.ns`) and 3.9% slower (`bench_recursion.ns`), the
+builds separated for the worse only on `bench_signal.ns` (+2.2%), whose
+cause was not looked for. It is no pointer: it survives the stack's
+reservation committing more and a move, which touches no register window,
+and so it sits in `FrameRegisters` across a safepoint. It
 carries the danger an `ActivationReference` does
 (`r[vm.handle.activation-never-stored]`) -- once its activation is popped, the
 next one at that depth reuses the window -- so in a debug build it carries its
