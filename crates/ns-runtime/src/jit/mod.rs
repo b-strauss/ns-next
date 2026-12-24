@@ -914,8 +914,8 @@ impl Default for JitSlot {
 }
 
 impl JitSlot {
-    /// The dead registers the body keeps for the optimizing compiles, found
-    /// under `keeps_every_variable`.
+    /// The dead registers the body keeps for the optimizing compiles, if
+    /// they were found under `keeps_every_variable`.
     pub(crate) fn kept_dead_sets(
         &self,
         keeps_every_variable: bool,
@@ -926,14 +926,20 @@ impl JitSlot {
             .map(|(_, forms)| forms.clone())
     }
 
-    /// Keeps `forms`, found under `keeps_every_variable`, in place of those
-    /// kept before.
+    /// Keeps `forms`, found under `keeps_every_variable`. Called by
+    /// `leftovers::KeptSets::keep_dead_sets` alone, which has counted them.
     pub(crate) fn keep_dead_sets(
         &self,
         keeps_every_variable: bool,
         forms: &optimizing::snapshot::DeadForms,
     ) {
         *self.dead_sets.borrow_mut() = Some((keeps_every_variable, forms.clone()));
+    }
+
+    /// Forgets what `keep_dead_sets` kept, and answers it, for its count to
+    /// be given back.
+    pub(crate) fn forget_dead_sets(&self) -> Option<optimizing::snapshot::DeadForms> {
+        self.dead_sets.take().map(|(_, forms)| forms)
     }
 }
 

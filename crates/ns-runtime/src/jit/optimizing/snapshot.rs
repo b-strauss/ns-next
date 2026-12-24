@@ -22,7 +22,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
     IntegerOperation, Literal, falls_through, jump_target,
-    leftovers::{ANSWER_LIMIT, Asked},
+    leftovers::{ANSWER_LIMIT, Asked, KeptSets},
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -1370,6 +1370,13 @@ impl DeadSets {
         self.ranges.len() as u64
     }
 
+    /// How much memory the sets take, in ranges: where each of them ends
+    /// takes as much as a range.
+    pub(crate) fn room(&self) -> u64 {
+        const { assert!(size_of::<u32>() == size_of::<Range<u16>>()) };
+        self.range_count() + self.ends.len() as u64
+    }
+
     /// The set at `index` of `ends`; none for one a test's sets do not have.
     fn set(&self, index: usize) -> &[Range<u16>] {
         let Some(end) = self.ends.get(index) else {
@@ -1399,10 +1406,9 @@ impl DeadSets {
 pub(crate) type DeadForms = (Arc<DeadSets>, Option<Arc<DeadSets>>);
 
 /// How many ranges an instruction a body's dead registers may come to, both
-/// forms together, for the body to keep them (`JitSlot::keep_dead_sets`), so
-/// that what the bodies of a crafted image keep is linear in their
-/// instructions. Every compiled body the tests know stays below it
-/// (`every_body_there_is_fits_one_compile`).
+/// forms together, for the body to keep them (`KeptSets::keep_dead_sets`), so
+/// that no crafted body takes the room of every other. Every compiled body
+/// the tests know stays below it (`every_body_there_is_fits_one_compile`).
 pub(crate) const KEPT_RANGES_AN_INSTRUCTION: u64 = 64;
 
 /// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
@@ -1415,10 +1421,12 @@ pub(crate) const KEPT_RANGES_AN_INSTRUCTION: u64 = 64;
 /// The body keeps them for the next compile that looks at it: a compile
 /// takes a snapshot of every body it may inline, the same ones again and
 /// again, and finding their sets afresh took a sixth of the optimizer's
-/// time.
+/// time. It keeps them where `kept`, the heap's, has room for them, and has
+/// them found afresh each time where it has none.
 pub(crate) fn dead_sets_of(
     code: &CompiledCode,
     keeps_every_variable: bool,
+    kept: &KeptSets,
     left: &mut RangesLeft,
 ) -> Option<DeadForms> {
     let ranges_of = |(dead, nilled): &DeadForms| {
@@ -1430,7 +1438,7 @@ pub(crate) fn dead_sets_of(
             let forms = found_dead_sets(code, keeps_every_variable, left)?;
             let most = code.instruction_count() as u64 * KEPT_RANGES_AN_INSTRUCTION;
             if ranges_of(&forms) <= most {
-                code.jit.keep_dead_sets(keeps_every_variable, &forms);
+                kept.keep_dead_sets(code, keeps_every_variable, &forms);
             }
             forms
         }
@@ -1552,7 +1560,8 @@ impl Snapshot {
         heap: &Heap,
         left: &mut RangesLeft,
     ) -> bool {
-        let Some((dead, nilled)) = dead_sets_of(code, heap.keeps_every_variable(), left) else {
+        let found = dead_sets_of(code, heap.keeps_every_variable(), heap.kept_sets(), left);
+        let Some((dead, nilled)) = found else {
             return false;
         };
         (self.dead, self.nilled) = (dead, nilled);

@@ -64,6 +64,7 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use crate::hash::IdentityMap;
+use crate::jit::optimizing::snapshot::DeadForms;
 
 use super::{
     CodeKind, CompiledCode, HEADER_REGISTERS, INSTRUCTION_LIMIT, InlinedLifetime, Instruction,
@@ -396,7 +397,7 @@ pub(crate) enum Ended {
 /// What has been asked of one body's registers, each set under the program
 /// counter and the question it was asked with, filled the first time and
 /// kept for every collection after: a frame's cost is then a lookup and the
-/// writes of its nils. Only the sets are kept, never a pass's bitsets.
+/// writes of its dead registers. Only the sets are kept, never a pass's bitsets.
 ///
 /// What it can reach, per body: one entry per program counter and question
 /// a frame was met with, each 24 bytes and 4 per range of its set, at most
@@ -515,8 +516,9 @@ impl RegisterSets {
 
     /// The answers to `asks`, ascending, about `code`, whose instructions
     /// are `instructions`, but for the ended temporaries
-    /// (`Ended::LeftOut`), keeping none of them: what a snapshot, which owns
-    /// its copy, asks at every instruction. `None` for a body whose tainted
+    /// (`Ended::LeftOut`), keeping none of them here: what a snapshot asks at
+    /// every instruction, whose own form of them the body keeps apart
+    /// (`KeptSets::keep_dead_sets`). `None` for a body whose tainted
     /// registers alone come to more than `ANSWER_LIMIT` ranges there, or
     /// whose answers hold more than `left`, what the compile may still take:
     /// no program's bodies come near either together.
@@ -554,7 +556,8 @@ impl RegisterSets {
 ///   compiled one has, keeps its answers for good, as long as such bodies
 ///   hold no more than `ANSWER_LIMIT` together. No program comes near that:
 ///   every body there is, asked at every instruction as a snapshot asks,
-///   holds less than half of it (`every_body_there_is_fits_one_compile`).
+///   holds less than half of it, and all of them find room for what they
+///   keep for the compiles (`every_body_there_is_fits_one_compile`).
 /// - Every other body shares one `ANSWER_LIMIT` with its like. Where an
 ///   answer finds no room, all of theirs go, so that asking again costs a
 ///   pass, never memory; a walk of the stack fills as many of the questions
@@ -562,12 +565,18 @@ impl RegisterSets {
 ///   (`heap::fill_missing_sets`), and so passes all of them before it fills
 ///   again.
 ///
-/// Both are counted as they are filled, and not given back when a body goes:
+/// What a body keeps for the optimizing compiles that look at it is held for
+/// good beside the first ones' answers and counted with them
+/// (`keep_dead_sets`), so that a heap's bodies keep two `ANSWER_LIMIT`s and
+/// no more, whoever asked.
+///
+/// All are counted as they are filled, and not given back when a body goes:
 /// that only makes a body share room, or the sharing ones lose their answers,
-/// sooner than it must, and costs a pass.
+/// or a compile find a body's afresh, sooner than it must, and costs a pass.
 #[derive(Default)]
 pub(crate) struct KeptSets {
-    /// How many ranges are held for good.
+    /// How many ranges are held for good, for the collector and for the
+    /// optimizing compiles.
     for_good: Cell<u64>,
     /// How much of the shared room is taken.
     taken: Cell<u64>,
@@ -583,7 +592,19 @@ impl KeptSets {
     /// crafted image come to.
     #[cfg(test)]
     pub(crate) fn exhaust_what_is_held_for_good(&self) {
-        self.for_good.set(ANSWER_LIMIT);
+        self.hold_for_good(ANSWER_LIMIT);
+    }
+
+    /// Counts `ranges` as held for good.
+    #[cfg(test)]
+    pub(crate) fn hold_for_good(&self, ranges: u64) {
+        self.for_good.set(ranges);
+    }
+
+    /// How many ranges are held for good.
+    #[cfg(test)]
+    pub(crate) fn held_for_good(&self) -> u64 {
+        self.for_good.get()
     }
 
     /// How much room the bodies that share it have.
@@ -690,6 +711,33 @@ impl KeptSets {
         }
     }
 
+    /// Has `code` keep `forms`, found under `keeps_every_variable`, for the
+    /// next optimizing compile that looks at it, in place of those it kept,
+    /// where what is held for good leaves room for them. A body that finds
+    /// none keeps none, and each compile finds them afresh, which costs a
+    /// pass and changes no answer.
+    pub(crate) fn keep_dead_sets(
+        &self,
+        code: &CompiledCode,
+        keeps_every_variable: bool,
+        forms: &DeadForms,
+    ) {
+        self.forget_dead_sets(code);
+        let held = self.for_good.get().saturating_add(room_of_forms(forms));
+        if held <= ANSWER_LIMIT {
+            self.for_good.set(held);
+            code.jit.keep_dead_sets(keeps_every_variable, forms);
+        }
+    }
+
+    /// Forgets the dead sets `code` keeps, and gives their room back.
+    fn forget_dead_sets(&self, code: &CompiledCode) {
+        if let Some(forms) = code.jit.forget_dead_sets() {
+            let left = self.for_good.get().saturating_sub(room_of_forms(&forms));
+            self.for_good.set(left);
+        }
+    }
+
     /// Lists `code` among the bodies that share room. Those gone meanwhile
     /// are dropped before the list grows, since each keeps its memory while
     /// it is listed.
@@ -710,7 +758,13 @@ impl KeptSets {
             self.for_good.set(self.for_good.get().saturating_sub(held));
         }
         code.register_sets.clear();
+        self.forget_dead_sets(code);
     }
+}
+
+/// How much room `forms` take, in ranges.
+fn room_of_forms((dead, nilled): &DeadForms) -> u64 {
+    dead.room() + nilled.as_ref().map_or(0, |nilled| nilled.room())
 }
 
 /// A copy of a body is asked afresh.
@@ -747,9 +801,8 @@ impl MostRanges {
 }
 
 /// The registers of `code`, whose instructions are `instructions`, that
-/// hold nothing its body still needs, for each
-/// of `asks`, which are ascending, as sorted disjoint ranges, from one pass
-/// each way.
+/// hold nothing its body still needs, for each of `asks`, which are
+/// ascending, as sorted disjoint ranges, from one pass each way.
 ///
 /// A register is *dead* where no path reads it before writing it, where it
 /// is tainted (`tainted_at`), or where it is an inlined block's and the
@@ -879,7 +932,8 @@ pub(crate) fn answer_all(
 ///   optimized or inlined (`RegisterSets::answer`);
 /// - what one optimizing compile holds, the snapshots of every body,
 ///   question and form and the graph's copies (`snapshot::RangesLeft`);
-/// - the sets a heap's bodies keep for the collector for good, together, and
+/// - the sets a heap's bodies keep for good, for the collector and for the
+///   optimizing compiles, together, and
 /// - those the other bodies share the room of (`KeptSets`).
 ///
 /// The largest compiled body the tests know, of 619 instructions and 633

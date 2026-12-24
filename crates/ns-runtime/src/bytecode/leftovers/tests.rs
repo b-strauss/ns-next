@@ -2927,6 +2927,7 @@ pub(crate) fn a_method_making(blocks: Vec<Rc<CompiledCode>>) -> CompiledCode {
 fn every_body_there_is_fits_one_compile() {
     use crate::jit::optimizing::snapshot::{KEPT_RANGES_AN_INSTRUCTION, RangesLeft, dead_sets_of};
     let mut left = RangesLeft::of_a_compile();
+    let kept = KeptSets::default();
     let (mut bodies, mut held, mut most_tainted) = (0usize, 0u64, 0u64);
     let mut most_an_instruction = 0u64;
     for_each_body_below(
@@ -2934,7 +2935,7 @@ fn every_body_there_is_fits_one_compile() {
         |label, code| {
             bodies += 1;
             most_tainted = most_tainted.max(tainted_ranges(code));
-            let Some((dead, nilled)) = dead_sets_of(code, false, &mut left) else {
+            let Some((dead, nilled)) = dead_sets_of(code, false, &kept, &mut left) else {
                 panic!("{label} is refused after {bodies} bodies");
             };
             let ranges = dead.range_count() + nilled.map_or(0, |nilled| nilled.range_count());
@@ -2949,7 +2950,8 @@ fn every_body_there_is_fits_one_compile() {
     );
     eprintln!(
         "{bodies} bodies hold {held} ranges, at most {most_tainted} tainted in one, \
-         {most_an_instruction} an instruction"
+         {most_an_instruction} an instruction; kept, they take the room of {}",
+        kept.held_for_good()
     );
     assert!(most_an_instruction <= KEPT_RANGES_AN_INSTRUCTION);
     assert!(held <= ANSWER_LIMIT / 2);
@@ -2968,9 +2970,10 @@ fn every_body_there_is_fits_one_compile() {
 fn a_body_keeps_its_dead_registers_apart_by_what_is_kept() {
     use crate::jit::optimizing::snapshot::{RangesLeft, dead_sets_of};
     let code = retaining_in_stripes(40);
+    let kept = KeptSets::default();
     let found = |code: &CompiledCode, keeps_every_variable| {
-        dead_sets_of(code, keeps_every_variable, &mut RangesLeft::of_a_compile())
-            .expect("a small body")
+        let mut left = RangesLeft::of_a_compile();
+        dead_sets_of(code, keeps_every_variable, &kept, &mut left).expect("a small body")
     };
     let needed = found(&code.clone(), false);
     let every = found(&code.clone(), true);
@@ -2985,6 +2988,144 @@ fn a_body_keeps_its_dead_registers_apart_by_what_is_kept() {
     }
     let held = needed.0.range_count() + needed.1.map_or(0, |nilled| nilled.range_count());
     assert!(code.jit.kept_dead_sets(false).is_some());
-    assert!(dead_sets_of(&code, false, &mut RangesLeft::with(held)).is_some());
-    assert!(dead_sets_of(&code, false, &mut RangesLeft::with(held - 1)).is_none());
+    assert!(dead_sets_of(&code, false, &kept, &mut RangesLeft::with(held)).is_some());
+    assert!(dead_sets_of(&code, false, &kept, &mut RangesLeft::with(held - 1)).is_none());
+}
+
+/// What the bodies keep for the optimizing compiles is counted in the room
+/// a heap's kept answers have, so that a crafted image's many bodies, each
+/// of which may keep its own, hold no more together. A body that finds no
+/// room left keeps none, and is described as one that does: its registers
+/// are found afresh at every compile.
+#[cfg(ns_jit)]
+// spec: image.untrusted
+#[test]
+fn a_full_room_keeps_no_dead_registers_and_changes_none() {
+    use crate::jit::optimizing::snapshot::{DeadSets, RangesLeft, dead_sets_of};
+    let found = |code: &CompiledCode, kept: &KeptSets| {
+        dead_sets_of(code, false, kept, &mut RangesLeft::of_a_compile()).expect("a small body")
+    };
+    let first = retaining_in_stripes(40);
+    let kept = KeptSets::default();
+    let wanted = found(&first, &kept);
+    let room = wanted.0.room() + wanted.1.as_deref().map_or(0, DeadSets::room);
+    assert!(first.jit.kept_dead_sets(false).is_some());
+    assert_eq!(kept.held_for_good(), room, "what is kept is counted");
+
+    // Room for two more and not for a third.
+    kept.hold_for_good(ANSWER_LIMIT - 2 * room - 1);
+    for (another, keeps) in [true, true, false, false].into_iter().enumerate() {
+        let code = first.clone();
+        for compile in 0..2 {
+            assert_eq!(found(&code, &kept), wanted, "{another}, compile {compile}");
+            assert_eq!(
+                code.jit.kept_dead_sets(false).is_some(),
+                keeps,
+                "{another}, compile {compile}"
+            );
+            assert!(kept.held_for_good() <= ANSWER_LIMIT);
+        }
+    }
+
+    // The sets of the other rule take the place of those kept, and a body
+    // that forgets its own gives their room back.
+    let kept = KeptSets::default();
+    let code = first.clone();
+    for _ in 0..3 {
+        let every = dead_sets_of(&code, true, &kept, &mut RangesLeft::of_a_compile())
+            .expect("a small body");
+        assert!(every.1.is_none());
+        assert_eq!(kept.held_for_good(), every.0.room());
+        found(&code, &kept);
+        assert_eq!(kept.held_for_good(), room);
+    }
+    kept.forget(&code);
+    assert_eq!(kept.held_for_good(), 0);
+    assert!(code.jit.kept_dead_sets(false).is_none());
+}
+
+/// `join_into` answers what the sort would, whatever of two sorted lists
+/// overlap, touch, contain one another or are alone, and leaves nothing of
+/// what the buffer held.
+#[test]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "a set of one range of registers"
+)]
+fn a_join_of_two_sorted_lists_is_the_sorted_one() {
+    type Registers<'a> = &'a [Range<u16>];
+    let cases: [(Registers, Registers, Registers); 9] = [
+        (&[], &[], &[]),
+        (&[3..5], &[], &[3..5]),
+        (&[], &[3..5], &[3..5]),
+        // Apart, adjacent either way, overlapping, one inside the other.
+        (&[1..2], &[3..4], &[1..2, 3..4]),
+        (&[1..3], &[3..4], &[1..4]),
+        (&[3..4], &[1..3], &[1..4]),
+        (&[1..4], &[2..6], &[1..6]),
+        (&[1..9], &[2..3, 5..6], &[1..9]),
+        // One that joins two of the other list, and one past the end.
+        (&[1..2, 5..6], &[2..5, 7..8], &[1..6, 7..8]),
+    ];
+    let mut into = vec![40..50];
+    for (first, second, wanted) in cases {
+        join_into(&mut into, first, second.iter().cloned());
+        assert_eq!(into, wanted, "{first:?} and {second:?}");
+    }
+
+    // Every pair of sets of six registers.
+    let ranges_of = |set: u8| {
+        joined(
+            (0..6u16)
+                .filter(|register| set >> register & 1 == 1)
+                .map(|register| register..register + 1)
+                .collect(),
+        )
+    };
+    for first in 0..64 {
+        for second in 0..64 {
+            join_into(&mut into, &ranges_of(first), ranges_of(second).into_iter());
+            assert_eq!(into, ranges_of(first | second), "{first:b} and {second:b}");
+        }
+    }
+}
+
+/// `SortedRanges::outside` names the registers of the window no range holds:
+/// for ranges at and across its edges, adjacent, past it, and for a window
+/// that is empty or lies inside a range.
+#[test]
+fn the_registers_outside_the_ranges_are_those_none_holds() {
+    let ranges = SortedRanges::from_ranges(vec![2..4, 4..6, 9..10, 14..20, 30..31]);
+    assert_eq!(ranges.len(), 4, "the adjacent ones are one");
+    let outside = |within: Range<u16>| ranges.outside(within).collect::<Vec<u16>>();
+    assert_eq!(outside(0..12), [0, 1, 6, 7, 8, 10, 11]);
+    assert_eq!(
+        outside(3..9),
+        [6, 7, 8],
+        "one ends in it, one begins past it"
+    );
+    assert_eq!(outside(15..18), [], "inside a range");
+    assert_eq!(outside(7..7), [], "empty");
+    assert_eq!(outside(3..3), [], "empty inside a range");
+    for start in 0..35 {
+        for end in start..35 {
+            let wanted: Vec<u16> = (start..end)
+                .filter(|register| !ranges.contains(*register))
+                .collect();
+            assert_eq!(outside(start..end), wanted, "{start}..{end}");
+        }
+    }
+    let none = SortedRanges::default();
+    assert_eq!(none.outside(3..6).collect::<Vec<u16>>(), [3, 4, 5]);
+    let last = u16::MAX - 2..u16::MAX;
+    assert_eq!(
+        none.outside(last.clone()).collect::<Vec<u16>>(),
+        [u16::MAX - 2, u16::MAX - 1]
+    );
+    assert_eq!(
+        SortedRanges::from_ranges(vec![last.clone()])
+            .outside(last)
+            .count(),
+        0
+    );
 }

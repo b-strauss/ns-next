@@ -736,6 +736,7 @@ pub(crate) fn test_snapshot_within(
     let (dead, nilled) = snapshot::dead_sets_of(
         &code,
         false,
+        &crate::bytecode::leftovers::KeptSets::default(),
         &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
     )
     .expect("a compiled body is snapshotted");

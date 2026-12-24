@@ -948,8 +948,20 @@ check").
   too little of it left shares the others' room from then on; no program
   comes near it, since every body of the goldens, the corpus, `benchmarks/`
   and the core library, asked at every instruction as a snapshot asks, holds
-  less than half of it together (`every_body_there_is_fits_one_compile`). So a heap keeps no
-  more than 64 MiB of ranges, whatever it loads.
+  less than half of it together (`every_body_there_is_fits_one_compile`).
+
+  A body also keeps its answers for the optimizing compiles that look at
+  it, in a form of their own (`JitSlot::dead_sets`; `snapshot::DeadSets`):
+  4 bytes a range and 8 an instruction, twice that for a body with a block
+  that names its registers. They are counted, before they are kept, in the
+  same room as what is held for good (`KeptSets::keep_dead_sets`), and a
+  body that finds too little of it left keeps none, so that each compile
+  finds them afresh, which costs a pass over the body and changes no
+  answer. A debugger's attachment forgets them and gives their room back.
+  Of the benchmark programs CD keeps the most, 310 KiB for 573 bodies, all
+  held for good there under 1% of the room; Havlak keeps 71 KiB, DeltaBlue
+  49 KiB, the others at most 33 KiB each. So a heap keeps no more than 64 MiB
+  of ranges, whatever it loads and whoever asks.
 
   A frame object traced as it lies takes no dropped register either: a
   suspension copies the frame's registers less those the pre-pass would

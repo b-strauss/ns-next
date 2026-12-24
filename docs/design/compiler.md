@@ -1319,10 +1319,11 @@ Its readers go through the body's kept answers
   ([memory.md](memory.md), "What the collector traces");
 - a divorce asks `Returned`: all but what the body's blocks name by
   reference, which is all anything reads of a returned frame;
-- the optimizing tier's snapshot asks at every instruction at once and
-  keeps nothing in the body (`CompiledCode::answer_registers_at`), its
-  answers without the stretches of the inlined blocks
-  ([execution.md](execution.md), "The snapshot");
+- the optimizing tier's snapshot asks at every instruction at once
+  (`CompiledCode::answer_registers_at`), its answers without the stretches
+  of the inlined blocks, which the body keeps in a form of their own for
+  the next compile (`leftovers::KeptSets::keep_dead_sets`;
+  [execution.md](execution.md), "The snapshot");
 - while a debugger keeps every variable, all of them ask `Tainted`, which
   is what a callee leaves and the ended evaluations' alone, and the
   debugger's readers always do: they tell a register that holds no value

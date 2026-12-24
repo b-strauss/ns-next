@@ -4325,6 +4325,7 @@ mod tests {
 
     use super::build_speculating as build;
     use crate::Symbol;
+    use crate::bytecode::leftovers::KeptSets;
     use crate::bytecode::{
         CallSite, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal,
     };
@@ -4354,8 +4355,13 @@ mod tests {
             Vec::new(),
             Span::new(0, 0),
         );
-        let (dead, nilled) = dead_sets_of(&code, false, &mut RangesLeft::of_a_compile())
-            .expect("a compiled body is snapshotted");
+        let (dead, nilled) = dead_sets_of(
+            &code,
+            false,
+            &KeptSets::default(),
+            &mut RangesLeft::of_a_compile(),
+        )
+        .expect("a compiled body is snapshotted");
         Snapshot {
             code_id: CodeId::from_raw(0),
             facts: BodyFacts::of_code(&code),

@@ -13538,10 +13538,13 @@ A compile snapshots every body it may inline, and the next compile the same
 ones again, so a body keeps its dead registers once a snapshot found them
 (`JitSlot::kept_dead_sets`, `snapshot::dead_sets_of`): they follow from its
 instructions and from whether every variable is kept, which is kept with
-them. A body keeps them only up to `KEPT_RANGES_AN_INSTRUCTION` ranges an
-instruction, so that what a crafted image's bodies keep is linear in their
-instructions, and a compile counts them against what it may hold
-(`RangesLeft`) whether they were kept or found.
+them. What the bodies of a heap keep is counted in the room its kept answers
+have (`leftovers::KeptSets::keep_dead_sets`; [memory.md](memory.md), "What
+the collector traces"), and a body keeps them only while there is room and
+only up to `KEPT_RANGES_AN_INSTRUCTION` ranges an instruction; one that keeps
+none is described alike, its registers found afresh at every compile. A
+compile counts them against what it may hold (`RangesLeft`) whether they were
+kept or found.
 
 **Here the feedback is read as layout**
 (`r[vm.machine.feedback-decides-layout]`), and as each site's executed

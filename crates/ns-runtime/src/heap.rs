@@ -9916,6 +9916,13 @@ impl<'gc> Heap<'gc> {
         (!word.is_dead_register()).then(|| self.load(word))
     }
 
+    /// What the bodies keep of their registers' answers, for an optimizing
+    /// compile to have one keep what it found
+    /// (`leftovers::KeptSets::keep_dead_sets`).
+    pub(crate) fn kept_sets(&self) -> &KeptSets {
+        &self.tables.kept_sets
+    }
+
     /// Decides `keeps_every_variable` from here on, and forgets every set
     /// of registers a body kept for the other answer.
     pub(crate) fn set_keeps_every_variable(&mut self, keeps: bool) {
