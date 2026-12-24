@@ -38,7 +38,7 @@ that cannot name its code is describing an intention, and should say so.
 
 ## Principles
 
-Five rules decide between design options before any aspect's own reasoning
+Six rules decide between design options before any aspect's own reasoning
 does.
 
 **The specification is a requirement.** Behaviour the specification requires
@@ -78,6 +78,16 @@ the unsafe code is confined to where it is needed, as `crates/ns-memory` is
 other crates is an engineering choice, not an axiom: an option is never ruled
 out merely because it needs `unsafe`; the argument against it has to name the
 guarantee it gives up or the complexity it adds.
+
+**Nothing grows faster than its input.** Time, memory and generated code grow
+at most linearly with the size of the program, the image or the input. Where
+that cannot be had, the design names the bound that holds the growth. A test
+compares counted steps at one size and at twice that size, never times. That a
+shape is rare is no reason to leave it out: a program that nests deeply or
+declares a thousand names is valid, and where the compiler does not finish
+([issue
+380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md))
+its user sees a hang and no error.
 
 ## The map
 

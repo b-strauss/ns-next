@@ -62,7 +62,9 @@ principles that decide between options are in `docs/design/README.md`,
    option again: lay out the alternative to it beside the others, with its
    costs, and say which reason fell. Where the reasons still hold, say so in
    one line, so that the user sees the assumption was checked, not inherited.
-4. **The cost of each option**: the hot-path cost, the memory, and what it
+4. **The cost of each option**: the hot-path cost, the memory, how time,
+   memory and generated code grow with the size of the program, the image or
+   the input and what bounds that growth, and what it
    does to the work that is planned. Collect that work before the options
    are laid out, from `docs/OPEN-WORK.md`, `docs/ROADMAP.md` and the open
    issues -- an image of a running program, an interpreter in machine code,
