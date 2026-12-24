@@ -35,7 +35,7 @@
 //! takes the shadow and stores the word it answers into every register
 //! bound to the value, a `Copy` of a value with a shadow copies the word,
 //! and a register the frame needs no more keeps no shadow, since the
-//! collector's pre-pass may nil its word.
+//! collector's pre-pass may drop its word.
 use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -183,7 +183,7 @@ impl Binding {
     /// A register whose frame word holds what no one may read: one the
     /// frame needs no more where ways in that bind it differently
     /// meet, whose bindings are therefore not written back -- the
-    /// collector's pre-pass nils the word at every interrupt point until
+    /// collector's pre-pass drops the word at every interrupt point until
     /// the register is written again, and no instruction reads it before.
     pub(crate) const STALE: Binding = Binding {
         value: None,
@@ -371,7 +371,7 @@ pub(crate) fn copied_shadow(
 /// bound to a `Float64` whose frame word holds nothing of it -- so that
 /// the collector, which may run under the node, reads no word the
 /// interpreter's frame no longer holds -- but for one the frame
-/// needs no more there, whose word the pre-pass nils.
+/// needs no more there, whose word the pre-pass drops.
 pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) -> Vec<u16> {
     let Node::Frame { kept, .. } = node else {
         return Vec::new();
@@ -401,7 +401,7 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
 /// node `node`: those its frame needs no more once a callee of the
 /// instruction has its arguments, and those of ended stretches
 /// (`Graph::lost_at`). A register only a block reading the frame by
-/// reference may still read is none of them, although the pre-pass nils it
+/// reference may still read is none of them, although the pre-pass drops it
 /// in a frame that made no such block: code goes on past the node only
 /// where no collection ran under it, since a collection finds every
 /// compiled frame materialized
@@ -573,7 +573,7 @@ fn unwritten_shadow(graph: &Graph, held: Binding, source: ValueId) -> Option<Val
 /// `bind` at a frame node that keeps registers: a register the node
 /// keeps is one its instruction leaves alone -- its binding, and its frame
 /// word, stay as they are, but for the mark its write-back stores, and a
-/// shadow the collector's pre-pass may nil under it -- and every other is
+/// shadow the collector's pre-pass may drop under it -- and every other is
 /// its frame word.
 #[inline(never)]
 fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept: &[u16]) {
@@ -865,7 +865,7 @@ fn join_registers<const FLOATS: bool>(
             *slot = match agreed.value {
                 // Asked only of a `Float64`'s binding: every other
                 // binding's shadow is its frame word's, which the
-                // pre-pass nils only where `tops.dead` says.
+                // pre-pass drops only where `tops.dead` says.
                 Some(value) if FLOATS && graph.is_float(value) => {
                     agreed.with_shadow(if tops.get().lost(register) {
                         Shadow::None
@@ -903,14 +903,14 @@ impl Tops {
         u16::try_from(register).is_ok_and(|register| self.dead.contains(register))
     }
 
-    /// Whether the collector's pre-pass may nil `register`'s word at the
-    /// top: dead, or of an ended stretch.
+    /// Whether `register`'s word holds nothing of a value any more at the
+    /// top: dead, or of an ended stretch (`Graph::lost_at`).
     fn lost(&self, register: usize) -> bool {
         u16::try_from(register).is_ok_and(|register| self.lost.contains(register))
     }
 
-    /// The registers whose words the collector's pre-pass may nil at the
-    /// top.
+    /// The registers whose words hold nothing of a value any more at the
+    /// top (`Graph::lost_at`).
     pub(crate) fn lost_ranges(&self) -> impl Iterator<Item = &Range<u16>> {
         self.lost.iter()
     }
@@ -1741,7 +1741,7 @@ pub(crate) mod tests {
             for (register, slot) in joined.iter_mut().enumerate() {
                 // Asked only of a `Float64`'s binding: the ranges are many, the
                 // registers more, and every other binding's shadow is its frame
-                // word's, which the pre-pass nils only where `dead` says.
+                // word's, which the pre-pass drops only where `dead` says.
                 let lost = || {
                     u16::try_from(register).is_ok_and(|register| {
                         dead.iter()

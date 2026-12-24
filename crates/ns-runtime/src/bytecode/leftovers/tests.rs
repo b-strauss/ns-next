@@ -2337,7 +2337,7 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
     // r14 is an inlined block's, live at 1 and 2 alone, and a block names it
     // by reference. `check` holds only the registers an instruction names in
     // its own frame to the lifetimes, so it accepts the body, but the
-    // collector nils r14 outside the stretch whatever a block may still
+    // collector drops r14 outside the stretch whatever a block may still
     // read. The leftover wins in `answer_all` too, as the frame holds
     // nothing there to keep. So the decoder refuses the name itself.
     let naming = block(vec![
@@ -2960,7 +2960,7 @@ fn every_body_there_is_fits_one_compile() {
 
 /// A body keeps its dead registers for the next compile, and never answers
 /// one that keeps every variable with those of one that does not: that
-/// compile's code would read a register the pre-pass has nilled. A kept
+/// compile's code would read a register the pre-pass has dropped. A kept
 /// answer is taken off what the compile may hold as a found one is, or a
 /// body met before would pass its bound.
 #[cfg(ns_jit)]

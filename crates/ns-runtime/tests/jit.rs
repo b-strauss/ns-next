@@ -2617,7 +2617,7 @@ ns_runtime::for_each_lowering! {
 /// A loop whose body is split at a conditional's fallback path: its
 /// inlined blocks' temporaries -- `held`, `receiver` and their vector --
 /// live only within their stretches, so at the loop's head, past the
-/// turn's last read of them, the collector's pre-pass nils their frame
+/// turn's last read of them, the collector's pre-pass drops their frame
 /// words.
 #[cfg(debug_assertions)]
 const A_SPLIT_LOOP_BODY: &str = indoc! {"
@@ -2652,7 +2652,7 @@ const A_SPLIT_LOOP_BODY: &str = indoc! {"
 ns_runtime::for_each_lowering! {
     /// A frame interpreted at the loop's backward jump switches into the
     /// optimized copy at the poll of its head after a collection there,
-    /// which nilled the words of the inlined blocks' temporaries: the
+    /// which dropped the words of the inlined blocks' temporaries: the
     /// poll's entry reads none of them back, and the sum is the
     /// interpreter's.
     #[cfg(debug_assertions)]
@@ -15706,7 +15706,7 @@ ns_runtime::for_each_lowering! {
     /// stress mode the frame goes back in at every poll -- the load of the
     /// slot `index` the loop stores, which crosses the back edge bound to
     /// a scratch register alone, whose frame word the collector's pre-pass
-    /// nils, is read past the poll by no code but its own stores, and is
+    /// drops, is read past the poll by no code but its own stores, and is
     /// `nil` at the poll's entry -- and under the deopt stress mode its
     /// forced exits at the polls go on in baseline code. Both answer the
     /// interpreter's. Debug builds only, where a test sets the scavenge

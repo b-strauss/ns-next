@@ -9470,7 +9470,7 @@ fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
     // Each reads register 14 where the collector's pre-pass may have set
     // it to nil -- which a debug build poisons, whose read it refuses: past
     // its stretch; in one entered without a write of it; after a write
-    // outside it, where the pre-pass may nil it before the next
+    // outside it, where the pre-pass may drop it before the next
     // instruction; and at a loop's head, which its back edge reaches from
     // past the stretch.
     let load = |destination| Instruction::LoadLiteral {
@@ -9517,7 +9517,7 @@ fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
         assert_eq!(
             error.to_string(),
             format!(
-                "register r14, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+                "register r14, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector drop it"
             )
         );
     }
@@ -10257,7 +10257,7 @@ fn tables_naming(index: u16) -> Vec<(u16, decode::DecodedCodeTable)> {
 
 /// An inlined block's register is dead outside its lifetimes, and a block
 /// that names it by reference may be stored and run there, after the
-/// collector set it to nil: a body that names one is refused wherever the
+/// collector drop it: a body that names one is refused wherever the
 /// name stands, a load or a store, from a block, from a block inside a
 /// block and from the body's own frame. A named local beside it is not.
 // spec: bytecode.verify.outer-locals

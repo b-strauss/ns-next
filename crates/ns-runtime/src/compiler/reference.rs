@@ -1635,7 +1635,7 @@ fn check_shape(instructions: &[Instruction], first_scratch: u16) {
 /// follows the control flow, back edges and the entry state included --
 /// and with it the optimized lowering's inlined lifetimes, `lifetimes`:
 /// no instruction reads an inlined block's register where the collector's
-/// pre-pass may have nilled it (`r[vm.compiler.inlined-temporaries-fresh]`).
+/// pre-pass may have dropped it (`r[vm.compiler.inlined-temporaries-fresh]`).
 pub(super) fn check_leftovers(
     instructions: &[Instruction],
     local_count: u16,

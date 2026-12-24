@@ -264,7 +264,7 @@ impl RunMode for Counting {
 /// Nothing resumes a raising activation, since an `Error` is not resumable
 /// and a handler's `retry` or `return:` pops it, but it stays on the stack
 /// below the error's `signal` while the handler runs, and a collection
-/// meanwhile nils its registers as of the instruction its header stores
+/// meanwhile drops its registers as of the instruction its header stores
 /// (`Heap::trace_stack`): as of an earlier send, the registers that send's
 /// callee covered and the frame wrote before it would be kept as live,
 /// and whatever the callee left in them with them. Nothing reads

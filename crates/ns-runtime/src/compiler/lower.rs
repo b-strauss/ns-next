@@ -3112,7 +3112,7 @@ impl<'a> Lowerer<'a> {
                 // The evaluation's vector is the copy's alone, and dead
                 // past the evaluation's stretch: a later evaluation starts
                 // in the first copy, which never reads it, and the
-                // collector's pre-pass nils it wherever a frame stands
+                // collector's pre-pass drops it wherever a frame stands
                 // outside every stretch.
                 self.vectorized.pop();
                 let join = self.here();
@@ -3432,13 +3432,13 @@ impl<'a> Lowerer<'a> {
     /// its result, or tested it: from the instructions with which each
     /// evaluation writes its temporaries afresh to here its temporaries and
     /// its vector register live, and nowhere past it,
-    /// so that the collector's pre-pass nils what an ended evaluation left
+    /// so that the collector's pre-pass drops what an ended evaluation left
     /// in them, as a real block's activation keeps nothing once it returned
     /// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`,
-    /// `r[runtime.memory.weak]`). No instruction nils them: the next
+    /// `r[runtime.memory.weak]`). No instruction clears them: the next
     /// evaluation writes them afresh before it reads them, and no reader of
     /// a frame's registers but the program -- the debugger, a frame object,
-    /// an evaluation at a stop -- reads one where the pre-pass would nil it
+    /// an evaluation at a stop -- reads one where the pre-pass would drop it
     /// (`Heap::tainted_before`). Answers the blocks closed.
     fn close_inlined_evaluations(&mut self, mark: usize) -> Vec<Span> {
         let end = self.here();
@@ -3875,7 +3875,7 @@ impl<'a> Lowerer<'a> {
 
     /// `lower_while`'s loop, its back edge to its own head and its exit to
     /// its own end where `own`, and otherwise, for a fragment, both left
-    /// for the caller to patch, and no temporary nilled at its end, which
+    /// for the caller to patch, and no temporary cleared at its end, which
     /// no path reaches.
     fn lower_loop(
         &mut self,

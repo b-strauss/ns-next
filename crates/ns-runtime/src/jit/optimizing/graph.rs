@@ -140,7 +140,7 @@ pub(crate) struct GraphScope {
     /// The registers its frame needs no more at each of the body's
     /// instructions, in its own numbering (`Snapshot::dead`).
     pub(crate) dead: Arc<DeadSets>,
-    /// Those the collector's pre-pass may nil in it (`Snapshot::nilled`).
+    /// Those the collector's pre-pass may drop in it (`Snapshot::nilled`).
     pub(crate) nilled: Option<Arc<DeadSets>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`Snapshot::inlined_lifetimes`).
@@ -1507,7 +1507,7 @@ impl Graph {
         self.dead_at(scope, program_counter)
     }
 
-    /// The physical registers whose words the collector's pre-pass may nil
+    /// The physical registers whose words the collector's pre-pass may drop
     /// while a frame stands before the instruction at `program_counter` of
     /// `scope`, or in the send it is (`Standing`); none for a graph that
     /// knows no scope.
@@ -1787,10 +1787,10 @@ enum Asked {
     /// Those, and the registers of the inlined blocks whose stretches have
     /// ended. A frame word `Nilled` holds beside these is one only a block
     /// reading the frame by reference may still read: the pre-pass keeps it
-    /// where the frame made such a block, and where it nils it, nobody
+    /// where the frame made such a block, and where it drops it, nobody
     /// reads the `nil`.
     Lost,
-    /// Those the collector's pre-pass may nil, and so no fewer: in a frame
+    /// Those the collector's pre-pass may drop, and so no fewer: in a frame
     /// that made no block naming its registers by reference, all it needs
     /// no more in that form, and the registers of the inlined blocks whose
     /// stretches have ended, which `Dead` leaves out since a stretch does
@@ -1827,7 +1827,7 @@ pub(crate) fn dead_at(scopes: &[GraphScope], scope: ScopeId, program_counter: u3
     )
 }
 
-/// The physical registers whose words the collector's pre-pass may nil
+/// The physical registers whose words the collector's pre-pass may drop
 /// where `dead_at` answers those needed no more, never fewer
 /// (`Asked::Nilled`).
 pub(crate) fn nilled_at(

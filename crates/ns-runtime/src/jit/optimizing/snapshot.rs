@@ -1179,7 +1179,7 @@ pub(crate) struct Snapshot {
     /// point owes the frame word of every other register its value
     /// (`metadata::verify_allocation`).
     pub(crate) dead: Arc<DeadSets>,
-    /// Those the collector's pre-pass may nil in a frame that made no such
+    /// Those the collector's pre-pass may drop in a frame that made no such
     /// block, where they are more than `dead` says; `None` where they are
     /// the same.
     pub(crate) nilled: Option<Arc<DeadSets>>,
@@ -1190,7 +1190,7 @@ pub(crate) struct Snapshot {
     pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
-    /// pre-pass nils those registers too, so a frame keeps no word of
+    /// pre-pass drops those registers too, so a frame keeps no word of
     /// theirs there (`metadata::kept_at`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// The program counters of the loop heads whose entry check trapped
@@ -1263,7 +1263,7 @@ fn super_sends_read_as_never_run() -> bool {
 /// snapshots of a body share (`dead_sets_of`). Not the
 /// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
 /// check holds every edge to the dead set at its successor's top, which a
-/// stretch does not follow; the collector's pre-pass nils those registers
+/// stretch does not follow; the collector's pre-pass drops those registers
 /// in the frame all the same (`graph::nilled_at`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeadSets {

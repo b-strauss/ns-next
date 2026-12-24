@@ -34,13 +34,13 @@
 //!
 //! `check` also holds a body to its inlined lifetimes (`InlinedLifetime`):
 //! wherever the pass stands in no stretch of an inlined block's, the
-//! block's registers are tainted, as the collector's pre-pass nils them
+//! block's registers are tainted, as the collector's pre-pass drops them
 //! there, and a write there cleans none of them, since the pre-pass may
 //! nil them before the next instruction as well; inside a stretch a write
 //! cleans one. A loop head is tainted, besides, with the registers of every
 //! block that stands in a stretch there that ends inside the loop, which
 //! the back edge can bring around. So a body that reads such a register
-//! where the pre-pass may have nilled it is refused as one that reads a
+//! where the pre-pass may have dropped it is refused as one that reads a
 //! leftover is.
 //!
 //! The decoder's refusal (`image::decode`'s `verify_body`) and a debug
@@ -121,7 +121,7 @@ pub(crate) enum LeftoverRefusal {
     /// or a word the push left there.
     Read { instruction: u32, register: u16 },
     /// `instruction` reads `register`, an inlined block's temporary, where
-    /// the collector's pre-pass may have nilled it: past every stretch of
+    /// the collector's pre-pass may have dropped it: past every stretch of
     /// the block's, or in one the evaluation entered without writing it.
     EndedRead { instruction: u32, register: u16 },
     /// At `instruction` the body passes what no compiled body reaches:
@@ -176,8 +176,8 @@ type Tainted = (Vec<Vec<Range<u16>>>, bool);
 /// before it writes it.
 ///
 /// It is asked only of a body `check` accepted, at program counters within
-/// it: the pre-pass nils what it answers, so an answer past the truth
-/// would nil a live register, and `RegisterSets` checks a body before it
+/// it: the pre-pass drops what it answers, so an answer past the truth
+/// would drop a live register, and `RegisterSets` checks a body before it
 /// asks. Of any other body, and at a program counter past the body, which
 /// a debug build refuses, it answers every scratch register, what the
 /// decoder may assume.
@@ -235,7 +235,7 @@ pub(crate) fn tainted_at(
 /// temporaries live in no stretch of `lifetimes` there added: a frame
 /// standing there reads none of them before its block's next evaluation
 /// writes them afresh, so they are as dead as a callee's leftovers, and
-/// whatever an ended evaluation left in them is nilled with those
+/// whatever an ended evaluation left in them is dropped with those
 /// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`). The
 /// answer is sorted and disjoint again, adjacent ranges joined.
 /// `lifetimes` is in canonical order, so that one block's stretches stand
@@ -409,7 +409,7 @@ pub(crate) enum Ended {
 pub(crate) struct RegisterSets {
     /// Whether `check` accepted the body, asked at the first fill: the
     /// shipped code is decoded from the embedded artifact unverified, and
-    /// a set of a body `check` refuses would nil live registers.
+    /// a set of a body `check` refuses would drop live registers.
     checked: Cell<bool>,
     /// Whether the body is past what the backward pass may cost, so that
     /// no later fill weighs it again.

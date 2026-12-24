@@ -600,7 +600,7 @@ simultaneous clause's futures resolved at its end. The capture analysis keys suc
 a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
 locals', counting only the loops inside the block, since each evaluation has its
 own; a block made in one evaluation is handed a copy or that evaluation's vector.
-The frame keeps nothing an ended evaluation held, and no instruction nils
+The frame keeps nothing an ended evaluation held, and no instruction clears
 it: the body carries its *inlined lifetimes* (`CompiledCode::inlined_lifetimes`,
 `bytecode::InlinedLifetime`; `r[bytecode.register.inlined-lifetimes]`), the
 stretches of instructions over which each block's registers live, from the
@@ -612,7 +612,7 @@ path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
 to every set `KeptSets::registers_at` answers, so the collector's pre-pass
-nils them, and a suspension's copy and the debugger's reads take nothing
+drops them, and a suspension's copy and the debugger's reads take nothing
 from them. A returned frame that keeps its registers keeps none of an inlined
 block's in its frame object, wherever it returned (`Heap::divorce`): every
 block made inside one holds a copy or the evaluation's vector, so nothing
@@ -622,12 +622,12 @@ analysis's answers without the stretches (`Ended::LeftOut`): its allocation
 is checked edge by edge against a dead set that follows control flow, which
 a stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
-writes it, whose frame word the pre-pass nils at the next collection all
+writes it, whose frame word the pre-pass drops at the next collection all
 the same, and which a poll's entry therefore never reads back
 (`metadata::kept_at`). The leftover analysis holds every body to them in
 the pass that checks its leftovers (`bytecode::leftovers::check`, given the
 lifetimes): outside every stretch of a block's, its registers are tainted
-and a write there cleans none, since the pre-pass may nil it before the next
+and a write there cleans none, since the pre-pass may drop it before the next
 instruction; a loop's head is tainted with the registers of every block whose
 stretch there ends inside the loop; a read of a tainted one is refused --
 a compiler defect in a debug build's check of every body, an image's
@@ -1453,7 +1453,7 @@ and hand-built bodies in `leftovers/tests.rs` pin each case above.
 A body that named an inlined block's temporary by reference would break
 the equations: `check` holds to the lifetimes only the registers an
 instruction names in its own frame, and the temporary is dead outside its
-stretches all the same, as the collector nils it there
+stretches all the same, as the collector drops it there
 (`an_inlined_temporary_named_by_reference_breaks_an_equation`). No body
 compiled from a declaration has one
 (`the_needed_registers_agree_with_the_oracle`), and the decoder refuses one

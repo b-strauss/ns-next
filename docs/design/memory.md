@@ -59,7 +59,7 @@
 > or writes by address lies at a fixed offset of one aligned reservation
 > at a random base, the cage, a region the system does not take back
 > whole staying claimed until the cage is released ("The cage"). The
-> collector's pre-pass nils what a frame does not read before it writes
+> collector's pre-pass drops what a frame does not read before it writes
 > it -- a callee's leftovers and an inlined block's registers outside the
 > body's inlined lifetimes -- before it traces the frame ("What the
 > collector traces").
@@ -848,7 +848,7 @@ check").
   sender's slots never lowers the top, so a sender's registers past a
   shorter callee stay below it ([execution.md](execution.md),
   "Representation"). A word below the top may so be one a callee or a
-  popped frame left, and the pre-pass below nils each before the trace
+  popped frame left, and the pre-pass below drops each before the trace
   reads it (`r[vm.activation.dead-registers-nilled]`,
   `r[vm.activation.top-at-window-end]`), so that it neither keeps an object
   alive nor names one a

@@ -1355,7 +1355,7 @@ impl<'gc> Reader<'_, 'gc> {
     /// its last read before a debugger kept every variable
     /// (`Heap::keeps_every_variable`), or under a stress mode, which never
     /// does: the collector's pre-pass
-    /// nils such a register (`Heap::trace_stack`) and a suspension nils it
+    /// drops such a register (`Heap::trace_stack`) and a suspension drops it
     /// in the frame object, since it may hold a word a callee or a popped
     /// frame left -- a stale handle, or a debug build's poison, whose read
     /// is refused -- or an ended evaluation's object. Below `local_count`

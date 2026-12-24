@@ -301,7 +301,7 @@ pub struct ActivationReference {
   **the collector traces every tagged word of the stack**, `[0, top)`, as
   Soup scans `[sp_, stack_base_)`, and the table of continuations beside
   it, with no stack map: it walks the frames by their caller words and
-  traces each frame's words as it meets the frame, once it has nilled
+  traces each frame's words as it meets the frame, once it has dropped
   the registers the frame does not read before writing them
   (`Heap::trace_stack`; [memory.md](memory.md), "What the collector
   traces"). A married frame
@@ -340,7 +340,7 @@ pub struct ActivationReference {
   pushed. No push writes a scratch register: no body reads one before it
   writes it (`bytecode::leftovers`, which both lowerings check and the decoder
   holds an image to; [compiler.md](compiler.md), "What a callee leaves"), and
-  the collector's pre-pass nils what the stack held there before every trace
+  the collector's pre-pass drops what the stack held there before every trace
   (`Heap::trace_stack`; `r[vm.activation.dead-registers-nilled]`). The frame
   names its body by its code id, found through the body's one-entry cache
   ([memory.md](memory.md), "A closure's code id without the map") and kept by
@@ -1017,7 +1017,7 @@ signal; `ResolveFuture` when it calls a future's `resolve`, as a send; an
 since the forcing runs above it and the loop runs that instruction again; and
 every instruction that raises an error (`vm::raise`), since the raising
 activation stays on the stack below the error's `signal` while the handler
-runs, and a collection meanwhile nils its dead registers as of the instruction
+runs, and a collection meanwhile drops its dead registers as of the instruction
 its header stores ([memory.md](memory.md), "What the collector traces") -- as
 of an earlier send it would keep what that send's callee left in registers the
 frame wrote before it. The stretch adds one more, off the hot path: leaving
@@ -7336,7 +7336,7 @@ its slots left there, or what the stack held before the push
 ([compiler.md](compiler.md), "What a callee leaves", one pass over bitsets,
 bounded by the construct limits of "Limits" there). The decoder refuses image
 code that reads one (`r[bytecode.verify.leftovers]`), both lowerings check
-every body in a debug build, and every trace of the stack nils them in each
+every body in a debug build, and every trace of the stack drops them in each
 frame before it traces the frame's words
 (`r[vm.activation.dead-registers-nilled]`; `Heap::trace_stack`;
 [memory.md](memory.md), "What the collector traces"). That is what lets
@@ -7409,15 +7409,15 @@ stack, measured, with three builds a side:
 
 - **+7.9% against `78a17506`, builds separated, with a pre-pass of its
   own** before a linear trace of the stack: it walked the frames twice,
-  once to fill the sets not yet kept and once to nil, 10.1% of the run,
+  once to fill the sets not yet kept and once to write, 10.1% of the run,
   at about 8-10 ns a frame;
-- **+3.4% with one walk**, which nils a frame whose set is kept as it
+- **+3.4% with one walk**, which drops a frame whose set is kept as it
   meets it and defers the others, keeps the set it looked up last and
   skips a frame whose every writable word the window above it covers.
   What was left was the walk itself: a variant that only read each
-  frame's header words and nilled nothing measured the same;
-- **+0.05%, the builds overlapping, with the nilling folded into the
-  stack's trace** (`11f47914`), which nils each frame and then traces
+  frame's header words and dropped nothing measured the same;
+- **+0.05%, the builds overlapping, with the dropping folded into the
+  stack's trace** (`11f47914`), which drops each frame and then traces
   it, so that each frame's header lines are loaded once a trace. At 1,000
   and 10 frames the same probe is -0.5% and -1.0%.
 
@@ -10110,7 +10110,7 @@ build a unless said otherwise:
   materialization then did again. It also cleared every materialized
   frame of shadow marks, baseline frames included, which hold none in
   a register they read before writing it -- a mark a popped frame left
-  is dead, nilled by the collector's pre-pass and by a divorce's copy. A
+  is dead, dropped by the collector's pre-pass and by a divorce's copy. A
   run that signals exits through many baseline frames: about 3,800
   walks over 57,000 frames per run. The walk now finds each frame's
   call once and hands it on (`JitState::return_call`), and clears only
@@ -11532,7 +11532,7 @@ through the next turn's condition and body -- a `WeakArray` element the
 reference lowering clears surviving a collection
 (`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`,
 `goldens/library/weak/a_loop_keeps_no_turns_temporaries_into_the_next.ns`).
-No instruction nils them. The body records, for each lowering of the
+No instruction clears them. The body records, for each lowering of the
 block, the stretch of instructions over which its registers live
 (`CompiledCode::inlined_lifetimes`; `r[bytecode.register.inlined-lifetimes]`):
 from the writes that start the evaluation afresh to where the inlined
@@ -11544,7 +11544,7 @@ is no Boolean, the one `Move` of that value out of the condition's
 registers, so that the signal and its handlers keep no temporary
 (`close_inlined_evaluations`). Outside every stretch of theirs a block's
 registers are dead, as a callee's leftovers are: the set the collector's
-pre-pass nils at a frame's program counter holds them
+pre-pass drops at a frame's program counter holds them
 (`bytecode::leftovers::with_ended_temporaries`, `Heap::trace_stack`), and
 every other reader of a frame's interpreted registers -- a frame
 object's copy, a suspension, the debugger, which shows such a temporary
@@ -11555,11 +11555,11 @@ stretch, which ends where its evaluation's value was read rather than
 where control flow leaves the registers unread, can name a register dead
 at a jump and not where it lands; without them the
 optimized code may write such a register's last value back at an
-interrupt point, and the pre-pass nils it at the next collection, the
+interrupt point, and the pre-pass drops it at the next collection, the
 frame being the interpreter's word for word there. What a frame keeps
 for a poll's entry to read back (`metadata::kept_at`) leaves such a
-register out, and the replay of the entry takes its word as the `nil`
-the pre-pass stored, so a frame switched into the copy or gone back in
+register out, and the replay of the entry takes its word as holding
+nothing, so a frame switched into the copy or gone back in
 after a collection at the poll reads none of them. A frame's program counter is the
 instruction it runs next, or the send or signal it stopped at, and a
 machine frame is the interpreter's word for word wherever the collector
@@ -11570,7 +11570,7 @@ conditional's join and every turn of a loop, and the dead set is computed
 once per program counter and question (`RegisterSets`). The leftover analysis holds every body to them, a debug build's
 compiled ones and every decoded one (`bytecode::leftovers::check`): no
 instruction reads such a block's register where the pre-pass may have
-nilled it ([compiler.md](compiler.md), "Control-flow inlining").
+dropped it ([compiler.md](compiler.md), "Control-flow inlining").
 
 ### Splitting a block at its fallback paths
 
@@ -12657,7 +12657,7 @@ register, and of an outer load or store into another frame's scratch
 (`r[bytecode.verify.outer-locals]`; [image-format.md](image-format.md),
 "Verification"). Neither a push nor a pop writes a scratch register
 (`r[vm.activation.top-at-window-end]`); the leftover analysis decides what the
-collector nils instead ("What the leftover analysis moved"). The second stage
+collector drops instead ("What the leftover analysis moved"). The second stage
 costs nothing on the geometric mean against the first ("What overlapping
 windows moved").
 
@@ -12771,15 +12771,15 @@ callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) .
 - **A pop restores the top it was pushed at**
   (`r[vm.activation.top-at-window-end]`), not the callee's offset: the
   caller's window end, or past it where the caller lies on a longer frame's
-  slots. Every trace of the stack nils each register a
+  slots. Every trace of the stack drops each register a
   frame does not read before it writes it
   (`r[vm.activation.dead-registers-nilled]`; `Heap::trace_stack`;
   [memory.md](memory.md), "What the collector traces"; "What the leftover
   analysis moved"). A debug build writes a poison word no value can be into
   both, and refuses an instruction's read of it ("Representation" above).
   Suspending a sender copies its registers below its callee's header only and
-  leaves the rest nil, so a frame object holds no stale header word, and nils
-  every register the trace would. A frame object and an image record hold the
+  leaves the rest nil, so a frame object holds no stale header word, and takes
+  no register the trace would drop. A frame object and an image record hold the
   registers without the header's numbers: register `r` is field `r` below the
   argument count and field `r - 13` above the header, and a number the header
   takes has no field (`Heap::frame_field_of_register`), so a frame of a body
@@ -12887,7 +12887,7 @@ Each step gets its own design when it comes up.
   twenty-four programs ("What contiguous arguments moved"), the second
   level with the first on the geometric mean ("What overlapping windows
   moved"), neither a push nor a pop writing a scratch register since the
-  leftover analysis decides what the collector nils ("What the leftover
+  leftover analysis decides what the collector drops ("What the leftover
   analysis moved"). **7c** is written: the deoptimization contract and
   the protocol between interpreted and compiled frames, "The
   deoptimization contract" below, which steps 8 and 9 build to.
@@ -15989,10 +15989,10 @@ solves for every node after such a merge (below, and
    stores its mark before its poll rather than past it, where it would
    overwrite the word the entering frame holds
    (`Allocator::marks_before_poll`). A register the collector's pre-pass
-   may nil holds nothing of its value from there on; the leftover
+   may drop holds nothing of its value from there on; the leftover
    analysis does not keep it alive, since every other register bound to
    the value keeps the shadow -- the code reads a value only through a
-   register bound to it, which no pre-pass nils before that read -- as
+   register bound to it, which no pre-pass drops before that read -- as
    the allocation and its replay assert at every frame node
    (`r[vm.activation.dead-registers-nilled]`). The description names a
    register holding the shadow by its frame word, one holding the
@@ -16688,7 +16688,7 @@ No gain of the whole is measured. Each of these is measured in its step:
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
 | Inlining methods whose blocks escape | the inlining corpus eliminates 6 blocks with today's rule, 18 without |
-| Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more; DeltaBlue ends with 96,399 live objects where it had 120,415 |
+| Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more, whose cause was not looked for; DeltaBlue ends with 96,399 live objects where it had 120,415 |
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |
 
@@ -16746,10 +16746,24 @@ is no slower once a program is warm:
 - **`DeltaBlue`, which run collects.** A median of three runs is the one a
   full collection falls into or not. The mean of the three is 0.4% below
   `master`'s, and the median of 60 runs 0.3%.
-- **`NBody` and `Richards`**, not separated, are placement: with 0 to 63
-  bytes of no-ops after the prologue of every optimized body, twelve
-  distances and each side at every one, `NBody` takes 1.0% less time than
-  `master`'s and 100 runs of `Richards` 0.4% less (one build a side).
+
+Three that the table does not separate were looked at further:
+
+- **`NBody`** is placement: with 0 to 63 bytes of no-ops after the
+  prologue of every optimized body, twelve distances and each side at every
+  one, it takes 1.0% less time than `master`'s (one build a side).
+- **`Richards`** is 0.8% slower once warm in the three builds: 400 runs
+  take 2,917, 2,897 and 2,900 µs against `master`'s 2,872, 2,881 and
+  2,891, separated. Over the twelve placements 100 runs take 0.4% less
+  than `master`'s (one build a side), so nothing shows that the difference
+  is more than where these three builds' code lies.
+- **`bench_while`**, +2.8% with an interval above zero, is level over the
+  twelve placements, 0.0%, on one build a side of the tree before
+  `8d41bbd9`, the last change to the runtime measured here.
+
+Two operations are slower and stay so, both in the table below: an
+`instantiate` at a megamorphic site, +2.6%, since the leaves take operands,
+and `WeakMap at:`, +3.5%, since a variable lives to its last read.
 
 What the parts cost and save, layout by layout as above but where it says
 otherwise:
@@ -16758,10 +16772,10 @@ otherwise:
 |---|---|---|---|
 | Optimizer, all 25 programs, one build | 91.0 ms | 93.1 ms | +2.2%; up to 19% in the short programs, whose compiles are few |
 | Baseline compiler, all 25 programs, one build | 24.6 ms | 24.9 ms | +1.0% |
-| What the installed copies say of their frames, all 25 programs | 4.81 MB for 159 copies, those with an inlined scope or a raw slot | 1.45 MB for 278, every copy | -70% |
+| What the installed copies say of their frames, all 25 programs; counted by an instrumented build a side, with thin LTO | 4.81 MB for 159 copies, those with an inlined scope or a raw slot | 1.45 MB for 278, every copy | -70% |
 | Optimized code, the benchmark programs | 1,180,608 bytes | 1,058,757 bytes | -10.3% |
-| Optimized code, the goldens, every body compiled at its first entry | 485,462 bytes | 444,256 bytes | -8.5% |
-| Baseline code, the goldens, the same way | 6,395,968 bytes | 6,410,240 bytes | +0.2% |
+| Optimized code, the goldens, the 175 bodies hot enough to be optimized | 485,462 bytes | 444,256 bytes | -8.5% |
+| Baseline code, the goldens, every body compiled at its first entry | 6,395,968 bytes | 6,410,240 bytes | +0.2% |
 | A signal out of 30 optimized activations, 4,000 of them and 80,000 calls that signal nothing | 81.0 ms | 81.4 ms | not separated |
 | A million non-local returns the cut takes | 42.4 ms | 26.5 ms | -37.5% |
 | A million rounds of `do:` over an `Array` and a `String`, a mirror send a leaf runs in each | 49.8 ms | 33.2 ms | -33.3% |
@@ -20081,7 +20095,7 @@ AArch64's speed is unmeasured.
   the user on 2026-10-25, "What the leftover analysis moved"): the
   leftover analysis, derived from the code, says what a frame may read
   before writing it, the decoder refuses image code that reads it, and
-  the collector nils it in its trace of the stack, rather than the pop
+  the collector drops it in its trace of the stack, rather than the pop
   filling what its callee gave back, which cost 1-2% of a run, or
   liveness maps declared in the image, which a flat send of inlined
   conditionals makes quadratic.

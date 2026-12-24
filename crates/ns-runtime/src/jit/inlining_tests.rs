@@ -39,7 +39,7 @@ pub(crate) struct Recorder {
     /// left (`jit::resumed_at_poll`): where the copy started when the frame
     /// left it and where it started when the frame went back in, and
     /// whether the poll's entry wrote a value back into a frame word the
-    /// collector's pre-pass may have nilled.
+    /// collector's pre-pass may have dropped.
     poll_reentries: Vec<(u32, u32, bool)>,
     /// For each of those re-entries, each object a frame word the entry
     /// loads a machine register from named when the frame left, and when
@@ -4313,7 +4313,7 @@ mod polls {
     "};
 
     /// A poll's entry writes a value the code holds back into a frame word
-    /// the collector's pre-pass nils, where the code after the poll reads
+    /// the collector's pre-pass drops, where the code after the poll reads
     /// it -- a clean binding of a register the frame no longer needs at
     /// the loop's head -- and the frame that goes back in there after the
     /// scavenge stress mode's scavenges answers the interpreter's count.

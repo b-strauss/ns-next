@@ -10200,9 +10200,13 @@ which stays open.
   the description (`jit/optimizing/description.rs`); and the templates
   and the leaves take operands instead of register numbers.
 - **Measured** against `master` (execution.md, "What is measured, and what
-  is not"): the benchmark programs 0.2% faster in the mean and none
-  slower once warm, the first runs of the shortest up to 4% slower for
-  the optimizer's look at each variable's last read, optimized code 10%
+  is not"): the benchmark programs 0.2% faster in the mean, the first
+  runs of the shortest up to 4% slower for the optimizer's look at each
+  variable's last read; once warm Richards alone is slower, 0.8% in the
+  builds measured and level over twelve placements of its code; an
+  `instantiate` at a megamorphic site 2.6% slower, since the leaves take
+  operands, and `WeakMap at:` 3.5%, since a variable lives to its last
+  read, both accepted; optimized code 10%
   smaller, what copies say of their frames 70% smaller, a non-local
   return the cut takes and a mirror send a leaf runs a third faster.
 - **What measuring found and fixed**: a compile found a body's dead

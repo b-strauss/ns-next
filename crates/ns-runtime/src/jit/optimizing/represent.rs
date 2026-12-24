@@ -1193,7 +1193,7 @@ fn remove_unreachable_blocks(graph: &mut Graph, tops: &TopsCache) {
 /// fold, and which a fold that leaves every merge's bindings as they were
 /// answers no. A binding may turn unwritten where it is not written to:
 /// at a merge's top, or a frame node that keeps it, where the shadow of a
-/// `Float64` the collector's pre-pass may nil is lost (`liveness::join`).
+/// `Float64` the collector's pre-pass may drop is lost (`liveness::join`).
 fn may_read_unwritten(graph: &Graph, tops: &TopsCache) -> bool {
     let order = block_order(graph);
     let count = graph.blocks.len();

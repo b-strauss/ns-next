@@ -1688,7 +1688,7 @@ the move of that value out of the condition's registers
 Wherever a frame stands outside every stretch of a block's registers --
 at the instruction it runs next, or at the send or signal it stopped at
 -- they are dead, and every reader of the frame's registers treats them
-so: the collector's pre-pass nils them before it traces the frame, a
+so: the collector's pre-pass drops them before it traces the frame, a
 suspension's copy and a debugger's evaluation take nothing from them,
 so that between a loop's turns, in its condition and in the handlers of
 that signal no earlier evaluation's temporaries are kept. A frame that
@@ -1698,11 +1698,11 @@ object, wherever it returned: every block made inside an inlined block
 holds a copy of its temporaries or the evaluation's vector, so nothing
 reads them by reference once the frame returned. Optimized code may hold such a register's last value in its frame
 word at an interrupt point, since its allocation leaves the stretches
-out, which the pre-pass nils all the same; a frame entering
+out, which the pre-pass drops all the same; a frame entering
 optimized code at a poll reads none of them back. The leftover analysis
 holds every body to the stretches, a debug build's compiled ones and
 every decoded one: no instruction reads such a block's register where
-the pre-pass may have nilled it -- outside every stretch of the block,
+the pre-pass may have dropped it -- outside every stretch of the block,
 or past a loop's head whose loop a stretch of it ends inside
 ([`bytecode.verify.inlined-lifetimes`](bytecode.md#r-bytecode.verify.inlined-lifetimes)).
 The debugger names each temporary over
@@ -3109,7 +3109,7 @@ its shadow, once for every register its raw slot or float register
 stands for, and drops every register no description names, a mark left
 in it with it, in every frame of optimized code it walks; a frame of baseline
 code holds none in a register it reads before it writes it, a mark a popped
-frame left in a dead register being nilled by the collector's pre-pass and by a
+frame left in a dead register being dropped by the collector's pre-pass and by a
 divorce's copy. A register the frame needs no more, taken as one that made every
 block its body can make, holds nothing of its value from there on. One only such
 a block may still read keeps its shadow, which the collector's pre-pass drops in

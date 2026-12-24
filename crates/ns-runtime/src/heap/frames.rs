@@ -5,7 +5,7 @@
 //! sender's argument slots, which are its own arguments, every other frame
 //! above its sender's whole window. Every word a frame writes is a valid
 //! tagged `Word` -- a number a `SmallInteger`, an absent handle nil -- and
-//! the collector's trace of the stack nils every register no frame reads
+//! the collector's trace of the stack drops every register no frame reads
 //! before it writes it as it walks the frames, before it traces each
 //! frame's words (`Heap::trace_stack`), so that the trace takes every word
 //! below the top as a value, with no stack map.
@@ -457,7 +457,7 @@ pub(super) struct ReservationExhausted;
 /// writes the header and the registers the frame reads before it writes
 /// them, and no other: a scratch register keeps whatever the stack last
 /// held there, and so does a register a pop gives back, until the
-/// collector's pre-pass nils it before a trace (`Heap::trace_stack`).
+/// collector's pre-pass drops it before a trace (`Heap::trace_stack`).
 /// The top never stands below the innermost frame's window end, nor below
 /// the window end of a frame a callee lies on the slots of.
 pub(super) struct FrameStack {
@@ -630,7 +630,7 @@ impl FrameStack {
     /// when the reservation cannot hold it. The frame's words are whatever
     /// the stack last held there -- a popped frame's, or zero where nothing
     /// was yet -- so the caller writes every one its frame reads before it
-    /// writes it, and the collector's pre-pass nils the rest before a
+    /// writes it, and the collector's pre-pass drops the rest before a
     /// trace: a word a popped frame left could name an object since moved
     /// or reclaimed. One comparison against the committed end and the
     /// slices' own, with nothing written twice; committing more is the
@@ -661,7 +661,7 @@ impl FrameStack {
     /// ordinary room cannot hold them. The top becomes their end where that
     /// lies above it, and stays where it is otherwise: the sender's
     /// registers past a shorter callee's window stay below the top, traced
-    /// once the pre-pass has nilled them (`Heap::trace_stack`), so that
+    /// once the pre-pass has dropped them (`Heap::trace_stack`), so that
     /// no word comes below the top again that a collection never saw. One
     /// comparison against the committed end, as `push` makes.
     #[inline(always)]
@@ -690,7 +690,7 @@ impl FrameStack {
     /// gives back the top its frame was pushed at. The words above the new
     /// top keep whatever they held, and so do the words below it a callee
     /// laid on its sender's slots gives back: nothing reads either before
-    /// a write, and the pre-pass nils the second before a trace.
+    /// a write, and the pre-pass drops the second before a trace.
     #[inline(always)]
     pub(super) fn lower_top(&mut self, top: usize) {
         debug_assert!(top <= self.top, "internal: a pop never raises the top here");

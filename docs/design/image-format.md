@@ -1570,7 +1570,7 @@ and lines and the trace's descriptions place a frame's instruction index
 by it (`a_statement_map_leaving_its_body_is_refused`).
 
 **The inlined lifetimes name the body's named locals.** The collector's
-pre-pass nils an inlined lifetime's registers wherever a frame stands
+pre-pass drops an inlined lifetime's registers wherever a frame stands
 outside every stretch of theirs, so each lifetime's registers must be named
 locals -- past the arguments, the header's numbers and the copied values,
 below `local_count`, where no callee's header lies -- and its instructions
@@ -1582,9 +1582,9 @@ would be taken for another's (`InlinedLifetimeOutOfRange`,
 `inlined_lifetimes_out_of_canonical_order_are_refused`), one block's
 stretches neither overlapping nor touching, since two that touch are one
 and the lowering writes it once. And no instruction reads such a register
-where the pre-pass may have nilled it -- outside every stretch of its, or
+where the pre-pass may have dropped it -- outside every stretch of its, or
 in one a path entered without a write of it: a debug build poisons what
-the pre-pass nils and refuses its read, so an image that read one would
+the pre-pass drops and refuses its read, so an image that read one would
 panic a debug build where a release build read `nil`. The leftover
 analysis checks it in its one pass (`EndedTemporaryRead`;
 `a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused`).
@@ -1623,7 +1623,7 @@ caller word or register count, which its pop reads
 (`a_block_storing_into_its_homes_scratch_under_a_live_callee_is_refused_at_load`).
 
 **No instruction names an inlined block's register by reference.** Such a
-register is dead outside its inlined lifetimes, where the pre-pass nils it,
+register is dead outside its inlined lifetimes, where the pre-pass drops it,
 and a block that names it can be stored and run there, so an outer load or
 store of one is refused wherever it or its `MakeClosure` stands
 (`OuterLocalInlined`; `r[bytecode.verify.outer-locals]`;

@@ -2658,10 +2658,11 @@ root sends the kernel instance it keeps, and one the instance understands
   that the chains through it stay unbroken, until `at:put:` reuses it --
   having searched the whole chain for the key first, so that no key ends up
   under two entries -- or a rehash drops it. `at:` and `removeKey:` read the
-  key once more after the entry's value, through the leaf
-  `object:identicalTo:ifFail:`, which runs no code of the program's, so that
-  no collection inside the call clears an entry whose key only the call
-  reaches before its value is out. The table is rehashed once
+  key once more after the entry's value, and `at:put:` after it stored a
+  value into the entry it found, so that no collection inside the call
+  clears an entry whose key only the call reaches before the value is out or
+  in. The read is `nil = key`: nil is asked, not the key, whose class may
+  declare `=`, so that no code of the program's runs. The table is rehashed once
   more than three quarters of it hold entries, and doubled only when more
   than half of it is live, so a map whose keys keep dying does not grow
   without end.

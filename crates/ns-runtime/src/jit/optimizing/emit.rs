@@ -161,7 +161,7 @@ pub(crate) struct PollEntry {
     pub(crate) point: u32,
     pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
     /// Whether the entry writes a value back into a frame word the
-    /// collector's pre-pass may have nilled, which the tests read.
+    /// collector's pre-pass may have dropped, which the tests read.
     #[cfg(test)]
     pub(crate) rewrites_lost_words: bool,
     /// The frame words the entry loads values into machine registers

@@ -652,7 +652,7 @@ pub struct CompiledCode {
     /// register -- are live, in canonical order
     /// (`InlinedLifetime`): outside every range of its registers a frame
     /// running this body holds nothing there that it reads again, and the
-    /// collector's pre-pass nils them as it nils a callee's leftovers
+    /// collector's pre-pass drops them as it drops a callee's leftovers
     /// (`Heap::tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
     /// Empty for a body without such a block. Written by both wires.
     pub inlined_lifetimes: Box<[InlinedLifetime]>,
@@ -666,7 +666,7 @@ pub struct CompiledCode {
     /// literal's one object without the table's map. Never on any wire; a
     /// copy starts empty.
     pub(crate) literal_base_cache: crate::heap::LiteralBaseCache,
-    /// The registers the collector's pre-pass nils in a frame running this
+    /// The registers the collector's pre-pass drops in a frame running this
     /// body, by program counter, filled the first time a frame stands
     /// there (`leftovers::RegisterSets`). Never on any wire; a copy starts
     /// empty.
@@ -1157,7 +1157,7 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         && *outer_reach == again.outer_reach
         && *addresses_own_slots == again.addresses_own_slots
         // The metadata names an inlined block's temporaries where the body
-        // compiled again keeps them live; a running body that nils them
+        // compiled again keeps them live; a running body that drops them
         // elsewhere would show a value the pre-pass may have taken.
         && *inlined_lifetimes == again.inlined_lifetimes
         && running.instruction_count() == again.instruction_count()
@@ -1207,7 +1207,7 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
 /// registers holds nothing there that it reads again: each evaluation
 /// writes them afresh before it reads them, which the leftover analysis
 /// checks (`bytecode::leftovers::check`). So the collector's pre-pass
-/// nils them there (`bytecode::leftovers::with_ended_temporaries`), and a
+/// drops them there (`bytecode::leftovers::with_ended_temporaries`), and a
 /// loop keeps no turn's temporaries into the next, as a real block's
 /// activation keeps nothing once it returned
 /// (`r[vm.compiler.inlined-temporaries-fresh]`).

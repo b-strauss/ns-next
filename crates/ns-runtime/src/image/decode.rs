@@ -527,7 +527,7 @@ pub enum DecodeError {
     /// An outer local that is one of an inlined block's registers in the
     /// body `depth` closure hops out, wherever the name stands: the
     /// register is dead outside the block's inlined lifetimes, where the
-    /// collector nils it, and a block that names it may be stored and run
+    /// collector drops it, and a block that names it may be stored and run
     /// there (`r[bytecode.verify.outer-locals]`). A compiled block is
     /// handed the temporary, or the vector it lives in, instead.
     OuterLocalInlined {
@@ -545,10 +545,10 @@ pub enum DecodeError {
         register: u16,
     },
     /// A read of `register`, an inlined block's temporary, at `instruction`
-    /// where the collector's pre-pass may have set it to nil: outside every
+    /// where the collector's pre-pass may have dropped it: outside every
     /// stretch of the block's inlined lifetimes, or inside one entered
     /// without a write of it. A compiled body reads none there, and a
-    /// debug build's pre-pass poisons what it nils, whose read it refuses
+    /// debug build's pre-pass poisons what it drops, whose read it refuses
     /// (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
     EndedTemporaryRead {
         instruction: u32,
@@ -1266,7 +1266,7 @@ impl std::fmt::Display for DecodeError {
                 register,
             } => write!(
                 f,
-                "register r{register}, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+                "register r{register}, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector drop it"
             ),
             DecodeError::VerificationPastTheBound { instruction } => write!(
                 f,
@@ -2236,7 +2236,7 @@ fn verify_send_arities(body: usize, instructions: &[Instruction]) -> Result<(), 
 }
 
 /// Holds a body's inlined lifetimes to what the collector's pre-pass reads
-/// them as (`bytecode::leftovers::with_ended_temporaries`): it nils a
+/// them as (`bytecode::leftovers::with_ended_temporaries`): it drops a
 /// stretch's registers in a frame standing in none of their stretches, so
 /// each names named locals only -- past the arguments, the header's numbers
 /// and the copied values, below the local count, where no callee lies --
@@ -2642,7 +2642,7 @@ fn verify_outer_locals(
             });
         }
         // Refused where the register is live too: a block made there can be
-        // stored and run once it is dead and the collector has nilled it.
+        // stored and run once it is dead and the collector has dropped it.
         if is_inlined_register(enclosing, local) {
             return Err(DecodeError::OuterLocalInlined {
                 depth,

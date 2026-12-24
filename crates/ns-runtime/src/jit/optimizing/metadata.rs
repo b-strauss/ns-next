@@ -956,7 +956,7 @@ fn replay(
         // A register the frame needs no more at the block's top that
         // holds the interpreter's word holds what no one may read: a word
         // a callee or a popped frame left, which the collector's pre-pass
-        // nils -- and, where a frame went back into the code at a poll,
+        // drops -- and, where a frame went back into the code at a poll,
         // the `nil` its entry restored a value no code reads on with
         // (`poll_restores`) -- so that a read of it before a write is
         // refused.
@@ -1032,7 +1032,7 @@ fn replay(
                     })
                     .collect();
                 replay.raw.retain(|_, value| kept_values.contains(value));
-                // The collector's pre-pass may nil a kept register under
+                // The collector's pre-pass may drop a kept register under
                 // the node: its word holds nothing past it. Every `Float64`
                 // live past the node whose shadow a word held before it
                 // keeps one that holds it (`r[vm.machine.float-shadow]`).
@@ -1367,7 +1367,7 @@ pub(crate) enum PollSource {
 
 /// One value a poll's entry restores: which, from where, into the machine
 /// register the code holds it in, if any, and into each frame word the
-/// collector's pre-pass may have nilled that the code reads it back from;
+/// collector's pre-pass may have dropped that the code reads it back from;
 /// for a `Float64` (`decode`), the source word decoded into the float
 /// register the code holds it in and into its raw slot, where the code
 /// holds it there, as `MacroAssembler::load_float` decodes a `Float`,
@@ -1404,7 +1404,7 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 /// of its chain the collector's pre-pass may not nil (`Graph::nilled_at`),
 /// which the collector traces and keeps current -- a `Float64`'s in its raw
 /// slot among them, whose word the exit writes the value into, boxed. The
-/// pre-pass nils more than the point owes no value: the allocation's dead
+/// pre-pass drops more than the point owes no value: the allocation's dead
 /// sets leave out the ended stretches, and count a frame as one that
 /// retains its registers wherever it may be, so that a poll's entry reads
 /// none of those back (`r[vm.compiler.inlined-temporaries-fresh]`).
@@ -1604,7 +1604,7 @@ fn described_block(allocation: &Allocation, position: u32) -> Option<BlockId> {
 /// reads it back from -- each from a frame word the frame kept, one of a
 /// register the leftover analysis leaves to the frame there, which the
 /// collector kept current meanwhile, or for a constant from its word,
-/// since the collector's pre-pass nils every other (`Heap::trace_stack`).
+/// since the collector's pre-pass drops every other (`Heap::trace_stack`).
 /// A value the code past the poll never reads -- live only for the stores
 /// of its dirty bindings, as a load of a slot the loop then stores is --
 /// is read back from a kept word one of them names, which the poll's
@@ -1614,7 +1614,7 @@ fn described_block(allocation: &Allocation, position: u32) -> Option<BlockId> {
 /// kept word bound to it, which the exit wrote it into boxed, or from its
 /// constant's word, into its float register and its raw slot, wherever
 /// the code holds it (`PollRestore::decode`), its word written into every
-/// register the code takes for its shadow and the pre-pass may have nilled;
+/// register the code takes for its shadow and the pre-pass may have dropped;
 /// one bound only to registers a block reading the frame by reference may
 /// still read (`retained_at`), and read by no code past the poll
 /// (`read_from`), is restored as nothing, since an exit finds its shadow in
@@ -2022,7 +2022,7 @@ const RESTORED_NIL: ValueId = ValueId(u32::MAX);
 
 /// Checks the frame going back into the code at a poll, whose state at
 /// the poll after its write-back is `stopped`, `described` the point, as
-/// `restores` restores it: the collector's pre-pass nils every frame word
+/// `restores` restores it: the collector's pre-pass drops every frame word
 /// the frame does not keep there, the entry writes back what `restores`
 /// says, and the code past the poll -- the moves into the loop's head,
 /// `head`, from `block` -- brings the head everything it assumes, as
@@ -3183,7 +3183,7 @@ fn enters(
         }
     }
     let dead_there = graph.dead_at_top(successor);
-    // Past a poll's entry the pre-pass may have nilled more than that.
+    // Past a poll's entry the pre-pass may have dropped more than that.
     let nilled_there = if reentered_live.is_some() {
         graph.nilled_at_top(successor)
     } else {

@@ -1447,7 +1447,7 @@ fn debug_assert_arity(code: &crate::bytecode::CompiledCode, given: usize) {
 /// indirection vector's register), which the body may read before it
 /// writes them, and nothing into the scratch, which no body reads before
 /// it writes it (`bytecode::leftovers`, which the lowerings check and the
-/// decoder holds an image to) and which the collector's pre-pass nils
+/// decoder holds an image to) and which the collector's pre-pass drops
 /// before a trace (`Heap::trace_stack`). A debug build writes
 /// `Word::DEAD_REGISTER` into the scratch, so that a read of one is
 /// refused. A `local_count` below the arguments and the header's numbers,
@@ -2193,7 +2193,7 @@ impl ActivationStack {
     /// are `flags` and `caller`, off the stack's words: the top goes back
     /// to `top_without`'s, and nothing is written. A caller's
     /// registers a callee that lay on its slots gives back -- from the
-    /// callee's header up -- are dead, and the collector's pre-pass nils
+    /// callee's header up -- are dead, and the collector's pre-pass drops
     /// them before any trace (`Heap::trace_stack`); a debug build writes
     /// `Word::DEAD_REGISTER` there, so that a read of one is refused.
     #[inline(always)]
@@ -10031,7 +10031,7 @@ impl<'gc> Heap<'gc> {
         // where a callee that lay on its slots had its header and window --
         // are dead, and every lowering writes them before it reads them
         // again (`compiler::reference::check_leftovers`), so the pop
-        // writes none of them: the pre-pass nils them before a trace.
+        // writes none of them: the pre-pass drops them before a trace.
         self.stack.take_off_words(activation.offset, flags, caller);
         // An offset is below 2^31, so the conversion is exact.
         self.stack.innermost = if caller.is_small_integer() {
@@ -11268,7 +11268,7 @@ impl<'gc> Heap<'gc> {
 
     /// Nils every register of `activation`'s window the leftover analysis
     /// finds tainted before the program counter it stores -- what the
-    /// collector's pre-pass nils before a trace (`trace_stack`) -- below
+    /// collector's pre-pass drops before a trace (`trace_stack`) -- below
     /// the window of the frame above it, which is that frame's to decide:
     /// so that a block the debugger makes over the frame, which reads its
     /// registers by reference, reads nil where the frame keeps nothing,
@@ -13311,7 +13311,7 @@ impl<'gc> Heap<'gc> {
     /// alone.
     ///
     /// The stack is walked once, and each frame's words are traced as the
-    /// walk nils them, while its header's lines are still in the cache: a
+    /// walk drops them, while its header's lines are still in the cache: a
     /// frame's words but those of the windows above, which the frames
     /// above traced and no frame below writes. Where the walk meets a frame
     /// whose body keeps no set for it yet, it fills the missing sets first
@@ -13325,7 +13325,7 @@ impl<'gc> Heap<'gc> {
     /// pushed at, so the top is always some live frame's window end and the
     /// windows cover `[0, top)`; a debug build refuses such a word.
     ///
-    /// A frame costs the reads of its header, the writes of its nils and
+    /// A frame costs the reads of its header, the writes of its dead registers and
     /// the trace of its words, and a lookup of its set only where its body,
     /// its program counter or its question differs from the frame's above
     /// (`LastSet`), which a deep recursion's frames rarely do; one whose
@@ -14256,7 +14256,7 @@ impl<'gc> Heap<'gc> {
         for object in self.mixin_objects.iter_mut().flatten() {
             forwarder.object(object);
         }
-        // A full collection nils the stack's leftovers twice, in its
+        // A full collection drops the stack's leftovers twice, in its
         // marking's trace and again here: idempotent on purpose, since
         // nothing runs between the two and a second pass writes only the
         // words the first wrote.
@@ -17381,7 +17381,7 @@ mod tests {
     /// A callee whose window ends below its sender's leaves the top at the
     /// sender's window end, since a push never lowers it, so the sender's
     /// dead registers above the callee stay below the top: a collection
-    /// meanwhile nils them rather than leaving them untraced, and the pop
+    /// meanwhile drops them rather than leaving them untraced, and the pop
     /// writes none of them in a release build -- the top goes back to the
     /// sender's window end and nothing else changes.
     // spec: vm.activation.dead-registers-nilled
@@ -17441,7 +17441,7 @@ mod tests {
             sender_end,
             "the push leaves the top at the sender's window end"
         );
-        // The pre-pass nils the dead register, which the trace then finds
+        // The pre-pass drops the dead register, which the trace then finds
         // naming nothing.
         heap.collect_for_test(&mut []);
         assert_eq!(
@@ -23891,7 +23891,7 @@ mod tests {
 
     // ---------- The collector's pre-pass ----------
 
-    /// What a collection nils before it traces the stack
+    /// What a collection drops before it traces the stack
     /// (`Heap::trace_stack`). Each test builds its frames through the
     /// push API and its code by hand, and writes into a register the word
     /// a callee or an earlier frame would have left there: an object only
@@ -24194,7 +24194,7 @@ mod tests {
 
         /// Where the top stands above a callee shorter than its sender,
         /// the sender's registers between the two window ends are the
-        /// sender's, dead after its send: nilled, even one the sender
+        /// sender's, dead after its send: dropped, even one the sender
         /// wrote before the send.
         #[test]
         fn a_collection_nils_a_senders_registers_above_a_shorter_callee() {
@@ -24359,7 +24359,7 @@ mod tests {
         }
 
         /// Writes into each of `registers` of `activation` an integer, a
-        /// word the pre-pass may nil without any object depending on it.
+        /// word the pre-pass may drop without any object depending on it.
         fn write_integers(heap: &mut Heap<'_>, activation: ActivationReference, registers: &[u16]) {
             let base = heap.activation_register_base(activation);
             for register in registers {
@@ -24462,7 +24462,7 @@ mod tests {
                 dead_registers(&heap, sender, &registers),
                 expected,
                 "missing: the receiver the send read last, the unwritten r14, the callee's \
-                 scratch and the sender's registers above the callee are nilled; the slot is \
+                 scratch and the sender's registers above the callee are dropped; the slot is \
                  kept"
             );
             assert!(sender_code.kept_registers_at(2, SENDING).is_some());
@@ -24871,7 +24871,7 @@ mod tests {
             heap.stack.frames.set_word(index, bits);
         }
 
-        /// The scavenge's trace of the stack nils a frame's tainted
+        /// The scavenge's trace of the stack drops a frame's tainted
         /// register before it traces the frame, so the object only that
         /// register holds is not kept, and leaves the word a frame above
         /// claims, whose object it keeps: when every set is missing,
@@ -24896,7 +24896,7 @@ mod tests {
             heap.pop_activation(sender);
         }
 
-        /// Marking's trace of the stack nils a frame's tainted register
+        /// Marking's trace of the stack drops a frame's tainted register
         /// before it marks through the frame, and leaves a claimed one.
         #[test]
         fn marking_traces_no_tainted_register_and_keeps_a_claimed_one() {
@@ -24918,7 +24918,7 @@ mod tests {
             heap.pop_activation(sender);
         }
 
-        /// A forward's trace of the stack nils a frame's tainted register
+        /// A forward's trace of the stack drops a frame's tainted register
         /// before it forwards the frame's words: a handle there to an
         /// object marking left unmarked -- stale once the compaction
         /// reclaims it -- is never forwarded, which a debug build's
@@ -24944,7 +24944,7 @@ mod tests {
                 heap.finish_marking(&mut marker);
                 heap.prune_canonical_symbols();
                 heap.prune_mixin_objects();
-                // Written after marking, which nilled the register, so that
+                // Written after marking, which dropped the register, so that
                 // only the forward's own pass can nil it.
                 write_word(&mut heap, tainted, held[0]);
                 let mut forwarder = heap.compact();
@@ -24967,7 +24967,7 @@ mod tests {
 
         /// A forward that is the first trace of the stack -- the bulk
         /// forward behind `become:`, with no marking before it -- meets
-        /// every set missing: it nils the frames' tainted
+        /// every set missing: it drops the frames' tainted
         /// registers all the same, and forwards the claimed word. Then
         /// again with every set kept.
         // spec: vm.activation.dead-registers-nilled
@@ -24992,7 +24992,7 @@ mod tests {
                 assert_eq!(
                     heap.stack.frames.word(tainted),
                     Word::DEAD_REGISTER.bits(),
-                    "{round}: the sender's tainted register is nilled"
+                    "{round}: the sender's tainted register is dropped"
                 );
                 assert_eq!(
                     heap.stack.frames.word(claimed),

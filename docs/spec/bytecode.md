@@ -124,7 +124,7 @@ at an instruction outside all of them -- the instruction it runs next,
 or the one it stopped at below a callee or a signal -- holds nothing in
 those registers that it reads again. They are dead there, as a callee's
 leftovers are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
-and the collector nils them before it traces the frame, as does every
+and the collector drops them before it traces the frame, as does every
 copy of the frame's registers
 ([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
 An entry's instructions begin where its evaluation writes the block's
@@ -133,7 +133,7 @@ dead: outside every entry of its registers, at an instruction a path
 reaches from outside them -- a jump from outside, or a loop's back edge
 when an entry of them inside the loop ends inside it -- before a write
 of it inside the entry, or after a write of it outside every entry,
-which the collector may nil before the next instruction. No
+which the collector may drop before the next instruction. No
 `LoadOuterLocal` or `StoreOuterLocal` of the body or of a block nested in
 it names one of them at all: a block is handed the temporary, or the
 vector it lives in, when it is made. A body of an image, and every body
@@ -1367,8 +1367,8 @@ r[bytecode.verify.inlined-lifetimes]
     where the lifetimes leave it dead, along any path, the back edges
     included
     ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
-    the collector nils it there, and a debug build, which poisons what it
-    nils, would refuse the read. The leftover analysis checks it in the
+    the collector drops it there, and a debug build, which poisons what it
+    drops, would refuse the read. The leftover analysis checks it in the
     same pass and within the same bound
     ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
