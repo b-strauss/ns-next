@@ -33,6 +33,11 @@ alone, which passed at the third rerun after the first gate, at the
 second after the second and at the first after the other two. Three more
 gates that day passed.
 
+It is not that test's alone. In a commit gate there on 2026-12-24
+`NewspeakBreakpointTypesTest.testAPassCountIsSentAsTheHitCondition`
+failed with the same sharing violation on its temporary directory; the
+plugin step run alone passed at the third rerun.
+
 ### What should happen
 
 The test passes on every run: whatever holds a file in its directory --
@@ -44,5 +49,7 @@ teardown deletes the directory, or the teardown waits for it.
 
 - `editors/jetbrains/src/test/kotlin/io/github/bstrauss/newspeak/debugger/NewspeakDebugProcessTest.kt`,
   `testAProjectThatIsNoNewspeakProjectShowsNoLibrary`
+- `editors/jetbrains/src/test/kotlin/io/github/bstrauss/newspeak/debugger/NewspeakBreakpointTypesTest.kt`,
+  `testAPassCountIsSentAsTheHitCondition`
 - `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/library/`
   (`NewspeakCoreLibrary`, the refresh and the store)
