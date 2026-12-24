@@ -950,7 +950,7 @@ const _: () = assert!(frame_field::COUNT == 10 && frame_field::MARRIED == frame_
 const _: () =
     assert!(closure_field::COUNT == 3 && closure_field::FEEDBACK_BASE == closure_field::COUNT - 1);
 
-/// The most slots a compiled call may shift a block's frame up by, which
+/// The most slots a compiled call may shift a block's frame on by, which
 /// its flags word records (`frames::CALL_SHIFT_BITS`).
 #[cfg(ns_jit)]
 pub(crate) const MAXIMUM_CALL_SHIFT: u64 =
@@ -13056,7 +13056,7 @@ impl<'gc> Heap<'gc> {
     /// register `argument_base` on, begin at `callee_address`, the callee's
     /// own register 0 (`jit::JitState::sender_of`).
     pub(crate) fn machine_sender_address(callee_address: u64, argument_base: u16) -> Option<u64> {
-        callee_address.checked_add(u64::from(argument_base) * 8)
+        FrameStack::address_before(callee_address, argument_base)
     }
 
     /// The receiver and the current class of the frame machine code runs

@@ -1012,7 +1012,7 @@ pub(crate) struct MacroAssembler {
     /// finds the frame's return address above it
     /// (`r[vm.machine.raw-area]`).
     raw_words: u16,
-    /// How many words the frame register stands above the physical
+    /// How many words the frame register stands on from the physical
     /// frame's register 0 (`shift_frame`): optimized code moves it to an
     /// inlined scope's register 0 around that scope's frame nodes.
     frame_shift: i32,

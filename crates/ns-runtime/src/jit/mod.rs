@@ -4894,7 +4894,7 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
 }
 
 /// The most arguments a send whose quick method activates a block may
-/// place: a closure stub shifts the block's frame up past all the send's
+/// place: a closure stub shifts the block's frame on past all the send's
 /// slots, which its flags word holds in two bits
 /// (`frames::CALL_SHIFT_BITS`), and so does the stub of a block row, whose
 /// arities `targets::CLOSURE_VALUE_ARITIES` keeps within the same bound.

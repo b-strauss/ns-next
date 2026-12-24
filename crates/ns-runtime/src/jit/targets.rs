@@ -501,7 +501,7 @@ pub(crate) const CLOSURE_VALUE_ARITIES: u8 = 4;
 /// value, read after the send (`compiler::lower`'s `lower_setter_assign`),
 /// and the interpreter lays a block that takes anything but the send's
 /// own arguments -- `cull:`'s, the receiver -- above its sender's window.
-/// So the stub shifts the frame register up past the slots before it
+/// So the stub shifts the frame register on past the slots before it
 /// enters the block, the block's prologue records the shift in its flags
 /// word (`frames::CALL_SHIFT_BITS`), and its return shifts the frame
 /// register back before it returns to the send. The block's arguments lie

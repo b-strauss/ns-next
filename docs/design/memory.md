@@ -3171,15 +3171,15 @@ processes ran at about 745 ms; with it, 4 of 30 at about 355 ms; with
 the cage, 0 of 30.
 
 The offsets therefore put every region at a multiple of 256 MiB plus a
-sixteenth of that times a value of its own, distinct for every region:
-bits 24 to 27 of any two regions' addresses differ, those are the bits
-that fold into the top four of the hash, and so no two pages that each
-lie in the 16 MiB their region is hot in -- the nursery, every table's
-first rows, and at the other end of its region the last 16 MiB of the
-activation stack, which grows downwards from there -- fold to the same
-value (`Region::hot_nibble`). The
-cage's base, a multiple of its size, folds the same into every address
-and drops out. The activation stack, whose stores are the hottest,
+sixteenth of that times a value chosen for it, so that the 16 MiB each
+region is hot in -- the nursery, every table's first rows, and at the
+other end of its region the last 16 MiB of the activation stack, which
+grows downwards from there -- have a value of bits 24 to 27 that no other
+region's have (`Region::hot_nibble`). Those are the bits that fold into
+the top four of the hash, and so no two pages that each lie there fold to
+the same value. The activation stack's region starts at the words page's
+value, 15, at the end the stack uses last. The cage's base, a multiple of
+its size, folds the same into every address and drops out. The activation stack, whose stores are the hottest,
 folds onto no other region's first 16 MiB for its last 112 MiB -- it is
 hot at the value 14, one below the one it starts and, its capacity being
 whole granules, ends at, and every other value lies at least seven

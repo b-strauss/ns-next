@@ -294,7 +294,7 @@ pub struct ActivationReference {
   so *above*, *highest* and `[0, top)` compare positions, a deeper frame
   above the one that called it. One place in Rust turns a position into an
   address or a slice's index (`heap/frames.rs`: `FrameStack::address_of`,
-  `position_at`, and `StackWords`, `StackWordsMut` and `FrameHeader`, the
+  `address_before`, `position_at`, and `StackWords`, `StackWordsMut` and `FrameHeader`, the
   words of a run by position), and one in machine code turns a register into a
   displacement (`macro_assembler::register_displacement`);
   `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds
@@ -19588,7 +19588,7 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     `lower_setter_assign`), and the interpreter lays a block that takes
     anything but the send's own arguments -- `cull:`'s, the receiver -- above
     its sender's window. So a closure stub lays the block past the send's
-    slots: it shifts the frame register up by the slots before it jumps into
+    slots: it shifts the frame register on by the slots before it jumps into
     the block, the prologue records the shift in two bits of the flags word
     past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), the
     divorce of a frame that retains its registers keeps them as it writes

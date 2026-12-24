@@ -18,12 +18,13 @@
 //! them, the difference of the activation stack's and the application id
 //! table's bases decided which of their pages collide, and one run in
 //! four was slow. Here each region's offset is a multiple of 256 MiB plus
-//! a sixteenth of that times a value of its own (`Region`'s `nibble`),
-//! distinct for every region, so that the bits 24 to 27 of any two
-//! regions' addresses differ, the fold's top four bits of any two of
-//! their pages differ while both lie in the 16 MiB their region is hot in,
-//! and no two such pages collide: the first 16 MiB of every region but the
-//! activation stack, which grows downwards and is hot at its high end.
+//! a sixteenth of that times a value chosen for it (`Region`'s `nibble`),
+//! so that the 16 MiB each region is hot in have a value of bits 24 to 27
+//! that no other region's have (`Region::hot_nibble`): the fold's top four
+//! bits of any two pages there differ, and no two such pages collide. A
+//! region is hot in its first 16 MiB, but the activation stack, which grows
+//! downwards, in its last; its region starts at the words page's value,
+//! where it is the last to be used.
 //! The cage's base is a multiple of its size, so its bits fold the same
 //! into every address and drop out of the comparison. The activation
 //! stack's last 112 MiB fold onto the first 16 MiB of no region machine
@@ -122,8 +123,9 @@ impl Region {
         bytes.next_multiple_of(CAGE_GRANULARITY)
     }
 
-    /// The value of bits 24 to 27 the region starts at, distinct for every
-    /// region.
+    /// The value of bits 24 to 27 the region starts at, which is the one it
+    /// is hot at but for the activation stack (`hot_nibble`): that starts at
+    /// the words page's value.
     const fn nibble(self) -> usize {
         match self {
             Region::ObjectSpace => 0,
@@ -179,8 +181,8 @@ const OFFSETS: [usize; 11] = {
 /// high end down, fold onto no other region's first sixteenth: 112 MiB.
 const STACK_CLEAR_NIBBLES: usize = 7;
 
-/// Every region's nibble is a value of four bits, every two differ, those
-/// the regions are hot at differ too, and every region machine code reads or
+/// Every region's nibble is a value of four bits, every two of those the
+/// regions are hot at differ, and every region machine code reads or
 /// writes lies at least `STACK_CLEAR_NIBBLES` nibbles below the one the
 /// activation stack is hot at, counting round from 0 to 15 -- every one but
 /// the code zone's writable view, through which only Rust writes: the rule

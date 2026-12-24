@@ -197,7 +197,7 @@ pub(crate) const RETAINS_REGISTERS_BIT: u64 = 1 << 25;
 pub(crate) const COMPILED_BIT: u64 = 1 << 26;
 const TRAPPED_BIT: u64 = 1 << 27;
 /// Past every field of `FrameFlags`, which reads none of them: the slots a
-/// compiled call shifted a block's frame up by, so that the block writes
+/// compiled call shifted a block's frame on by, so that the block writes
 /// none of the send's slots (`jit::targets`'s closure stubs). Written by the
 /// block's prologue, kept by the divorce of a frame that
 /// retains its registers (`Heap::write_machine_frame`) and read by its
@@ -1090,6 +1090,14 @@ impl FrameStack {
         self.reservation
             .high_end_address()
             .saturating_sub((position + 1) * 8) as u64
+    }
+
+    /// The address of the word `words` positions before the one at `address`,
+    /// 8 bytes higher for each: a sender's register 0 from its callee's.
+    /// `None` past the last address.
+    #[inline(always)]
+    pub(super) fn address_before(address: u64, words: u16) -> Option<u64> {
+        address.checked_add(u64::from(words) * 8)
     }
 
     /// The position whose word lies at `address`, `None` for an address that
