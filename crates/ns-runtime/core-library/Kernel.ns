@@ -6948,10 +6948,10 @@ class Kernel vmMirror: mirror = Value (
       stored:: entry value.
       /// This activation may be all that reaches `key`, and a collection
       /// clears the entry once nothing does. Reading `key` here, after the
-      /// value, keeps the entry until the value is out. The leaf's answer
-      /// is of no use; unlike `==`, which a key's class may declare, it
-      /// runs none of the program's code.
-      vmMirror object: key identicalTo: key ifFail: [false].
+      /// value, keeps the entry until the value is out. The answer is of no
+      /// use, and nil is asked, not `key`, whose class may declare `=`, so
+      /// that none of the program's code runs.
+      nil = key.
       ^stored.
     )
 
@@ -6978,7 +6978,7 @@ class Kernel vmMirror: mirror = Value (
       removed:: entry value.
       /// `key` is read after the value, as in `at:`, so that no collection
       /// clears the entry before its value is out.
-      vmMirror object: key identicalTo: key ifFail: [false].
+      nil = key.
       entry
           key: nil;
           value: nil.
@@ -7033,7 +7033,7 @@ class Kernel vmMirror: mirror = Value (
           /// a collection has cleared would hold a value stored after for
           /// good. Reading `key` after the store keeps the entry until
           /// then, as in `at:`.
-          vmMirror object: key identicalTo: key ifFail: [false].
+          nil = key.
           ^value.
         ].
         (entryKey isNil and: [reusable isNil]) ifTrue: [reusable:: entry].
