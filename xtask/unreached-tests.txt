@@ -1164,6 +1164,7 @@ ns-runtime bytecode::compact::tests::past_sixteen_bits_a_table_index_takes_the_w
 ns-runtime bytecode::compact::tests::sends_of_up_to_two_arguments_are_narrow_and_wider_ones_wide
 ns-runtime bytecode::leftovers::tests::a_body_past_the_instruction_limit_is_past_the_bound
 ns-runtime bytecode::leftovers::tests::a_join_is_tainted_where_either_arm_is
+ns-runtime bytecode::leftovers::tests::a_join_of_two_sorted_lists_is_the_sorted_one
 ns-runtime bytecode::leftovers::tests::a_jump_into_a_loop_past_its_head_is_past_the_bound
 ns-runtime bytecode::leftovers::tests::a_load_that_raises_ends_its_path
 ns-runtime bytecode::leftovers::tests::a_loop_head_takes_the_floor
@@ -1184,6 +1185,7 @@ ns-runtime bytecode::leftovers::tests::tainted_at_answers_each_program_counter
 ns-runtime bytecode::leftovers::tests::the_bitsets_cross_word_boundaries
 ns-runtime bytecode::leftovers::tests::the_most_a_body_holds_is_258_bitsets_of_the_widest_register_file
 ns-runtime bytecode::leftovers::tests::the_parser_accepts_no_deeper_nesting
+ns-runtime bytecode::leftovers::tests::the_registers_outside_the_ranges_are_those_none_holds
 ns-runtime bytecode::tests::a_float_literal_compares_by_its_bits
 ns-runtime bytecode::tests::a_huge_large_integer_literal_renders_elided
 ns-runtime bytecode::tests::a_mirror_send_disassembles_with_its_selector_operands_and_failure_target
@@ -1383,6 +1385,8 @@ ns-runtime jit::optimizing::allocate::tests::an_edge_s_moves_of_every_kind_are_m
 ns-runtime jit::optimizing::build::inlining_tests::a_small_integer_row_with_a_mixed_counterpart_is_both
 ns-runtime jit::optimizing::description::tests::a_caller_s_record_is_stored_once
 ns-runtime jit::optimizing::description::tests::a_description_reads_back_as_it_was_written
+ns-runtime jit::optimizing::description::tests::maps_that_differ_in_a_topmost_slot_are_each_stored_once
+ns-runtime jit::optimizing::description::tests::records_of_one_hash_are_told_apart
 ns-runtime jit::optimizing::graph::tests::a_callee_s_dead_arguments_are_joined_within_what_both_hold
 ns-runtime jit::optimizing::graph::tests::a_node_stays_the_size_the_optimizer_was_measured_at
 ns-runtime jit::optimizing::internal_failures::tests::a_failed_check_of_a_guarded_compile_is_a_refusal_naming_it
@@ -2809,6 +2813,7 @@ ns-runtime bytecode::leftovers::tests::a_body_keeps_its_dead_registers_apart_by_
 ns-runtime bytecode::leftovers::tests::a_copied_variable_is_read_where_its_closure_is_made
 ns-runtime bytecode::leftovers::tests::a_crafted_body_s_cost_stays_within_the_bound
 ns-runtime bytecode::leftovers::tests::a_factory_keeps_its_arguments_until_it_hands_them_on
+ns-runtime bytecode::leftovers::tests::a_full_room_keeps_no_dead_registers_and_changes_none
 ns-runtime bytecode::leftovers::tests::a_loops_variable_is_needed_all_round_the_loop
 ns-runtime bytecode::leftovers::tests::a_named_register_is_needed_up_to_its_last_read
 ns-runtime bytecode::leftovers::tests::a_setters_value_is_needed_through_the_send_that_answers_nothing_of_it
