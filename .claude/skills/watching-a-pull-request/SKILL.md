@@ -63,6 +63,14 @@ A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
 user's word.
 
+## Keeping the description true
+
+The description says what the branch does and what is still to come. Bring
+it up to date with `gh pr edit <number> --body-file <file>`, without being
+asked, before every push that changes either. It names every measured
+slowdown beside the gains. The state of the checks never goes into it: the
+pull request shows that itself.
+
 ## When the user has already allowed the merge
 
 A word like "merge once it is green" allows the merge; it does not
