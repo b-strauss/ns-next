@@ -27,6 +27,7 @@ mod listing;
 mod mcp;
 mod program;
 mod project;
+mod scratch;
 mod target_runner;
 mod trace;
 mod trace_file;

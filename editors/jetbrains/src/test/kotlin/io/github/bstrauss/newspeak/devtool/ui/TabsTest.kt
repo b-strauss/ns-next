@@ -14,6 +14,7 @@ import io.github.bstrauss.newspeak.devtool.model.MethodState
 import io.github.bstrauss.newspeak.devtool.model.SourceRange
 import io.github.bstrauss.newspeak.devtool.model.TraceRecord
 import io.github.bstrauss.newspeak.devtool.model.TraceRun
+import io.github.bstrauss.newspeak.devtool.temporaryDirectory
 import java.nio.file.Files
 import java.time.Instant
 import javax.swing.RowSorter
@@ -354,7 +355,7 @@ class TabsTest : BasePlatformTestCase() {
     }
 
     fun testNavigationOpensALibraryFileUnderTheLibraryDirectory() {
-        val directory = Files.createTempDirectory("newspeak-library")
+        val directory = temporaryDirectory("newspeak-library", testRootDisposable)
         Files.createDirectories(directory.resolve("platform"))
         val library = directory.resolve("Kernel.ns")
         Files.writeString(library, "line zero\nline one\n  to: x do: y\n")

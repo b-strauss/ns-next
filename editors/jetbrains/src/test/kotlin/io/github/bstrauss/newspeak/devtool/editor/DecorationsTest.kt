@@ -19,6 +19,7 @@ import io.github.bstrauss.newspeak.devtool.model.IndexedTrace
 import io.github.bstrauss.newspeak.devtool.model.MethodState
 import io.github.bstrauss.newspeak.devtool.model.TraceRecord
 import io.github.bstrauss.newspeak.devtool.model.TraceRun
+import io.github.bstrauss.newspeak.devtool.temporaryDirectory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -33,7 +34,7 @@ class DecorationsTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         allowTheTemporaryDirectory(testRootDisposable)
-        directory = Files.createTempDirectory("newspeak-decorations")
+        directory = temporaryDirectory("newspeak-decorations", testRootDisposable)
         // Runs and watches of the test's own, never the project's services, which outlive a test.
         tracedRuns = TracedRuns(project) { null }
         Disposer.register(testRootDisposable, tracedRuns)

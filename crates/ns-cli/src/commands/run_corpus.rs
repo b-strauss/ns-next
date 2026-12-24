@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::program::selector_of;
+use crate::scratch::ScratchDirectory;
 use ns_tooling::source::collect_ns_files;
 
 /// One row of `corpus/runnable.toml`: a corpus module that is expected to
@@ -109,7 +110,7 @@ fn check_row(
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "row".to_string());
-    let scratch = ScratchDirectory::new(&stem)?;
+    let scratch = ScratchDirectory::new(&format!("run-corpus-{stem}"))?;
     let project = write_wrapper(scratch.path(), file, &entry.send)?;
     let artifact = scratch.path().join("app.nsi");
     let mut first_stderr: Option<String> = None;
@@ -259,44 +260,6 @@ fn run_one(executable: &Path, project: &Path, lowering: &str) -> Result<RunOutco
         stdout: String::from_utf8_lossy_owned(out.stdout),
         stderr: without_jit_warning(String::from_utf8_lossy_owned(out.stderr)),
     })
-}
-
-/// A scratch directory for one row's binary lane, removed on drop so a
-/// `run-corpus` run leaves the temporary directory clean on every exit path --
-/// including the early `?`/`continue` returns scattered through the caller --
-/// without every call site having to remember to clean up itself.
-struct ScratchDirectory(PathBuf);
-
-impl ScratchDirectory {
-    /// `tag` is only for a human reading the temporary directory mid-run; the
-    /// counter is what actually guarantees uniqueness across the rows this
-    /// process runs, alongside the process id that separates concurrent
-    /// `run-corpus` invocations.
-    fn new(tag: &str) -> Result<Self, String> {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!(
-            "ns-next-run-corpus-{}-{sequence}-{tag}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| format!("scratch dir {}: {error}", directory.display()))?;
-        Ok(Self(directory))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDirectory {
-    fn drop(&mut self) {
-        // Best-effort: a leftover temporary directory is a nuisance, never a
-        // correctness problem, so a removal failure (e.g. a virus scanner
-        // still holding the file open) must not turn into a panic-during-
-        // unwind or a spurious second failure report for the row.
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// Runs the application the way a deployed one would: `build` it into the

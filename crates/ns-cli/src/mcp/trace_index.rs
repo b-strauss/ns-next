@@ -1973,6 +1973,7 @@ impl Contents {
 pub(crate) mod tests {
     use super::super::trace_files::TraceDirectory;
     use super::*;
+    use crate::scratch::ScratchDirectory;
     use crate::trace::tests::{every_event, split_outside_braces};
     use crate::trace_file::event_record;
     use ns_runtime::TraceEventKind;
@@ -1987,12 +1988,28 @@ pub(crate) mod tests {
 
     /// A trace file of the test `name`'s own, in a scratch directory the
     /// index deletes it from, and a writer appending to it as the child's
-    /// handle does.
+    /// handle does. The fields are dropped in their order, and the
+    /// directory is removed once no file in it is open: on Windows an open
+    /// handle refuses the deletion.
     pub(crate) struct Scratch {
-        /// Dropped first: on Windows an open handle refuses the deletion.
         writer: File,
+        _closed: ClosedOnDrop,
         trace: Arc<Trace>,
-        _directory: Arc<TraceDirectory>,
+        _directory: ScratchDirectory,
+    }
+
+    /// Closes the trace when it is dropped, by a failing test's unwinding
+    /// too, unless the test let it go itself: the follower holds the trace
+    /// while it waits, so that the process of a test that only dropped it
+    /// could end with the file still there.
+    struct ClosedOnDrop(Weak<Trace>);
+
+    impl Drop for ClosedOnDrop {
+        fn drop(&mut self) {
+            if let Some(trace) = self.0.upgrade() {
+                trace.close();
+            }
+        }
     }
 
     impl Scratch {
@@ -2002,18 +2019,32 @@ pub(crate) mod tests {
 
         /// As `new`, the follower reading slices of `slice` bytes.
         fn with_slices(name: &str, slice: u64) -> Scratch {
-            let directory = std::env::temp_dir()
-                .join(format!("ns-next-trace-index-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&directory);
-            let directory = TraceDirectory::scratch(directory);
-            let trace_file = directory.create(1).expect("the scratch trace file");
-            let writer = File::options()
+            Scratch::with_backlog(name, slice, "", |_| {})
+        }
+
+        /// As `with_slices`, the file holding `backlog` before it is
+        /// followed, the follower running `before_slice` before each slice.
+        fn with_backlog(
+            name: &str,
+            slice: u64,
+            backlog: &str,
+            before_slice: impl Fn(u64) + Send + 'static,
+        ) -> Scratch {
+            let directory = ScratchDirectory::new(&format!("trace-index-{name}"))
+                .expect("the scratch directory");
+            let trace_file = TraceDirectory::scratch(directory.path().join("traces"))
+                .create(1)
+                .expect("the scratch trace file");
+            let mut writer = File::options()
                 .append(true)
                 .open(trace_file.path())
                 .expect("the writer's handle");
+            writer.write_all(backlog.as_bytes()).expect("the backlog");
+            let trace = Trace::following(trace_file, slice, before_slice);
             Scratch {
-                trace: Trace::following(trace_file, slice, |_| {}),
                 writer,
+                _closed: ClosedOnDrop(Arc::downgrade(&trace)),
+                trace,
                 _directory: directory,
             }
         }
@@ -2630,6 +2661,7 @@ pub(crate) mod tests {
         let Scratch {
             trace,
             mut writer,
+            _closed,
             _directory,
         } = scratch;
         let line = format!("{}\n", body_record(1, "Demo>>run", None));
@@ -2971,15 +3003,6 @@ pub(crate) mod tests {
     /// part.
     #[test]
     fn a_waiter_gets_the_lock_while_the_follower_reads() {
-        let directory =
-            std::env::temp_dir().join(format!("ns-next-trace-index-{}-waiter", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        let directory = TraceDirectory::scratch(directory);
-        let trace_file = directory.create(1).expect("the scratch trace file");
-        let mut writer = File::options()
-            .append(true)
-            .open(trace_file.path())
-            .expect("the writer's handle");
         let mut backlog = format!(
             "{}\n",
             json!({ "kind": "header", "format": FORMAT, "version": VERSION,
@@ -2988,13 +3011,11 @@ pub(crate) mod tests {
         for number in 1..=40 {
             backlog.push_str(&format!("{}\n", body_record(number, "Demo>>run", None)));
         }
-        writer.write_all(backlog.as_bytes()).expect("the backlog");
-        drop(writer);
         let size = backlog.len() as u64;
         let (paused, pauses) = std::sync::mpsc::channel::<()>();
         let (resume, resumed) = std::sync::mpsc::channel::<()>();
         let resumed = Mutex::new(resumed);
-        let trace = Trace::following(trace_file, 2048, move |slice| {
+        let scratch = Scratch::with_backlog("waiter", 2048, &backlog, move |slice| {
             // Held before its second slice, the first handed over.
             if slice == 1 && paused.send(()).is_ok() {
                 let _ = resumed
@@ -3003,6 +3024,7 @@ pub(crate) mod tests {
                     .recv_timeout(Duration::from_secs(30));
             }
         });
+        let trace = &scratch.trace;
         pauses
             .recv_timeout(Duration::from_secs(30))
             .expect("the follower reads its second slice");
@@ -3012,7 +3034,7 @@ pub(crate) mod tests {
             .index
             .try_lock()
             .expect("the lock is free while the follower reads");
-        let waiting = Arc::clone(&trace);
+        let waiting = Arc::clone(trace);
         let (got, gets) = std::sync::mpsc::channel::<u64>();
         let waiter = std::thread::spawn(move || {
             let bytes = waiting.lock().bytes();
@@ -3026,6 +3048,5 @@ pub(crate) mod tests {
         resume.send(()).expect("the follower waits");
         waiter.join().expect("the waiter");
         assert_eq!(trace.caught_up().bytes(), size);
-        trace.close();
     }
 }

@@ -317,22 +317,22 @@ mod tests {
     /// another job's call is; outside a CI job every call extracts.
     #[test]
     fn an_archive_is_extracted_once_within_a_job_only() {
-        let root = std::env::temp_dir().join(format!("xtask-archive-{}", std::process::id()));
+        let scratch = crate::spec::tests::Scratch::new("archive");
+        let root = &scratch.0;
         std::fs::create_dir_all(root.join("target").join("nextest")).expect("a scratch directory");
         let file = root.join("suite.tar.zst");
         std::fs::write(&file, b"one").expect("an archive");
-        assert_eq!(extracted(&root), None);
+        assert_eq!(extracted(root), None);
         assert_eq!(identity(&file, None).expect("no identity"), None);
         let first = identity(&file, Some("run/1/stress"))
             .expect("an identity")
             .expect("one inside a job");
-        mark_extracted(&root, &first).expect("the marker");
-        assert_eq!(extracted(&root).as_deref(), Some(first.as_str()));
+        mark_extracted(root, &first).expect("the marker");
+        assert_eq!(extracted(root).as_deref(), Some(first.as_str()));
         let other_job = identity(&file, Some("run/1/images")).expect("an identity");
         assert_ne!(other_job.as_deref(), Some(first.as_str()));
         std::fs::write(&file, b"another").expect("a new archive");
         let rewritten = identity(&file, Some("run/1/stress")).expect("an identity");
         assert_ne!(rewritten.as_deref(), Some(first.as_str()));
-        std::fs::remove_dir_all(&root).expect("the scratch directory removed");
     }
 }
