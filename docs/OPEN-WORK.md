@@ -20,7 +20,11 @@ the immediate switch back into optimized code after a collection, and
 the trial on Windows, which accepts a stack of our own ("Conditions"
 there). The third to the seventh have one
 [plan](superpowers/plans/2026-12-22-2349-standing-optimized-frames.md),
-which waits for the user's approval; nothing of it is built: the one stack,
+whose first part, the groundwork, is built and measured on the branch
+`feature/standing-frames`: a variable that keeps its object until its last
+read, one walk over the frames, the descriptions of optimized frames, and
+templates and leaves that take operands ("What is measured, and what is
+not" there). Next are the one stack,
 frames that survive a collection, calls into callees without machine
 code that leave the caller standing, arguments in registers and direct
 calls, and the escaping blocks of inlined methods ("The order of building

@@ -16217,7 +16217,7 @@ the optimizing tier has no range analysis.
 ## Standing optimized frames
 
 **Not built** but for steps 1, 2 and 4 of "The order of building it" and
-step 5's descriptions, which nothing reads yet
+step 5's descriptions, by which an exit rebuilds the frames
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by
@@ -16685,9 +16685,89 @@ No gain of the whole is measured. Each of these is measured in its step:
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
 | Inlining methods whose blocks escape | the inlining corpus eliminates 6 blocks with today's rule, 18 without |
-| Dropping variables after their last read | nothing |
+| Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more; DeltaBlue ends with 96,399 live objects where it had 120,415 |
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |
+
+**The groundwork, measured 2026-12-24**: step 4 below, the walks and the
+descriptions of optimized frames and the templates and leaves that take
+operands instead of register numbers, the branch
+`feature/standing-frames` at `16b58427` against `master` at `c60fd872`.
+It is there for the steps after it and was not to make a program slower.
+By the protocol of "What unboxed floats moved": three pinned release
+builds a side in the layouts a, b and c, the embedded shipped code current
+in both trees, `vm::run` of the same length on both sides in each layout,
+twelve rounds in one sitting. Milliseconds, the medians of a side's
+builds and their span; `--iterations 3` for CD, DeltaBlue, Havlak,
+Mandelbrot and NBody and 8 for the rest.
+
+| Program | `master` (ms) | `master`'s builds | groundwork (ms) | builds | vs `master` | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.078 | 0.077–0.078 | 0.081 | 0.080–0.081 | +3.9% | +1.9 to +5.6% | slower |
+| `CD` | 232.267 | 231.614–233.228 | 231.079 | 230.837–231.224 | -0.5% | -0.7 to -0.3% | faster |
+| `DeltaBlue` | 35.916 | 35.770–36.186 | 36.405 | 36.296–36.603 | +1.4% | +0.6 to +2.4% | slower |
+| `DeltaBlueTon80` | 1.188 | 1.173–1.205 | 1.174 | 1.159–1.184 | -1.1% | -2.3 to -0.1% | no |
+| `Havlak` | 265.665 | 264.829–266.164 | 261.430 | 261.043–261.804 | -1.6% | -2.0 to -0.9% | faster |
+| `Json` | 1.101 | 1.095–1.111 | 1.079 | 1.075–1.083 | -2.0% | -3.6 to -0.2% | faster |
+| `List` | 0.060 | 0.059–0.060 | 0.059 | 0.059–0.059 | -0.7% | -2.7 to +1.3% | no |
+| `Mandelbrot` | 109.412 | 109.236–109.521 | 108.691 | 108.629–108.727 | -0.7% | -1.0 to -0.4% | faster |
+| `NBody` | 121.547 | 121.023–122.260 | 123.089 | 122.178–124.203 | +1.3% | +0.9 to +1.5% | no |
+| `Permute` | 0.070 | 0.070–0.070 | 0.067 | 0.067–0.068 | -4.2% | -6.8 to -2.2% | faster |
+| `Queens` | 0.073 | 0.073–0.073 | 0.071 | 0.070–0.072 | -2.7% | -4.0 to -0.3% | faster |
+| `Richards` | 2.992 | 2.954–3.026 | 3.032 | 2.989–3.077 | +1.3% | -0.8 to +3.5% | no |
+| `RichardsTon80` | 0.415 | 0.414–0.416 | 0.433 | 0.427–0.442 | +4.4% | +1.9 to +6.7% | slower |
+| `Sieve` | 0.094 | 0.094–0.095 | 0.096 | 0.095–0.098 | +1.8% | -1.3 to +4.6% | no |
+| `Storage` | 0.148 | 0.146–0.150 | 0.147 | 0.146–0.148 | -0.6% | -3.0 to +3.1% | no |
+| `Towers` | 0.098 | 0.097–0.099 | 0.094 | 0.093–0.095 | -3.5% | -5.0 to -1.2% | faster |
+| `bench_block` | 0.280 | 0.279–0.281 | 0.280 | 0.278–0.283 | +0.2% | -1.3 to +1.0% | no |
+| `bench_block_loop` | 1.454 | 1.440–1.467 | 1.463 | 1.434–1.490 | +0.6% | -1.7 to +2.5% | no |
+| `bench_loop` | 0.080 | 0.078–0.081 | 0.080 | 0.079–0.082 | +0.1% | -1.5 to +2.1% | no |
+| `bench_megamorphic` | 0.256 | 0.253–0.259 | 0.257 | 0.253–0.260 | +0.6% | -0.8 to +2.9% | no |
+| `bench_recursion` | 0.494 | 0.483–0.511 | 0.471 | 0.469–0.474 | -4.6% | -10.6 to +2.3% | faster |
+| `bench_running_maximum` | 4.025 | 3.980–4.068 | 4.017 | 3.984–4.047 | -0.2% | -1.0 to +0.7% | no |
+| `bench_send` | 0.078 | 0.078–0.079 | 0.079 | 0.078–0.079 | +0.3% | -1.3 to +1.9% | no |
+| `bench_signal` | 17.560 | 17.456–17.631 | 17.520 | 17.408–17.581 | -0.2% | -0.7 to +0.2% | no |
+| `bench_while` | 3.117 | 3.032–3.287 | 3.203 | 3.033–3.305 | +2.8% | +1.5 to +3.0% | no |
+
+The geometric mean of the 25 ratios is -0.2%. What is separated as slower
+is no slower once a program is warm:
+
+- **`Bounce` and `RichardsTon80`, the first compiles.** The first compile
+  that looks at a body asks where each of its variables is read last, a
+  pass backward over the body `master` does not make, and the first
+  runs of a short program are compiles. Run by run, the whole
+  difference lies in the runs that optimize: 107 µs in the second, third
+  and sixth of `RichardsTon80`, 30 µs in the second and third of
+  `Bounce`. Over 2,000 runs `RichardsTon80` takes 1.7% less time than
+  `master`'s, over 3,000 `Bounce` 6.2% less.
+- **`DeltaBlue`, which run collects.** A median of three runs is the one a
+  full collection falls into or not. The mean of the three is 0.4% below
+  `master`'s, and the median of 60 runs 0.3%.
+- **`NBody` and `Richards`**, not separated, are placement: with 0 to 63
+  bytes of no-ops after the prologue of every optimized body, twelve
+  distances and each side at every one, `NBody` takes 1.0% less time than
+  `master`'s and 100 runs of `Richards` 0.4% less (one build a side).
+
+What the parts cost and save, layout by layout as above but where it says
+otherwise:
+
+| What | `master` | groundwork | difference |
+|---|---|---|---|
+| Optimizer, all 25 programs, one build | 91.0 ms | 93.1 ms | +2.2%; up to 19% in the short programs, whose compiles are few |
+| Baseline compiler, all 25 programs, one build | 24.6 ms | 24.9 ms | +1.0% |
+| What the installed copies say of their frames, all 25 programs | 4.81 MB for 159 copies, those with an inlined scope or a raw slot | 1.45 MB for 278, every copy | -70% |
+| Optimized code, the benchmark programs | 1,180,608 bytes | 1,058,757 bytes | -10.3% |
+| Optimized code, the goldens, every body compiled at its first entry | 485,462 bytes | 444,256 bytes | -8.5% |
+| Baseline code, the goldens, the same way | 6,395,968 bytes | 6,410,240 bytes | +0.2% |
+| A signal out of 30 optimized activations, 4,000 of them and 80,000 calls that signal nothing | 81.0 ms | 81.4 ms | not separated |
+| A million non-local returns the cut takes | 42.4 ms | 26.5 ms | -37.5% |
+| A million rounds of `do:` over an `Array` and a `String`, a mirror send a leaf runs in each | 49.8 ms | 33.2 ms | -33.3% |
+| A million `WeakMap at:` | 31.8 ms | 32.9 ms | +3.5%, 1.1 ns each: `at:` reads its key once more after the value, which keeps the entry until then |
+| A million lexical sends a leaf decides | 123.0 ms | 118.3 ms | -3.9% |
+| A million `super` sends a leaf decides | 121.6 ms | 116.8 ms | -3.9% |
+| A million instances through one site | 16.4 ms | 16.4 ms | not separated |
+| 300,000 instances of eight classes in turn through one site | 6.18 ms | 6.34 ms | +2.6%; +1.4% warm and over twelve placements, 0.3 ns each: an initializer's templates hand the leaves their operands, 16 instructions more a body |
+| Start to end of a program that prints one line | 6.76 to 6.90 ms | 6.84 to 6.90 ms | not separated |
 
 ### The order of building it
 
@@ -16701,13 +16781,17 @@ step is measured before the next.
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
 3. The one stack, and calls into callees without machine code that leave
    the caller standing.
-4. How long a variable keeps its object, in every tier. Built, before
-   step 3, since it needs nothing of it and decides what a description
-   lists.
+4. How long a variable keeps its object, in every tier. Built and
+   measured, before step 3, since it needs nothing of it and decides what
+   a description lists.
 5. Descriptions, free slots, frames that survive a collection, the exit
    at the return, the compaction under standing frames, and decision 7's
    object for the blocks of the compiled method itself. The descriptions
-   are built, for the frame as it is ("The descriptions").
+   are built and measured, for the frame as it is ("The descriptions"):
+   an exit rebuilds the interpreter's frames from them. So are what the
+   frames of steps 3 and 5 are read and written by: one walk every reader
+   of frames takes (`heap/walk.rs`), and templates and leaves that take
+   operands, wherever a value lies.
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.

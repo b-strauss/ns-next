@@ -10189,3 +10189,26 @@ which stays open.
   batch B
   ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md))
   comes after it.
+
+- **The groundwork of the third to the seventh step** (branch
+  `feature/standing-frames`, 2026-12-24; the plan's first part): a
+  variable keeps its object until its last read, in every tier
+  (`bytecode/leftovers.rs`; `r[runtime.memory.variable-lifetime]`); every
+  reader of frames walks them by one cursor over scopes
+  (`heap/walk.rs`); optimized code describes its frame at every call,
+  poll, trap and exit, and an exit rebuilds the interpreter's frames from
+  the description (`jit/optimizing/description.rs`); and the templates
+  and the leaves take operands instead of register numbers.
+- **Measured** against `master` (execution.md, "What is measured, and what
+  is not"): the benchmark programs 0.2% faster in the mean and none
+  slower once warm, the first runs of the shortest up to 4% slower for
+  the optimizer's look at each variable's last read, optimized code 10%
+  smaller, what copies say of their frames 70% smaller, a non-local
+  return the cut takes and a mirror send a leaf runs a third faster.
+- **What measuring found and fixed**: a compile found a body's dead
+  registers anew at every look, and described its points in several
+  passes, a third of the optimizer's time together; a leaf paid for a
+  vector of arguments it did not have; the search for a handler called
+  out of line for each scope; a leaf that decides a send copied what it
+  had just written, 5 ns each; and a weak map kept its key by a mirror
+  send where a comparison with nil does.
