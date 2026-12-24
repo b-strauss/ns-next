@@ -868,15 +868,35 @@ fn transfer(
             set(&mut state, *slot, blocks);
         }
         _ => {
-            // A callee's frame lies from its argument slots up, or above
-            // the window: nothing there outlives the call.
-            let frame_start = match instruction {
-                SnapshotInstruction::InitializeInstance { .. }
-                | SnapshotInstruction::ResolveFuture { .. } => Some(snapshot.facts.window_end()),
-                _ => instruction.argument_slots().map(|(base, _)| base),
-            };
-            if let Some(start) = frame_start {
-                state.retain(|register, _| *register < start);
+            if let Some((base, sources)) = instruction.argument_slots() {
+                // A slot keeps what it held or takes its source's value: a
+                // push copies the source into it, and a callee answered
+                // without one leaves it. No callee writes it after that,
+                // so that an assignment through a setter reads its value
+                // back from the slot (`leftovers`, "A send writes none of
+                // its slots for certain"). The sources may be read one by
+                // one as the slots before them change: none is another
+                // slot of the same send (`place_arguments`), which the
+                // decoder holds a body to as well
+                // (`r[bytecode.register.argument-window]`).
+                for (slot, source) in (base..).zip(sources) {
+                    if slot == *source {
+                        continue;
+                    }
+                    let passed = state.get(source).cloned();
+                    let mut held = state.remove(&slot);
+                    if held != passed {
+                        let either = held.get_or_insert_default();
+                        either.extend(passed.into_iter().flatten());
+                        either.insert(SOMETHING_ELSE);
+                    }
+                    set(&mut state, slot, held);
+                }
+            }
+            // What the callee's frame covers past them is not the
+            // sender's any more.
+            if let Some(covered) = callee_covers_from(snapshot, instruction) {
+                state.retain(|register, _| *register < covered);
             }
             if let Some(written) = instruction.register_written() {
                 state.remove(&written);
@@ -884,6 +904,24 @@ fn transfer(
         }
     }
     state
+}
+
+/// The first register of `snapshot`'s body that holds nothing of it any
+/// more once the callee of `instruction` has run: past the argument slots,
+/// where the callee's header and registers lay, or past the window for a
+/// callee pushed above it. `None` for an instruction whose callee covers
+/// none: a mirror send's, whose leaf lands above the window as well and
+/// whose slots a body may go on reading past (`leftovers::check`).
+fn callee_covers_from(snapshot: &Snapshot, instruction: &SnapshotInstruction) -> Option<u16> {
+    match instruction {
+        SnapshotInstruction::SendMirror { .. } => None,
+        SnapshotInstruction::InitializeInstance { .. }
+        | SnapshotInstruction::ResolveFuture { .. } => Some(snapshot.facts.window_end()),
+        _ => instruction.argument_slots().map(|(base, sources)| {
+            let slots = u16::try_from(sources.len()).unwrap_or(u16::MAX);
+            base.saturating_add(slots)
+        }),
+    }
 }
 
 /// Whether nothing needs `register` of `snapshot`'s body before its
@@ -3180,6 +3218,60 @@ mod tests {
             scope(&plan, apply).offset + argument_base_of(apply_snapshot, value)
         );
         assert_eq!(plan.deepest_chain, 2);
+    }
+
+    const ASSIGNED: &str = indoc! {"
+        class Assigned = (|
+            kept
+          |) (
+          public keep: aBlock = (
+            kept:: aBlock value
+          )
+          public returned = (
+            ^keep:: [1]
+          )
+          public valued = (
+            ^(keep:: [2]) value
+          )
+          public run = (
+            self returned.
+            ^self valued
+          )
+        )
+    "};
+
+    /// The value of an assignment through a setter stays in the send's
+    /// argument slot past the setter inlined there: a block a `^` reads
+    /// there escapes, and one sent `value` there is known to be the
+    /// block, inlined and eliminated.
+    // spec: vm.machine.eliminated-block-made-once
+    // spec: vm.compiler.argument-slots-top-live-registers
+    #[test]
+    fn a_block_an_assignment_answers_is_held_past_its_setter() {
+        let (mut interpreter, class) = run(ASSIGNED);
+        for (selector, eliminated) in [("returned", false), ("valued", true)] {
+            let tree = tree_of(&mut interpreter, &class, selector, &Limits::STANDARD);
+            let plan = plan(&tree, Speculation::Traps);
+            let block = plan.blocks[&(ScopeId::ROOT, closure_of(&tree.root))];
+            assert_eq!(
+                block,
+                if eliminated {
+                    BlockPlan::Eliminated(EliminatedId(0))
+                } else {
+                    BlockPlan::Created
+                },
+                "{selector}"
+            );
+            let setter = send_of(&tree.root, "keep:") as usize;
+            let slot = argument_base_of(&tree.root, send_of(&tree.root, "keep:"));
+            if eliminated {
+                assert_eq!(
+                    scope(&plan, ScopeId::ROOT).eliminated_before[setter + 1],
+                    [(slot, EliminatedId(0))]
+                );
+                inlined_at(&plan, ScopeId::ROOT, send_of(&tree.root, "value"));
+            }
+        }
     }
 
     /// Limits that inline no block: the block is created, the callee it

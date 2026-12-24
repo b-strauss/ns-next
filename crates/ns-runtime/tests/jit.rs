@@ -2022,6 +2022,120 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Assignments through a setter of the program's own, `keep:`, which
+/// evaluates the block it is handed, each read for its value, the block:
+/// `returned` answers it, `valued` sends it `value`, `handed` hands it on
+/// and `chosen` takes one of two. A round adds 1, 2, 4 and 8 or 16.
+const A_BLOCK_AN_ASSIGNMENT_ANSWERS: &str = indoc! {"
+    class Subject = Object new (
+      | kept ::= 0. |
+    ) (
+      keep: block = (
+        kept:: block value
+      )
+      evaluate: block = (
+        ^block value
+      )
+      returned = (
+        ^keep:: [1]
+      )
+      valued = (
+        ^(keep:: [2]) value
+      )
+      handed = (
+        ^evaluate: (keep:: [4])
+      )
+      chosen: first = (
+        ^(first ifTrue: [keep:: [8]] ifFalse: [keep:: [16]]) value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + returned value + valued + handed + (chosen: index \\\\ 2 = 0).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An assignment through a setter answers what was assigned, a block
+    /// the compile knows as any other value, though the setter is inlined
+    /// with it: the block outlives the send in its argument slot, so that
+    /// what reads the assignment reads the block, never the `nil` an
+    /// eliminated block's register holds.
+    // spec: vm.machine.eliminated-block-made-once
+    // spec: vm.compiler.argument-slots-top-live-registers
+    fn a_block_an_assignment_through_a_setter_answers_is_the_block(lowering) {
+        let (answers, statistics, _) =
+            run_optimizing(A_BLOCK_AN_ASSIGNMENT_ANSWERS, lowering, 3);
+        assert_eq!(answers, vec![3_000 * (1 + 2 + 4 + 12); 3]);
+        // The zone stress mode frees the methods the loop sends between
+        // its turns, and with each its spent budget
+        // (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`),
+        // so that none need be optimized: the answers alone are held there.
+        if !the_zone_stress_mode_is_on() {
+            assert_some_optimized(&statistics, lowering);
+        }
+    }
+}
+
+/// `answer` hands a block to a method inlined with it and stops, if at
+/// all, past that send, where it adds.
+const A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION: &str = indoc! {"
+    class Subject = Object new () (
+      evaluate: block = (
+        ^block value
+      )
+      one = (
+        ^1
+      )
+      answer = (
+        ^(evaluate: [6]) + one
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + answer.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// While a debugger keeps every variable, a frame past a send keeps
+    /// the send's argument slot as well, and optimized code says of the
+    /// block the compile eliminated there that it is the block: the
+    /// replay, which reads every description back, refuses a compile that
+    /// says otherwise.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_block_in_a_slot_is_described_past_its_send_under_a_debugger(lowering) {
+        let (mut interpreter, class) =
+            load_spending_with(A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_stress(true);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let _remote = interpreter.attach_debugger();
+        assert!(interpreter.keeps_every_variable());
+        let before = interpreter.jit_statistics();
+        for _ in 0..3 {
+            assert_eq!(send_unary(&mut interpreter, &subject, "run"), 21_000);
+        }
+        let statistics = since(interpreter.jit_statistics(), before);
+        assert_some_optimized(&statistics, lowering);
+    }
+}
+
 /// `run` makes two blocks over `sum` before its loop, which reifies its
 /// frame, keeps them in slots, and adds every index through one of them;
 /// `afterwards`, sent after `run` returned, adds through the one and

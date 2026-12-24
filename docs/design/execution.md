@@ -14733,13 +14733,20 @@ nested block reaches by reference, one whose copied values' source
 registers may be written while it lives, one a register holds beside
 something else on some way -- so that where an eliminated block lies
 is a fact of every instruction -- and one whose body reaches past the
-compile (`reaches_past_the_compile`). It looks only at the ways the
-graph builds (`build::compiled_ways`): a way the feedback says never
-ran ends in a trap, and a use there lets nothing escape -- the trap's
-exit makes the block -- as C2 reallocates an object that escapes only
-through an uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`,
-`Map>>do:` or `to:by:do:` is eliminated, their ways for a receiver that
-is not what they expect being traps.
+compile (`reaches_past_the_compile`). Where a register holds a block is
+followed through a send as the leftover analysis follows it
+([compiler.md](compiler.md), "What a callee leaves"): the callee's frame
+covers what lies past the argument slots, while a slot keeps its
+argument (`plan::transfer`). An assignment through a setter reads its
+value there past the send, so that `^keep:: [1]` lets the block escape
+though `keep:` is inlined, and a frame a debugger has keep every variable
+still needs the slot, whose block an exit then makes. The analysis looks
+only at the ways the graph builds (`build::compiled_ways`): a way the
+feedback says never ran ends in a trap, and a use there lets nothing
+escape -- the trap's exit makes the block -- as C2 reallocates an object
+that escapes only through an uncommon trap; so a block handed to
+`Array>>do:`, `Set>>do:`, `Map>>do:` or `to:by:do:` is eliminated, their
+ways for a receiver that is not what they expect being traps.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's
