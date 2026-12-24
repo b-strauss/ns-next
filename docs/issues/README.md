@@ -457,4 +457,5 @@ copy.
 | [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
 | [443](0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md) | The editor cannot turn a string concatenation into an interpolation | enhancement | analyzer, plugin | P3 |
 | [445](0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md) | Machine code does not run under an enforced shadow stack | enhancement | jit, memory | P3 |
+| [452](0452-largeinteger-arithmetic-has-no-row-stub.md) | `LargeInteger` arithmetic has no row stub | performance | jit, library | P3 |
 <!-- end index -->

@@ -1530,7 +1530,9 @@ Burnikel-Ziegler division copies the divisor at every block and level;
 `Float`s by bits;
 [issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md),
 a program-chosen size can get the process OOM-killed on an
-overcommitting system.
+overcommitting system;
+[issue 452](../issues/0452-largeinteger-arithmetic-has-no-row-stub.md),
+`LargeInteger` arithmetic has no row stub.
 
 ## A non-integral literal is a binary float
 
