@@ -1115,6 +1115,14 @@ hold a word the body did not write, at each instruction
   laid below the scratch, and the push fills them.
 - **A send** other than `SendMirror` taints the registers at and above its
   slot end. A mirror send's leaf lands above its sender's window.
+- **An initializer's invocation** that names slots, `InitializeSuperclass`
+  or `InitializeAppliedLevel`, taints them too. The initializer it reaches
+  past levels that run nothing takes none of the arguments, and machine code
+  lays its header where the slots begin
+  (`r[vm.activation.only-senders-callee-on-slots]`), so a read of a slot
+  would answer the argument in the interpreter and a word of that header in
+  machine code. No compiled body reads one: an invocation's slots are
+  scratch of its one statement.
 - **A send writes none of its slots for certain.** The run loop reads one
   argument, or consecutive ones, where they stand (`vm.rs`,
   `argument_window`), and a primitive or an accessor answers without a
@@ -1153,8 +1161,7 @@ pending jump target is bounded by how many can be pending at once.
   skipped, and answers no tainted register.
 - **A loop head**, the target of a backward jump, takes the state it is
   reached with ORed with `[floor, register_count)`, where `floor` is the
-  least slot end of a non-mirror send between the head and its last back
-  edge.
+  least register a send taints between the head and its last back edge.
   - Loops must nest, no more than `LOOP_LIMIT` may be open at once, and
     a jump into a loop other than at its head is `PastTheBound`. So the
     loop's code cannot taint below the floor, and every later iteration's

@@ -1659,7 +1659,10 @@ values, or scratch the value was produced in.
 **No instruction reads what its body did not write.** A send's callee is
 laid on its slots, so once it returns every register of the sender's above
 the slots holds what the callee left there -- its header's words, its
-temporaries, and in a shipped method's scratch the VM mirror -- and a
+temporaries, and in a shipped method's scratch the VM mirror --, after an
+initializer's invocation the slots may hold it too, since an initializer
+that takes none of the arguments lies on them
+(`an_image_reading_a_slot_after_an_initializers_invocation_is_refused`), and a
 scratch register the body has not written holds whatever the push left
 there. No compiled body reads either ([compiler.md](compiler.md), "What a
 callee leaves"), so `verify_body` runs the leftover analysis

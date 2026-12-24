@@ -170,6 +170,59 @@ fn a_send_taints_from_its_slot_end_and_writes_none_of_its_slots() {
     );
 }
 
+/// The invocations of an initializer that name slots, on the slots from
+/// `argument_base`.
+fn initializer_invocations(
+    argument_base: u16,
+    argument_sources: &[u16],
+    destination: u16,
+) -> [Instruction; 2] {
+    [
+        Instruction::InitializeSuperclass {
+            steps: 1,
+            selector: Symbol::intern("m"),
+            argument_base,
+            argument_sources: argument_sources.to_vec(),
+            destination,
+            call_site: CallSite::UNCACHED,
+        },
+        Instruction::InitializeAppliedLevel {
+            steps: 1,
+            argument_base,
+            argument_sources: argument_sources.to_vec(),
+            destination,
+            call_site: CallSite::UNCACHED,
+        },
+    ]
+}
+
+// spec: bytecode.register.leftovers
+#[test]
+fn an_initializers_invocation_taints_its_slots() {
+    for which in 0..2 {
+        let mut body = loads(5..14);
+        body.push(initializer_invocations(10, &[10, 11], 13)[which].clone());
+        body.push(Instruction::Return { register: 9 });
+        assert_eq!(tainted(&body, 5, 14, 10), vec![10, 11, 12]);
+        for slot in [10, 11] {
+            body[10] = Instruction::Return { register: slot };
+            assert_eq!(
+                check(&body, 5, 14, &[]),
+                Err(LeftoverRefusal::Read {
+                    instruction: 10,
+                    register: slot
+                })
+            );
+        }
+        // In a loop, its head's floor is the slots' first register.
+        body.truncate(10);
+        body.push(branch_if_false(9));
+        body.push(Instruction::Return { register: 9 });
+        body[9] = initializer_invocations(10, &[0, 1], 13)[which].clone();
+        assert_eq!(tainted(&body, 5, 14, 9), vec![10, 11, 12, 13]);
+    }
+}
+
 #[test]
 fn a_mirror_send_taints_nothing() {
     let mut body = loads(5..10);
@@ -280,7 +333,7 @@ fn a_loop_head_takes_the_floor() {
         load(9),
         // 4: the head; r6 is tainted since entry.
         branch_if_false(8),
-        // 5: the loop's least slot end is r8.
+        // 5: the least register the loop taints is r8.
         send(7, vec![0], 7),
         load(8),
         // 7: the back edge.
@@ -552,9 +605,15 @@ fn oracle(
         let instruction = &instructions[index];
         let mut state = states[index].clone().expect("a visited state");
         if let Some((base, sources)) = instruction.argument_slots() {
-            let end = (usize::from(base) + sources.len()).min(usize::from(register_count)) as u16;
+            // An initializer that takes none of the arguments lies on them.
+            let taken = match instruction {
+                Instruction::InitializeSuperclass { .. }
+                | Instruction::InitializeAppliedLevel { .. } => 0,
+                _ => sources.len(),
+            };
+            let start = (usize::from(base) + taken).min(usize::from(register_count)) as u16;
             if !matches!(instruction, Instruction::SendMirror { .. }) {
-                for register in end.max(local_count)..register_count {
+                for register in start.max(local_count)..register_count {
                     state.insert(register);
                 }
             }
@@ -683,7 +742,12 @@ fn crafted_body(generator: &mut Generator, length: u32, register_count: u16) -> 
                 let arguments = generator.next(3) as u16;
                 let arguments = arguments.min(register_count - base);
                 let sources: Vec<u16> = (0..arguments).map(|offset| offset % local_count).collect();
-                send(base, sources, scratch(generator))
+                let destination = scratch(generator);
+                match generator.next(4) {
+                    0 | 1 => send(base, sources, destination),
+                    kind => initializer_invocations(base, &sources, destination)[kind as usize - 2]
+                        .clone(),
+                }
             }
             2 | 3 => load(scratch(generator)),
             4 | 5 => branch_if_false(index + 1 + generator.next(length - index - 1)),

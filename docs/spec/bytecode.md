@@ -99,15 +99,20 @@ the instruction copies each source into its slot of the window where the
 two differ. The window starts at or above the argument count plus 13 and
 at or above the local count, and lies below the register count; no source
 is another slot of the same window. The callee's frame lies on the window:
-its arguments are the window's registers, its header where they end.
+its arguments are the window's registers, its header where they end. An
+initializer an invocation reaches past levels that run nothing takes none
+of the window's arguments, and its header may lie anywhere from the
+window's first register on.
 `InitializeInstance` passes its own body's arguments and names no window.
 
 r[bytecode.register.leftovers]
 A register the frame did not write since it was last overwritten by a
-callee is dead. When an instruction with a window executes -- a send but
-`SendMirror`, `InitializeSuperclass`, `InitializeAppliedLevel` -- every
-register from the end of its window, or from the local count when that
-is higher, is dead: the callee's header and registers lie over them. No instruction
+callee is dead. When a send but `SendMirror` executes, every register from
+the end of its window, or from the local count when that is higher, is
+dead: the callee's header and registers lie over them. When an
+`InitializeSuperclass` or an `InitializeAppliedLevel` executes, every
+register from the start of its window is dead, since its callee may take
+none of the arguments and lie on them. No instruction
 reads a register that is dead along any path from the body's entry to it
 -- a loop's back edges and the entry included, where every scratch
 register is dead -- and a reference lowering, an image and every

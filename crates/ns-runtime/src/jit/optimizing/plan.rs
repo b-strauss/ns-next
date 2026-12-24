@@ -44,7 +44,7 @@ use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::build::{CompiledWay, compiled_ways};
-use super::snapshot::{Snapshot, SnapshotInstruction};
+use super::snapshot::{BodyFacts, Snapshot, SnapshotInstruction};
 use super::tree::{CalleeFacts, ReceiverFacts, SnapshotTree};
 
 /// The weight of an instruction that is no send, closure or non-local
@@ -893,9 +893,8 @@ fn transfer(
                     set(&mut state, slot, held);
                 }
             }
-            // What the callee's frame covers past them is not the
-            // sender's any more.
-            if let Some(covered) = callee_covers_from(snapshot, instruction) {
+            // What the callee's frame covers is not the sender's any more.
+            if let Some(covered) = callee_covers_from(&snapshot.facts, instruction) {
                 state.retain(|register, _| *register < covered);
             }
             if let Some(written) = instruction.register_written() {
@@ -906,17 +905,24 @@ fn transfer(
     state
 }
 
-/// The first register of `snapshot`'s body that holds nothing of it any
-/// more once the callee of `instruction` has run: past the argument slots,
-/// where the callee's header and registers lay, or past the window for a
-/// callee pushed above it. `None` for an instruction whose callee covers
+/// The first register of the body `facts` describes that holds nothing of it
+/// any more once the callee of `instruction` has run: past the argument
+/// slots, where the callee's header and registers lay, from the slots
+/// themselves for an initializer's invocation, whose callee may take none
+/// of them and lie on them (`leftovers::taint_start`), or past the window
+/// for a callee pushed above it. `None` for an instruction whose callee covers
 /// none: a mirror send's, whose leaf lands above the window as well and
 /// whose slots a body may go on reading past (`leftovers::check`).
-fn callee_covers_from(snapshot: &Snapshot, instruction: &SnapshotInstruction) -> Option<u16> {
+pub(super) fn callee_covers_from(
+    facts: &BodyFacts,
+    instruction: &SnapshotInstruction,
+) -> Option<u16> {
     match instruction {
         SnapshotInstruction::SendMirror { .. } => None,
         SnapshotInstruction::InitializeInstance { .. }
-        | SnapshotInstruction::ResolveFuture { .. } => Some(snapshot.facts.window_end()),
+        | SnapshotInstruction::ResolveFuture { .. } => Some(facts.window_end()),
+        SnapshotInstruction::InitializeSuperclass { argument_base, .. }
+        | SnapshotInstruction::InitializeAppliedLevel { argument_base, .. } => Some(*argument_base),
         _ => instruction.argument_slots().map(|(base, sources)| {
             let slots = u16::try_from(sources.len()).unwrap_or(u16::MAX);
             base.saturating_add(slots)

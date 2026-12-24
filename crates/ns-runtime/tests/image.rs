@@ -22619,6 +22619,69 @@ fn an_image_reading_unwritten_scratch_is_refused() {
     );
 }
 
+/// A body that reads an argument slot of an initializer's invocation after
+/// it is refused: the initializer may take none of the arguments and lie on
+/// the slots, its header's words where they were. One that reads the
+/// invocation's answer verifies, as does a send's slot read after the send.
+// spec: bytecode.register.leftovers
+// spec: bytecode.verify.leftovers
+// spec: vm.activation.only-senders-callee-on-slots
+#[test]
+fn an_image_reading_a_slot_after_an_initializers_invocation_is_refused() {
+    let slot = HEADER_REGISTERS;
+    let answer = HEADER_REGISTERS + 1;
+    let call_site = CallSite { number: 0 };
+    let send = Instruction::SendPublic {
+        receiver_register: slot,
+        selector: Symbol::intern("foo:"),
+        argument_base: slot,
+        argument_sources: vec![slot],
+        destination: answer,
+        call_site,
+    };
+    let invocations = [
+        Instruction::InitializeSuperclass {
+            steps: 1,
+            selector: Symbol::intern("foo:"),
+            argument_base: slot,
+            argument_sources: vec![slot],
+            destination: answer,
+            call_site,
+        },
+        Instruction::InitializeAppliedLevel {
+            steps: 1,
+            argument_base: slot,
+            argument_sources: vec![slot],
+            destination: answer,
+            call_site,
+        },
+    ];
+    let verified = |instruction: &Instruction, register| {
+        decode::verify_code_table(&table_of(vec![code_with(
+            CodeKind::Initializer,
+            0,
+            HEADER_REGISTERS + 2,
+            vec![
+                Instruction::LoadSelf { destination: slot },
+                instruction.clone(),
+                Instruction::Return { register },
+            ],
+        )]))
+    };
+    assert_eq!(verified(&send, slot), Ok(()));
+    for invocation in &invocations {
+        assert_eq!(verified(invocation, answer), Ok(()));
+        assert_eq!(
+            verified(invocation, slot),
+            Err(decode::DecodeError::LeftoverRead {
+                instruction: 2,
+                register: slot,
+            }),
+            "{invocation:?}"
+        );
+    }
+}
+
 /// A body keeping 258 forward branch targets pending at once, one more
 /// than any compiled body can, is refused at the branch that opens the
 /// 258th, before the analysis takes a bitset for it; one of 257 verifies.

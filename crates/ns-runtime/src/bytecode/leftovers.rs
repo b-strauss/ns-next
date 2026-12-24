@@ -10,7 +10,11 @@
 //! send writes none of its slots for certain -- the run loop reads one
 //! argument, or consecutive ones, where they stand, and a primitive or an
 //! accessor answers without a push -- so a slot keeps whatever status it
-//! had. A write of a register cleans it. Every scratch register is tainted
+//! had. `InitializeSuperclass` and `InitializeAppliedLevel` taint their
+//! slots too: the initializer they reach past levels that run nothing takes
+//! none of the arguments, and machine code lays its header where the slots
+//! begin (`r[vm.activation.only-senders-callee-on-slots]`). A write of a
+//! register cleans it. Every scratch register is tainted
 //! at entry, since a push fills none of them. Registers below
 //! `local_count` -- the arguments, the header's numbers and the named
 //! locals -- are never tainted: no callee is laid below the scratch, and
@@ -20,7 +24,7 @@
 //! jump ORs it into its target's pending bitset; reaching that target ORs
 //! the pending bitset in, or takes it over where control does not fall
 //! into the target. A loop head, when reached, is tainted at and above the
-//! least slot end of any send in the loop, which is what every later
+//! least register any send in the loop taints, which is what every later
 //! iteration can bring there; the loop's own code cannot taint below it,
 //! so the back edge needs no second pass.
 //!
@@ -110,8 +114,8 @@ pub(crate) const PENDING_LIMIT: usize = 2 * (PARSER_NESTING_LIMIT - 1) + 3;
 /// a callee leaves").
 pub(crate) const LOOP_LIMIT: usize = PARSER_NESTING_LIMIT;
 
-/// A loop's floor that stands for none: a loop without a send. No slot end
-/// the pass keeps reaches it, since a slot end is below `register_count`.
+/// A loop's floor that stands for none: a loop without a send. No floor
+/// the pass keeps reaches it, since each is below `register_count`.
 const NO_FLOOR: u16 = u16::MAX;
 
 /// Why a body is refused.
@@ -1728,8 +1732,12 @@ fn analyze_within(
                 });
             }
         }
-        if let Some(end) = taint_end(instruction, local_count, register_count) {
-            operations += set_range(&mut current, usize::from(end), usize::from(register_count));
+        if let Some(start) = taint_start(instruction, local_count, register_count) {
+            operations += set_range(
+                &mut current,
+                usize::from(start),
+                usize::from(register_count),
+            );
         }
         if let Some(target) = jump_target(instruction) {
             if target > here && (target as usize) < count {
@@ -1757,21 +1765,32 @@ fn analyze_within(
     })
 }
 
-/// The end of the registers `instruction` taints: its slot end, never below
-/// the scratch; `None` for an instruction that is no send, a mirror send,
-/// whose leaf lands above the window, and a send whose slots end the
-/// register file.
-fn taint_end(instruction: &Instruction, local_count: u16, register_count: u16) -> Option<u16> {
-    match instruction {
+/// The first of the registers `instruction` taints, every one from there
+/// up: where its slots end, or where they begin for the invocation of an
+/// initializer, whose callee may take none of them and lie on them; never
+/// below the scratch. `None` for an instruction that is no send, a mirror
+/// send, whose leaf lands above the window, and one that would taint none
+/// of the register file. The optimizing tier's `plan::callee_covers_from`
+/// answers the same of a snapshot's instruction.
+pub(crate) fn taint_start(
+    instruction: &Instruction,
+    local_count: u16,
+    register_count: u16,
+) -> Option<u16> {
+    let start = match instruction {
         Instruction::SendMirror { .. } => None,
+        Instruction::InitializeSuperclass { argument_base, .. }
+        | Instruction::InitializeAppliedLevel { argument_base, .. } => {
+            Some(usize::from(*argument_base))
+        }
         other => other
             .argument_slots()
-            .map(|(base, sources)| {
-                (usize::from(base) + sources.len()).max(usize::from(local_count))
-            })
-            .filter(|end| *end < usize::from(register_count))
-            .map(crate::heap::register_number),
-    }
+            .map(|(base, sources)| usize::from(base) + sources.len()),
+    };
+    start
+        .map(|start| start.max(usize::from(local_count)))
+        .filter(|start| *start < usize::from(register_count))
+        .map(crate::heap::register_number)
 }
 
 /// The inlined lifetimes as the pass meets them, in the order of their
@@ -1885,8 +1904,8 @@ impl<'lifetimes> Stretches<'lifetimes> {
     }
 }
 
-/// A loop: its head, its last back edge, and the least slot end of any
-/// send between them, `NO_FLOOR` for none.
+/// A loop: its head, its last back edge, and the least register any send
+/// between them taints, `NO_FLOOR` for none.
 #[derive(Clone, Copy)]
 struct Region {
     head: u32,
@@ -1955,9 +1974,9 @@ fn loops(
             next += 1;
         }
         if let Some(&innermost) = open.last()
-            && let Some(end) = taint_end(instruction, local_count, register_count)
+            && let Some(start) = taint_start(instruction, local_count, register_count)
         {
-            regions[innermost].floor = regions[innermost].floor.min(end);
+            regions[innermost].floor = regions[innermost].floor.min(start);
         }
     }
     while !open.is_empty() {

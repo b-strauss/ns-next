@@ -1076,16 +1076,21 @@ Protects:
 
 r[vm.activation.only-senders-callee-on-slots]
 Only an activation that takes the sending instruction's own arguments is
-laid on the sender's argument slots, and, by machine code's call alone, the
-initializer of the level an invocation reaches past ones that run nothing,
-which takes none of them and whose header lies where the slots begin,
-since nothing reads the slots after the invocation; every other push -- a
-does-not-understand handler, a reified message's send, a forcing, an
-unwind block, a host's entry, a resumed frame, an initializer a factory
-enters, a leaf's push -- copies its arguments above the sender's whole
-window, so no live register of the sender is overwritten.
+laid on the sender's argument slots, but for two machine code's calls alone
+lay in the sender's window: the initializer of the level an invocation
+reaches past ones that run nothing, which takes none of the arguments and
+whose header lies where the slots begin, every register from there on being
+dead after the invocation
+([`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers));
+and a block a closure stub calls, laid just past the slots
+([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)). Every
+other push -- a does-not-understand handler, a reified message's send, a
+forcing, an unwind block, a host's entry, a resumed frame, an initializer a
+factory enters, a leaf's push -- copies its arguments above the sender's
+whole window. So no live register of the sender is overwritten.
 
 Protects:
+[`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order),
 [`bytecode.register.argument-window`](bytecode.md#r-bytecode.register.argument-window),
 [`bytecode.register.arguments`](bytecode.md#r-bytecode.register.arguments)
@@ -1814,7 +1819,7 @@ A send's argument slots are allocated after its receiver at the top of
 the sender's live registers, scratch registers never stay live across a
 statement, and every register numbered above a send's slots is dead when
 the send executes, since the callee's header and window go over them;
-the one value kept across a send is a setter assignment's, in its slot
+an initializer invocation's slots are dead too once it executed; the one value kept across a send is a setter assignment's, in its slot
 or a named local below it.
 
 Protects:
@@ -1828,7 +1833,8 @@ argument slots and the message it delivers -- are declared in exhaustive
 matches that the leftover analysis, both lowerings' checks and the
 decoder share; at entry every scratch register is tainted, a send other
 than a mirror send taints its slot end and above and writes none of its
-slots for certain, and a join is tainted where either path is.
+slots for certain, an initializer's invocation taints its slots too, and a
+join is tainted where either path is.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),

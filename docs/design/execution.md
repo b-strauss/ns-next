@@ -14749,7 +14749,8 @@ compile (`reaches_past_the_compile`). Where a register holds a block is
 followed through a send as the leftover analysis follows it
 ([compiler.md](compiler.md), "What a callee leaves"): the callee's frame
 covers what lies past the argument slots, while a slot keeps its
-argument (`plan::transfer`). An assignment through a setter reads its
+argument, but for an initializer's invocation, whose slots it may cover too
+(`plan::transfer`). An assignment through a setter reads its
 value there past the send, so that `^keep:: [1]` lets the block escape
 though `keep:` is inlined, and a frame a debugger has keep every variable
 still needs the slot, whose block an exit then makes. The analysis looks

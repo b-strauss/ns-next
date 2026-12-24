@@ -101,6 +101,9 @@ pub(crate) fn record_walk(
 
     let lookups = mutator.jit.return_lookups.get() - lookups_before;
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    // `walk_exit` answers 0 for an entry the run loop pushed with nothing
+    // above it, and the stub materializes nothing.
+    let materializing = registers.len() > 1 || entered_by_call;
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.walks.push(RecordedWalk {
             registers,
@@ -110,7 +113,7 @@ pub(crate) fn record_walk(
             lookups_before,
             exits: recorder.exits.len(),
         });
-        recorder.materializing = true;
+        recorder.materializing = materializing;
     }
 }
 

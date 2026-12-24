@@ -739,10 +739,10 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             // allocated afresh for the slots and then the destination
             // (`compiler::lower`'s clauses of a full initializer), so the
             // sender reads none of them after the invocation but the
-            // destination, which it writes first; the leftover analysis
-            // taints every register past the slots after any send, and the
-            // slots, which this callee's header covers too, are read by
-            // nothing again. What the header leaves there -- the instance,
+            // destination, which it writes first; and the leftover analysis
+            // taints every register from the slots' first on after an
+            // invocation (`leftovers::taint_start`), so that the decoder
+            // refuses a body that reads one. What the header leaves there -- the instance,
             // its level, a frame object the initializer reified -- the
             // pre-pass may trace until a later statement writes them, as it
             // traces the arguments the interpreter's push leaves there.

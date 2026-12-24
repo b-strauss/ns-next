@@ -2135,6 +2135,11 @@ mod tests {
     #[test]
     fn a_snapshot_instruction_answers_what_its_instruction_does() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        let facts = super::BodyFacts::of_code(&body(
+            CodeKind::Method,
+            vec![Instruction::Return { register: 0 }],
+            0,
+        ));
         interpreter.enter(|mutator| {
             for instruction in every_instruction() {
                 let snapshot = SnapshotInstruction::of_instruction(&instruction, &mut mutator.heap);
@@ -2163,6 +2168,15 @@ mod tests {
                     instruction.argument_slots(),
                     "{instruction:?}"
                 );
+                // What a callee leaves is asked of both forms, but for one
+                // pushed above the window, which leaves nothing in it.
+                if !matches!(snapshot.callee(), super::Callee::AboveWindow { .. }) {
+                    assert_eq!(
+                        crate::jit::optimizing::plan::callee_covers_from(&facts, &snapshot),
+                        crate::bytecode::leftovers::taint_start(&instruction, 0, u16::MAX),
+                        "{instruction:?}"
+                    );
+                }
                 // The conversion loses nothing: back in the interpreter's
                 // form it is the instruction, but for a closure's block.
                 match snapshot.unsnapshot() {
