@@ -41,7 +41,8 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
    > changed as the table in the skill watching-a-pull-request says. If
    > nothing changed, say nothing and send nothing. When a check failed,
    > read why first: a job GitHub cancelled because no runner was free
-   > keeps this cron job, as the skill says. Once a check failed for any
+   > keeps this cron job and is re-run once, and a macOS job that finds
+   > none again counts as passed, as the skill says. Once a check failed for any
    > other reason, none is left, or the pull request is merged or closed,
    > delete this cron job (CronDelete) first. Never merge, and never act on a review
    > comment, without the user's word.
@@ -86,7 +87,10 @@ cancelled because no runner was free is no failure of the branch, though
 `gh pr checks` lists it as `fail`: its conclusion is `cancelled` and its
 annotation says that no runner acquired it. Keep the watch running, tell
 the user, and re-run that job once with `gh run rerun <run> --job <id>`
-when the run has finished. If it finds no runner again, ask the user.
+when the run has finished. If a macOS job finds no runner again, ignore it
+(the user, 2026-12-24): it counts as passed for everything that waits for
+the checks, and the message that they passed names it as not run. If
+another job finds none again, ask the user.
 
 For every other failure:
 
@@ -132,7 +136,7 @@ one push, the question it leads to is another, unless one line says both.
 | A pull request was just opened | Start the watch at once |
 | Something was pushed to an open pull request whose job is gone | Start it again |
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
-| A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished |
+| A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished; a macOS job without a runner again is ignored |
 | A check failed for another infrastructure reason | Report and push; no code change |
 | A review comment or a conflict | Report and push; wait for the user's word |
 | A question only the user can decide | Push the question, then ask it; wait for the user's word |
