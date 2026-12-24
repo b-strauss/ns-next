@@ -1,4 +1,4 @@
-//! Scratch directories in the system's temporary directory.
+//! Scratch directories that remove themselves.
 
 use std::path::{Path, PathBuf};
 
@@ -16,8 +16,27 @@ impl ScratchDirectory {
     pub(crate) fn new(tag: &str) -> Result<Self, String> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let directory =
-            std::env::temp_dir().join(format!("ns-next-{}-{sequence}-{tag}", std::process::id()));
+        Self::emptied(
+            std::env::temp_dir().join(format!("ns-next-{}-{sequence}-{tag}", std::process::id())),
+        )
+    }
+
+    /// A test's directory below the repository's own `.temp/`, whose path
+    /// is spelled as the file system does, where the system's temporary
+    /// directory may be spelled with short names on Windows.
+    #[cfg(test)]
+    pub(crate) fn in_repository(tag: &str) -> Result<Self, String> {
+        Self::emptied(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.temp")
+                .join(format!("{tag}-{}", std::process::id())),
+        )
+    }
+
+    /// `directory`, empty: a killed process that had this one's id may have
+    /// left its own there.
+    fn emptied(directory: PathBuf) -> Result<Self, String> {
+        let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("scratch dir {}: {error}", directory.display()))?;
         Ok(Self(directory))

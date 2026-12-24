@@ -2658,11 +2658,13 @@ pub(crate) mod tests {
         let mut scratch = Scratch::new("follower");
         scratch.header(&["compile"], &[]);
         let path: PathBuf = scratch.trace.lock().path().unwrap().to_path_buf();
+        // Bound in the reverse of the fields' order, since bindings are
+        // dropped last first.
         let Scratch {
-            trace,
-            mut writer,
-            _closed,
             _directory,
+            trace,
+            _closed,
+            mut writer,
         } = scratch;
         let line = format!("{}\n", body_record(1, "Demo>>run", None));
         writer.write_all(line.as_bytes()).unwrap();
@@ -3024,6 +3026,10 @@ pub(crate) mod tests {
                     .recv_timeout(Duration::from_secs(30));
             }
         });
+        // Declared after the scratch and so dropped before it: a failing
+        // assertion lets the follower go on at once, not at its timeout,
+        // before the trace is closed.
+        let resume = resume;
         let trace = &scratch.trace;
         pauses
             .recv_timeout(Duration::from_secs(30))

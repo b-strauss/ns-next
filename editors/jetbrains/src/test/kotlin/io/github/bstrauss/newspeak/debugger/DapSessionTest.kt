@@ -15,7 +15,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
@@ -34,9 +36,12 @@ import java.util.concurrent.TimeUnit
 class DapSessionTest {
     private val runtime: Path = Path.of(System.getProperty("nsNext.runtime"))
 
+    /** The test's own directory, deleted after it, whether it passed or not. */
+    @get:Rule val temporary = TemporaryFolder()
+
     @Test
     fun aBreakpointStopsTheRealRuntime() {
-        val directory = Files.createTempDirectory("dap-session")
+        val directory = temporary.root.toPath()
         val program = directory.resolve("Hello.ns")
         Files.writeString(program, HELLO)
         val standardOutput = directory.resolve("stdout.txt")
@@ -115,7 +120,6 @@ class DapSessionTest {
             } finally {
                 process.destroyForcibly()
                 process.waitFor(WAIT_SECONDS, TimeUnit.SECONDS)
-                directory.toFile().deleteRecursively()
             }
         }
     }
@@ -128,7 +132,7 @@ class DapSessionTest {
      */
     @Test
     fun evaluateAnswersAValue() {
-        val directory = Files.createTempDirectory("dap-session")
+        val directory = temporary.root.toPath()
         val program = directory.resolve("Hello.ns")
         Files.writeString(program, HELLO)
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { serverSocket ->
@@ -174,7 +178,6 @@ class DapSessionTest {
             } finally {
                 process.destroyForcibly()
                 process.waitFor(WAIT_SECONDS, TimeUnit.SECONDS)
-                directory.toFile().deleteRecursively()
             }
         }
     }

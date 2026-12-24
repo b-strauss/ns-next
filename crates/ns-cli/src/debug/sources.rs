@@ -491,6 +491,7 @@ fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
 
     fn sources() -> Sources {
         Sources::new(vec![ProgramModule {
@@ -537,7 +538,8 @@ mod tests {
     fn a_module_whose_file_is_gone_is_still_named_by_its_path() {
         // The repository's own scratch directory: the system's may be
         // spelled with short names, which only the file system resolves.
-        let directory = scratch("identity");
+        let scratch = ScratchDirectory::in_repository("identity").expect("a directory");
+        let directory = scratch.path();
         let file = directory.join("Gone.ns");
         std::fs::write(&file, "class Gone = ()").expect("the file");
         let sources = Sources::new(vec![ProgramModule {
@@ -546,23 +548,12 @@ mod tests {
             identity: Some(file_identity(&file)),
             text: Some("class Gone = ()".to_string()),
         }]);
-        std::fs::remove_dir_all(&directory).expect("remove the directory");
+        std::fs::remove_dir_all(directory).expect("remove the directory");
         let named = sources.module_named_by(&SourceArgument {
             path: Some(file.display().to_string()),
             ..SourceArgument::default()
         });
         assert_eq!(named, Some(ModuleName::named("Gone")));
-    }
-
-    /// A directory of this test's own under the repository's scratch
-    /// directory, created afresh.
-    fn scratch(name: &str) -> PathBuf {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.temp")
-            .join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("a directory");
-        directory
     }
 
     #[test]
@@ -778,7 +769,8 @@ mod tests {
     /// of another fingerprint is refused.
     #[test]
     fn a_core_library_names_and_shows_the_shipped_modules_by_their_files() {
-        let directory = scratch("core-library");
+        let scratch = ScratchDirectory::in_repository("core-library").expect("a directory");
+        let directory = scratch.path();
         for file in ns_runtime::shipped_source_files() {
             let path = directory.join(file.path);
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
@@ -787,7 +779,7 @@ mod tests {
         let fingerprint = directory.join(FINGERPRINT_FILE);
         std::fs::write(&fingerprint, "0000000000000000\n").expect("the fingerprint");
         let mut sources = sources();
-        let refused = sources.take_library(&directory);
+        let refused = sources.take_library(directory);
         assert!(
             refused
                 .as_ref()
@@ -799,7 +791,7 @@ mod tests {
             format!("{}\n", ns_runtime::shipped_sources_fingerprint()),
         )
         .expect("the fingerprint");
-        assert!(sources.take_library(&directory).is_ok());
+        assert!(sources.take_library(directory).is_ok());
 
         let kernel_file = directory.join("Kernel.ns");
         let by_path = |path: &Path| SourceArgument {
@@ -818,6 +810,5 @@ mod tests {
         let shown = sources.source(&kernel());
         assert_eq!(shown.path, Some(kernel_file.display().to_string()));
         assert_eq!(shown.source_reference, None);
-        std::fs::remove_dir_all(&directory).expect("remove the directory");
     }
 }
