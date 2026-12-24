@@ -36,6 +36,29 @@ measured doubling. Not run: derived from the code and the measurement above.
 Every level is valid Newspeak; a fallback could instead share one closure body
 per block literal.
 
+Decided with the user on 2026-12-24: cured on the branch
+`feature/standing-frames`, as Task 19a of its
+[plan](../superpowers/plans/2026-12-22-2349-standing-optimized-frames.md). A
+nested fallback closure is compiled once for each frame that can make it, since
+it reads the method's registers through the frames between, one step more at
+each level. The cure, derived from the code and not built:
+
+- a fallback closure keeps the frame that made it, and names a second one, whose
+  variables it uses. Every access is then one step deep, and one body per
+  literal serves every maker. Naming the method's frame *instead of* the
+  maker's was rejected: a debugger's step over a nested conditional finds the
+  inner block through its maker (`debugger/stepping.rs`, `takes`);
+- a fallback body lowers its own arm as an inlined block of itself, and a real
+  block inside it is an ordinary converted one, so that every maker hands the
+  same values over;
+- the shipped code writes a shared body once, and the image decoder accepts a
+  body with several makers, which it refuses today;
+- every walk over nested bodies visits a shared one once.
+
+The program below then has 21 bodies. Each fallback body still inlines what is
+nested in it, so the work of a compile is bounded by the nesting depth, at most
+128, times the source.
+
 ### Program that shows it
 
 `(a and: [(b g: a) or: [...]])` nested ten deep (about 400 bytes).

@@ -311,7 +311,7 @@ The mechanism:
 
 # Part C: Frames stand
 
-**Before Task 18, a decision of the user's:** what becomes of a block that reads its method's registers by reference. Task 11 was to make its `MakeClosure` an exit in optimized code, on the premise that only the reference lowering makes such blocks. That is false: `test ifTrue: [count:: count + 1]`, where `test` is no Boolean and its class defines `ifTrue:`, makes one in optimized-lowered code, and the exit with the refusals it needs made such a loop 5.7 times slower (0.075 s to 0.43 s, 2026-12-24). Until then such blocks stay as they are; Task 21 (closures made by optimized code) and Task 24 (registers without numbers) need the answer.
+**Blocks that read their method's registers by reference** (decided by the user, 2026-12-24). A conditional whose receiver is no Boolean makes such a block in compiled code: `test ifTrue: [count:: count + 1]` where `test`'s class defines `ifTrue:`. Leaving optimized code there made such a loop 5.7 times slower (0.075 s to 0.43 s). They keep reading by reference, bytecode and baseline code stay as they are, and the optimizer builds the rest of the scope twice from the making on: before it the variables are free, after it they lie in fixed tagged slots. The alternative, a second copy in the bytecode that reads a vector, left running code level but cost programs that never take a fallback 25 % more bytecode, 28 % more baseline code and about 1 ms a process. Tasks 20, 21, 22, 24, 24a and 32 build it.
 
 ### Task 18: Code that is left and code that is gone
 
@@ -333,12 +333,52 @@ The mechanism:
 - [ ] **Step 1: Write the failing tests:** `a_slide_of_the_sites_frees_no_code`: compiled and optimized bodies with inlined callees, a slide, no compile afterwards, every send's cell the right one; `the_check_finds_a_place_left_out`, with one place removed by a test seam. **Step 2: Run:** FAIL.
 - [ ] **Step 3: Implement**, every place at a fixed length on both architectures; a debug build decodes every place after a slide and compares it with its base. **Step 4: Run** `codegen`; stress COLLECT, ZONE, CACHES. **Commit:** `perf(jit): a slide of the feedback sites keeps the machine code`.
 
+### Task 19a: One closure body per block literal
+
+**Files:** Modify `compiler/{lower,capture,control_flow,mod}.rs`, `bytecode.rs`, `bytecode/{compact,leftovers}.rs`, `heap.rs`, `heap/object.rs`, `interpreter/locals.rs`, `vm.rs` (`make_closure_into`), `jit/closures.rs`, `jit/optimizing/{snapshot,plan,build,metadata}.rs`, `jit/materialize.rs`, `image/{encode,decode,opcodes,inspect}.rs`, `shipped_code/{encode,decode}.rs`, `debugger/{evaluation,stack,stepping}.rs`, `debugger/metadata/`, `trace_events/names.rs`; the rules below; `docs/design/execution.md` ("Fallback blocks"), `compiler.md` ("Limits"); issue 380.
+
+Decided by the user on 2026-12-24: a P1 bug older than the branch, cured here because Tasks 20, 21, 24 and 32 would otherwise be built for fallback frames named by reference, which the cure takes away.
+
+**The cure:** a fallback closure keeps its maker's frame and names a second one, whose variables it uses, so that every access has depth 1 and one body a literal serves every maker. The work of a compile is bounded by the nesting depth, at most 128, times the source.
+
+**Interfaces:**
+- Produces: `CompiledCode::stands_in(&self) -> bool`, a fallback closure's body, a code kind of its own on the wire; `Heap::closure_variables_frame(closure) -> Option<FrameReference>`, a typed word only such a closure has: the frame that made it, or, made by a fallback body, that body's own; `Heap::frame_outward(frame) -> Option<FrameReference>`, one step out, counting no fallback body's frame. `closure_captured_frame` stays the maker.
+- A fallback body lowers its arm as an inlined block of itself. Each literal is lowered once a family, in the context of the method's path, and shared. What a body past the register ceiling lowered is forgotten with its numbers.
+- `outer_reach_of(instructions, stands_in)`: a fallback body passes a block's reach on undiminished, and is not marked for the blocks it makes.
+
+- [ ] **Step 1: Write the failing tests:**
+  1. `nested_conditionals_compile_one_body_a_literal`: issue 380's program at ten levels has 21 bodies; at 60 levels it compiles, is written into an image, loaded, listed and debugged, each within a count of steps.
+  2. `every_maker_of_a_literal_makes_the_same_body`: in a debug build, over every golden.
+  3. `a_fallback_block_shares_its_own_temporary_with_an_inner_one`: with the inner block kept and run after both returned; split, in a loop, and in a vector.
+  4. `a_real_block_between_two_fallback_blocks_carries_what_the_inner_one_needs`.
+  5. `a_step_over_in_a_fallback_block_stops_in_the_inner_one`, and a step out of the inner one stops in the outer.
+  6. `a_body_too_large_gives_its_call_sites_back`: no two sends of the family share a number.
+  7. `an_image_of_a_shared_body_keeps_it_shared`, the shipped code too; `an_image_whose_makers_disagree_is_refused`; `an_image_whose_closure_names_a_wrong_variables_frame_is_refused`.
+  8. `an_evaluated_nested_fallback_block_reaches_the_stopped_frame`.
+  9. `a_fallback_block_shows_the_temporaries_of_the_one_around_it`: stopped in the inner one, the debugger shows a temporary of the outer one that the inner does not use, read through the maker's frame and its metadata, as it does today.
+  10. `many_literals_and_many_variables_compile_in_linear_steps`: counted steps at *n* and 2*n*. The enclosing layouts and name lists are shared, not cloned a literal.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement**; every walk over nested bodies visits a shared one once.
+- [ ] **Step 4: Run** the suite, profile `images`; `codegen`; stress BREAKPOINTS, STEP, OPTIMIZE, SUSPEND, COLLECT. No golden's outcome changes. Regenerate `golden-image.bin`. **Step 5: Close** issue 380; **commit:** `fix(compiler): a block literal is compiled once however its conditionals nest`.
+
+**Rules:** `r[vm.compiler.fallback-closure-by-reference]`, `r[vm.activation.outer-reach]`, `r[vm.compiler.reach-derived-never-read]`, `r[bytecode.instruction.make-closure]`, `r[bytecode.instruction.load-outer-local]`, `r[bytecode.instruction.store-outer-local]`, `r[bytecode.wire.call-sites]`, `r[bytecode.wire.tags]`, `r[image.verify.frames]`, and the image chapter's closure record.
+
 ### Task 20: A frame object of ten fields
 
 **Files:** Modify `heap.rs` (`reify`, `divorce`, `suspend_activations`, `resume_activation`), `heap/object.rs` (`frame_field`), `jit/closures.rs`, `image/encode.rs`; rules `r[vm.activation.frame-object-full-register-file]`, `r[vm.activation.suspension-copies-registers]`, `r[vm.activation.divorce-on-pop]`; `docs/design/object-model.md`.
 
 **Interfaces:**
-- Produces: `reify` allocates `frame_field::COUNT` words, or every register where the activation retains registers. `MARRIED` while running: the stack offset in its low 32 bits, the scope's number above them, 0 for the frame's own body. A suspension's row names a second object, an `Array` no program reaches, with the registers. An activation whose object was made without registers and which then makes a retaining block puts them into such an `Array` at its end, which `MARRIED` names in place of `true`; every reader of an ended activation's register takes both forms.
+- Produces: `reify` allocates `frame_field::COUNT` words, or every register where the activation retains registers. `MARRIED` while running: the stack offset in its low 32 bits, the distance of the scope's register 0 above them, 0 for the frame's own body. A suspension's row names a second object, an `Array` no program reaches, with the registers. An activation whose object was made without registers and which then makes a retaining block puts them into such an `Array` at its end, which `MARRIED` names in place of `true`; every reader of an ended activation's register takes both forms.
+
+**For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
+
+**Interfaces**, add:
+- The stack offset in `MARRIED` is the position of the activation's register 0; register *n* lies *n* words below it. An outer access reads no flags word.
+- An activation whose by-reference registers do not lie at those positions has a negative `MARRIED`, naming a row of the side table, as a suspended one has: `StoredRegisters::{Suspended, Apart}`, each with the `Array` that holds them. `Heap::frame_activation` answers a frame whose row is `Apart` as running. Machine code takes one slow way, a leaf, for every negative word.
+- What an ended activation's `Array` keeps is what its blocks name (`named_by_blocks`), every other element the dead word.
+
+**Step 1**, add: `an_outer_access_finds_a_register_in_all_its_places`: running, suspended, resumed, ended and apart, read and written, by the interpreter and by machine code, each followed by a scavenge.
+
+**Rules**, beside the three named there: `r[vm.machine.outer-local-at-its-frame]`, `r[vm.activation.divorce-on-pop]` (what is kept).
 
 - [ ] **Step 1: Write the failing tests:** `a_frame_object_has_ten_fields_whatever_its_method`; `a_suspended_activation_resumes_with_its_registers`, a collection in between; `an_activation_with_a_by_reference_block_keeps_its_registers_after_its_end`. `a_block_that_retains_after_the_object_was_made_finds_its_registers`, after the activation's end and across a collection. **Step 2: Run:** FAIL.
 - [ ] **Step 3: Implement**; the image's bytes for the goldens do not change. **Step 4: Run** the suite, profile `images`; stress SUSPEND, COLLECT, SCAVENGE. **Commit:** `perf(runtime): a frame object holds no registers`.
@@ -351,6 +391,14 @@ The mechanism:
 - Produces: `Node::MakeClosure`, whose first run in an activation makes the ten-field object, stores it in the frame's `REIFIED` word and names it as the block's home; later ones share it. A copy with such a node tests the word at its returns and ends the object. `compile_twin`, `free_optimized_twins` and `jit::optimized_twin` go. The baseline body's twin stays.
 
 A reified frame switches only into a copy that tests the word; Task 22 lets every other in.
+
+**For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
+
+**Interfaces**, add: the node makes a block that names registers by reference too: the variables are stored into their registers first, and the frame is marked. Frames still have the interpreter's layout here, so the access needs nothing new. A frame that arrives marked or with an object enters a copy whose code tests for both.
+
+**Step 1**, add: `a_kept_fallback_block_and_its_method_share_a_variable`: the block writes while the method runs in optimized code, and after its end; `a_marked_frame_enters_the_copy_at_its_loop`.
+
+**Rules**, add: `r[vm.machine.fallback-closure-as-interpreter]` (the twin goes from its third point), `r[vm.machine.switch-into-optimized-code]`.
 
 - [ ] **Step 1: Write the failing tests:** `two_blocks_of_an_optimized_method_share_one_home`; `a_block_returns_from_its_optimized_method_while_it_runs`, and after its end answers `cannotReturn:`; `a_reified_loop_enters_the_copy_itself`. The outcomes of the tests of the optimized twin are kept, what they assert of a twin becomes a statement about the copy. **Step 2: Run:** FAIL.
 - [ ] **Step 3: Implement. Step 4: Run** the suite; stress OPTIMIZE, SWITCH, INVALIDATE, SUSPEND, MOVES. **Commit:** `feat(jit): optimized code makes the object its blocks name`.
@@ -392,6 +440,22 @@ struct LeavingFrame {
 - *The stress mode* `NS_NEXT_STRESS_LEAVE` makes every standing optimized frame leave at its return at every safepoint, and ZONE moves every body at every safepoint with frames standing.
 - *What goes:* `StoppedAtPoll`, `resumed_at_poll`, `poll_reentry`, `fold_inlined_scopes`, `poll_restores`, `arm_for_switch_back`, `ThrownOut`. An install's arming stays, and so does the switch at a loop's head.
 
+**For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
+
+**Interfaces**, add to `LeavingFrame`: `apart: Vec<(u16, Word)>`, scope and the `Array` of its by-reference registers.
+
+**The mechanism**, add:
+
+- *A block made for a standing frame.* A reader may have to make a block the copy eliminated, and a debugger's evaluation may make one over a standing frame. The code still holds the variables where the description says, so a block that names them by reference would read a place nobody keeps. `Mutator::set_registers_apart(scope: RunningScope, code: &CompiledCode)` copies them, a raw float boxed, into an `Array`, gives the object an `Apart` row and calls `leave_at_return`. Every access, a debugger's write too, goes to the `Array` from then on; `rebuild` writes it back into the frame and marries the object to it.
+
+**Step 1**, add:
+  14. `a_block_made_over_a_standing_frame_shares_its_variables`: made by the unwinder and by an evaluation; it writes a pointer, a `SmallInteger` and a `Float`, a collection runs, the frame returns and goes on with the values written.
+  15. `a_kept_block_finds_its_variable_after_its_copy_was_freed_and_moved`.
+
+The note on `lost_at_frame` stays. **Rules**, add: `r[vm.machine.eliminated-block-made-once]`, `r[vm.machine.written-frame-goes-on-interpreted]`.
+
+`RunningScope` is declared here, with scope 0 the only one that has an object until then.
+
 - [ ] **Step 1: Write the failing tests**, both lowerings, each asserting that the same copy runs on and its exit count stays 0 where it says "stands":
   1. `an_optimized_caller_stands_through_a_scavenge_a_full_collection_and_a_move`, with a tagged value, a raw float, a float with a shadow and a virtual block live across the call.
   2. `a_loop_stands_at_its_own_poll`.
@@ -432,8 +496,47 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
 **Interfaces:**
 - Produces: two classes of slots, tagged and raw; a value has one slot for its life, stored once, at its definition or at the first call it crosses where that lies in a block entered less often. The frame, from `F` down: arguments, return address, receiver, raw slots, tagged slots, outgoing arguments, where on x64 the stack pointer already stands at a call. The prologue checks the larger of the frame and its rebuilt size. `Location::FrameWord`, `KeptRegisters`, `DirtyPoint`, `Overlay`, the generations of frame words and `shift_frame` go; the transfer into the baseline twin goes for optimized code.
 
+**For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
+
+**Interfaces**, add: a scope that makes a by-reference block on a compiled way keeps each register such a block names (`leftovers::named_by_blocks`) in a **fixed slot**: tagged, at the register's own position below `F`, written at each assignment, a `Float` boxed, loaded again after each call. Slots between them are the allocator's. `Graph::shared_slots(&self, scope: ScopeId) -> &[(u16, FrameSlot)]`. Every description lists them as tagged while the scope runs. `Node::NoteRetained`'s bit moves from the flags word, which goes, into a word of the frame.
+
+**Step 1**, add: `a_shared_variable_keeps_its_fixed_slot`: listed at every call and poll, a hole beside it holding another value; `the_replay_refuses_a_shared_variable_kept_across_a_call`.
+
+**Rules**, add: `r[vm.machine.outer-local-at-its-frame]`, `r[vm.machine.float-shadow]`.
+
+- [ ] **First**, a commit of its own (the same on `master`): `Allocator::merge` goes over every binding for every live value at each merge. It looks a value's binding up instead; the test holds a body with *n* and 2*n* values live across its merges to a count of steps, and every allocation of the suites stays equal. **Commit:** `perf(jit): a merge looks at each live value once`.
 - [ ] **Step 1: Write the failing tests:** `a_value_across_two_sends_is_stored_once`; `a_loop_s_counter_keeps_its_slot_round_the_loop`; `the_replay_refuses_a_tagged_slot_missing_from_the_map` and `a_raw_slot_in_the_map`; `a_value_no_register_names_crosses_a_send`; `the_frame_holds_its_rebuilt_size`. Each test report 2 lists in section 6 under C9 is rewritten or removed, each named in the commit message with the reason.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement**, the reference passes with their passes. **Step 4: Run** the suite; `codegen`; every stress mode. **Step 5: Commit:** `perf(jit): an optimized frame's values lie in free slots`.
+
+### Task 24a: The graph splits where a block shares its variables
+
+**Files:** Modify `jit/optimizing/{snapshot,build,graph,plan,liveness,represent,metadata,description,verify}.rs`, `jit/mod.rs` (`switch_refusal`, `OptimizedSwitchRefusal`), `trace_events.rs`; the rules below; `docs/design/execution.md` ("Fallback blocks", "Inlining", "On-stack replacement into optimized code").
+
+**Interfaces:**
+- Produces: `SharingState::{Free, Noted, Open}`, a scope's, part of a block's identity in the graph. An eliminated block's making leads to `Noted`: no fixed slots, the named registers kept as the lifetime rule says. A made one's leads to `Open`. A state never goes back while the scope runs; at an inlined scope's return the ways merge. A way leaves a loop in the middle of a turn, finishes the turn and enters the loop of its own state at its head.
+- `ScopeDescription::retained` goes where the way decides; it and `Node::NoteRetained` stay for a scope that does not split.
+- `Limits::split: u32`, the steps splitting may add to a compile, counted on `Flat` before the graph is built. The compiled body's own scope is asked first, then inlined ones, outer before inner. A scope that does not fit does not split: its variables have fixed slots from its entry on, as Task 24 builds them. The same happens where `REGISTER_STEPS_LIMIT` would refuse the split compile. The plan's trace says `split` or `split-over-limit` for each such scope.
+- `PollEntry::sharing: SharingState`: a marked frame enters only a poll of an `Open` way or of a scope that does not split, an unmarked one any other. A copy without such a poll refuses with `NoSharingWay`. The compile asked for at that run-out gets `SnapshotTree::arrives_marked: Option<u32>`, the loop's head, and builds an `Open` way there though no making leads to it: the frame may have been marked before the copy existed, or by an evaluation. It replaces the copy.
+
+- [ ] **Step 1**, a commit of its own: `Snapshot::fallback_site` follows a `Jump`, so that a split block's fallback path that never ran is a trap before its `MakeVector`. Without it a second way would be built for code that never runs. Tests: `a_split_block_s_fallback_that_never_ran_is_a_trap`; `the_walk_ends_on_a_jump_back`. FAIL, implement, PASS. **Commit:** `fix(jit): a split block's fallback that never ran is a trap`.
+- [ ] **Step 2: Write the failing tests:**
+  1. `a_variable_stays_in_a_register_until_a_block_shares_it`: by the listing, a raw float among them.
+  2. `an_inlined_fallback_block_leaves_its_variable_in_a_register`: no store in the loop, no `NoteRetained`.
+  3. `a_way_that_shares_never_returns_to_the_one_that_does_not`, checked by `verify` on every graph; with the making in loops one, two and three deep.
+  4. `a_split_callee_does_not_split_its_caller`.
+  5. `a_scope_past_the_split_limit_keeps_its_slots_from_its_entry`: at one step below and above the limit, with equal outcomes.
+  6. `a_marked_frame_enters_the_way_that_shares`, and an unmarked one the other; `a_marked_frame_a_copy_has_no_way_for_gets_one`: marked before the copy existed, and by an evaluation.
+  7. `what_a_weak_array_shows_does_not_depend_on_the_split`: the same collection in the interpreter, baseline code and each way.
+- [ ] **Step 3: Run:** FAIL. **Step 4: Implement. Step 5: Run** the suite; `codegen`; stress OPTIMIZE, SWITCH, DEOPT, LEAVE, COLLECT, SCAVENGE.
+- [ ] **Step 6: Measure** the limit: Task 11's programs `yes` and `heavy` and compile time and code size over the benchmarks at 0, 500, 2,000 and without a limit. Keep the smallest that loses no speed, and write the numbers into the design. **Step 7: Commit:** `perf(jit): a variable leaves its register only once a block shares it`.
+
+**Rules:** `r[vm.machine.optimized-frame-is-interpreters]` (its last sentence, the mark), `r[vm.machine.fallback-closure-as-interpreter]`, `r[vm.machine.switch-into-optimized-code]`, `r[vm.machine.eliminated-block-made-once]`, `r[vm.machine.feedback-decides-layout]`; and a new one:
+
+r[vm.machine.shared-variable-in-its-slot] While a block that names a variable of a running scope by reference exists, that variable lies in one place every reader finds from the scope's frame object: its fixed slot, or the array of a frame that leaves its code. Optimized code holds its value in a register from one call to the next at most.
+
+Protects: `semantics.block.closure`, `runtime.memory.variable-lifetime`
+
+`r[runtime.memory.variable-lifetime]` itself does not change. That is why `Noted` exists: the rule may not depend on whether a block was eliminated.
 
 ### Task 25: Blocks whose captured variable changes are eliminated too
 
@@ -442,9 +545,11 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
 - [ ] First, a commit of its own (found by Task 5's last review, the same on `master`): which blocks escape is decided in one pass over the instructions for all blocks together, not one a block (`Planner::escapes`, `decide_blocks`), and what `holdings_of` keeps, registers holding blocks times instructions, is bounded before it is kept, refused as `too-many-registers`. 1,000 locals holding a block and 1,000 sends take 17 s to plan, 4,000 and 6,000 over 6.5 GiB. The decisions stay equal to today's on every body of the suites; the test holds a body of 500 such locals to a count of steps. Correct `execution.md`, "The registers and steps of a compile". **Commit:** `fix(jit): which blocks escape is decided in one pass`.
 - [ ] Turn `a_block_whose_copied_source_is_written_while_it_lives_is_created` round, and add `a_block_made_late_has_the_value_it_captured`. FAIL, implement, PASS; stress DEOPT, LEAVE. Record how many blocks the inlining corpus eliminates. **Commit:** `perf(jit): a block is eliminated though its captured variable changes`.
 
+The late block's test runs with a fallback block too, whose variable the loop assigns after it was made.
+
 ### Task 26: Part C measured
 
-- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Count the switches at a loop's head refused as `RegistersRetained` over the suites and the benchmarks: a frame that made a by-reference block and left its copy stays in baseline code for the rest of its loop where the next copy does not note such blocks. If any occurs, such a frame is reified and enters the copy's optimized twin, whose run decides, in this part (Task 7's ruling). Then the review of the part.
+- [ ] As Task 12, against Part B's head, with the four forms of issue 444's table, a call into an interpreted callee, and a deep recursion that allocates, which shows what finding a description costs a scavenge. Issue 444 gets the numbers. Record the time of a rebuild. Run Task 11's programs against Part B's head: `yes`, `heavy` and the control. Count the switches refused as `NoSharingWay` and the compiles they led to, over the suites and the benchmarks: each frame is refused once at most for a loop. Count the scopes split and those past the limit. Then the review of the part.
 
 ---
 
@@ -464,6 +569,8 @@ One commit; the convention is one for every tier and stub.
 
 **Interfaces:**
 - Produces: `Roles::callee_arguments: [Register; ARGUMENT_REGISTERS]`, numbered by position; `ARGUMENT_REGISTERS` is 3 (x64: R12, R13, RBP). A baseline body stores them after its last check. Whoever refuses or calls a leaf spills them first through one shared stub a count. The interpreter's entry loads them from the slots.
+
+An argument a by-reference block names is stored into its slot where the way that shares it begins. Its test `every_way_in_passes_its_arguments` gets a case for it.
 
 - [ ] **Step 1: Write the failing tests:** `every_way_in_passes_its_arguments`: 0 to 5 arguments through the cell, the polymorphic, megamorphic and dispatching stubs, the call stub, each closure stub and the entry at a push; `a_refused_entry_finds_its_arguments_in_their_slots`, at the depth, the room and for missing code; `a_setter_and_a_row_take_their_argument_from_the_register`.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; `codegen`; every stress mode. **Step 5: Measure** 3 against 4, the fourth register being the one Task 27 freed for calls into copies; keep the faster, 3 where the builds do not separate them, and write both numbers into the design. **Commit:** `perf(jit): the first arguments travel in registers`.
@@ -502,6 +609,20 @@ One commit; the convention is one for every tier and stub.
 
 An object ends on every way out of its scope: its return, a `^` through it, the cut, the unwinder. At a rebuild it is married to the rebuilt frame instead.
 
+**For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
+
+**Interfaces**, change: the upper bits of `MARRIED` hold not the scope's number but how far below `F` the scope's **register 0** lies, 0 for the frame's own body. The scope's object slot lies directly above that place, so the distance is different for every scope that can make a block and names it: `Descriptions::scope_at(return_offset: u32, distance: u16) -> Option<u16>`. A by-reference register *n* of the scope lies *n* words below its register 0, by the same access as everywhere. An inlined block's scope has an object too.
+
+A block made in an inlined fallback block names two scopes, its maker's and its variables'.
+
+`MakeClosure` in an inlined scope is a node, on a fallback path too. A copy that inlines a callee whose fallback block escapes no longer exits there. Today `creates_a_block` skips fallback paths, so such a copy is retired five times, 320 exits, before the body stays in baseline code.
+
+**Step 1**, add: `an_escaping_fallback_block_of_an_inlined_method_makes_no_exit`: an inlined method whose fallback block escapes, in a loop, exits 0 and no copy retired; `an_inlined_scope_s_variable_is_shared_with_its_kept_block`, in a recursion inlined into itself, across a compaction and a freed copy.
+
+**Rules**, add: `r[vm.machine.fallback-closure-as-interpreter]` (its last point), `r[vm.machine.shared-variable-in-its-slot]`.
+
+Between Task 24a and this one a fallback block of an inlined scope exits as it does on `master`; Part C is measured with it.
+
 - [ ] **Step 1: Write the failing tests:** `two_blocks_of_an_inlined_activation_share_one_home`; `a_recursion_inlined_into_itself_keeps_two_homes_apart`; `a_block_returns_into_its_inlined_home`, directly and through three frames, the copy going on without an exit; `a_block_of_an_ended_scope_cannot_return`. The plan's rule still keeps such callees out, so the tests force them in through a test seam of `Planner`. **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; every stress mode. **Commit:** `feat(jit): a block of an inlined method names its scope`.
 
 ### Task 33: Methods whose blocks escape are inlined
@@ -509,6 +630,8 @@ An object ends on every way out of its scope: its return, a `^` through it, the 
 **Files:** Modify `jit/optimizing/plan.rs` (`creates_a_block`, `InlineDecline::CreatesABlock` go); issue 3.
 
 - [ ] Test: `a_callee_whose_block_escapes_is_inlined`; the seam of Task 32 goes. Run the inlining corpus (6 blocks with the old rule, 18 without) and time it, Richards and DeltaBlue. Stress OPTIMIZE, DEOPT, LEAVE, MOVES. Close issue 3. **Commit:** `perf(jit): a method whose block escapes is inlined`.
+
+`creates_a_block`'s exception for fallback paths goes with it.
 
 ### Task 34: Inlined handlers and unwind blocks
 
@@ -533,9 +656,9 @@ One commit: search, unwinder and plan must agree on scopes.
 
 ### Task 36: What is left, and the documents
 
-**Files:** `docs/design/execution.md`, `docs/{OPEN-WORK,PROGRESS,ROADMAP}.md`, `CLAUDE.md`, issues 3, 10, 17, 82, 444, 445.
+**Files:** `docs/design/execution.md`, `docs/{OPEN-WORK,PROGRESS,ROADMAP}.md`, `CLAUDE.md`, issues 3, 9, 10, 17, 82, 143, 444, 445.
 
 - [ ] **Step 1: Count** for step 8: over the Are We Fast Yet programs, how many calls that are not inlined pass or answer a `Float` the caller or callee holds raw. The count and a recommendation go to the user, who decides whether step 8 is built; if not, it becomes an issue.
-- [ ] **Step 2: Rewrite the design section** as a description of what is built, each rejected option and reason that still holds kept, "Not built" and the order of building gone; merge it with the sections it replaced. `CLAUDE.md`'s paragraphs on the optimizing JIT, the exits, the twin and machine code's invariants say what holds now.
+- [ ] **Step 2: Rewrite the design section** as a description of what is built, each rejected option and reason that still holds kept, "Not built" and the order of building gone; merge it with the sections it replaced. `CLAUDE.md`'s paragraphs on the optimizing JIT, the exits, the twin and machine code's invariants say what holds now, those on the outer reach and the switch into optimized code included. "Fallback blocks" says why the variables stay in the frame and not in a vector, with the numbers; issues 9 and 143 say what that means for them.
 - [ ] **Step 3: Close** issue 444 with its resolution and rationale; "Next" names splitting (issue 75).
 - [ ] **Step 4:** `cargo xtask spec`, `cargo xtask issues --check`; the final review of the whole branch; `finishing-a-batch`.

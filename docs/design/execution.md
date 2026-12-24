@@ -11494,7 +11494,24 @@ variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
 
-Open: [issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
+**Rejected too: a second copy of the body in the bytecode** (decided with the
+user on 2026-12-24), entered where the fallback runs, which reads and writes the
+variables in a vector to the body's end. It would leave the common path free as
+well, and no fallback closure would name a register. Measured on programs that
+never take a fallback, a prototype against `269ea29a`, three builds a side, nine
+rounds: running code is level, but the benchmarks' bytecode grows by 25 %, their
+baseline code by 28 %, the baseline's compile time by 29 % and the optimizer's
+by 16 %; the first iteration of Json takes 14 % longer and that of Richards 11 %,
+and a whole process about 1 ms. By reference such a program pays nothing.
+Optimized code whose values have free slots needs the two ways apart from the
+making on, which the optimizer does in its graph and only for a body whose
+fallback ran; that is not built ([issue
+444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
+its plan's Task 24a).
+
+Open: [issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
+nested inlined conditionals compile to code that doubles with each level;
+[issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
 a fallback closure reloads its scope's indirection vector on every
 access.
 
