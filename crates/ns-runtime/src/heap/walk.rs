@@ -589,6 +589,9 @@ impl<'gc> ScopeCursor<'gc> {
     }
 
     /// The unwind marker of the code the scope runs, if it carries one.
+    /// Inline: the search for a handler and an unwind ask it of every scope
+    /// they pass.
+    #[inline(always)]
     pub(crate) fn unwind_marker(self, heap: &Heap<'gc>) -> Option<UnwindMarker> {
         match self.scope {
             Scope::Standing(activation) => heap.activation_unwind_marker(activation),
