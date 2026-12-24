@@ -211,10 +211,10 @@ fn note_out_for_a_collection(
 /// that frame to its caller (`caller_of`) until it stands at the stretch's
 /// entry frame. Each frame's return address and raw area are read on the
 /// native stack, the next one's above them. Answers 0 when the entry
-/// stub's frame exited with nothing above it, which the run loop pushed and so is the
-/// interpreter's already; otherwise one past the frames found, which the
-/// stub has materialized one by one (`materialize_frame`) before the
-/// innermost.
+/// stub's frame exited with nothing above it, which the run loop pushed and
+/// so is the interpreter's already; otherwise one past the frames found,
+/// which the stub has materialized one by one (`materialize_frame`) before
+/// the innermost.
 pub(crate) fn walk_exit(
     mutator: &mut Mutator<'_>,
     stack_pointer: u64,
@@ -292,20 +292,21 @@ pub(crate) fn walk_exit(
     frames + 1
 }
 
-/// Where register 0 lies of the frame the stretch began at: the callee an
-/// interpreter's send called (`Walk::seed_call`), or the frame the run loop
-/// entered machine code at.
+/// Where register 0 lies of the frame the stretch began at, from the block's
+/// words every entry stub loaded the frame register from and the exit
+/// stub's test compares it with (`MacroAssembler::branch_on_stretch_entry`):
+/// one answer for the stub and the walk.
 fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
-    if let Some(callee) = mutator.jit.walk.callee {
-        return callee.registers;
-    }
-    let Some(entry) = mutator.heap.top_activation() else {
-        unreachable!("internal: machine code runs above its entry's frame");
+    let block = &mutator.jit.block;
+    let address = block.get(BlockWord::StackOrigin.index())
+        - block.get(BlockWord::RegisterBase.index()) * WORD_BYTES;
+    let Some(registers) = mutator.heap.position_of_machine_address(address) else {
+        unreachable!("internal: the entry's frame lies in the activation stack");
     };
-    Heap::register_base_position(mutator.heap.activation_register_base(entry))
+    registers
 }
 
-/// The bytes of a word of a raw area.
+/// The bytes of a word of a raw area, and of the activation stack.
 const WORD_BYTES: u64 = 8;
 
 /// The bytes of a return address on the native stack, the host
@@ -1373,15 +1374,15 @@ fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> u16
     offset + slots.argument_base
 }
 
-/// `Leaf::MaterializeFrame`: the frame the return address
-/// `return_address` lies in, stopped at the send whose call returns there,
-/// written -- for the stretch's entry frame, which the run loop pushed or
+/// `Leaf::MaterializeFrame`: the outermost frame the walk found and none
+/// has written yet, stopped at the send its return address names, written
+/// -- for the stretch's entry frame, which the run loop pushed or
 /// resumed, its program counter and compiled bit alone; a called callee,
 /// the first frame of a seeded walk (`Walk::seed_call`), whole; and
 /// one of optimized code rebuilt (`rebuild`) -- and the next one's caller
 /// taken from the stack it leaves. The last frame of a walk whose exit is
-/// a refused push, whose callee was never pushed, runs its send again: it is the
-/// innermost, and `materialize_innermost` finds nothing above it.
+/// a refused push, whose callee was never pushed, runs its send again: it
+/// is the innermost, and `materialize_innermost` finds nothing above it.
 pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     let Some(walked) = mutator.jit.raw_walk.frames.pop() else {
         unreachable!("internal: the stub materializes the frames its walk found");
@@ -1462,10 +1463,10 @@ fn write_baseline_frame(
 /// The frame of the copy of optimized code `installed` a walk met at
 /// `address`, rebuilt, its raw area `raw_area`: the one `callee` says
 /// machine code pushed, or the stretch's entry frame. `refused` says
-/// whether it runs a send again whose push was refused, `defers_blocks` whether the blocks it holds stay
-/// unmade. Answers how many inlined scopes the frame stood for
-/// (`inlined_depth`), which the depth count lacks unless a call inside one
-/// of them counted them.
+/// whether it runs a send again whose push was refused, `defers_blocks`
+/// whether the blocks it holds stay unmade. Answers how many inlined
+/// scopes the frame stood for (`inlined_depth`), which the depth count
+/// lacks unless a call inside one of them counted them.
 fn rebuild_walked(
     mutator: &mut Mutator<'_>,
     (installed, address): (&Installed, usize),
@@ -1557,6 +1558,8 @@ pub(crate) fn materialize_innermost(
         unreachable!("internal: a walk leaves its innermost frame on the stack");
     };
     mutator.jit.walked = Some(activation);
+    #[cfg(test)]
+    super::inlining_tests::record_walk_end(mutator);
 }
 
 /// The stretch's entry frame `entry`, when its own optimized code exited

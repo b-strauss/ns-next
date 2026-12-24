@@ -323,7 +323,9 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
     #[cfg(test)]
     {
         let lookups = mutator.jit.return_lookups.get() - mutator.jit.cut.lookups_before;
-        super::inlining_tests::record_cut(mutator, passed.len(), lookups);
+        let optimized = passed.iter().filter(|frame| frame.installed.optimized);
+        let optimized = optimized.count();
+        super::inlining_tests::record_cut(mutator, (passed.len(), optimized), lookups);
     }
     for frame in passed.iter().chain(home.iter()) {
         if frame.installed.reifies {

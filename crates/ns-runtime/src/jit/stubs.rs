@@ -1757,6 +1757,7 @@ mod tests {
         assert_eq!(exit, MachineExit::Safepoint { program_counter: 3 });
         assert_eq!(frame[0], 0, "nothing after the poll ran");
     }
+
     /// What `branch_on_stretch_entry` finds: a compiled frame above, or the
     /// frame the stretch began at, entered at a push or by a call.
     const ABOVE: u64 = 1;
@@ -1954,26 +1955,89 @@ mod tests {
         }
     }
 
-    /// A lean body's transfer into its twin writes a called frame's flags
-    /// word, its raw area given back, and leaves the one the run loop's push
-    /// wrote.
+    /// A lean body's transfer into its twin (`closures::transfer_to_twin`,
+    /// emitted as a release build does) writes a called frame's flags word
+    /// and leaves the one the run loop's push wrote, whichever entry began
+    /// the stretch and wherever its frame lies, and gives back its raw area
+    /// first: the twin, which knows of none, returns to the caller, not to a
+    /// word of the area.
     // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.raw-area
     #[test]
-    fn a_transfer_writes_the_flags_of_every_frame_but_a_pushed_entry_s() {
+    fn a_transfer_gives_back_the_raw_area_and_writes_every_called_frame_s_flags() {
+        use crate::bytecode::{CodeKind, CompiledCode, Instruction};
+        use crate::jit::baseline::{BodyAssembler, BodyCopy, BodyRole};
+        use crate::jit::optimizing::snapshot::BodyFacts;
+
         const PUSHED: u64 = 0x5A;
-        let spare = scratch::<1>()[0];
-        let transfer = |macro_assembler: &mut MacroAssembler| {
-            macro_assembler.reserve_raw_area(3);
-            macro_assembler.release_raw_area();
-            crate::jit::closures::called_frame_flags(macro_assembler, 0, spare);
-            macro_assembler.assembler().return_();
-        };
+        const TWIN: u64 = 1;
+        const LOST: u64 = 2;
+        const RAW_WORDS: u16 = 2;
+        let roles = Roles::of_abi(Abi::host());
         let mut machine = Machine::new();
-        let pushed = machine.body(transfer);
-        let called = machine.body(|macro_assembler| {
-            macro_assembler.assembler().enter_called();
-            transfer(macro_assembler);
+        let twin = machine.body(|macro_assembler| {
+            let assembler = macro_assembler.assembler();
+            assembler.move_immediate(roles.leaf_result, TWIN);
+            assembler.return_();
         });
+        // Where a return finds itself that took the area's first slot for the
+        // return address: what is left of the area given back, it returns.
+        let lost = machine.body(|macro_assembler| {
+            let left = i32::from(RAW_WORDS) * 8 - Abi::host().stack_slot_bytes();
+            let assembler = macro_assembler.assembler();
+            assembler.move_immediate(roles.leaf_result, LOST);
+            if left > 0 {
+                assembler.add_stack(left);
+            }
+            assembler.return_();
+        });
+        let (twin, lost) = (
+            machine.executable_address(twin),
+            machine.executable_address(lost),
+        );
+        let code = CompiledCode::new(
+            CodeKind::Method,
+            vec![Instruction::Return { register: 0 }],
+            0,
+            1,
+            0,
+            Vec::new(),
+            ns_syntax::Span::new(0, 0),
+        );
+        let mut transfer = |called: bool| {
+            let mut macro_assembler = MacroAssembler::new(Abi::host());
+            if called {
+                macro_assembler.assembler().enter_called();
+            }
+            macro_assembler.reserve_raw_area(RAW_WORDS);
+            macro_assembler
+                .assembler()
+                .move_immediate(roles.idiom_scratch, lost);
+            for slot in 0..RAW_WORDS {
+                macro_assembler.store_raw_word(slot, roles.idiom_scratch);
+            }
+            let mut body = BodyAssembler::for_optimized(
+                macro_assembler,
+                &BodyFacts::of_code(&code),
+                crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+                BodyRole::Method,
+                false,
+                BodyCopy::Lean,
+            )
+            .unwrap_or_else(|_| panic!("the body is small"));
+            #[cfg(debug_assertions)]
+            {
+                body.transfers_as_released = true;
+            }
+            crate::jit::closures::transfer_to_twin(&mut body);
+            let word = body.twin_transfers[0].word;
+            let words = body.macro_assembler.body_words_label().expect("one word");
+            let mut assembled = body.macro_assembler.finish().expect("assembled");
+            let start = assembled.label_offsets[words.index()].expect("bound") as usize + word * 8;
+            assembled.bytes[start..start + 8].copy_from_slice(&twin.to_le_bytes());
+            machine.install(&assembled)
+        };
+        let (pushed, called) = (transfer(false), transfer(true));
         let inner = machine.executable_address(called);
         let pushed_calls = machine.body(|macro_assembler| {
             call_laid_at(macro_assembler, inner, fewest_slots());
@@ -1985,8 +2049,13 @@ mod tests {
             macro_assembler.assembler().return_();
         });
         let written = crate::heap::Heap::machine_flags_word(0);
-        let flags = usize::from(crate::heap::Heap::machine_divorce(0).flags_register);
-        let above = usize::try_from(fewest_slots()).expect("few") + flags;
+        let divorce = crate::heap::Heap::machine_divorce(0);
+        let (flags, reified) = (
+            usize::from(divorce.flags_register),
+            usize::from(divorce.reified_register),
+        );
+        let nil = i64::from(crate::heap::Heap::machine_layout().nil_word).cast_unsigned();
+        let callee = usize::try_from(fewest_slots()).expect("few");
         for base in ENTRY_BASES {
             let base_index = usize::try_from(base).expect("few");
             for (entered, body, entry_s, above_s) in [
@@ -1998,9 +2067,14 @@ mod tests {
                 (Entered::ByClosureCall, called_calls, PUSHED, written),
             ] {
                 let mut frame = [PUSHED; 64];
-                machine.run_entered(entered, body, &mut frame, base, &mut (), &[]);
+                // A lean frame is unreified, which a debug build checks.
+                frame[base_index + reified] = nil;
+                frame[base_index + callee + reified] = nil;
+                let (exit, _) = machine.run_entered(entered, body, &mut frame, base, &mut (), &[]);
+                assert_eq!(exit, MachineExit::Returned { value: TWIN }, "at {base}");
                 assert_eq!(frame[base_index + flags], entry_s, "the entry's, at {base}");
-                assert_eq!(frame[base_index + above], above_s, "above it, at {base}");
+                let above = frame[base_index + callee + flags];
+                assert_eq!(above, above_s, "above it, at {base}");
             }
         }
     }

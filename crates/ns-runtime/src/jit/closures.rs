@@ -261,7 +261,9 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
     macro_assembler
         .assembler()
         .store_immediate32(frame_slot(frame, divorce.reified_register), nil);
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(test, debug_assertions))]
+    let writes_flags = writes_flags && body.transfers_as_released;
+    #[cfg(any(test, not(debug_assertions)))]
     if writes_flags {
         called_frame_flags(macro_assembler, body.argument_count, spare);
     }
@@ -288,11 +290,7 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
 /// (`MacroAssembler::branch_on_stretch_entry`). Clobbers the flags and
 /// `spare`.
 #[cfg(any(test, not(debug_assertions)))]
-pub(super) fn called_frame_flags(
-    macro_assembler: &mut MacroAssembler,
-    argument_count: u16,
-    spare: Register,
-) {
+fn called_frame_flags(macro_assembler: &mut MacroAssembler, argument_count: u16, spare: Register) {
     let divorce = Heap::machine_divorce(argument_count);
     let roles = macro_assembler.roles();
     let assembler = macro_assembler.assembler();

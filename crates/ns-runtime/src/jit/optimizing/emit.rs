@@ -18,9 +18,9 @@
 //! template the scope's own baseline code runs. Every simple node, move
 //! and write-back addresses the physical frame wherever the frame register
 //! stands; every block is entered with it at the physical register 0, and
-//! every way out of optimized code -- an exit, a trap, a poll's -- leaves
-//! it at the register 0 of the innermost scope the interrupt point stops
-//! in, whose frame the exit's walk reads. Every address
+//! every way out of optimized code -- an exit, a trap, a poll's -- moves it
+//! back there from where the code before it left it, for the exit stub and
+//! the exit's walk know a frame by its register 0. Every address
 //! inside the code that a leaf or an exit is handed, and every return
 //! address of its calls, is recorded with its interrupt point
 //! (`MacroAssembler::set_site`), so that whoever is handed it finds what
@@ -1945,8 +1945,8 @@ impl Emitter<'_> {
         };
         let block = graph.block(block_id);
         // Every block is entered with the frame register at the physical
-        // register 0; a trap leaves at its scope's, and an end that never
-        // goes on leaves it where its frame node did.
+        // register 0; a trap and an end that never goes on leave it where
+        // the last frame node did, from where the exit moves it back.
         if !matches!(block.end, End::Trap { .. } | End::Frame) {
             Self::shift_to(body, 0);
         }
@@ -2026,7 +2026,7 @@ impl Emitter<'_> {
                 site,
             } => {
                 let (point, _) = self.points[&end_use];
-                self.leave_at(body, point);
+                body.macro_assembler.set_site(Self::site_of(point));
                 body.macro_assembler.trap(*program_counter, *site);
                 body.macro_assembler.set_site(Site::Undescribed);
             }
@@ -2122,16 +2122,6 @@ impl Emitter<'_> {
                 }
             }
         }
-    }
-
-    /// Moves the frame register to the register 0 of the innermost scope
-    /// the interrupt point `point` stops in, and records the addresses of
-    /// the exit that follows with the point: the frame the exit's walk
-    /// materializes the scopes above.
-    fn leave_at(&self, body: &mut BodyAssembler, point: usize) {
-        let innermost = &self.metadata.points[point].scopes[0];
-        Self::shift_to(body, innermost.offset);
-        body.macro_assembler.set_site(Self::site_of(point));
     }
 
     /// A back edge's count and poll, whose write-back lies on the way to
@@ -2278,7 +2268,7 @@ impl Emitter<'_> {
             );
             self.record_position(body, Some((trap.scope, trap.program_counter)));
             body.macro_assembler.assume_frame_shift(trap.shift);
-            self.leave_at(body, trap.point);
+            body.macro_assembler.set_site(Self::site_of(trap.point));
             match trap.exit {
                 TrapExit::Speculation { site } => {
                     body.macro_assembler.trap(trap.program_counter, site);
@@ -2312,7 +2302,7 @@ impl Emitter<'_> {
             for (register, from) in poll.stores {
                 body.macro_assembler.store_physical_register(register, from);
             }
-            self.leave_at(body, poll.point);
+            body.macro_assembler.set_site(Self::site_of(poll.point));
             let program_counter = self.metadata.points[poll.point].scopes[0].program_counter;
             let exit = body
                 .macro_assembler

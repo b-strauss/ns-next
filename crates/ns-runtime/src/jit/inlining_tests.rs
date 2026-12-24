@@ -54,9 +54,10 @@ pub(crate) struct Recorder {
     /// Each walk an exit made over the compiled frames of its stretch
     /// (`materialize::walk_exit`).
     walks: Vec<RecordedWalk>,
-    /// Each non-local return the cut carried out: the frames it passed
-    /// above the home, and how often it asked the return addresses' table.
-    cuts: Vec<(usize, u64)>,
+    /// Whether the last walk's frames are being materialized.
+    materializing: bool,
+    /// Each non-local return the cut carried out.
+    cuts: Vec<RecordedCut>,
 }
 
 /// A walk an exit made: where it found register 0 of each compiled frame of
@@ -67,8 +68,12 @@ struct RecordedWalk {
     refused: bool,
     /// Whether an interpreter's send called the frame the stretch began at.
     entered_by_call: bool,
-    /// How often it asked the return addresses' table.
+    /// How often the return addresses' table was asked by the walk and by the
+    /// materialization of every frame it found, up to the innermost's end
+    /// (`record_walk_end`); by the walk alone where nothing followed it.
     lookups: u64,
+    /// How often it had been asked before the walk.
+    lookups_before: u64,
     /// The exits recorded before it: the index of its own.
     exits: usize,
 }
@@ -102,15 +107,47 @@ pub(crate) fn record_walk(
             refused: kind == ExitKind::PushRefused as u64,
             entered_by_call,
             lookups,
+            lookups_before,
             exits: recorder.exits.len(),
         });
+        recorder.materializing = true;
     }
 }
 
-/// Records a cut that passed `passed` frames above its home.
-pub(crate) fn record_cut(mutator: &mut Mutator<'_>, passed: usize, lookups: u64) {
+/// Records that every frame of the last walk, if this exit made one, is
+/// materialized.
+pub(crate) fn record_walk_end(mutator: &mut Mutator<'_>) {
+    let lookups = mutator.jit.return_lookups.get();
+    if let Some(recorder) = mutator.jit.recorder.as_mut()
+        && std::mem::take(&mut recorder.materializing)
+        && let Some(walk) = recorder.walks.last_mut()
+    {
+        walk.lookups = lookups - walk.lookups_before;
+    }
+}
+
+/// A cut that reached its home.
+struct RecordedCut {
+    /// The frames above the home, and how many of them ran optimized code.
+    passed: usize,
+    optimized: usize,
+    /// How often it asked the return addresses' table.
+    lookups: u64,
+}
+
+/// Records a cut that passed `passed` frames above its home, `optimized` of
+/// them in optimized code.
+pub(crate) fn record_cut(
+    mutator: &mut Mutator<'_>,
+    (passed, optimized): (usize, usize),
+    lookups: u64,
+) {
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
-        recorder.cuts.push((passed, lookups));
+        recorder.cuts.push(RecordedCut {
+            passed,
+            optimized,
+            lookups,
+        });
     }
 }
 
@@ -8714,11 +8751,11 @@ fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
             .enter(|mutator| mutator.jit.recorder.take())
             .expect("recording");
         check_walks(&recorder);
-        for (passed, lookups) in &recorder.cuts {
-            assert_eq!(*lookups, *passed as u64, "one lookup for each frame");
+        for cut in &recorder.cuts {
+            assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
         }
         let walk = recorder.walks.iter().map(|walk| walk.lookups).max();
-        let cut = recorder.cuts.iter().map(|(_, lookups)| *lookups).max();
+        let cut = recorder.cuts.iter().map(|cut| cut.lookups).max();
         (walk.unwrap_or(0), cut.unwrap_or(0))
     };
     let (shallow, deep) = (longest(10), longest(100));
@@ -8731,4 +8768,60 @@ fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
         deep.1 >= 100 && deep.1 <= 12 * shallow.1,
         "{shallow:?} {deep:?}"
     );
+}
+
+/// `down:to:` calls itself to a depth, too heavy to be inlined, and at the
+/// bottom evaluates `end`, whose `^` returns from `run`.
+const TO_A_DEPTH_UNINLINED: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      down: number to: end = (
+        {HEAVY}.
+        number = 0 ifTrue: [^end value].
+        ^(self down: number - 1 to: end) + 1
+      )
+      cut = (
+        ^1 + (self down: 30 to: [^100])
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 200] whileTrue: [
+          sum:: sum + self cut.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// A cut that passes frames of optimized code, none of which called inside
+/// an inlined scope, asks the return addresses' table once a frame too:
+/// whether the caller's call stands in one is read off the entry the table
+/// answered (`JitState::inlined_in`).
+// spec: vm.machine.cut-pops-as-returns-pop
+#[test]
+fn a_cut_through_optimized_callers_asks_the_return_table_once_a_frame() {
+    let source = TO_A_DEPTH_UNINLINED.replace("HEAVY", &["0"; 60].join(". "));
+    let (mut interpreter, _, instance) = subject_of(&source, true);
+    interpreter.set_deopt_stress(false);
+    // A collection, a compaction or an invalidation throws the optimized
+    // copies out, or ends the stretch at a poll on the way down.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_zone(false);
+    }
+    interpreter.set_invalidate_stress(false);
+    let answer = send_for_integer(&mut interpreter, &instance, "run");
+    assert_eq!(answer, 200 * 100);
+    let recorder = interpreter
+        .enter(|mutator| mutator.jit.recorder.take())
+        .expect("recording");
+    let optimized = recorder.cuts.iter().map(|cut| cut.optimized).max();
+    assert!(optimized >= Some(30), "{optimized:?}");
+    for cut in &recorder.cuts {
+        assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
+    }
 }

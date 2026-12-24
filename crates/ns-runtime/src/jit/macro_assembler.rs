@@ -1618,18 +1618,21 @@ impl MacroAssembler {
     /// with the one every stub that makes an entry gave the frame register,
     /// the block's `StackOrigin` less its `RegisterBase` in words: a frame
     /// machine code pushed lies past its caller's header, so no other frame
-    /// of the stretch has the entry's.
-    /// The one test of which frame began the stretch, shared by the exit
-    /// stub (`stubs::assemble_exit_stub`) and a lean body's transfer
-    /// (`closures::transfer_to_twin`), so that the two cannot drift. Clobbers
-    /// the flags and `scratch`.
+    /// of the stretch has the entry's (`materialize::entry_registers` reads
+    /// the same words). The one test of which frame began the stretch,
+    /// shared by the exit stub (`stubs::assemble_exit_stub`) and a lean
+    /// body's transfer (`closures::transfer_to_twin`), so that the two
+    /// cannot drift. Clobbers the flags and `scratch`.
     pub(crate) fn branch_on_stretch_entry(
         &mut self,
         scratch: Register,
         above: Label,
         entered_at_push: Label,
     ) {
-        debug_assert_eq!(
+        // Asserted in every build: the transfer, one of its two callers,
+        // emits it only without debug assertions, and assembling alone
+        // pays for it.
+        assert_eq!(
             self.frame_shift, 0,
             "internal: a frame is known by its own register 0, not an inlined scope's"
         );

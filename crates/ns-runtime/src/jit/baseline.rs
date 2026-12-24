@@ -268,6 +268,10 @@ pub(super) struct BodyAssembler {
     /// (`operand_tests`).
     #[cfg(test)]
     pub(super) displaced: Option<super::operand_tests::Displaced>,
+    /// Whether a debug build's `transfer_to_twin` writes the flags word as
+    /// a release build's does, for the test that runs the transfer.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) transfers_as_released: bool,
 }
 
 /// What the templates read of the body whose instruction is being
@@ -413,6 +417,8 @@ impl BodyAssembler {
             operands_in_registers: Vec::new(),
             #[cfg(test)]
             displaced: None,
+            #[cfg(all(test, debug_assertions))]
+            transfers_as_released: false,
         })
     }
 
@@ -1407,6 +1413,8 @@ pub(crate) fn compile(
         operands_in_registers: Vec::new(),
         #[cfg(test)]
         displaced: None,
+        #[cfg(all(test, debug_assertions))]
+        transfers_as_released: false,
     };
     // A method's lean body is entered by a `super` or private lexical
     // send through its dispatching entry once it has copies
@@ -2252,6 +2260,8 @@ mod tests {
             literal_row: None,
             operands_in_registers: Vec::new(),
             displaced: None,
+            #[cfg(debug_assertions)]
+            transfers_as_released: false,
         };
         // Each call is followed by more code of its instruction, so that a
         // label bound anywhere but right after the call would show.
