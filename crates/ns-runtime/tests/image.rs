@@ -9398,7 +9398,7 @@ fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
-    // Each would have the collector's pre-pass nil what no inlined block
+    // Each would have the collector's pre-pass drop what no inlined block
     // holds: an argument, a header's number, a scratch register a callee
     // lies on, or nothing at all, or stand at no instruction of the body.
     // A backwards range is built field by field: clippy refuses the
@@ -9467,8 +9467,8 @@ fn inlined_lifetimes_out_of_canonical_order_are_refused() {
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
-    // Each reads register 14 where the collector's pre-pass may have set
-    // it to nil -- which a debug build poisons, whose read it refuses: past
+    // Each reads register 14 where the collector's pre-pass may have
+    // dropped it, whose read a debug build refuses: past
     // its stretch; in one entered without a write of it; after a write
     // outside it, where the pre-pass may drop it before the next
     // instruction; and at a loop's head, which its back edge reaches from
@@ -10257,7 +10257,7 @@ fn tables_naming(index: u16) -> Vec<(u16, decode::DecodedCodeTable)> {
 
 /// An inlined block's register is dead outside its lifetimes, and a block
 /// that names it by reference may be stored and run there, after the
-/// collector drop it: a body that names one is refused wherever the
+/// collector dropped it: a body that names one is refused wherever the
 /// name stands, a load or a store, from a block, from a block inside a
 /// block and from the body's own frame. A named local beside it is not.
 // spec: bytecode.verify.outer-locals

@@ -1367,9 +1367,9 @@ r[bytecode.verify.inlined-lifetimes]
     where the lifetimes leave it dead, along any path, the back edges
     included
     ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
-    the collector drops it there, and a debug build, which poisons what it
-    drops, would refuse the read. The leftover analysis checks it in the
-    same pass and within the same bound
+    the collector drops it there, writing a word that no value is, which a
+    read would answer and a debug build refuses. The leftover analysis
+    checks it in the same pass and within the same bound
     ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
 r[bytecode.verify.not-checked]

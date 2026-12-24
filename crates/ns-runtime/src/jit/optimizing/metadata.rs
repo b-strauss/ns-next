@@ -1401,7 +1401,7 @@ fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
 
 /// The registers of the frame words the frame keeps at the interrupt
 /// point `described`, in the physical frame's numbering: every register
-/// of its chain the collector's pre-pass may not nil (`Graph::nilled_at`),
+/// of its chain the collector's pre-pass may not drop (`Graph::nilled_at`),
 /// which the collector traces and keeps current -- a `Float64`'s in its raw
 /// slot among them, whose word the exit writes the value into, boxed. The
 /// pre-pass drops more than the point owes no value: the allocation's dead
@@ -2032,8 +2032,8 @@ const RESTORED_NIL: ValueId = ValueId(u32::MAX);
 /// register's binding of a value not in `live_at_head`, which no one
 /// reads past the head. From the head on the
 /// replay of every block holds the code to never reading a word the
-/// analysis calls dead before it writes it, which a `nil` stored there
-/// is.
+/// analysis calls dead before it writes it, which one the pre-pass
+/// dropped is.
 fn replay_reentry(
     stopped: &Replay<'_>,
     reads: &ReadsOn<'_>,
@@ -3212,7 +3212,7 @@ fn enters(
         // one reads, whatever it holds.
         let dead_word = u16::try_from(register)
             .is_ok_and(|number| dead_there.contains(number) || nilled_there.contains(number));
-        // Past a poll's entry a dead register's word may be the `nil`
+        // Past a poll's entry a dead register's word may be the one
         // the collector's pre-pass stored, whatever binding the head keeps
         // of it: no instruction reads it before writing it, and a value
         // no code past the head reads is read from it by no one either.

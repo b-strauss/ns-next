@@ -36,7 +36,7 @@
 //! wherever the pass stands in no stretch of an inlined block's, the
 //! block's registers are tainted, as the collector's pre-pass drops them
 //! there, and a write there cleans none of them, since the pre-pass may
-//! nil them before the next instruction as well; inside a stretch a write
+//! drop them before the next instruction as well; inside a stretch a write
 //! cleans one. A loop head is tainted, besides, with the registers of every
 //! block that stands in a stretch there that ends inside the loop, which
 //! the back edge can bring around. So a body that reads such a register

@@ -1583,9 +1583,10 @@ would be taken for another's (`InlinedLifetimeOutOfRange`,
 stretches neither overlapping nor touching, since two that touch are one
 and the lowering writes it once. And no instruction reads such a register
 where the pre-pass may have dropped it -- outside every stretch of its, or
-in one a path entered without a write of it: a debug build poisons what
-the pre-pass drops and refuses its read, so an image that read one would
-panic a debug build where a release build read `nil`. The leftover
+in one a path entered without a write of it: the pre-pass writes a word
+there that no value is (`Word::DEAD_REGISTER`), so an image that read one
+would panic a debug build, which refuses that word, where a release build
+took it for a value. The leftover
 analysis checks it in its one pass (`EndedTemporaryRead`;
 `a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused`).
 

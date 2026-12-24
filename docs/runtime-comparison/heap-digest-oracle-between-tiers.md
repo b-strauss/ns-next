@@ -93,7 +93,7 @@ and population queries
    computed at the stop -- or a mirror row of class resource a test
    program sends, which is a point by construction.
 3. What the frames hold: the stack is a root. A register dead by the
-   leftover analysis is nilled before a trace
+   leftover analysis is dropped before a trace
    (`r[vm.activation.dead-registers-nilled]`), but the reference
    lowering keeps closures the optimized lowering never makes, so the
    digest either covers named variables only, as the debugger's

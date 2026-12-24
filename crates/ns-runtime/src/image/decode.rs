@@ -547,9 +547,9 @@ pub enum DecodeError {
     /// A read of `register`, an inlined block's temporary, at `instruction`
     /// where the collector's pre-pass may have dropped it: outside every
     /// stretch of the block's inlined lifetimes, or inside one entered
-    /// without a write of it. A compiled body reads none there, and a
-    /// debug build's pre-pass poisons what it drops, whose read it refuses
-    /// (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
+    /// without a write of it. A compiled body reads none there: the
+    /// pre-pass writes a word that no value is, whose read a debug build
+    /// refuses (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
     EndedTemporaryRead {
         instruction: u32,
         register: u16,

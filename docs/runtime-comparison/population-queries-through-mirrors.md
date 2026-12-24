@@ -86,7 +86,7 @@ optimized frames hold virtually (`:208-219`).
    every frame is the interpreter's (`r[vm.machine.observers-after-exit]`).
 2. The walk: the collector's strong trace (`strong_pointer_ranges`),
    depth first in field order from the roots in a fixed order, the
-   stack pre-pass nilling dead registers first
+   stack pre-pass dropping dead registers first
    (`r[vm.activation.dead-registers-nilled]`) so that a stale register
    keeps nothing alive.
 3. The answer filtered as every mirror's is: no shipped instance, no

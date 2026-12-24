@@ -298,7 +298,7 @@ the code could fix were fixed ([issue
 and Mandelbrot is level ("What overlapping windows moved"). Neither a push nor a
 pop writes a scratch register: the leftover analysis finds what a frame may read
 before writing it, the decoder refuses image code that reads it, and every trace
-of the stack nils it ("What the leftover analysis moved";
+of the stack drops it ("What the leftover analysis moved";
 [memory.md](design/memory.md), "What the collector traces"). A running
 activation is suspended into its frame and resumed from it lazily, the landing
 point of every later deoptimization, and a sixth stress mode runs every golden

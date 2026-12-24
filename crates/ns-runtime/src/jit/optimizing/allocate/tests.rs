@@ -1116,9 +1116,9 @@ fn a_send_result_kept_in_a_dead_register() -> Snapshot {
     snapshot
 }
 
-/// A frame that goes back into its code at the loop's poll finds `nil` in
-/// a register the frame needs no more at the head, where the
-/// collector's pre-pass stored it: the head's clean binding of it is no
+/// A frame that goes back into its code at the loop's poll finds a
+/// register dropped that the frame needs no more at the head, as the
+/// collector's pre-pass leaves it: the head's clean binding of it is no
 /// disagreement while the value it names is read past the head by no one,
 /// and is one -- the way back in brings the head a word that does not
 /// hold its value -- once the value counts as read there.

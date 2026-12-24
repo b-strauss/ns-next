@@ -6169,7 +6169,7 @@ its callee gave back. Decided with the user on 2026-10-25: the fill goes.
 The leftover analysis, one pass over bitsets, finds the scratch registers
 a body may read before it writes them; the decoder refuses image code that
 reads one, both lowerings check every body in a debug build, and every
-trace of the stack nils them, so neither a push nor a pop writes a scratch
+trace of the stack drops them, so neither a push nor a pop writes a scratch
 register, and a debug build writes a poison word into them and refuses an
 instruction's read of it. Stated construct limits bound the analysis: 2^20
 instructions a body, 255 parameters or arguments, 1,024 `<:` clauses, each
@@ -6177,9 +6177,9 @@ past which a body compiles to one that raises. Against the tree with the
 fills, no program is slower with its builds separated and the geometric
 mean is -1.34%; against the first stage, -0.09%, DeltaBlueTon80 +1.6% and
 Mandelbrot +0.5% slower with their builds separated. A 99,000-frame stack
-under about 30 scavenges cost 7.9% while the nilling was a pre-pass of its
-own that walked the stack twice, and is level since the stack's trace nils
-each frame as it walks it.
+under about 30 scavenges cost 7.9% while the dropping was a pre-pass of its
+own that walked the stack twice, and is level since the stack's trace drops
+them frame by frame as it walks.
 
 Twice in the step the machine code, not the algorithm, cost 10-28%, found
 only after hours of measuring. `cargo xtask gates codegen`, a gate group
@@ -6234,10 +6234,10 @@ stress modes and `run-corpus` under each. New tests in
 - `65b7f01d`, `d8e9d90d`, `6f3631fc` -- the analysis over bitsets, and both
   lowerings checking it.
 - `a4f6a6a9` -- the decoder refuses code that reads what it did not write.
-- `a37984e1`, `c9e6fdfc`, `3c151532` -- the collector nils the tainted
+- `a37984e1`, `c9e6fdfc`, `3c151532` -- the collector drops the tainted
   registers, and neither a push nor a pop fills them.
 - `b098927f`, `7d7f415d`, `64ca6176`, `11f47914`, `1b0d53de` -- a deep
-  stack walked once, the nilling folded into the stack's trace, the trace
+  stack walked once, the dropping folded into the stack's trace, the trace
   out of line.
 - `9171957f` -- a tail-call interpreter as the first measurement of fixed
   registers.
@@ -9628,11 +9628,11 @@ design sections named.
   activations keep none. Each body now records, for every lowering of a
   block with temporaries, the stretches over which its registers live
   (`bytecode.register.inlined-lifetimes`); outside them they are dead as
-  a callee's leftovers are -- the collector's pre-pass nils them, a
+  a callee's leftovers are -- the collector's pre-pass drops them, a
   suspension and the debugger take nothing from them, a returned frame
   keeps none in its frame object and a poll's entry reads none back --
   and the leftover analysis refuses a body that reads one where it may
-  have been nilled, a debug build's every compiled body and the
+  have been dropped, a debug build's every compiled body and the
   decoder's every image body (`bytecode.verify.inlined-lifetimes`). A
   body record carries them, so the image's code kind tags 5 to 8 were
   retired for 9 to 12 and the embedded shipped code is format 8.
@@ -10202,10 +10202,12 @@ which stays open.
 - **Measured** against `master` (execution.md, "What is measured, and what
   is not"): the benchmark programs 0.2% faster in the mean, the first
   runs of the shortest up to 4% slower for the optimizer's look at each
-  variable's last read; once warm Richards alone is slower, 0.8% in the
-  builds measured and level over twelve placements of its code; an
-  `instantiate` at a megamorphic site 2.6% slower, since the leaves take
-  operands, and `WeakMap at:` 3.5%, since a variable lives to its last
+  variable's last read; of those looked at once warm, Richards is 0.8% slower
+  in the three builds and level over twelve placements of its code, and
+  `bench_while`, 2.8% above `master` and not separated, level over the
+  same placements in one build a side of the tree before the last change
+  to the runtime; an `instantiate` at a megamorphic site 2.6% slower,
+  since the leaves take operands, and `WeakMap at:` 3.5%, since a variable lives to its last
   read, both accepted; optimized code 10%
   smaller, what copies say of their frames 70% smaller, a non-local
   return the cut takes and a mirror send a leaf runs a third faster.

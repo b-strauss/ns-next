@@ -957,7 +957,12 @@ check").
   same room as what is held for good (`KeptSets::keep_dead_sets`), and a
   body that finds too little of it left keeps none, so that each compile
   finds them afresh, which costs a pass over the body and changes no
-  answer. A debugger's attachment forgets them and gives their room back.
+  answer. A debugger's attachment forgets them and gives their room back,
+  the death of the body does not, as with every kept answer. Those of all
+  124,988 bodies of the goldens, the corpus, `benchmarks/` and the core
+  library under both lowerings, in one heap, take 6.3 million of the room's
+  8.4 million entries of 4 bytes. A run that optimizes more than that, the
+  bodies long dead counted, keeps none for the later ones.
   Of the benchmark programs CD keeps the most, 310 KiB for 573 bodies, all
   held for good there under 1% of the room; Havlak keeps 71 KiB, DeltaBlue
   49 KiB, the others at most 33 KiB each. So a heap keeps no more than 64 MiB

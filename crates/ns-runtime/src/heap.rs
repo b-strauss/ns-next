@@ -24945,7 +24945,7 @@ mod tests {
                 heap.prune_canonical_symbols();
                 heap.prune_mixin_objects();
                 // Written after marking, which dropped the register, so that
-                // only the forward's own pass can nil it.
+                // only the forward's own pass can drop it.
                 write_word(&mut heap, tainted, held[0]);
                 let mut forwarder = heap.compact();
                 forwarder.value(&mut weak);

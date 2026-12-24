@@ -1788,7 +1788,7 @@ enum Asked {
     /// ended. A frame word `Nilled` holds beside these is one only a block
     /// reading the frame by reference may still read: the pre-pass keeps it
     /// where the frame made such a block, and where it drops it, nobody
-    /// reads the `nil`.
+    /// reads the word.
     Lost,
     /// Those the collector's pre-pass may drop, and so no fewer: in a frame
     /// that made no block naming its registers by reference, all it needs

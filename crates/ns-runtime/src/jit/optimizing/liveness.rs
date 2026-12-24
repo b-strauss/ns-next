@@ -816,7 +816,7 @@ fn join_registers<const FLOATS: bool>(
         let Some(entry) = switched_in else {
             // Without a way in at a poll's entry, a binding keeps the
             // shadow its way brings, but in a register the pre-pass may
-            // nil: only those are asked after, not every register.
+            // drop: only those are asked after, not every register.
             let count = joined.len();
             for range in tops.get().lost_ranges() {
                 let end = usize::from(range.end).min(count);

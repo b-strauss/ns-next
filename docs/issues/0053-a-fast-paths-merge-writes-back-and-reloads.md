@@ -19,8 +19,8 @@ it, and a binding dead and untainted at a merge is stored on every pass through
 its way in, as frame consistency at every interrupt point requires.
 
 Only a store a body provably needs no longer may be left out, and only once the
-collector's pre-pass nils what the frame did not write, or the leftover analysis
-is broken; the first stage leaves none out.
+collector's pre-pass drops what the frame did not write, or the leftover
+analysis is broken; the first stage leaves none out.
 
 ### Measurement
 

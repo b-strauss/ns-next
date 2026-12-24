@@ -131,7 +131,7 @@ known so far:
   debugger would read that old value. A graph with spill slots stores
   only what lives past the send. The same saving is open to the
   frame-bound graph: an interrupt point's metadata naming the registers
-  dead there, the collector's pre-pass nilling them as it nils what the
+  dead there, the collector's pre-pass dropping them as it drops what the
   leftover analysis taints, and the exit describing a dead register's
   value for the debugger as it describes a value in a machine register
   -- to be weighed against what a debugger promises to show of a local

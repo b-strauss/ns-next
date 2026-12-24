@@ -13302,13 +13302,13 @@ sees.
   physical frame, and for every register of its body the leftover
   analysis does not taint where its value is: its frame word, or an
   eliminated block to make (`allocate::Location`); a register the
-  analysis taints is dead and becomes nil, the same deadness as the
+  analysis taints is dead and is dropped, the same deadness as the
   leftover analysis's ([compiler.md](compiler.md), "What a callee
   leaves"). The receiver and current class of an inlined scope are
   frame words too, written back like registers, and every other header
   word the exit writes from the scope's code and the call it is inlined
   at. Strongtalk's `NameDesc` kinds are the model (`code/nameDesc.hpp`);
-  a value it cannot recover becomes nil too (`runtime/vframe.cpp:525-529`).
+  a value it cannot recover becomes nil there (`runtime/vframe.cpp:525-529`).
   An unboxed `Float64` held outside its frame word across an interrupt
   point is described as a raw value in a float register or a raw slot,
   and the exit boxes it into its frame words, reusing the value's
