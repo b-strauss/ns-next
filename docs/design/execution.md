@@ -9618,20 +9618,19 @@ difference is:
   for `bench_new`, in proportion to the leaf calls a run makes -- four an
   instantiation in the first two, three initializer leaves and an
   own-slot one, two in `bench_new`, the same number in both trees.
-  Every step, initializer and own-slot leaf wrote its frame's view
+  Every step, initializer and own-slot leaf wrote its frame's view then,
   through `Heap::write_machine_frame`, which inlining had widened with
   the header of an inlined scope -- a generation minted, a guard recorded
-  from the receiver -- inlined into every leaf's way. That way is the one
-  it was before inlining again, and an inlined scope's header is written
-  out of line (`Heap::write_inlined_scope_frame`); that alone took the
-  excess to 0.8% and 0.9%, `bench_new` level. A leaf handed the code's
-  own address finds its body without probing the call returns, which
-  never hold such an address (`JitState::body_at_code_address`): 2.4%,
-  2.1% and 2.5% fewer instructions than `master`'s. The two rows above
-  are of that commit, `5df4c63f`, against `master` by the same
-  protocol, three builds a side and three rounds in a second sitting,
-  where `bench_new` measured -2.0%; a first sitting put the three at
-  -0.4%, -1.0% and -2.5%. Against `eecf6470`, the commit before it,
+  from the receiver -- inlined into every leaf's way. Writing an inlined
+  scope's header out of line (`Heap::write_inlined_scope_frame`) alone
+  took the excess to 0.8% and 0.9%, `bench_new` level. Such a leaf writes no
+  frame and is handed its operands. A leaf handed the code's own address finds
+  its body without probing the call returns, which never hold such an address
+  (`JitState::body_at_code_address`): 2.4%, 2.1% and 2.5% fewer instructions
+  than `master`'s. The two rows above are of that commit, `5df4c63f`, against
+  `master` by the same protocol, three builds a side and three rounds in a
+  second sitting, where `bench_new` measured -2.0%; a first sitting put the
+  three at -0.4%, -1.0% and -2.5%. Against `eecf6470`, the commit before it,
   measured beside both, they ran 1.7% to 3.4% faster, separated in both
   sittings, and the twenty-seven sources' geometric mean moved -0.03% and
   -0.65%.
@@ -13138,8 +13137,8 @@ sees.
 - **A fallback closure is the one the interpreter would make**
   (`r[vm.machine.fallback-closure-as-interpreter]`): an inlined
   conditional whose receiver is not a Boolean traps out of optimized code
-  where its fallback path never ran, as Cog converts its frame at
-  `mustBeBoolean` (`cointerp.c:22380-22400`). Where it ran, optimized
+  that speculates where its fallback path never ran, as Cog converts its
+  frame at `mustBeBoolean` (`cointerp.c:22380-22400`). Elsewhere optimized
   code eliminates a block that does not escape the compile, as any other
   ("Blocks with their home"): an exit that finds it live makes it. One
   that escapes is made over the frame of the body's own scope in the
@@ -17101,14 +17100,13 @@ the baseline JIT's foundation moved" that of the first two.
     scope's current class (`Heap::write_inlined_scope_frame`).
     `InitializeSlot` and `InitializeSlotProvisionally` store through the write
     barrier; `InitializeSlot` with an object value first reads the flags of
-    its
-    receiver's class's application -- not the entered level's, since a
-    `<:` clause can apply `Value` below the level -- and, for one whose
-    slots take §3.1.1's check, or a class with no row, runs the store
-    through `Leaf::Step`, which keeps the interpreter's error and future
-    paths (`vm::initialize_slot_refused`). `ReturnSlotIfFilled` returns
-    a field that is not `nil` as `Return` returns, and goes on
-    otherwise. Every other instruction exits
+    its receiver's class's application -- not the entered level's, since a
+    `<:` clause can apply `Value` below the level -- and, for one whose slots
+    take §3.1.1's check, or a class with no row, runs the store through
+    `Leaf::Step`, which keeps the interpreter's error and future paths
+    (`vm::initialize_slot_refused`). `ReturnSlotIfFilled` returns a field that
+    is not `nil` as `Return` returns, and goes on otherwise. Every other
+    instruction exits
   and the interpreter runs it. `JitStatistics::leaf_calls` counts every
   leaf call machine code makes, once, in the leaf table's wrapper.
 - **The trigger and the entry** (`jit/mod.rs`): every `CompiledCode` carries a

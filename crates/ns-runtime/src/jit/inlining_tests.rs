@@ -925,6 +925,151 @@ fn a_leaf_called_from_an_inlined_scope_looks_up_from_that_scopes_class() {
     );
 }
 
+/// `ask:` of `Inner`, inlined into `outer:`, hands an inlined `with:` a
+/// block whose send of the private `probe:` goes to the enclosing object
+/// of `Inner`, a `Library` over one of more superclasses than a site's
+/// entries hold: with a global cache of two entries the send keeps
+/// missing. The receiver's class is `Further`, which a `Holder` encloses
+/// and `CLAUSE` puts above or onto `Inner`. From `Further` the lookup
+/// would find the `Holder`'s `probe:`, and from the class `outer:` runs at
+/// the module's.
+const LEXICAL_LEAF_IN_A_BLOCK: &str = indoc! {"
+    class Subject = Object new (
+      |
+        public inners = {
+          (Holder on: First new) inner.
+          (Holder on: Second new) inner.
+          (Holder on: Third new) inner.
+          (Holder on: Fourth new) inner.
+          (Holder on: Fifth new) inner.
+          (Holder on: Sixth new) inner
+        }.
+      |
+    ) (
+      class Library = Object new () (
+        public class Inner = Object new () (
+          with: action = (
+            ^action value
+          )
+          public ask: value = (
+            ^self with: [probe: value]
+          )
+        )
+        private probe: value = (
+          ^value + self share
+        )
+      )
+      class One = Object new () (
+        public share = (
+          ^1
+        )
+      )
+      class Two = Object new () (
+        public share = (
+          ^2
+        )
+      )
+      class Three = Object new () (
+        public share = (
+          ^3
+        )
+      )
+      class Four = Object new () (
+        public share = (
+          ^4
+        )
+      )
+      class Five = Object new () (
+        public share = (
+          ^5
+        )
+      )
+      class Six = Object new () (
+        public share = (
+          ^6
+        )
+      )
+      class First = One new <: Library new () ()
+      class Second = Two new <: Library new () ()
+      class Third = Three new <: Library new () ()
+      class Fourth = Four new <: Library new () ()
+      class Fifth = Five new <: Library new () ()
+      class Sixth = Six new <: Library new () ()
+      class Holder on: library = Object new (
+        | library = library. |
+      ) (
+        class Further = CLAUSE
+        innerClass = (
+          ^library Inner
+        )
+        public inner = (
+          ^Further new
+        )
+        private probe: value = (
+          ^-1
+        )
+      )
+      class Caller = Object new () (
+        public outer: value = (
+          ^(inners at: value \\\\ 6 + 1) ask: value
+        )
+        public sum = (
+          |
+            sum ::= 0.
+            index ::= 0.
+          |
+          [index < 3000] whileTrue: [
+            sum:: sum + (outer: index).
+            index:: index + 1.
+          ].
+          ^sum
+        )
+      )
+      private probe: value = (
+        ^-2
+      )
+      public run = (
+        ^Caller new sum
+      )
+    )
+"};
+
+/// The miss leaf of a lexical send inside an inlined block, whose closure
+/// optimized code never made -- a compile inlines only the blocks it
+/// eliminates --, starts its lookup at the class the block's home runs at,
+/// a superclass of the receiver's or a mixin's level: the receiver's own
+/// class and the class of the scope that inlined them find another method,
+/// and each library answers a sum of its own.
+// spec: vm.dispatch.cache-records-lookup
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn a_leaf_called_from_an_inlined_block_looks_up_from_its_home_s_class() {
+    for clause in ["innerClass new () ()", "Object new <: innerClass."] {
+        let Recording {
+            answer, recorder, ..
+        } = run_recording_configured(
+            &LEXICAL_LEAF_IN_A_BLOCK.replace("CLAUSE", clause),
+            (true, false),
+            &[],
+            |interpreter| {
+                interpreter.set_global_cache_size(2);
+            },
+        );
+        assert_eq!(
+            answer,
+            sum_of_indices(0) + 500 * (1 + 2 + 3 + 4 + 5 + 6),
+            "{clause}"
+        );
+        assert!(
+            recorder
+                .leaf_sends
+                .iter()
+                .any(|send| send.inlined && send.selector == Symbol::intern("probe:")),
+            "{clause}: a leaf decided the inlined block's send"
+        );
+    }
+}
+
 /// `outer:` inlines `ask:`, whose body is `ASK`, down to a `super` send of
 /// `probe:`, which `Base` answers, in a method too heavy to be inlined as
 /// well: from `outer:`'s own superclass a lookup finds another one.

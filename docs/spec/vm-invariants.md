@@ -2610,9 +2610,9 @@ An inlined conditional whose receiver is not a Boolean sends the message
 with the closures of its blocks that the interpreter would send, whichever
 code runs it:
 
-- Optimized code traps where the feedback says the fallback path never
-  ran: its frame goes on in baseline code or the interpreter at that
-  instruction, which runs again.
+- Optimized code that speculates traps where the feedback says the
+  fallback path never ran: its frame goes on in baseline code or the
+  interpreter at that instruction, which runs again.
 - A block that does not escape the compile is made by nobody there. Only
   an exit that finds it live makes it, over its home's activation.
 - A block of the running body's own that is made is made over its frame,
