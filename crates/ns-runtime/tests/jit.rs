@@ -10327,7 +10327,11 @@ ns_runtime::for_each_lowering! {
 /// frame out and one two frames out, their creator running -- a method,
 /// and a block a closure stub laid past its send's slots; and a block
 /// `Later` keeps and runs once its creator has returned, its frame
-/// divorced; each reaching a temporary and an argument.
+/// divorced; each reaching a temporary and an argument. `sumShifted:` has
+/// a loop of its own around the `do:` it inlines, so that its running
+/// frame switches into the copy that eliminates the blocks: the zone
+/// stress mode frees every copy no frame runs within a few safepoints,
+/// before another call could enter it.
 const OUTER_LOCALS: &str = indoc! {"
     class Subject = Object new (
       |
@@ -10378,13 +10382,17 @@ const OUTER_LOCALS: &str = indoc! {"
       sumShifted: numbers = (
         |
           total ::= 0.
+          round ::= 0.
         |
-        numbers do: [:each |
-          |
-            local ::= each.
-          |
-          yes ifTrue: [local:: local + each + 1].
-          total:: total + local.
+        [round < 4] whileTrue: [
+          numbers do: [:each |
+            |
+              local ::= each.
+            |
+            yes ifTrue: [local:: local + each + 1].
+            total:: total + local.
+          ].
+          round:: round + 1.
         ].
         ^total.
       )
