@@ -3233,8 +3233,18 @@ mod tests {
           public valued = (
             ^(keep:: [2]) value
           )
+          public one = (
+            ^1
+          )
+          public named = (
+            | block = [3]. |
+            self one.
+            keep:: block.
+            ^block value
+          )
           public run = (
             self returned.
+            self named.
             ^self valued
           )
         )
@@ -3272,6 +3282,32 @@ mod tests {
                 inlined_at(&plan, ScopeId::ROOT, send_of(&tree.root, "value"));
             }
         }
+    }
+
+    /// A send whose argument is a local passes the block without its slot
+    /// holding it for certain: a callee inlined there reads the local, and
+    /// the slot keeps what it held, here the answer of the send before,
+    /// where a push would copy the block into it. So the plan knows the
+    /// block in the local past the send, and no block in the slot.
+    // spec: vm.machine.eliminated-block-made-once
+    // spec: vm.machine.optimized-frame-is-interpreters
+    #[test]
+    fn a_slot_a_send_left_unwritten_holds_no_block_past_it() {
+        let (mut interpreter, class) = run(ASSIGNED);
+        let tree = tree_of(&mut interpreter, &class, "named", &Limits::STANDARD);
+        let plan = plan(&tree, Speculation::Traps);
+        let setter = send_of(&tree.root, "keep:") as usize;
+        let (base, sources) = tree.root.instructions[setter]
+            .argument_slots()
+            .expect("a send's slots");
+        let [local] = *sources else {
+            panic!("one argument");
+        };
+        assert_ne!(base, local, "the argument is the local, not its slot");
+        assert_eq!(
+            scope(&plan, ScopeId::ROOT).eliminated_before[setter + 1],
+            [(local, EliminatedId(0))]
+        );
     }
 
     /// Limits that inline no block: the block is created, the callee it
