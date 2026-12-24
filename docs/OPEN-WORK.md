@@ -30,6 +30,11 @@ code that leave the caller standing, arguments in registers and direct
 calls, and the escaping blocks of inlined methods ("The order of building
 it" there). The eighth waits for its count.
 
+**A shorter `CLAUDE.md`**, right after that branch (the user, 2026-12-24;
+[issue 451](issues/0451-claude-md-is-too-long-to-be-read-as-rules.md)): the
+rules that hold always stay in it, a crate's details go into a file of the
+crate's own, and descriptions into the design documents, no rule lost.
+
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
