@@ -406,7 +406,14 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
         source,
         &[TraceCategory::Osr, TraceCategory::Optimize],
         // The stress switch exists in a debug build only.
-        |#[cfg_attr(not(debug_assertions), expect(unused_variables))] interpreter| {
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
             #[cfg(debug_assertions)]
             interpreter.set_stress_suspend(false);
         },
@@ -539,7 +546,14 @@ fn optimized_switches_of(
         factory,
         &[TraceCategory::Osr],
         TraceFilter::everything(),
-        |#[cfg_attr(not(debug_assertions), expect(unused_variables))] interpreter| {
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
             #[cfg(debug_assertions)]
             interpreter.set_stress_suspend(false);
         },
