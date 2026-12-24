@@ -1070,7 +1070,9 @@ fn many_arguments<'gc>(heap: &Heap<'gc>, address: u64, count: u16) -> Option<Vec
 #[cold]
 #[inline(never)]
 fn note_declined_at_return(mutator: &mut Mutator<'_>, return_address: u64, program_counter: usize) {
-    let (_, running) = running_at_return(mutator, return_address);
+    let address = materialize::return_address_of(return_address);
+    let installed = installed_at_return(mutator, address);
+    let running = mutator.jit.running_at(&installed, address);
     inline_cache::note_declined_send(
         mutator,
         &running.code,
@@ -1079,16 +1081,16 @@ fn note_declined_at_return(mutator: &mut Mutator<'_>, return_address: u64, progr
     );
 }
 
-/// The code the call that returns to `return_address` is in, and the body
-/// it is installed with.
+/// The body the call that returns to `address` is in. The code the call
+/// stands in (`JitState::running_at`) is not answered beside it: the pair
+/// was put together on the stack out of narrower words and read back in
+/// wider ones, which stalls: 5 of the 120 ns a send decided by a leaf takes.
 #[inline(always)]
-fn running_at_return(mutator: &Mutator<'_>, return_address: u64) -> (Installed, RunningCode) {
-    let address = materialize::return_address_of(return_address);
+fn installed_at_return(mutator: &Mutator<'_>, address: usize) -> Installed {
     let Some(installed) = mutator.jit.body_of(address) else {
         unreachable!("internal: a send's call returns into an installed body");
     };
-    let running = mutator.jit.running_at(&installed, address);
-    (installed, running)
+    installed
 }
 
 /// What the send whose call returns to `return_address`, its callee's
@@ -1109,7 +1111,9 @@ fn sending<'gc>(
     else {
         unreachable!("internal: a send's call returns into an installed body");
     };
-    let (installed, running) = running_at_return(mutator, return_address);
+    let address = materialize::return_address_of(return_address);
+    let installed = installed_at_return(mutator, address);
+    let running = mutator.jit.running_at(&installed, address);
     let Some(send) = running.code.cached_send(program_counter as usize) else {
         unreachable!("internal: only a cached send calls through its cell");
     };
