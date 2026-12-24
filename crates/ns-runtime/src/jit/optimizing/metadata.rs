@@ -271,30 +271,31 @@ fn chain_at(
     loop {
         let (id, program_counter, resumes) = stopped;
         let owner = graph.scope(id);
+        // Sized for all of them, which no size hint of the registers left
+        // says: grown, a point's were half the time it took.
+        let mut locations = Vec::with_capacity(usize::from(end.saturating_sub(owner.offset)));
+        locations.extend(dead_here.outside(owner.offset..end).map(|register| {
+            let own = register - owner.offset;
+            // A block the exit makes is that whatever holds its
+            // `nil`.
+            let location = match location_of(owner, program_counter, own, callee_from) {
+                Location::FrameWord => {
+                    let other = elsewhere
+                        .binary_search_by_key(&register, |(other, _)| *other)
+                        .ok();
+                    other.map_or(Location::FrameWord, |index| elsewhere[index].1)
+                }
+                block => block,
+            };
+            (own, location)
+        }));
         chain.push(ScopeAtPoint {
             scope: id,
             code_id: owner.code_id,
             program_counter,
             resumes,
             offset: owner.offset,
-            locations: dead_here
-                .outside(owner.offset..end)
-                .map(|register| {
-                    let own = register - owner.offset;
-                    // A block the exit makes is that whatever holds its
-                    // `nil`.
-                    let location = match location_of(owner, program_counter, own, callee_from) {
-                        Location::FrameWord => {
-                            let other = elsewhere
-                                .binary_search_by_key(&register, |(other, _)| *other)
-                                .ok();
-                            other.map_or(Location::FrameWord, |index| elsewhere[index].1)
-                        }
-                        block => block,
-                    };
-                    (own, location)
-                })
-                .collect(),
+            locations,
         });
         callee_from = None;
         let Some((sender, call)) = owner.parent else {
@@ -429,16 +430,18 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                     DescribedPlace::Tagged(FrameSlot(scope.offset + closure))
                 }),
             };
-            let registers = stopped
-                .locations
-                .iter()
-                .filter(|(register, _)| !header.contains(register))
-                .map(|(register, location)| (*register, scope.offset + *register, *location))
-                .filter(|(_, physical, _)| !dead.contains(*physical))
-                .map(|(register, physical, location)| {
-                    (register, place_of(location, physical, &mut number_of))
-                })
-                .collect();
+            let mut registers = Vec::with_capacity(stopped.locations.len());
+            registers.extend(
+                stopped
+                    .locations
+                    .iter()
+                    .filter(|(register, _)| !header.contains(register))
+                    .map(|(register, location)| (*register, scope.offset + *register, *location))
+                    .filter(|(_, physical, _)| !dead.contains(*physical))
+                    .map(|(register, physical, location)| {
+                        (register, place_of(location, physical, &mut number_of))
+                    }),
+            );
             let retained = noted_word(graph, stopped.scope).map(|noted| {
                 let dead_retaining = unneeded(Some(stopped.scope));
                 // The arguments of the callee it waits for are its own

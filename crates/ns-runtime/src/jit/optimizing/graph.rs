@@ -1938,7 +1938,7 @@ fn chain_registers_at(
     live: &[EliminatedId],
 ) -> ChainRegisters {
     let mut found = ChainRegisters {
-        ranges: Vec::new(),
+        ranges: Vec::with_capacity(16),
         starts: Vec::with_capacity(chain.len()),
     };
     // From the outermost in, whose arguments no scope shares.
