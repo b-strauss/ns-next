@@ -86,8 +86,15 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 9,342 instructions and 49 wide loads, 88 and 5 under the
-    // budget: 9,192 and 47 before the profile's counting instantiation,
+    // Measured 9,699 instructions and 47 wide loads, 91 and 7 under the
+    // budget; 9,354 before the activation stack grew downwards, since a
+    // register's place is its base's less its number, a subtraction out of
+    // place where the sum the upward stack took was made in place
+    // (`Reservation::suffix_word_at`). The form with fewer instructions,
+    // 9,507, the index complemented after its check, ran slower: the
+    // interpreter's programs 1% to 6% behind the upward stack, within
+    // about 2% of it as it is (`docs/design/execution.md`, "The register
+    // base"). Of the rest, 9,192 and 47 before the profile's counting instantiation,
     // which added 42 instructions; the send path's changes after it, 66
     // more, to 9,300 before the run's floor, which added the last 42 and
     // two wide loads. The counting instantiation's 42 are layout, not
@@ -103,7 +110,7 @@ const BUDGETS: &[Budget] = &[
     // (`jit::switch_candidate`).
     Budget {
         function: "ns_runtime::vm::run",
-        instructions: 9_430,
+        instructions: 9_790,
         wide_loads: 54,
         never_calls: &[],
         functions: 1,

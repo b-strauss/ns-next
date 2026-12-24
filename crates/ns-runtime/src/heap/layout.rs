@@ -21,13 +21,15 @@
 //! a sixteenth of that times a value of its own (`Region`'s `nibble`),
 //! distinct for every region, so that the bits 24 to 27 of any two
 //! regions' addresses differ, the fold's top four bits of any two of
-//! their pages differ while both lie in their region's first 16 MiB, and
-//! no two such pages collide. The cage's base is a multiple of its size,
-//! so its bits fold the same into every address and drop out of the
-//! comparison. The activation stack's first 112 MiB fold onto the first
-//! 16 MiB of no region machine code reads or writes -- every one but the
-//! code zone's writable view, through which only Rust writes -- since its
-//! stores are the hottest (`STACK_CLEAR_NIBBLES`).
+//! their pages differ while both lie in the 16 MiB their region is hot in,
+//! and no two such pages collide: the first 16 MiB of every region but the
+//! activation stack, which grows downwards and is hot at its high end.
+//! The cage's base is a multiple of its size, so its bits fold the same
+//! into every address and drop out of the comparison. The activation
+//! stack's last 112 MiB fold onto the first 16 MiB of no region machine
+//! code reads or writes -- every one but the code zone's writable view,
+//! through which only Rust writes -- since its stores are the hottest
+//! (`STACK_CLEAR_NIBBLES`).
 //!
 //! A region is used only at its full capacity: a reservation of another
 //! size -- a test's smaller stack, a smaller object space after a
@@ -120,14 +122,12 @@ impl Region {
         bytes.next_multiple_of(CAGE_GRANULARITY)
     }
 
-    /// The region's value of bits 24 to 27, distinct for every region; every
-    /// region machine code reads or writes but the code zone's writable
-    /// view, which only Rust writes through, lies `STACK_CLEAR_NIBBLES` or
-    /// more past the activation stack's.
+    /// The value of bits 24 to 27 the region starts at, distinct for every
+    /// region.
     const fn nibble(self) -> usize {
         match self {
             Region::ObjectSpace => 0,
-            Region::ActivationStack => 8,
+            Region::ActivationStack => 15,
             Region::ApplicationIds => 4,
             Region::Cells => 2,
             Region::LiteralRows => 1,
@@ -137,6 +137,19 @@ impl Region {
             Region::CodeExecutable => 7,
             Region::CodeWritable => 12,
             Region::Words => 15,
+        }
+    }
+
+    /// The value of bits 24 to 27 of the 16 MiB the region is hot in: its
+    /// first, but the activation stack's last, whose capacity is a multiple
+    /// of a granule, so that they end where its nibble begins. Distinct for
+    /// every region, and that of every region machine code reads or writes
+    /// but the code zone's writable view, which only Rust writes through,
+    /// `STACK_CLEAR_NIBBLES` or more below the activation stack's.
+    const fn hot_nibble(self) -> usize {
+        match self {
+            Region::ActivationStack => (self.nibble() + 15) % 16,
+            _ => self.nibble(),
         }
     }
 
@@ -163,26 +176,32 @@ const OFFSETS: [usize; 11] = {
 };
 
 /// How many sixteenths of a granule of the activation stack, from its
-/// base, fold onto no other region's first sixteenth: 112 MiB.
+/// high end down, fold onto no other region's first sixteenth: 112 MiB.
 const STACK_CLEAR_NIBBLES: usize = 7;
 
-/// Every region's nibble is a value of four bits, every two differ, and
-/// every region machine code reads or writes lies at least
-/// `STACK_CLEAR_NIBBLES` nibbles past the activation stack's, counting
-/// round from 15 to 0 -- every one but the code zone's writable view,
-/// through which only Rust writes: the rule the offsets are for.
+/// Every region's nibble is a value of four bits, every two differ, those
+/// the regions are hot at differ too, and every region machine code reads or
+/// writes lies at least `STACK_CLEAR_NIBBLES` nibbles below the one the
+/// activation stack is hot at, counting round from 0 to 15 -- every one but
+/// the code zone's writable view, through which only Rust writes: the rule
+/// the offsets are for.
 const _: () = {
-    let stack = Region::ActivationStack.nibble();
+    let stack = Region::ActivationStack.hot_nibble();
+    assert!(
+        Region::ActivationStack.capacity().is_multiple_of(GRANULE),
+        "the stack ends at the nibble it starts at"
+    );
     let mut first = 0;
     while first < REGIONS.len() {
         let nibble = REGIONS[first].nibble();
+        let hot = REGIONS[first].hot_nibble();
         assert!(nibble < 16, "a nibble is bits 24 to 27");
         if first != Region::ActivationStack as usize && first != Region::CodeWritable as usize {
-            assert!((nibble + 16 - stack) % 16 >= STACK_CLEAR_NIBBLES);
+            assert!((stack + 16 - hot) % 16 >= STACK_CLEAR_NIBBLES);
         }
         let mut second = first + 1;
         while second < REGIONS.len() {
-            assert!(nibble != REGIONS[second].nibble());
+            assert!(hot != REGIONS[second].hot_nibble());
             second += 1;
         }
         first += 1;
@@ -324,7 +343,7 @@ mod tests {
         assert_eq!(
             offsets,
             [
-                0, 65_664, 82_240, 84_512, 85_776, 86_112, 86_320, 86_608, 86_896, 87_232, 87_792
+                0, 65_776, 82_240, 84_512, 85_776, 86_112, 86_320, 86_608, 86_896, 87_232, 87_792
             ],
             "a change of the layout changes which pages the processor takes for dependent"
         );

@@ -16,7 +16,7 @@ A test of `ns-memory` that checks the accessible words' end after
 ### Where
 
 `crates/ns-memory/src/lib.rs`;
-`the_accessible_words_are_the_committed_read_write_prefix`.
+`the_accessible_suffix_grows_and_shrinks_at_its_low_end`.
 
 ### Why
 

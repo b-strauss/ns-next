@@ -3351,7 +3351,7 @@ impl JitState {
     /// slots.
     pub(crate) fn sender_of(&self, callee_address: u64, return_address: u64) -> Option<(u64, u32)> {
         let site = self.call_return(usize::try_from(return_address).ok()?)?;
-        let sender = callee_address.checked_sub(u64::from(site.argument_base) * 8)?;
+        let sender = Heap::machine_sender_address(callee_address, site.argument_base)?;
         Some((sender, site.program_counter))
     }
 
@@ -10426,6 +10426,13 @@ pub(crate) fn note_block_entry(mutator: &mut Mutator<'_>, id: CodeId, code: &Com
         .record_machine_entry(id, entry, feedback_base, code.argument_count);
 }
 
+/// What the entry block's `RegisterBase` holds for a frame whose register 0
+/// lies at `register_base`, from which the entry stub finds its address.
+#[cfg(ns_jit)]
+fn register_base_word(register_base: StackPosition) -> u64 {
+    register_base.as_machine_words()
+}
+
 /// The entry block for an entry into the frame whose registers start at
 /// `register_base`, at `machine_entry`. The words that name the frame and
 /// the code are written at every entry; the others name what does not move
@@ -10462,7 +10469,7 @@ fn prepared_block(
     }
     block.set(
         BlockWord::RegisterBase.index(),
-        register_base.as_machine_words(),
+        register_base_word(register_base),
     );
     block.set(BlockWord::MachineEntry.index(), machine_entry);
     if mutator.jit.counting {
@@ -11015,8 +11022,8 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
             mutator.heap.object_space_base_address() as u64,
         ),
         (
-            BlockWord::StackBase,
-            mutator.heap.activation_stack_base_address() as u64,
+            BlockWord::StackOrigin,
+            mutator.heap.activation_stack_origin_address(),
         ),
         (
             BlockWord::MachineWords,

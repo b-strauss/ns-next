@@ -32,7 +32,7 @@ use super::baseline::{BodyAssembler, BodyRole, Lowering, TemplateRegisters, leaf
 use super::leaves::Leaf;
 use super::macro_assembler::{
     HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
-    Operand, ROW_DECLINED_IMMEDIATE,
+    Operand, ROW_DECLINED_IMMEDIATE, register_displacement,
 };
 use super::optimizing::description::FrameSlot;
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
@@ -110,17 +110,15 @@ pub(super) fn prologue(
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let machine_words = roles.idiom_scratch;
-    let (depth, scratch, end) = (roles.depth_count, roles.frame_extent, roles.stack_end);
+    let (depth, scratch, spare) = (roles.depth_count, roles.frame_extent, roles.stack_end);
     let word = |name| MacroAssembler::machine_word(machine_words, name);
     // Optimized code's frame reaches as far as its deepest inlined scope's.
-    let frame_end_bytes = (i32::from(facts.argument_count)
+    let frame_end = (i32::from(facts.argument_count)
         + i32::from(HEADER_REGISTERS)
         + register_number(facts.registers_above_header()))
-    .max(register_number(body.deepest_extent as usize))
-        * REGISTER_BYTES;
+    .max(register_number(body.deepest_extent as usize));
     let deepest_chain = i32::from(body.deepest_chain);
     let raw_words = body.raw_words;
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
     // The machine entry is what a compiled call, a stub's tail jump and
     // the call stubs reach.
     macro_assembler.assembler().enter_called();
@@ -162,17 +160,13 @@ pub(super) fn prologue(
     }
     let assembler = macro_assembler.assembler();
     assembler.move_register(scratch, roles.frame);
-    assembler.load(Width::Word64, end, stack_base);
-    assembler.subtract(scratch, end);
-    assembler.add_immediate(scratch, frame_end_bytes);
-    assembler.load(Width::Word64, end, word(MachineWord::OrdinaryStackEnd));
-    assembler.shift_left(end, WORD_SHIFT);
-    assembler.compare(scratch, end);
-    // Past the ordinary end the growth leaf makes the room the
-    // interpreter's push would, and only a frame the ordinary room cannot
+    assembler.add_immediate(scratch, register_displacement(frame_end));
+    assembler.compare_memory(scratch, word(MachineWord::OrdinaryStackEnd));
+    // Past the ordinary end, at a lower address, the growth leaf makes the
+    // room the interpreter's push would, and only a frame the ordinary room cannot
     // hold refuses the call.
     macro_assembler.grow_stack_if(
-        Condition::Above,
+        Condition::Below,
         Leaf::GrowStack.index(),
         scratch,
         ExitKind::PushRefused,
@@ -210,7 +204,7 @@ pub(super) fn prologue(
             macro_assembler,
             facts.argument_count,
             scratch,
-            end,
+            spare,
             entered_level,
         );
     }
@@ -571,7 +565,7 @@ fn register_number(count: usize) -> i32 {
 pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
     Memory {
         base: frame,
-        displacement: i32::from(register) * REGISTER_BYTES,
+        displacement: register_displacement(i32::from(register)),
     }
 }
 
@@ -631,7 +625,7 @@ pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
 }
 
 /// The rest of `return_from` once the value is in the value register
-/// (`Roles::leaf_result`): a block's frame moved back down, the count
+/// (`Roles::leaf_result`): a block's frame register moved back, the count
 /// taken back and `ret`. Optimized code, which never reifies its frame,
 /// returns a value it holds in a machine register through it.
 pub(super) fn return_loaded(body: &mut BodyAssembler) {
@@ -645,7 +639,7 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
 }
 
 /// The frame register of a block's frame taking `argument_count`
-/// arguments moved back down by the slots its call shifted it up by
+/// arguments moved back by the slots its call shifted it on by
 /// (`frames::CALL_SHIFT_BITS`, 0 for a call that shifted nothing, and for
 /// a frame the run loop pushed), so that the send it returns to finds its
 /// own frame where it left it. Clobbers the flags and `stack_end`.
@@ -657,7 +651,7 @@ fn unshift_block_frame(macro_assembler: &mut MacroAssembler, argument_count: u16
     assembler.load(Width::Word64, shift, place);
     assembler.shift_right_logical(shift, Heap::machine_call_shift_shift());
     assembler.shift_left(shift, WORD_SHIFT);
-    assembler.subtract(roles.frame, shift);
+    assembler.add(roles.frame, shift);
 }
 
 /// The divorce of a reified frame at its return, as the pop divorces it
@@ -1345,7 +1339,7 @@ pub(super) fn call_decided(
     // After the last exit, as every template's store into its frame: the
     // leaf decided without reading it.
     store_program_counter(body);
-    let slots = i32::from(argument_base) * REGISTER_BYTES;
+    let slots = register_displacement(i32::from(argument_base));
     body.macro_assembler
         .assembler()
         .add_immediate(roles.frame, slots);
@@ -1379,25 +1373,19 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
         .collect();
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
-    let (extent, end) = (roles.frame_extent, roles.stack_end);
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
+    let extent = roles.frame_extent;
     let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
     let assembler = macro_assembler.assembler();
     assembler.move_register(extent, roles.frame);
-    assembler.load(Width::Word64, end, stack_base);
-    assembler.subtract(extent, end);
     assembler.add_immediate(
         extent,
-        (i32::from(argument_base) + i32::from(argument_count)) * REGISTER_BYTES,
+        register_displacement(i32::from(argument_base) + i32::from(argument_count)),
     );
-    assembler.load(
-        Width::Word64,
-        end,
+    assembler.compare_memory(
+        extent,
         MacroAssembler::machine_word(machine_words, MachineWord::OrdinaryStackEnd),
     );
-    assembler.shift_left(end, WORD_SHIFT);
-    assembler.compare(extent, end);
     // Past the ordinary end the growth leaf makes the room; only where the
     // ordinary room cannot hold the arguments does the instruction go to
     // the interpreter, nothing written. No register lives across the call
@@ -1405,7 +1393,7 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
     // (`Roles::takes_operand`).
     let grow = macro_assembler.assembler().label();
     let rejoin = macro_assembler.assembler().label();
-    macro_assembler.assembler().jump_if(Condition::Above, grow);
+    macro_assembler.assembler().jump_if(Condition::Below, grow);
     macro_assembler.assembler().bind(rejoin);
     macro_assembler.call_leaf_out_of_line_or_exit(
         grow,
@@ -1648,7 +1636,7 @@ fn send_through_cell(
     macro_assembler
         .assembler()
         .load(Width::Word64, entry, polymorphic_stub);
-    let slots = i32::from(argument_base) * REGISTER_BYTES;
+    let slots = register_displacement(i32::from(argument_base));
     macro_assembler.assembler().bind(call);
     store_program_counter(body);
     body.macro_assembler

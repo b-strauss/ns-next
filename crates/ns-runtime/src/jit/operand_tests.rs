@@ -2329,3 +2329,143 @@ fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
         "every access found its register in the frame's window"
     );
 }
+
+/// A register lies at one address, whoever computes it: a frame of the
+/// activation stack as the run loop pushes it, in which machine code stores
+/// into each word the address it has for it -- through the template's slot
+/// and the leaf's address alike, in the physical frame and in an inlined
+/// scope --, and in which each finds what the other wrote. The next
+/// register lies one word lower: the stack grows downwards.
+// spec: vm.activation.offset-fixed
+// spec: vm.activation.register-base-from-argument-count
+#[test]
+fn a_register_s_address_is_the_same_in_rust_and_in_machine_code() {
+    const ARGUMENTS: u16 = 5;
+    // Past the reach of a load's short negative offset, on both encoders.
+    const TEMPORARIES: u16 = 60;
+    const HEADER: std::ops::Range<u16> = ARGUMENTS..ARGUMENTS + HEADER_REGISTERS;
+    const COUNT: u16 = HEADER.end + TEMPORARIES;
+    // An inlined scope over the frame's last registers.
+    const INLINED: u16 = HEADER.end + 20;
+    const COPIED: [(u16, u16); 3] = [(HEADER.end, 1), (3, HEADER.end + 1), (COUNT - 1, 4)];
+    let mut subject = Subject::new();
+    let module = subject.module();
+    let class = subject.made("Plain");
+    let arguments = (0..ARGUMENTS)
+        .map(|index| subject.integer(i64::from(index)))
+        .collect();
+    let start = Start {
+        arguments,
+        ..Subject::in_level(module, class, Vec::new())
+    };
+    let code = Rc::new(CompiledCode::new(
+        CodeKind::Initializer,
+        vec![returns(0)],
+        ARGUMENTS,
+        COUNT,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    ));
+    let registers = || (0..COUNT).filter(|register| !HEADER.contains(register));
+    subject.interpreter.enter(|mutator| {
+        // Below it a frame of the same shape, so that its base is not the
+        // stack's.
+        let below = push(mutator, &start, &code);
+        let activation = push(mutator, &start, &code);
+        let base = Heap::register_base_position(mutator.heap.activation_register_base(activation));
+        let address = |heap: &Heap<'_>, register: u16| {
+            heap.machine_address_of(base.register(u32::from(register)))
+        };
+
+        let mut machine = super::stubs::testing::Machine::new();
+        machine.set_block_word(
+            super::stubs::BlockWord::StackOrigin,
+            mutator.heap.activation_stack_origin_address(),
+        );
+        // Each word its own address, the scope's from the scope.
+        let addresses = machine.body(|macro_assembler| {
+            let target = macro_assembler.roles().allocatable[0];
+            for register in registers().filter(|register| *register < INLINED) {
+                macro_assembler.load_slot_address(target, FrameSlot(register));
+                macro_assembler.store_frame_register(register, target);
+            }
+            macro_assembler.shift_frame(i32::from(INLINED));
+            for register in INLINED..COUNT {
+                macro_assembler.load_slot_address(target, FrameSlot(register));
+                macro_assembler.store_frame_register(register - INLINED, target);
+            }
+            macro_assembler.shift_frame(-i32::from(INLINED));
+            macro_assembler.exit(super::stubs::ExitKind::Reexecute, 0);
+        });
+        // A word Rust wrote, read by machine code, and back.
+        let copies = machine.body(|macro_assembler| {
+            let value = macro_assembler.roles().allocatable[0];
+            for (source, target) in COPIED {
+                macro_assembler.load_physical_register(value, source);
+                macro_assembler.store_physical_register(target, value);
+            }
+            macro_assembler.shift_frame(i32::from(INLINED));
+            macro_assembler.load_frame_register(value, 2);
+            macro_assembler.store_frame_register(3, value);
+            macro_assembler.shift_frame(-i32::from(INLINED));
+            macro_assembler.exit(super::stubs::ExitKind::Reexecute, 1);
+        });
+        let run = |body| {
+            let (exit, _) = machine.run(
+                body,
+                &mut [],
+                super::register_base_word(base),
+                false,
+                &mut (),
+                &[],
+            );
+            exit
+        };
+
+        assert_eq!(
+            run(addresses),
+            super::stubs::MachineExit::Reexecute { program_counter: 0 }
+        );
+        for register in registers() {
+            let expected = address(&mutator.heap, register);
+            assert_eq!(
+                mutator.heap.physical_word(activation, register),
+                expected,
+                "register {register}"
+            );
+            assert_eq!(
+                mutator.heap.position_of_machine_address(expected),
+                Some(base.register(u32::from(register)))
+            );
+            assert_eq!(
+                expected,
+                address(&mutator.heap, 0) - u64::from(register) * 8,
+                "register {register} lies below register 0"
+            );
+        }
+
+        for register in registers() {
+            let word = mutator
+                .heap
+                .machine_word_of(Value::small_integer(1000 + i64::from(register)));
+            mutator.heap.set_physical_word(activation, register, word);
+        }
+        assert_eq!(
+            run(copies),
+            super::stubs::MachineExit::Reexecute { program_counter: 1 }
+        );
+        for (source, target) in COPIED.into_iter().chain([(INLINED + 2, INLINED + 3)]) {
+            let expected = mutator
+                .heap
+                .machine_word_of(Value::small_integer(1000 + i64::from(source)));
+            assert_eq!(
+                mutator.heap.physical_word(activation, target),
+                expected,
+                "register {source} copied to {target}"
+            );
+        }
+        mutator.heap.pop_activation(activation);
+        mutator.heap.pop_activation(below);
+    });
+}

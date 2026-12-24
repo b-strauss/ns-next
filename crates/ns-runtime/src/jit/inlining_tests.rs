@@ -1306,8 +1306,8 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
     use crate::jit::leaves::Leaf;
     use crate::jit::macro_assembler::{Abi, MacroAssembler};
     use crate::jit::optimizing::{Speculation, compile_tree, tree_of_run};
-    use crate::jit::stubs::MachineExit;
     use crate::jit::stubs::testing::Machine;
+    use crate::jit::stubs::{BlockWord, MachineExit};
 
     let tree = tree_of_run(
         indoc! {"
@@ -1359,8 +1359,10 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
         leaves[Leaf::GrowStack as usize] = refuse_growth;
         let mut frame = vec![0u64; 1 << 12];
         let mut growth = Growth::default();
-        let exit = machine.run_called(body, &mut frame, &mut growth, &leaves).0;
-        (exit, growth.extents)
+        let (exit, block) = machine.run_called(body, &mut frame, &mut growth, &leaves);
+        let origin = block[BlockWord::StackOrigin.index()];
+        let extents: Vec<u64> = growth.extents.iter().map(|end| origin - end).collect();
+        (exit, extents)
     };
     let (exit, extents) = run_with_end(window_end + 1);
     assert_eq!(

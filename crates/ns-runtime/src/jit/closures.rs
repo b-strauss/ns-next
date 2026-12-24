@@ -515,14 +515,13 @@ fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureR
         field(layout.frame_uncontinuable_displacement),
         kinds.false_word,
     );
-    // Married: the `SmallInteger` of the header's word offset from the
-    // activation stack's base, the frame's register 0's plus its
-    // arguments.
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
+    // Married: the `SmallInteger` of the header's position on the
+    // activation stack, the frame's register 0's, which lies that many
+    // words below the stack's origin, plus its arguments.
+    let stack_origin = macro_assembler.block_word(BlockWord::StackOrigin);
     let assembler = macro_assembler.assembler();
-    assembler.move_register(value, frame);
-    assembler.load(Width::Word64, spare, stack_base);
-    assembler.subtract(value, spare);
+    assembler.load(Width::Word64, value, stack_origin);
+    assembler.subtract(value, frame);
     assembler.shift_right_logical(value, WORD_SHIFT);
     assembler.add_immediate(value, i32::from(argument_count));
     assembler.shift_left(value, layout.tag_bits);
@@ -1214,9 +1213,10 @@ fn further_hops(
 }
 
 /// Register `index` of the married frame whose married field's word
-/// `registers.other` holds, on the activation stack: the header at the field's
-/// offset from the stack's base, register 0 the argument count its flags
-/// word holds below it (`Heap::register_slot`). A debug build refuses a
+/// `registers.other` holds, on the activation stack: the header at the
+/// field's position, that many words below the stack's origin, register 0
+/// the argument count its flags word holds before it, at a higher
+/// address (`Heap::register_slot`). A debug build refuses a
 /// dead register's read by an exit before anything is written, so that
 /// the interpreter refuses it as its own read is refused.
 #[cfg_attr(
@@ -1242,13 +1242,13 @@ fn married_local(
         other: married,
         ..
     } = registers;
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
+    let stack_origin = macro_assembler.block_word(BlockWord::StackOrigin);
     let assembler = macro_assembler.assembler();
-    assembler.move_register(address, married);
-    assembler.shift_right_logical(address, layout.tag_bits);
-    assembler.shift_left(address, WORD_SHIFT);
-    assembler.load(Width::Word64, spare, stack_base);
-    assembler.add(address, spare);
+    assembler.move_register(spare, married);
+    assembler.shift_right_logical(spare, layout.tag_bits);
+    assembler.shift_left(spare, WORD_SHIFT);
+    assembler.load(Width::Word64, address, stack_origin);
+    assembler.subtract(address, spare);
     assembler.load(
         Width::Word64,
         spare,
@@ -1260,7 +1260,7 @@ fn married_local(
     check_married_window(macro_assembler, index, registers, program_counter);
     let assembler = macro_assembler.assembler();
     assembler.shift_left(spare, WORD_SHIFT);
-    assembler.subtract(address, spare);
+    assembler.add(address, spare);
     let slot = frame_slot(address, index);
     match access {
         OuterAccess::Load { destination } => {

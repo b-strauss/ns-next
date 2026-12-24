@@ -301,10 +301,12 @@ pub(crate) struct Roles {
     /// The activation count (`MachineWord::DepthCount`) while a prologue,
     /// a return or the entry stub counts it.
     pub(crate) depth_count: Register,
-    /// The end of the frame the prologue pushes, as a byte offset from the
-    /// activation stack's base.
+    /// The end of the frame the prologue pushes: the address of the first
+    /// word past it, the frame's extent below its register 0, which the
+    /// ordinary stack's end bounds from below.
     pub(crate) frame_extent: Register,
-    /// The prologue's bound on `frame_extent`, the ordinary stack's end.
+    /// A further scratch register of a prologue, a return and a placement
+    /// above the window.
     pub(crate) stack_end: Register,
     /// The dead register's word a debug build stores into the registers a
     /// frame does not read before it writes them.
@@ -1172,22 +1174,22 @@ impl MacroAssembler {
         self.record_site_address();
     }
 
-    /// Moves the frame register `words` registers up (down, for a negative
-    /// count): optimized code's shift to an inlined scope's register 0
-    /// around that scope's frame nodes, so that every template runs
-    /// unchanged there (`docs/design/execution.md`, "Inlining").
+    /// Moves the frame register `words` registers on (back, for a negative
+    /// count), towards lower addresses: optimized code's shift to an
+    /// inlined scope's register 0 around that scope's frame nodes, so that
+    /// every template runs unchanged there (`docs/design/execution.md`, "Inlining").
     /// Clobbers the flags.
     pub(crate) fn shift_frame(&mut self, words: i32) {
         if words == 0 {
             return;
         }
         self.assembler
-            .add_immediate(self.roles.frame, words * WORD_BYTES);
+            .add_immediate(self.roles.frame, register_displacement(words));
         self.frame_shift += words;
     }
 
-    /// How far the frame register stands above the physical frame's
-    /// register 0, in words.
+    /// The register of the physical frame the frame register stands at, 0
+    /// but in an inlined scope.
     pub(crate) fn frame_shift(&self) -> i32 {
         self.frame_shift
     }
@@ -1214,7 +1216,7 @@ impl MacroAssembler {
     fn physical_slot(&self, physical: u16) -> Memory {
         Memory {
             base: self.roles.frame,
-            displacement: (i32::from(physical) - self.frame_shift) * WORD_BYTES,
+            displacement: register_displacement(i32::from(physical) - self.frame_shift),
         }
     }
 
@@ -1766,7 +1768,7 @@ impl MacroAssembler {
     fn frame_slot(&self, register: u16) -> Memory {
         Memory {
             base: self.roles.frame,
-            displacement: i32::from(register) * 8,
+            displacement: register_displacement(i32::from(register)),
         }
     }
 
@@ -2647,9 +2649,9 @@ impl MacroAssembler {
         self.call_leaf(call.leaf, call.arguments);
     }
 
-    /// When `condition` holds -- the frame a prologue pushes, ending
-    /// `extent` bytes from the activation stack's base, ends past the
-    /// ordinary end -- calls `leaf`, the growth leaf
+    /// When `condition` holds -- the frame a prologue pushes, whose first
+    /// word past it has the address in `extent`, ends past the ordinary
+    /// end, below its address -- calls `leaf`, the growth leaf
     /// (`jit::leaves::grow_stack`), out of line with `extent`, keeping the
     /// call's handover (`Roles::call_handover`) on the native stack across
     /// it: back here when it made the room, so that the push goes on in
@@ -5979,6 +5981,15 @@ const WORD_SHIFT: u8 = 3;
 
 /// A word's bytes, as an immediate operand.
 const WORD_BYTES: i32 = 8;
+
+/// Where register `register` of a frame lies from its register 0, in bytes:
+/// 8 lower for each next one, since the activation stack grows downwards.
+/// Every frame word machine code names by its register is addressed through
+/// this one sign, whose counterpart in Rust is
+/// `heap::frames::FrameStack::address_of`.
+pub(super) const fn register_displacement(register: i32) -> i32 {
+    -register * WORD_BYTES
+}
 
 /// A cell's words, as `inline_cache::cells::Cell` lays them out.
 const CELL_GUARD_WORD: usize = 0;

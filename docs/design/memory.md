@@ -2929,7 +2929,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
 - **One contiguous reservation per space**: `Reservation::reserve` rounds the
   size up to the platform's reservation granularity and commits nothing,
   and refuses a size past `isize::MAX` bytes as `InvalidRange`, the most a
-  slice may span, so `prefix` and `accessible` below need no comparison
+  slice may span, so `prefix` and `suffix` below need no comparison
   against it. The heap holds its object space in one, reserved once at a
   generous size --
   64 GiB on a 64-bit target and 1 GiB otherwise (`DEFAULT_RESERVATION`,
@@ -2946,8 +2946,8 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `prior-art/strongtalk/vm/runtime/os_nt.cpp:403-414`).
   The heap's activation stack is the second: 16 GiB on a 64-bit target
   and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`),
-  committed from its base as the stack deepens and given back above its
-  top and a headroom after a full collection ("Giving committed memory
+  committed from its high end down as the stack deepens and given back past
+  its top and a headroom after a full collection ("Giving committed memory
   back"). Where the operating system limits address
   space, either reservation falls back, halving the request down to no
   less than 1 GiB (`reserve_falling_back`, `heap/space.rs`; a request
@@ -2959,13 +2959,19 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   and the committed read-write range at the base up to an end, `0..end`, in
   O(1) (`prefix`, `prefix_mut`): the reservation keeps the end of that range
   as a field, refreshed whenever its page map changes, so lending it is one
-  comparison rather than a walk of the map. `accessible` and
-  `accessible_mut` lend that whole range with no check at all, its end
-  being the field -- kept in words beside the byte end, so that lending
-  it takes no shift either -- so what indexes the slice makes the
-  access's one bounds check, against the committed end: the activation
+  comparison rather than a walk of the map. `suffix`, `suffix_mut`,
+  `suffix_word`, `set_suffix_word` and `suffix_array` do the same for the
+  committed read-write range that ends at the reservation's high end,
+  their words counted down from there, its length kept as a field
+  likewise -- in words, so that comparing an index with it takes no
+  shift -- and `accessible_suffix` lends the whole of it.
+  `suffix_word_at` and `set_suffix_word_at` take the complement of a
+  word's index instead, its place from the high end: the activation
   stack's register access, which the run loop makes on nearly every
-  instruction, where the shift cost `bench_loop.ns` about 2%. Dropping
+  instruction and whose one bounds check, against the committed end, it
+  is ([execution.md](execution.md), "The loop over locals"); a shift there
+  cost `bench_loop.ns` about 2%.
+  Dropping
   the reservation releases it. Ranges are byte offsets from the
   base: commit, decommit and protect take page-aligned, non-empty ranges
   inside the reservation, the slices 8-byte-aligned ones that are committed
@@ -2984,8 +2990,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   top finds no word: that slice is the bounds check the accessors rely on.
   The old space lies above the nursery, so the one slice covers all four
   regions and the object space needs no other; `split_words_mut` is unused
-  by the heap. The activation stack re-borrows its whole accessible range
-  (`FrameStack::word`, `words`) and indexes it by a word's offset, so
+  by the heap. The activation stack reads a word by its offset from the
+  reservation's high end (`FrameStack::word`, `word_at_place`)
+  and re-borrows the suffix up to its top to copy, fill and trace
+  (`FrameStack::words`), so
   only an offset at or past the committed end finds no word; that an
   offset lies below the top, in a live frame, is the stack's to keep,
   which a debug build checks ([execution.md](execution.md),
@@ -3166,19 +3174,22 @@ The offsets therefore put every region at a multiple of 256 MiB plus a
 sixteenth of that times a value of its own, distinct for every region:
 bits 24 to 27 of any two regions' addresses differ, those are the bits
 that fold into the top four of the hash, and so no two pages that each
-lie within the first 16 MiB of their region -- the nursery, the stack's
-hot frames, every table's first rows -- fold to the same value. The
+lie in the 16 MiB their region is hot in -- the nursery, every table's
+first rows, and at the other end of its region the last 16 MiB of the
+activation stack, which grows downwards from there -- fold to the same
+value (`Region::hot_nibble`). The
 cage's base, a multiple of its size, folds the same into every address
 and drops out. The activation stack, whose stores are the hottest,
-folds onto no other region's first 16 MiB for its first 112 MiB -- every
-other value lies at least seven sixteenths past its own, counting round
-from 15 to 0 -- but the code zone's writable view's, which only Rust
-writes through:
+folds onto no other region's first 16 MiB for its last 112 MiB -- it is
+hot at the value 14, one below the one it starts and, its capacity being
+whole granules, ends at, and every other value lies at least seven
+sixteenths below that, counting round from 0 to 15 -- but the code zone's
+writable view's, which only Rust writes through:
 
 | Region | Offset | Bits 24 to 27 | Capacity |
 |---|---|---|---|
 | object space | 0 | 0 | 64 GiB |
-| activation stack | 64 GiB + 128 MiB | 8 | 16 GiB |
+| activation stack | 64 GiB + 240 MiB | 15, hot at 14 | 16 GiB |
 | application id table | 80 GiB + 320 MiB | 4 | 2 GiB |
 | cells | 82 GiB + 544 MiB | 2 | 1 GiB + 64 MiB |
 | literal rows | 83 GiB + 784 MiB | 1 | 128 MiB |

@@ -220,7 +220,7 @@ struct ActivationStack {
                                // against the depth limit
 }
 
-a frame on the stack           // every word tagged
+a frame on the stack           // every word tagged, each next one 8 bytes lower
     the arguments              // registers 0 .. argument_count, below the header;
                                // a send's own callee's are its sender's slots
 the header                     // heap/frames.rs's frame_header, from the frame's offset
@@ -256,7 +256,7 @@ a frame object                 // heap/object.rs's frame_field; an object of the
                                // the header's thirteen numbers have none
 
 pub struct ActivationReference {
-    offset: u32,               // the word offset of the frame's header
+    offset: u32,               // the position of the frame's header
     #[cfg(debug_assertions)] origin: u32,
     #[cfg(debug_assertions)] generation: u32,
 }
@@ -271,10 +271,10 @@ pub struct ActivationReference {
   64-bit target and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`).
   Where the operating system limits address space, it falls back as the object
   space's reservation does, halving the request down to no less than 1 GiB
-  (`reserve_falling_back`, `heap/space.rs`). It is committed from its base as
-  the stack deepens -- doubling what is committed, by at least 64 KiB and at
+  (`reserve_falling_back`, `heap/space.rs`). It is committed from its high
+  end down as the stack deepens -- doubling what is committed, by at least 64 KiB and at
   most 16 MiB at a time unless a push needs more (`FrameStack::grow`) -- and
-  given back above its top and a headroom of 2 MiB by full collections that
+  given back past its top and a headroom of 2 MiB by full collections that
   find more than 4 MiB, and more than twice what they would keep, committed
   above the top, damped over successive collections ([memory.md](memory.md),
   "Giving committed memory back"). A frame is its arguments, the header --
@@ -285,6 +285,25 @@ pub struct ActivationReference {
   arguments, every other frame above its sender's whole window. An
   `ActivationReference` is the word offset of its frame's header, and a
   married frame object's married word holds the same offset.
+- **The stack grows downwards, and a word is named by its position**
+  (`r[vm.activation.offset-fixed]`), how many words lie between it and the
+  stack's outermost end: position 0 is the reservation's highest word, and
+  position *p* lies `8p` bytes below it, so register *n* of a frame lies
+  `8n` bytes below its register 0. Every offset here -- a handle's, a
+  married word's, the caller word's, the register base -- is a position,
+  so *above*, *highest* and `[0, top)` compare positions, a deeper frame
+  above the one that called it. One place in Rust turns a position into an
+  address or a slice's index (`heap/frames.rs`: `FrameStack::address_of`,
+  `position_at`, and `StackWords`, `StackWordsMut` and `FrameHeader`, the
+  words of a run by position), and one in machine code turns a register into a
+  displacement (`macro_assembler::register_displacement`);
+  `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds
+  the two to each other. Whoever copies or traces a run of words goes by
+  position, since a frame object's fields and a list of arguments ascend
+  where the stack's words descend. Machine code holds a frame by the
+  address of its register 0 and compares the end of the frame a push
+  makes, a lower address, with that of the ordinary end
+  (`MachineWord::OrdinaryStackEnd`).
 - **Every word of a frame is a valid tagged value**
   (`r[vm.activation.frame-words-tagged]`): a number a
   `SmallInteger`, an absent handle nil. Cog's and Primordial Soup's frames
@@ -416,7 +435,7 @@ pub struct ActivationReference {
   ([compiler.md](compiler.md), "Registers"), with no branch on the
   handle's kind or on an args/temps split, and one bounds check, of
   that index against the reservation's committed end (`FrameStack::word`,
-  through `Reservation::accessible`). A debug build also checks that the
+  through `Reservation::suffix_word`). A debug build also checks that the
   index lies below the top and inside the frame's own window, and names
   no header word: the neighbouring activation's header and registers, and
   the frame's own header, are in bounds of the stack, so reading them
@@ -966,7 +985,7 @@ no stack frame moves (a rebuilt stack is read again, above); its
 `FeedbackBase`, a number, which `run` reads again from the frame after the
 safepoint, since a full collection that slides the inline caches' ranges
 rewrites it in the header ([dispatch.md](dispatch.md), "Code families"); and
-its `RegisterBase`, the word offset of its first register, which a move does
+its `RegisterBase`, the place of its first register, which a move does
 not touch — and the run's floor, a word offset on the stack. Every value
 the loop works on is read from a register or an operand when an
 instruction needs it and written back before
@@ -6955,8 +6974,9 @@ fail on those two; it is the extended one that decides, since the other
 samples a single layout of the run loop.
 
 Not every gain is the frames'. `474b2993` and `1e8bffeb` changed
-`ns-memory`'s `prefix` and `accessible` -- one comparison to lend the
-committed prefix, its end kept in words -- and every object access in the
+`ns-memory`'s `prefix` and the access a stack word was read by -- one
+comparison to lend the committed prefix, its end kept in words -- and every
+object access in the
 object space goes through them as every stack word does; the measurement
 does not separate the two, and the allocation- and object-heavy programs
 (Towers, Storage, Permute, the `bench_new*` sources) are where the second
@@ -12103,14 +12123,28 @@ had, which a JIT tier will reach the same way.
 only `Heap` can mint: `Heap::activation_register_base(activation)` computes an
 activation's window start once per switch, and `Heap::register(base, index)`
 and `Heap::set_register(base, index, value)` reach the frame stack's words
-with one index and one bounds check. It is an index, not a pointer: it
+with one subtraction and one bounds check. The stack grows downwards, so
+what it holds is the complement of register 0's position, the place in
+words from the stack's high end, read as a signed number, from which
+register *n*'s place is `n` less: one number both the check and the
+processor's scaled addressing take (`Reservation::suffix_word_at`). Held as
+the position itself, each access complemented the sum after its check, and
+the interpreter ran the programs below 1% to 6% slower than on a stack
+growing upwards; the place, with the header of a send's callee addressed
+from its own start (`Reservation::suffix_split_mut`), leaves them within
+about 2% (measured 2026-12-24, `NS_NEXT_NO_JIT=1`, three builds a side, an
+interim measurement: `bench_recursion.ns` -0.1%, `bench_loop.ns` -1.3%,
+Richards +1.0%, DeltaBlue +0.9%, `bench_while.ns` +2.0%, `bench_signal.ns`
++2.2%), and compiled code, which addresses either way in one instruction and
+whose prologue lost four, level or faster but for `bench_signal.ns`, whose
+handler search the interpreter runs (+2.2%). It is no pointer: it
 survives the stack's reservation committing more and a move, which touches no
 register window, and so it sits in `FrameRegisters` across a safepoint. It
 carries the danger an `ActivationReference` does
 (`r[vm.handle.activation-never-stored]`) -- once its activation is popped, the
 next one at that depth reuses the window -- so in a debug build it carries its
 activation and every access checks the activation's generation, as
-`check_activation` does; in a release build it is a `u32`, which a
+`check_activation` does; in a release build it is one word, which a
 release-build test pins. `LoadOuterLocal`, `StoreOuterLocal`, the indirection
 vectors and married frames are unchanged: a married frame's registers are its
 stack frame's words, so a write through the base is the write it always was.
@@ -13032,8 +13066,8 @@ section are to the generated C under
 - **The return addresses are on the native stack** of the thread that
   runs the interpreter, on which compiled code calls and returns with the
   processor's `call` and `ret`, so a return is predicted by the return
-  stack buffer. They are not on the activation stack because it grows
-  upwards and a native call needs a stack that grows downwards; they are
+  stack buffer, and not on the activation stack, whose words the
+  collector reads as tagged values; they are
   on the thread's own stack rather than a reservation of their own so
   that a call into Rust needs no switch of stacks, as HotSpot's and V8's
   need none ("The baseline JIT", "The native stack carries the
@@ -18154,8 +18188,8 @@ goes on, with no pop and no second reading of the send.
   argument): Rust reads and writes them only through shared references, and
   machine code through the address `CodeZone::enter` hands it. An entry writes
   `RegisterBase`, `MachineEntry` and, while counting, the counters' zero
-  (`prepared_block`). The lasting words -- the object space's and the activation
-  stack's bases, the machine words' address, the exit stub, the site cells, the
+  (`prepared_block`). The lasting words -- the object space's base, the activation
+  stack's origin, the machine words' address, the exit stub, the site cells, the
   polymorphic stub and blocks, the global cache's rows and mask
   (`lasting_block_words`) -- are written only when what they name changes:
   `JitState::mark_block_stale` marks the block, and the next entry writes them
@@ -18217,8 +18251,9 @@ lives nowhere else), the depth limit (`DepthLimit`: L, or L plus
 (`pop_for_unwind`) gives it back at once; the reserve a `doesNotUnderstand:`
 handler takes never raises it, since the handler returns by an ordinary pop,
 so machine code leaves a push at L to the interpreter), the end of the
-activation stack's ordinary room (`OrdinaryStackEnd`, written beside
-`FrameStack::ordinary_end` in `grow_to`) and, for each of the five immediates,
+activation stack's ordinary room (`OrdinaryStackEnd`, the address of
+`FrameStack::ordinary_end`, written with it in `set_ordinary_end`) and, for
+each of the five immediates,
 its class object as a stored word (`ImmediateClass(index)`, rewritten by
 `Mutator::rewrite_machine_classes` (`r[vm.machine.class-words-rewritten]`)
 after every scavenge, compaction, move and bulk forward, since a stored word
@@ -19560,7 +19595,7 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     `cull:`'s one, the receiver, which the prologue places once its checks
     have passed; a block row's, the send's own, copied there from the slots by
     the stub, before the prologue's check of the frame's room. The
-    stub copies them only where they end at or below the ordinary end
+    stub copies them only where they end within the ordinary end
     (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that
     the interpreter's push grows the stack otherwise. The copies a call the
     prologue refuses leaves lie past the slots, in registers whose words the

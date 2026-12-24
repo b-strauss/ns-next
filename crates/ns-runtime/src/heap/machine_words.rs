@@ -101,8 +101,11 @@ pub(crate) enum MachineWord {
     /// callee's one compare refuses its push for the request too
     /// (`Heap::synchronize_depth_limit`).
     DepthLimit,
-    /// Where an ordinary push may end without a growth, in words from the
-    /// activation stack's base (`FrameStack::ordinary_end`).
+    /// Where an ordinary push may end without a growth
+    /// (`FrameStack::ordinary_end`), as the address of that position: the
+    /// lowest one the first position past a frame may have, since the
+    /// stack grows downwards, so that a prologue compares its frame's
+    /// address less its extent with it.
     OrdinaryStackEnd,
     /// The class object of immediate `index`, as the word a heap object
     /// stores for it: rewritten by the heap after every scavenge,

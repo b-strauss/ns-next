@@ -65,9 +65,9 @@ impl StackPosition {
         self.0 as usize
     }
 
-    /// The position in words from the activation stack's base, as the entry
-    /// block hands it to machine code: the one way a position itself leaves
-    /// the type as a bare number, `register_at` answering a register's
+    /// The position in words from the activation stack's outermost end, as
+    /// the entry block hands it to machine code: the one way a position
+    /// itself leaves the type as a bare number, `register_at` answering a register's
     /// number, which counts from a frame. Outside `heap` only `jit/mod.rs`
     /// may take it (`tests/frame_walk_split.rs`), and nothing may compare
     /// what it answers with another position's.

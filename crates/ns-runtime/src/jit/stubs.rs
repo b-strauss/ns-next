@@ -18,7 +18,7 @@ use crate::heap::machine_words::MachineWord;
 /// The words of the entry block, by index. `CodeZone::enter` writes the
 /// first four on every entry; the caller of `enter` writes the inputs
 /// before it -- `RegisterBase`, `MachineEntry` and, while counting, the
-/// counters' zero at every entry, and `ObjectSpaceBase`, `StackBase`,
+/// counters' zero at every entry, and `ObjectSpaceBase`, `StackOrigin`,
 /// `MachineWords`, `ExitStub`, `Cells`, `PolymorphicStub`,
 /// `PolymorphicBlocks` … `EdenCursor`, `MachineEntries` and `CutStub`, which name what lasts from one
 /// entry to the next, only when the block is stale
@@ -38,9 +38,12 @@ pub(crate) enum BlockWord {
     Shim = 1,
     /// The object space's base address, every handle's origin.
     ObjectSpaceBase = 4,
-    /// The activation stack's base address.
-    StackBase = 5,
-    /// The frame's register base, in words from the stack's base.
+    /// The address of the activation stack's word at position 0, its
+    /// highest, which a position counts down from
+    /// (`Heap::activation_stack_origin_address`).
+    StackOrigin = 5,
+    /// The position of the frame's register 0, in words from the stack's
+    /// outermost end.
     RegisterBase = 6,
     /// The address of the body to call.
     MachineEntry = 7,
@@ -161,7 +164,7 @@ impl BlockWord {
         match self {
             BlockWord::Shim => "shim",
             BlockWord::ObjectSpaceBase => "object-space-base",
-            BlockWord::StackBase => "stack-base",
+            BlockWord::StackOrigin => "stack-origin",
             BlockWord::RegisterBase => "register-base",
             BlockWord::MachineEntry => "machine-entry",
             BlockWord::ExitProgramCounter => "exit-program-counter",
@@ -486,7 +489,7 @@ enum Entered {
 fn emit_entry(macro_assembler: &mut MacroAssembler, abi: Abi, entered: Entered) {
     let by_call = entered != Entered::AtPush;
     let roles = macro_assembler.roles();
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
+    let stack_origin = macro_assembler.block_word(BlockWord::StackOrigin);
     let register_base = macro_assembler.block_word(BlockWord::RegisterBase);
     let object_space_base = macro_assembler.block_word(BlockWord::ObjectSpaceBase);
     let machine_entry = macro_assembler.block_word(BlockWord::MachineEntry);
@@ -503,10 +506,10 @@ fn emit_entry(macro_assembler: &mut MacroAssembler, abi: Abi, entered: Entered) 
     // the register the callee's current class is handed in.
     assembler.move_register(roles.context, abi.first_argument());
     assembler.store_immediate32(entered_by_call, i32::from(by_call));
-    assembler.load(Width::Word64, roles.frame, stack_base);
+    assembler.load(Width::Word64, roles.frame, stack_origin);
     assembler.load(Width::Word64, roles.idiom_scratch, register_base);
     assembler.shift_left(roles.idiom_scratch, 3);
-    assembler.add(roles.frame, roles.idiom_scratch);
+    assembler.subtract(roles.frame, roles.idiom_scratch);
     assembler.load(Width::Word64, roles.object_space, object_space_base);
     if by_call {
         let machine_words = roles.idiom_scratch;
@@ -1004,7 +1007,11 @@ pub(super) mod testing {
         )
     }
 
-    /// `run_in`, the machine words `machine_word_values` set as well.
+    /// `run_in`, the machine words `machine_word_values` set as well, the
+    /// ordinary end among them given as a position, 0 when not given. The
+    /// code runs on the words of `frame` laid out as the activation stack
+    /// lays them, word 0 at the highest address, so that a test names a
+    /// register by its index.
     #[expect(
         clippy::too_many_arguments,
         reason = "a test's one way to run code; each argument is a part of the fake frame"
@@ -1024,10 +1031,12 @@ pub(super) mod testing {
         let [entry, exit] = stubs;
         let block = EntryBlock::new();
         let set = |word: BlockWord, value: u64| block.set(word.index(), value);
-        set(
-            BlockWord::StackBase,
-            frame.as_mut_ptr().expose_provenance() as u64,
-        );
+        let mut stack: Vec<u64> = frame.iter().rev().copied().collect();
+        let lowest = stack.as_mut_ptr().expose_provenance() as u64;
+        // Wrapping: a test may name an end past its frame's words.
+        let origin = lowest.wrapping_add(stack.len() as u64 * 8).wrapping_sub(8);
+        let address_of = |position: u64| origin.wrapping_sub(position.wrapping_mul(8));
+        set(BlockWord::StackOrigin, origin);
         set(BlockWord::RegisterBase, register_base);
         set(
             BlockWord::MachineEntry,
@@ -1039,8 +1048,13 @@ pub(super) mod testing {
             MachineWord::SafepointRequested,
             u64::from(safepoint_requested),
         );
+        machine_words.set(MachineWord::OrdinaryStackEnd, origin);
         for (word, value) in machine_word_values {
-            machine_words.set(*word, *value);
+            let value = match word {
+                MachineWord::OrdinaryStackEnd => address_of(*value),
+                _ => *value,
+            };
+            machine_words.set(*word, value);
         }
         set(BlockWord::MachineWords, machine_words.address() as u64);
         for (word, value) in block_words {
@@ -1048,6 +1062,9 @@ pub(super) mod testing {
         }
         let kind = zone.enter(entry, &block, context, leaves);
         assert_eq!(kind, block.get(BlockWord::ExitKind.index()));
+        for (word, written) in frame.iter_mut().rev().zip(&stack) {
+            *word = *written;
+        }
         let words = std::array::from_fn(|index| block.get(index));
         (decode_exit(&block, kind), words)
     }

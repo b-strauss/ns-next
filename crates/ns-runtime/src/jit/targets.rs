@@ -42,7 +42,7 @@ use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::macro_assembler::{
     Abi, IntegerRegisters, KnownSmallIntegers, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
-    Roles,
+    Roles, register_displacement,
 };
 use super::stubs::{BlockWord, ExitKind, emit_miss, finish_stub};
 use crate::builtins::primitive::{MIRROR, MachineCall, ROW_STUB_COUNT, RowStub};
@@ -739,7 +739,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
                 answer,
                 Memory {
                     base: roles.frame,
-                    displacement: i32::from(position) * WORD_BYTES,
+                    displacement: register_displacement(i32::from(position)),
                 },
             );
             assembler.return_();
@@ -1201,50 +1201,41 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     // records beside `counted`, so that the block writes none of them
     // (`ClosureStub`).
     let (copied, copy) = (assembler.label(), assembler.label());
-    assembler.move_register(address, counted);
-    assembler.shift_left(address, WORD_SHIFT);
-    assembler.add(address, roles.frame);
+    assembler.move_register(row, counted);
+    assembler.shift_left(row, WORD_SHIFT);
+    assembler.move_register(address, roles.frame);
+    assembler.subtract(address, row);
     // A block that takes the send's own arguments takes copies of them;
     // `cull:`'s receiver its prologue places.
     assembler.compare_immediate(argument, small_demand(no_value));
     assembler.jump_if(Condition::NotEqual, copied);
     // The copies lie past the sender's window, where nothing has made sure
     // the stack is committed: only the block's prologue checks its frame's
-    // room. So they are made only where they end at or below the ordinary
+    // room. So they are made only where they end within the ordinary
     // end, which never lies past the committed end, and the call declines
     // otherwise, before anything is written, so that the interpreter's
     // push grows the stack.
-    assembler.move_register(row, word);
-    assembler.shift_left(row, WORD_SHIFT);
-    assembler.add(row, address);
-    let stack_base = macro_assembler.block_word(BlockWord::StackBase);
-    let assembler = macro_assembler.assembler();
-    assembler.load(Width::Word64, roles.idiom_scratch, stack_base);
+    assembler.move_register(roles.idiom_scratch, word);
+    assembler.shift_left(roles.idiom_scratch, WORD_SHIFT);
+    assembler.move_register(row, address);
     assembler.subtract(row, roles.idiom_scratch);
     macro_assembler.load_machine_words(roles.idiom_scratch);
     let assembler = macro_assembler.assembler();
-    assembler.load(
-        Width::Word64,
-        roles.idiom_scratch,
+    assembler.compare_memory(
+        row,
         MacroAssembler::machine_word(roles.idiom_scratch, MachineWord::OrdinaryStackEnd),
     );
-    assembler.shift_left(roles.idiom_scratch, WORD_SHIFT);
-    assembler.compare(row, roles.idiom_scratch);
-    assembler.jump_if(Condition::BelowOrEqual, copy);
+    assembler.jump_if(Condition::AboveOrEqual, copy);
     assembler.jump(decline);
     // Nothing declines past here.
     assembler.bind(copy);
     for position in 0..i32::from(CLOSURE_VALUE_ARITIES) - 1 {
         assembler.compare_immediate(word, position);
         assembler.jump_if(Condition::LessOrEqual, copied);
-        assembler.load(
-            Width::Word64,
-            row,
-            field(roles.frame, position * REGISTER_BYTES),
-        );
+        assembler.load(Width::Word64, row, argument_slot(roles, position));
         assembler.store(
             Width::Word64,
-            field(address, position * REGISTER_BYTES),
+            field(address, register_displacement(position)),
             row,
         );
     }
@@ -1267,9 +1258,6 @@ const _: () = assert!(
         && (CLOSURE_VALUE_ARITIES - 1) as u64 <= crate::heap::MAXIMUM_CALL_SHIFT
         && CLOSURE_VALUE_ARITIES as u64 <= 1 << DEMAND_SHIFT
 );
-
-/// A register's bytes, as a displacement.
-const REGISTER_BYTES: i32 = 8;
 
 /// The shared part of a getter's or a setter's stub of a private or
 /// `super` chain, the field in the field's role: `act`'s guard check made
@@ -1634,7 +1622,7 @@ fn emit_row_stub(
 fn argument_slot(roles: Roles, position: i32) -> Memory {
     Memory {
         base: roles.frame,
-        displacement: position * WORD_BYTES,
+        displacement: register_displacement(position),
     }
 }
 
@@ -1669,7 +1657,7 @@ mod tests {
     use crate::Symbol;
     use crate::heap::optimized_copies::{DISPATCHING_ROWS, ROW_WORDS, VACANT};
     use crate::interpreter::inline_cache::{CacheRule, GlobalCache, rule_word};
-    use crate::jit::macro_assembler::Abi;
+    use crate::jit::macro_assembler::{Abi, register_displacement};
     use crate::jit::stubs::testing::Machine;
     use crate::jit::stubs::{BlockWord, ExitKind, MachineExit};
     use crate::mixin::DispatchId;
@@ -1791,7 +1779,7 @@ mod tests {
                 macro_assembler,
                 Memory {
                     base: roles.frame,
-                    displacement: 3 * 8,
+                    displacement: register_displacement(3),
                 },
             );
             macro_assembler.store_frame_register(4, roles.lookup_hash);

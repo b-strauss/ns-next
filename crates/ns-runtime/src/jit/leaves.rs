@@ -923,7 +923,7 @@ fn act_on_a_site_slot(
     // setter's.
     let slot;
     let given: &[Value<'_>] = if setter {
-        let Some(value) = mutator.heap.machine_frame_value(callee_address) else {
+        let Some(value) = mutator.heap.machine_frame_value(callee_address, 0) else {
             return Some(Word::NO_VALUE_BITS);
         };
         slot = [value];
@@ -1025,7 +1025,8 @@ impl<'gc> PlacedArguments<'gc> {
         }
     }
 
-    /// The `count` arguments from the word at `address` on, or `None` where
+    /// The `count` arguments from the word at `address` on, each next one
+    /// the word below, or `None` where
     /// they do not lie in the activation stack.
     #[inline(always)]
     fn read(&mut self, heap: &Heap<'gc>, address: u64, count: u16) -> Option<&[Value<'gc>]> {
@@ -1034,7 +1035,7 @@ impl<'gc> PlacedArguments<'gc> {
             return Some(&self.many);
         };
         for (position, value) in (0..count).zip(&mut *few) {
-            *value = heap.machine_frame_value(address + u64::from(position) * 8)?;
+            *value = heap.machine_frame_value(address, position)?;
         }
         Some(few)
     }
@@ -1060,7 +1061,7 @@ fn release_many(many: ManuallyDrop<Vec<Value<'_>>>) {
 #[inline(never)]
 fn many_arguments<'gc>(heap: &Heap<'gc>, address: u64, count: u16) -> Option<Vec<Value<'gc>>> {
     (0..count)
-        .map(|position| heap.machine_frame_value(address + u64::from(position) * 8))
+        .map(|position| heap.machine_frame_value(address, position))
         .collect()
 }
 
@@ -1207,8 +1208,8 @@ fn remember(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 
 /// The growth leaf, which a prologue (`jit::sends::prologue`) and an
 /// `InitializeInstance`'s placement call when the frame they push ends
-/// past the ordinary end, `arguments[0]` bytes from the activation
-/// stack's base: makes the room the interpreter's push would make
+/// past the ordinary end, `arguments[0]` the address of the first word
+/// past it: makes the room the interpreter's push would make
 /// (`Heap::grow_stack_for_machine_push`) -- the pages committed, or an
 /// ordinary end below the committed one, which a collection's band set
 /// (`FrameStack::shrink`), raised -- and answers `DONE`, so that the push
@@ -1219,8 +1220,8 @@ fn remember(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// stack's committed pages and its ordinary end -- with the machine word
 /// machine code compares a push with -- change.
 fn grow_stack(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [end_bytes, _, _] = arguments;
-    if mutator.heap.grow_stack_for_machine_push(end_bytes) {
+    let [end, _, _] = arguments;
+    if mutator.heap.grow_stack_for_machine_push(end) {
         mutator.jit.statistics.stack_growths += 1;
         DONE
     } else {

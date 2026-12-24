@@ -67,6 +67,16 @@ impl PageMap {
         }
     }
 
+    /// The length of the read-write range that ends at byte `size`, the end
+    /// of the reservation, or 0 when its last byte is not committed
+    /// read-write: `accessible_prefix` for what grows down from the high end.
+    pub(crate) fn accessible_suffix(&self, size: usize) -> usize {
+        match self.ranges.last() {
+            Some((range, Protection::ReadWrite)) if range.end == size => size - range.start,
+            _ => 0,
+        }
+    }
+
     /// Whether every byte of `range` is committed, whatever its protection.
     pub(crate) fn is_committed(&self, range: Range<usize>) -> bool {
         self.covered(range, |_| true)
@@ -170,6 +180,28 @@ mod tests {
         assert_eq!(map.accessible_prefix(), 4096);
         map.set(0..4096, None);
         assert_eq!(map.accessible_prefix(), 0);
+    }
+
+    #[test]
+    fn the_accessible_suffix_is_the_read_write_range_at_the_high_end() {
+        let mut map = PageMap::new();
+        assert_eq!(map.accessible_suffix(12288), 0);
+        map.set(4096..8192, Some(Protection::ReadWrite));
+        assert_eq!(
+            map.accessible_suffix(12288),
+            0,
+            "a range not at the high end is no suffix"
+        );
+        map.set(8192..12288, Some(Protection::ReadWrite));
+        assert_eq!(
+            map.accessible_suffix(12288),
+            8192,
+            "adjacent ranges merge into one suffix"
+        );
+        map.set(4096..8192, Some(Protection::NoAccess));
+        assert_eq!(map.accessible_suffix(12288), 4096);
+        map.set(8192..12288, None);
+        assert_eq!(map.accessible_suffix(12288), 0);
     }
 
     #[test]

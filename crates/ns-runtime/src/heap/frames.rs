@@ -1,5 +1,10 @@
 //! The stack of running activations as frames of tagged words in one
-//! reservation (`docs/design/execution.md`, "Representation"). Each frame
+//! reservation (`docs/design/execution.md`, "Representation"). A word is
+//! named by its position, counted from the stack's outermost end, and the
+//! stack grows downwards: position 0 is the reservation's highest word and
+//! each next one lies 8 bytes lower. This file alone turns a position into
+//! a place (`StackWords`, `FrameStack::address_of`); everywhere else
+//! *above* and *below* compare positions. Each frame
 //! is its arguments, a header of `frame_header::COUNT` words, then the rest
 //! of its registers, innermost highest; a callee a send pushes lies on its
 //! sender's argument slots, which are its own arguments, every other frame
@@ -14,6 +19,7 @@ use super::machine_words::{MachineWord, MachineWords};
 use super::space::reserve_falling_back;
 use super::{Word, out_of_memory};
 use ns_memory::{MemoryError, Reservation};
+use std::ops::Range;
 
 /// How much address space a heap's frame stack reserves. Reserved space
 /// costs nothing until it is committed; this bounds the words of every
@@ -450,9 +456,165 @@ pub(super) fn stack_offset(offset: usize) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReservationExhausted;
 
+/// Consecutive words of the stack, numbered by position from the first of
+/// them: the one place, with `StackWordsMut` and `FrameHeader`, that knows
+/// that a higher position lies at a lower address, so that whoever copies,
+/// fills or traces words names registers and never an address. The slice is
+/// in address order, the first position last.
+#[derive(Clone, Copy)]
+pub(super) struct StackWords<'stack>(&'stack [u64]);
+
+impl<'stack> StackWords<'stack> {
+    /// How many words these are.
+    #[cfg(test)]
+    pub(super) fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// The word at `position`, which must be one of these.
+    #[inline(always)]
+    pub(super) fn word(self, position: usize) -> u64 {
+        self.0[place(self.0.len(), position)]
+    }
+
+    /// The words at `positions`.
+    #[inline(always)]
+    pub(super) fn window(self, positions: Range<usize>) -> StackWords<'stack> {
+        StackWords(&self.0[places(self.0.len(), positions)])
+    }
+
+    /// The frame header that starts at `position`, `None` where it does not
+    /// lie in these words.
+    #[cfg(debug_assertions)]
+    pub(super) fn header(self, position: usize) -> Option<FrameHeader<'stack>> {
+        let end = position.checked_add(frame_header::COUNT)?;
+        let from = self.0.len().checked_sub(end)?;
+        let words = self.0.get(from..from + frame_header::COUNT)?;
+        words.try_into().ok().map(FrameHeader)
+    }
+
+    /// The words by position.
+    #[cfg(test)]
+    pub(super) fn iter(self) -> impl ExactSizeIterator<Item = &'stack u64> {
+        self.0.iter().rev()
+    }
+}
+
+/// `StackWords`, to write.
+pub(super) struct StackWordsMut<'stack>(&'stack mut [u64]);
+
+impl<'stack> StackWordsMut<'stack> {
+    /// How many words these are.
+    #[inline(always)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Writes the word at `position`, which must be one of these.
+    #[inline(always)]
+    pub(super) fn set(&mut self, position: usize, bits: u64) {
+        let place = place(self.0.len(), position);
+        self.0[place] = bits;
+    }
+
+    /// The words below `position` and those from it on.
+    #[inline(always)]
+    pub(super) fn split_at(
+        self,
+        position: usize,
+    ) -> (StackWordsMut<'stack>, StackWordsMut<'stack>) {
+        let place = self.0.len().wrapping_sub(position);
+        let (from, below) = self.0.split_at_mut(place);
+        (StackWordsMut(below), StackWordsMut(from))
+    }
+
+    /// The words at `positions`.
+    #[inline(always)]
+    pub(super) fn window(&mut self, positions: Range<usize>) -> StackWordsMut<'_> {
+        let places = places(self.0.len(), positions);
+        StackWordsMut(&mut self.0[places])
+    }
+
+    /// Writes `bits` into every one of these words.
+    #[inline(always)]
+    pub(super) fn fill(&mut self, bits: u64) {
+        self.0.fill(bits);
+    }
+
+    /// Copies `words`, as many as these, each to the position it has among
+    /// them. A loop the compiler keeps inline: `copy_from_slice` would call
+    /// out of line on every push.
+    #[inline(always)]
+    pub(super) fn copy_words(&mut self, words: StackWords<'_>) {
+        for (word, copied) in self.0.iter_mut().zip(words.0) {
+            *word = *copied;
+        }
+    }
+
+    /// The words by position, to write.
+    #[inline(always)]
+    pub(super) fn iter_mut(self) -> impl ExactSizeIterator<Item = &'stack mut u64> {
+        self.0.iter_mut().rev()
+    }
+
+    /// These words as a frame's header, to write. Panics where they are not
+    /// `frame_header::COUNT`.
+    #[inline(always)]
+    pub(super) fn into_header(self) -> HeaderMut<'stack> {
+        match self.0.try_into() {
+            Ok(header) => HeaderMut(header),
+            Err(_) => unreachable!("internal: a frame's header is written whole"),
+        }
+    }
+}
+
+/// `FrameHeader`, to write.
+pub(super) struct HeaderMut<'stack>(&'stack mut [u64; frame_header::COUNT]);
+
+impl HeaderMut<'_> {
+    /// Writes header word `field`, one of `frame_header`'s.
+    #[inline(always)]
+    pub(super) fn set(&mut self, field: usize, word: Word) {
+        self.0[header_place(field)] = word.bits();
+    }
+}
+
+/// Where the word at `position` of `count` words lies in their slice, which
+/// is in address order; past the slice for a position that is none of them,
+/// so that the slice's own check refuses it.
+#[inline(always)]
+fn place(count: usize, position: usize) -> usize {
+    count.wrapping_sub(position).wrapping_sub(1)
+}
+
+/// `place` of a range of positions.
+#[inline(always)]
+fn places(count: usize, positions: Range<usize>) -> Range<usize> {
+    count.wrapping_sub(positions.end)..count.wrapping_sub(positions.start)
+}
+
+/// Where header word `field` lies among a header's words in address order.
+#[inline(always)]
+const fn header_place(field: usize) -> usize {
+    frame_header::COUNT - 1 - field
+}
+
+/// The header of a frame on the stack, read by field.
+#[derive(Clone, Copy)]
+pub(super) struct FrameHeader<'stack>(&'stack [u64; frame_header::COUNT]);
+
+impl FrameHeader<'_> {
+    /// Header word `field`, one of `frame_header`'s.
+    #[inline(always)]
+    pub(super) fn word(self, field: usize) -> Word {
+        Word::from_bits(self.0[header_place(field)])
+    }
+}
+
 /// The frames of the running activations: one reservation of words,
-/// committed from its base as the stack deepens, and given back above its
-/// top after a full collection once enough lies unused there (`shrink`).
+/// committed from its high end down as the stack deepens, and given back
+/// above its top after a full collection once enough lies unused there
+/// (`shrink`). Every number here is a position, but where it says bytes.
 /// Everything it lends is `[0, top)`. The caller of a push
 /// writes the header and the registers the frame reads before it writes
 /// them, and no other: a scratch register keeps whatever the stack last
@@ -477,8 +639,8 @@ pub(super) struct FrameStack {
     /// of the hot path also refuses a frame that would use the reserve,
     /// though a reserved push has committed past it.
     ordinary_end: usize,
-    /// The machine words, whose `OrdinaryStackEnd` mirrors `ordinary_end`
-    /// for machine code (`set_ordinary_end`).
+    /// The machine words, whose `OrdinaryStackEnd` is the address of
+    /// `ordinary_end` for machine code (`set_ordinary_end`).
     machine_words: MachineWords,
     /// How far the next shrink goes (`shrink`).
     damping: super::limits::ShrinkDamping,
@@ -527,7 +689,7 @@ impl FrameStack {
             limit <= MAXIMUM_STACK_WORDS,
             "internal: a stack's reservation keeps every frame offset inside 32 bits"
         );
-        Ok(FrameStack {
+        let mut stack = FrameStack {
             reservation,
             top: 0,
             committed: 0,
@@ -543,16 +705,18 @@ impl FrameStack {
             seat_sentinel: None,
             #[cfg(test)]
             seat_disturbances: 0,
-        })
+        };
+        stack.set_ordinary_end(0);
+        Ok(stack)
     }
 
-    /// Sets `ordinary_end` and the machine word that mirrors it: the one
-    /// writer of both, so that machine code compares an end the hot path
+    /// Sets `ordinary_end` and the machine word that holds its address: the
+    /// one writer of both, so that machine code compares an end the hot path
     /// of Rust also sees.
     fn set_ordinary_end(&mut self, end: usize) {
         self.ordinary_end = end;
         self.machine_words
-            .set(MachineWord::OrdinaryStackEnd, end as u64);
+            .set(MachineWord::OrdinaryStackEnd, self.address_of(end));
     }
 
     /// Makes every push from now on seat the ordinary end at the new top
@@ -575,7 +739,9 @@ impl FrameStack {
         }
         self.set_ordinary_end(self.top);
         let start = self.top;
-        self.reservation.accessible_mut()[start..start + SEAT_SENTINEL_WORDS].fill(SEAT_SENTINEL);
+        self.lent_mut(start + SEAT_SENTINEL_WORDS)
+            .window(start..start + SEAT_SENTINEL_WORDS)
+            .fill(SEAT_SENTINEL);
         self.seat_sentinel = Some(start);
     }
 
@@ -585,7 +751,8 @@ impl FrameStack {
     #[cfg(test)]
     fn check_seat_sentinel(&mut self) {
         if let Some(start) = self.seat_sentinel.take() {
-            let words = &self.reservation.accessible()[start..start + SEAT_SENTINEL_WORDS];
+            let end = start + SEAT_SENTINEL_WORDS;
+            let words = self.lent(end).window(start..end);
             if words.iter().any(|word| *word != SEAT_SENTINEL) {
                 self.seat_disturbances += 1;
             }
@@ -639,7 +806,7 @@ impl FrameStack {
     pub(super) fn push(
         &mut self,
         words: usize,
-    ) -> Result<(usize, &[u64], &mut [u64]), ReservationExhausted> {
+    ) -> Result<(usize, StackWords<'_>, StackWordsMut<'_>), ReservationExhausted> {
         #[cfg(test)]
         self.check_seat_sentinel();
         let start = self.top;
@@ -650,13 +817,14 @@ impl FrameStack {
         self.top = end;
         #[cfg(test)]
         self.seat_if_asked();
-        let (below, frame) = self.reservation.accessible_mut()[..end].split_at_mut(start);
-        Ok((start, below, frame))
+        let (below, frame) = self.lent_mut(end).split_at(start);
+        Ok((start, StackWords(below.0), frame))
     }
 
-    /// Pushes `words` words from `start`, which must not lie above the top
-    /// -- a callee's header laid on its sender's argument slots, over the
-    /// sender's registers above them, which are dead -- and answers them;
+    /// Pushes a header and `temporaries` words from `start`, which must not
+    /// lie above the top -- a callee's header laid on its sender's argument
+    /// slots, over the sender's registers above them, which are dead -- and
+    /// answers the two;
     /// `ReservationExhausted`, the top untouched, when the reservation's
     /// ordinary room cannot hold them. The top becomes their end where that
     /// lies above it, and stays where it is otherwise: the sender's
@@ -668,22 +836,25 @@ impl FrameStack {
     pub(super) fn push_from(
         &mut self,
         start: usize,
-        words: usize,
-    ) -> Result<&mut [u64], ReservationExhausted> {
+        temporaries: usize,
+    ) -> Result<(HeaderMut<'_>, StackWordsMut<'_>), ReservationExhausted> {
         debug_assert!(
             start <= self.top,
             "internal: a frame laid on its sender's slots starts below the top"
         );
         #[cfg(test)]
         self.check_seat_sentinel();
-        let end = start + words;
+        let end = start + frame_header::COUNT + temporaries;
         if end > self.ordinary_end {
             self.grow_to(end, self.ordinary_limit)?;
         }
         self.top = self.top.max(end);
         #[cfg(test)]
         self.seat_if_asked();
-        Ok(&mut self.reservation.accessible_mut()[start..end])
+        match self.reservation.suffix_split_mut(start, end) {
+            Some((header, temporaries)) => Ok((HeaderMut(header), StackWordsMut(temporaries))),
+            None => past_the_committed_end(end),
+        }
     }
 
     /// Lowers the top to `top`, which must not lie above it: a pop, which
@@ -718,13 +889,13 @@ impl FrameStack {
         self.check_seat_sentinel();
         self.top = top;
         let end = dead + (top - dead).next_multiple_of(4);
-        let words = self.reservation.accessible_mut();
         if end <= self.committed {
-            for block in words[dead..end].as_chunks_mut::<4>().0 {
+            let (_, given_back) = self.lent_mut(end).split_at(dead);
+            for block in given_back.0.as_chunks_mut::<4>().0 {
                 *block = [filler; 4];
             }
         } else {
-            words[dead..top].fill(filler);
+            self.lent_mut(top).window(dead..top).fill(filler);
         }
     }
 
@@ -736,15 +907,15 @@ impl FrameStack {
     pub(super) fn push_reserved(
         &mut self,
         words: usize,
-    ) -> Result<(usize, &[u64], &mut [u64]), ReservationExhausted> {
+    ) -> Result<(usize, StackWords<'_>, StackWordsMut<'_>), ReservationExhausted> {
         let start = self.top;
         let end = start + words;
         if end > self.committed {
             self.grow(words, self.limit)?;
         }
         self.top = end;
-        let (below, frame) = self.reservation.accessible_mut()[..end].split_at_mut(start);
-        Ok((start, below, frame))
+        let (below, frame) = self.lent_mut(end).split_at(start);
+        Ok((start, StackWords(below.0), frame))
     }
 
     /// Whether the top is within the reserve of the end of the ordinary
@@ -755,7 +926,7 @@ impl FrameStack {
         self.top + (self.limit - self.ordinary_limit) >= self.ordinary_limit
     }
 
-    /// Commits whole pages from the committed end up to at least
+    /// Commits whole pages from the committed end on, downwards, to at least
     /// `top + words`: double what is committed, at least `MINIMUM_GROWTH`
     /// and at most `MAXIMUM_GROWTH` more, within the reservation, or just
     /// what the push needs when the operating system refuses that much.
@@ -800,13 +971,11 @@ impl FrameStack {
             .saturating_mul(page)
             .min(size);
         let target = needed_bytes.max(generous);
-        let end = if self.reservation.commit(committed_bytes..target).is_ok() {
+        // Counted from the high end, as the positions are.
+        let below = |bytes: usize| size - bytes..size - committed_bytes;
+        let end = if self.reservation.commit(below(target)).is_ok() {
             target
-        } else if self
-            .reservation
-            .commit(committed_bytes..needed_bytes)
-            .is_ok()
-        {
+        } else if self.reservation.commit(below(needed_bytes)).is_ok() {
             needed_bytes
         } else {
             out_of_memory(needed_bytes - committed_bytes)
@@ -846,7 +1015,11 @@ impl FrameStack {
         let Some(end) = decision.kept_end else {
             return 0;
         };
-        match self.reservation.decommit(end..committed_bytes) {
+        let size = self.reservation.size();
+        match self
+            .reservation
+            .decommit(size - committed_bytes..size - end)
+        {
             Ok(()) => committed_bytes - end,
             // The pages the system refused to take are still counted
             // inaccessible, and the next growth commits them again.
@@ -854,8 +1027,8 @@ impl FrameStack {
         }
     }
 
-    /// Makes room for a frame machine code pushes, ending `end` words
-    /// from the base, past the ordinary end (the growth leaf,
+    /// Makes room for a frame machine code pushes, ending at position
+    /// `end`, past the ordinary end (the growth leaf,
     /// `jit::leaves::grow_stack`): `grow_to` within the ordinary room, as
     /// the interpreter's push takes it -- the pages committed, or an
     /// ordinary end below the committed one raised -- and false, nothing
@@ -870,32 +1043,69 @@ impl FrameStack {
         self.grow_to(end, self.ordinary_limit).is_ok()
     }
 
-    /// The words of every frame, `[0, top)`: one comparison, of the top
-    /// against the committed end it never passes.
+    /// The first `count` positions' words: one comparison, of the count
+    /// against the committed end.
     #[inline(always)]
-    pub(super) fn words(&self) -> &[u64] {
-        &self.reservation.accessible()[..self.top]
+    fn lent(&self, count: usize) -> StackWords<'_> {
+        match self.reservation.suffix(count) {
+            Some(words) => StackWords(words),
+            None => past_the_committed_end(count),
+        }
+    }
+
+    /// As `lent`, mutably.
+    #[inline(always)]
+    fn lent_mut(&mut self, count: usize) -> StackWordsMut<'_> {
+        match self.reservation.suffix_mut(count) {
+            Some(words) => StackWordsMut(words),
+            None => past_the_committed_end(count),
+        }
+    }
+
+    /// The words of every frame, `[0, top)`, the top never past the
+    /// committed end.
+    #[inline(always)]
+    pub(super) fn words(&self) -> StackWords<'_> {
+        self.lent(self.top)
     }
 
     /// As `words`, mutably.
     #[inline(always)]
-    pub(super) fn words_mut(&mut self) -> &mut [u64] {
-        &mut self.reservation.accessible_mut()[..self.top]
+    pub(super) fn words_mut(&mut self) -> StackWordsMut<'_> {
+        self.lent_mut(self.top)
     }
 
-    /// The address of the stack's first word, exposed: machine code
-    /// addresses a frame's registers from it (`jit::run_machine_code`).
+    /// The address of the word at `position`, exposed: what machine code
+    /// holds a frame's register 0 at, and, for the first position past a
+    /// frame or past the ordinary end, what it compares the two by. The one
+    /// mapping from a position to an address in Rust, whose counterpart in
+    /// machine code is `jit::macro_assembler::register_displacement`.
     /// From the reservation's own pointer, never a slice of it, so that
     /// the slices leaves borrow meanwhile leave it valid
     /// (`Reservation::base_address`).
+    #[inline(always)]
+    pub(super) fn address_of(&self, position: usize) -> u64 {
+        // A position past the reservation's end, which only a comparison
+        // with the ordinary end asks for, may lie below it.
+        self.reservation
+            .high_end_address()
+            .saturating_sub((position + 1) * 8) as u64
+    }
+
+    /// The position whose word lies at `address`, `None` for an address that
+    /// is no word's at or below the stack's highest. It may lie past the
+    /// committed end, and past the reservation's: the caller compares.
     #[cfg(ns_jit)]
-    pub(super) fn base_address(&self) -> usize {
-        self.reservation.base_address()
+    #[inline(always)]
+    pub(super) fn position_at(&self, address: u64) -> Option<usize> {
+        let bytes = self.address_of(0).checked_sub(address)?;
+        let position = usize::try_from(bytes / 8).ok()?;
+        (bytes % 8 == 0).then_some(position)
     }
 
     /// Word `index` of a live frame. The register access of the run loop,
     /// so it makes one bounds check, against the committed end (the
-    /// reservation's accessible words); that
+    /// reservation's accessible suffix); that
     /// `index` lies below the top -- inside a live frame's window -- is the
     /// caller's, which a debug build checks here and the heap's
     /// `register_slot` against the frame's own window. A release build
@@ -907,27 +1117,66 @@ impl FrameStack {
             index < self.top,
             "internal: a stack word lies below the top"
         );
-        self.reservation.accessible()[index]
+        self.reservation.suffix_word(index)
+    }
+
+    /// Header word `field` of the live frame at `offset`, as `word` reads a
+    /// word: the field stays a displacement (`Reservation::suffix_word_past`).
+    #[inline(always)]
+    pub(super) fn header_word(&self, offset: usize, field: usize) -> u64 {
+        debug_assert!(
+            offset + field < self.top,
+            "internal: a stack word lies below the top"
+        );
+        self.reservation.suffix_word_past(offset, field)
+    }
+
+    /// Writes the header word `header_word` reads.
+    #[inline(always)]
+    pub(super) fn set_header_word(&mut self, offset: usize, field: usize, bits: u64) {
+        debug_assert!(
+            offset + field < self.top,
+            "internal: a stack word lies below the top"
+        );
+        self.reservation.set_suffix_word_past(offset, field, bits);
+    }
+
+    /// `word` of the word at `place`, the complement of its position
+    /// (`Reservation::suffix_word_at`): the register access of the run loop,
+    /// whose register base holds the complement of its position so that a
+    /// register's place is one subtraction.
+    #[inline(always)]
+    pub(super) fn word_at_place(&self, place: usize) -> u64 {
+        debug_assert!(
+            !place < self.top,
+            "internal: a stack word lies below the top"
+        );
+        self.reservation.suffix_word_at(place)
+    }
+
+    /// Writes the word `word_at_place` reads.
+    #[inline(always)]
+    pub(super) fn set_word_at_place(&mut self, place: usize, bits: u64) {
+        debug_assert!(
+            !place < self.top,
+            "internal: a stack word lies below the top"
+        );
+        self.reservation.set_suffix_word_at(place, bits);
     }
 
     /// The header of the live frame at `offset`: one bounds check, against
     /// the reservation's accessible words -- its committed read-write
-    /// prefix, which is `committed` -- for all of its words, as `word`
-    /// makes one for a single word. That the frame is live is the caller's, which a debug
-    /// build checks here.
+    /// suffix, which is `committed` -- for all of its words, as `word`
+    /// makes one for a single word. That the frame is live is the
+    /// caller's, which a debug build checks here.
     #[inline(always)]
-    pub(super) fn header(&self, offset: usize) -> &[u64; frame_header::COUNT] {
+    pub(super) fn header(&self, offset: usize) -> FrameHeader<'_> {
         debug_assert!(
             offset + frame_header::COUNT <= self.top,
             "internal: a frame's header lies below the top"
         );
-        match self
-            .reservation
-            .accessible()
-            .get(offset..offset + frame_header::COUNT)
-            .and_then(|header| header.try_into().ok())
-        {
-            Some(header) => header,
+        match self.reservation.suffix_array(offset) {
+            Some(header) => FrameHeader(header),
             None => unreachable!("internal: a live frame's header lies inside the committed stack"),
         }
     }
@@ -942,14 +1191,14 @@ impl FrameStack {
     /// until an exit materializes the frame (`jit::materialize`).
     #[cfg(ns_jit)]
     pub(super) fn committed_word(&self, index: usize) -> u64 {
-        self.reservation.accessible()[index]
+        self.reservation.suffix_word(index)
     }
 
     /// Writes word `index` of the committed stack, whatever the top, as
     /// `committed_word` reads it.
     #[cfg(ns_jit)]
     pub(super) fn set_committed_word(&mut self, index: usize, bits: u64) {
-        self.reservation.accessible_mut()[index] = bits;
+        self.reservation.set_suffix_word(index, bits);
     }
 
     /// Sets the top to `top`, above or below it, inside the committed
@@ -972,8 +1221,15 @@ impl FrameStack {
             index < self.top,
             "internal: a stack word lies below the top"
         );
-        self.reservation.accessible_mut()[index] = bits;
+        self.reservation.set_suffix_word(index, bits);
     }
+}
+
+/// The refusal of `FrameStack::lent`, out of line.
+#[cold]
+#[inline(never)]
+fn past_the_committed_end(count: usize) -> ! {
+    panic!("internal: {count} words of the stack pass its committed end")
 }
 
 #[cfg(test)]
@@ -996,7 +1252,7 @@ mod tests {
         kind_tag::FACTORY,
     ];
 
-    fn assert_all_nil(words: &[u64]) {
+    fn assert_all_nil(words: StackWords<'_>) {
         assert!(words.iter().all(|&word| word == Word::NIL.bits()));
     }
 
@@ -1139,7 +1395,7 @@ mod tests {
         .expect("reserve");
         assert!(stack.limit() > 0);
         assert_eq!(stack.top(), 0);
-        assert!(stack.words().is_empty());
+        assert_eq!(stack.words().len(), 0);
     }
 
     #[test]
@@ -1156,8 +1412,12 @@ mod tests {
         let (offset, _, _) = stack.push(frame_words).expect("push");
         assert_eq!(offset, before);
         assert_eq!(stack.top(), before + frame_words);
-        stack.words_mut()[offset..].fill(Word::NIL.bits());
-        assert_all_nil(&stack.words()[offset..]);
+        let frame = offset..stack.top();
+        stack
+            .words_mut()
+            .window(frame.clone())
+            .fill(Word::NIL.bits());
+        assert_all_nil(stack.words().window(frame));
     }
 
     // spec: vm.activation.refused-push-changes-nothing
@@ -1240,9 +1500,8 @@ mod tests {
         let frame_words = frame_header::COUNT + 4;
         stack.push(frame_words).expect("push");
         let (offset, _, _) = stack.push(frame_words).expect("push");
-        for word in &mut stack.words_mut()[offset..] {
-            *word = number_word(7).bits();
-        }
+        let frame = offset..stack.top();
+        stack.words_mut().window(frame).fill(number_word(7).bits());
         stack.lower_top(offset);
         assert_eq!(stack.top(), offset);
         assert_eq!(stack.words().len(), offset);

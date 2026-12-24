@@ -57,7 +57,8 @@ leaving it; at rest, between entries, a value is held only in a root.
 The **activation stack** is a region of its own holding one **frame**
 per running **activation**: a header -- its body, its receiver, its
 current class, its sender, its program counter -- and its registers. An
-activation is named by its offset on that stack, which a later push
+activation is named by its offset on that stack, counted in words from
+the stack's outermost end, which a later push
 reuses once it is popped. A **frame object** is an object of the object
 space that stands for an activation: made on demand (*reified*) when a
 closure, a frame reference or the debugger needs one, **married** to its
@@ -1156,7 +1157,7 @@ Protects:
 [`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout)
 
 r[vm.activation.register-base-from-argument-count]
-A frame's first register lies its argument count of words below its
+A frame's first register lies its argument count of positions before its
 header, so the run loop's register base after a push or a return is read
 from the frame's recorded argument count; every push takes exactly as
 many arguments as its body declares, and a frame resumed from its object
@@ -1167,9 +1168,13 @@ Protects:
 [`image.verify.frames`](image-format.md#r-image.verify.frames)
 
 r[vm.activation.offset-fixed]
-A frame's offset on the activation stack is fixed for its whole life and
-everything addresses the stack by index, so committing more of the
-reservation moves nothing; a frame's start grows with its depth, so
+A frame's offset on the activation stack is a position: how many words
+lie between it and the stack's outermost end. The stack grows downwards
+in memory -- the word at each position lies 8 bytes below the one before
+it, register 0 of a frame at its highest address -- and the interpreter,
+the collector and machine code turn a position into the same address.
+The offset is fixed for the frame's whole life, so committing more of
+the reservation moves nothing; a frame's start grows with its depth, so
 positions compare as an order and a run's base has returned once the top
 is back at its position.
 
@@ -3402,10 +3407,10 @@ Protects:
 [`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.machine.block-frame-room]
-A block frame a closure stub lays past the send's slots may reach higher
-than the interpreter's push of the same block, so its prologue checks
-the stack's room where the frame lies; the stub copies the block's
-arguments only where they end at or below the ordinary end and declines
+A block frame a closure stub lays past the send's slots may reach
+further than the interpreter's push of the same block, so its prologue
+checks the stack's room where the frame lies; the stub copies the block's
+arguments only where they end within the ordinary end and declines
 otherwise before writing anything, and a call the prologue refuses has
 written only registers dead after any send.
 
