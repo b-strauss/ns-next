@@ -264,15 +264,27 @@ fn a_checked_evaluation_runs_interpreted_and_answers() {
 }
 
 /// A checked evaluation that loops without end is aborted as any
-/// evaluation is, its loop never switched into machine code however often
-/// it jumps back, and the stop it was asked at serves on: a second checked
-/// evaluation there answers, and the program runs to its end.
+/// evaluation is, and the stop it was asked at serves on: a checked
+/// evaluation there answers, and the program runs to its end. A checked
+/// loop is never switched into machine code however often it jumps back,
+/// which one that ends tells after far more turns than a compile takes.
+///
+/// The abort needs no such count: the evaluation is pushed at the stop's
+/// own safepoint, so that the first after it is its loop's head, wherever
+/// in time the abort comes. A checked evaluation can write nothing that
+/// outlives it, and could not tell its turns; the wait before the abort
+/// only lets it take many of them on a fast machine.
 // spec: vm.activation.evaluation-checked
 #[test]
 fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
     let (mut interpreter, instance) = instance(Lowering::Optimized);
-    let ((taken, aborted, again), entered, _) =
+    let ((turns, taken, aborted, again), entered, _) =
         at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
+            let turns = label(evaluate(
+                remote,
+                "| turns | turns:: 0. [turns < 10000] whileTrue: [turns:: turns + 1]. turns",
+                true,
+            ));
             remote.send(Command::Evaluate {
                 frame: 0,
                 expression: String::from("[true] whileTrue: []"),
@@ -283,8 +295,9 @@ fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
             let taken = next(remote);
             let aborted = next(remote);
             let again = label(evaluate(remote, "self twice: 2", true));
-            (taken, aborted, again)
+            (turns, taken, aborted, again)
         });
+    assert_eq!(turns, "10000");
     assert!(
         matches!(taken, Event::AbortTaken),
         "the abort was taken, not {taken:?}"
