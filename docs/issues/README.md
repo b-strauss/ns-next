@@ -188,7 +188,6 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
-| [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |

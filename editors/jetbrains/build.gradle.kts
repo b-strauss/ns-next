@@ -352,6 +352,17 @@ tasks.withType<PrepareSandboxTask>().configureEach {
     disabledPlugins.add("com.intellij.modules.ultimate")
 }
 
+// The distribution's Code Provenance plugin starts a process of its own,
+// `chatter observe`, on the directory of the first project a JVM opens. In
+// a test that is the test's temporary directory, which Windows refuses to
+// delete while the process has it open, so that the first test of a task
+// failed in its teardown when it ended before the process did. Only the tests'
+// sandboxes leave the plugin out: the IDE `runIde` starts is the user's, with
+// everything the distribution brings (`TestSandboxTest`).
+tasks.withType<PrepareSandboxTask>()
+    .matching { task -> task.name.startsWith("prepareTest") }
+    .configureEach { disabledPlugins.add("com.intellij.code.provenance") }
+
 /**
  * The directory under `bin/` for the platform this build runs on -- only its
  * server is bundled for now -- from the mapping `ServerBinaryLocator` finds
