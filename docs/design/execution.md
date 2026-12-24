@@ -294,8 +294,8 @@ pub struct ActivationReference {
   so *above*, *highest* and `[0, top)` compare positions, a deeper frame
   above the one that called it. One place in Rust turns a position into an
   address or a slice's index (`heap/frames.rs`: `FrameStack::address_of`,
-  `address_before`, `position_at`, and `StackWords`, `StackWordsMut` and `FrameHeader`, the
-  words of a run by position), and one in machine code turns a register into a
+  `address_before`, `position_at`, and `StackWords`, `StackWordsMut` and
+  `FrameHeader`, the words of a run by position), and one in machine code turns a register into a
   displacement (`macro_assembler::register_displacement`);
   `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds
   the two to each other. Whoever copies or traces a run of words goes by

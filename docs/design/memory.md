@@ -3095,10 +3095,7 @@ Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 smaller leftovers;
 [issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
 `Reservation::prefix` growing back after `protect(ReadWrite)` has no
-test;
-[issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
-no test checks the accessible words' end after
-`Reservation::record_failure`.
+test.
 
 ### The cage
 
@@ -3179,8 +3176,8 @@ region's have (`Region::hot_nibble`). Those are the bits that fold into
 the top four of the hash, and so no two pages that each lie there fold to
 the same value. The activation stack's region starts at the words page's
 value, 15, at the end the stack uses last. The cage's base, a multiple of
-its size, folds the same into every address and drops out. The activation stack, whose stores are the hottest,
-folds onto no other region's first 16 MiB for its last 112 MiB -- it is
+its size, folds the same into every address and drops out. The activation
+stack, whose stores are the hottest, folds onto no other region's first 16 MiB for its last 112 MiB -- it is
 hot at the value 14, one below the one it starts and, its capacity being
 whole granules, ends at, and every other value lies at least seven
 sixteenths below that, counting round from 0 to 15 -- but the code zone's

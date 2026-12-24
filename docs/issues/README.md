@@ -408,7 +408,6 @@ copy.
 | [362](0362-the-editor-ide-path-has-no-automated-test.md) | The editor's IDE path has no automated test | missing-test | plugin, analyzer | P3 |
 | [363](0363-the-packaged-artifact-left-test-gaps.md) | The packaged artifact left test gaps | missing-test | image, tooling | P3 |
 | [365](0365-numbers-sub-project-left-goldens-and-unit-tests.md) | The numbers sub-project left goldens and unit tests out | missing-test | library | P3 |
-| [367](0367-no-test-checks-accessible-words-end-after-reservation.md) | No test checks the accessible words' end after `Reservation::record_failure` | missing-test | memory | P3 |
 | [368](0368-workspace-takes-mimalloc-from-its-repository-at-tag.md) | The workspace takes mimalloc from its repository at a tag, not from crates.io | code-quality | tooling, memory | P3 |
 | [369](0369-inlining-corpus-tests-hang-on-order-symbols-are.md) | The inlining corpus's tests hang on the order symbols are interned in | code-quality | jit | P3 |
 | [370](0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md) | Every optimizing compile collects the inlining plan's decisions whether or not anything reads them | performance | jit, devtool | P3 |
