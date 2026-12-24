@@ -2505,7 +2505,7 @@ the frame needs no more after it, at a node that falls through and
 is no `MakeClosure`, whose frame goes on in the reifying twin, nor one
 the node reads without naming it: no header binding of the node's
 inlined scope, its receiver or its current class, which a template
-reads from the scope's header -- a send to `self`, a lexical, `super`
+is handed as the words of the scope's header -- a send to `self`, a lexical, `super`
 or outer send, an own slot's access -- so that the header holds the
 tagged word the interpreter's would -- in a graph that is no twin's,
 whose frame is reified; it lives across the node in its raw slot
@@ -2979,7 +2979,10 @@ overflow or a zero divisor; an indexed access the interpreter would
 refuse; an own-slot access whose receiver lacks the level; a prologue's
 depth, room or safepoint refusal; a stub's every decline; a closure stub
 whose argument copies would pass the ordinary end -- a float operation
-having written only its own result and spare registers.
+having written only its own result and spare registers. A template that is
+handed the places of its operands writes no operand it reads, in a frame
+word or in a machine register, and its result's place only past its last
+decline or exit, so that the exit's description finds every value.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2994,7 +2997,9 @@ scavenge left to the next poll's exit, only the miss, initializer,
 forcing and twin leaves compile and install code, and a leaf answers
 "run again" only before it changed anything but a send's argument slots,
 so a mirror row that ends the run or whose effect must not repeat stays
-an exit.
+an exit. The leaf of an instruction whose template takes operands is handed
+their values and answers the result: it reads and writes no word of the
+frame, so that the instruction's operands may lie anywhere.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -3093,7 +3098,8 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 
 r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the
-one its frame recorded, calls the cold check otherwise, and accesses a
+one its frame recorded, calls the cold check otherwise, whose guard it
+records before it compares again, and accesses a
 field only if it is one of the receiver's counted fields; the exit's
 walk and a leaf's view leave a recorded guard and entered level alone,
 and an initializing store reads the flags of the receiver's class's

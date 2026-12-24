@@ -26,7 +26,9 @@ use crate::interpreter::checked;
 use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
-use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
+use crate::interpreter::instantiate::{
+    FeedbackSlot, initialize_checked_slot, non_value_slot_error,
+};
 use crate::interpreter::literals::{
     BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
     unbuilt_error, unresolved_identifier_error,
@@ -2535,7 +2537,7 @@ fn run_wide<'gc, Mode: RunMode>(
 /// evaluation, which makes it afresh and fills no row; every other literal
 /// made by `make_value`.
 #[inline(always)]
-pub(crate) fn load_literal_into<'gc>(
+fn load_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2558,7 +2560,7 @@ pub(crate) fn load_literal_into<'gc>(
 /// body: its row is past the narrow literals' (`EncodedBody::literal_row`),
 /// and a literal no row holds -- one an opcode of its own loads, for a
 /// destination past a narrow register -- is made by `make_value`.
-pub(crate) fn load_wide_literal_into<'gc>(
+fn load_wide_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2598,7 +2600,7 @@ fn load_self_into(
 }
 
 #[inline(always)]
-pub(crate) fn load_enclosing_object_into(
+fn load_enclosing_object_into(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2812,11 +2814,9 @@ pub(crate) fn load_vector_into<'gc>(
 /// `own_index` is relative to the executing mixin's own slots; the
 /// activation's slot base, that of the application it was entered at
 /// (`Heap::activation_slot_base`), turns it into this instance's absolute
-/// field index. Machine code's generic leaf runs it for an `InitializeSlot`
-/// whose value §3.1.1's check must look at (`jit::leaves`), so the two
-/// cannot drift.
+/// field index.
 #[inline(always)]
-pub(crate) fn initialize_slot<'gc>(
+fn initialize_slot<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2825,18 +2825,27 @@ pub(crate) fn initialize_slot<'gc>(
 ) -> Result<(), Signal<'gc>> {
     check_own_slots(mutator, activation)?;
     let value = mutator.heap.register(register_base, source);
+    store_initial_value(mutator, activation, own_index, value)
+}
+
+/// `initialize_slot` of `value` once the receiver is known to have the
+/// slot. §3.1.1's rule about what a value's slot may hold is decided in
+/// `interpreter/`, as every error is; this only calls it.
+#[inline(always)]
+fn store_initial_value<'gc>(
+    mutator: &mut Mutator<'gc>,
+    activation: ActivationReference,
+    own_index: u32,
+    value: Value<'gc>,
+) -> Result<(), Signal<'gc>> {
     let receiver = mutator.heap.activation_receiver(activation);
     let base = mutator.heap.activation_slot_base(activation);
-    // §3.1.1's rule about what a value's slot may hold is decided in
-    // `interpreter/`, as every error is; this only calls it.
-    check_value_slot(mutator, activation, receiver, own_index as usize, value)?;
-    store_instance_field(
-        &mut mutator.heap,
-        receiver,
-        base + own_index as usize,
-        value,
-    );
-    Ok(())
+    let own_index = own_index as usize;
+    initialize_checked_slot(mutator, receiver, base + own_index, value).map_err(|class| {
+        Signal::Error(non_value_slot_error(
+            mutator, activation, class, receiver, own_index, value,
+        ))
+    })
 }
 
 #[inline(always)]
@@ -3530,13 +3539,14 @@ fn reexecute<'gc>(
 
 /// `AllocateInstance`: a fresh instance of the factory's receiver.
 #[inline(never)]
-pub(crate) fn allocate_instance_into<'gc>(
+fn allocate_instance_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
     destination: u16,
 ) -> Result<(), Signal<'gc>> {
-    let instance = mutator.allocate_instance(activation)?;
+    let receiver = mutator.heap.activation_receiver(activation);
+    let instance = mutator.allocate_instance(receiver)?;
     mutator
         .heap
         .set_register(register_base, destination, instance);
@@ -3723,18 +3733,8 @@ fn initialize_slot_refused<'gc>(
     match value_for_a_value_slot(mutator, value) {
         None => raise(mutator, program_counter, signal, floor, handoff),
         Some(Resolution::Value(resolved)) => {
-            let receiver = mutator.heap.activation_receiver(activation);
-            let base = mutator.heap.activation_slot_base(activation);
-            match check_value_slot(mutator, activation, receiver, own_index as usize, resolved) {
-                Ok(()) => {
-                    store_instance_field(
-                        &mut mutator.heap,
-                        receiver,
-                        base + own_index as usize,
-                        resolved,
-                    );
-                    Transfer::Next
-                }
+            match store_initial_value(mutator, activation, own_index, resolved) {
+                Ok(()) => Transfer::Next,
                 Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
             }
         }

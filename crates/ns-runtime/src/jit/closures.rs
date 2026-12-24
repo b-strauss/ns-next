@@ -48,7 +48,7 @@ use crate::interpreter::Mutator;
 
 use super::baseline::{BodyAssembler, BodyRole, Lowering, TwinTransfer};
 use super::leaves::Leaf;
-use super::macro_assembler::{MacroAssembler, ObjectSize, Operand};
+use super::macro_assembler::{LeafArgument, MacroAssembler, ObjectSize};
 use super::sends::{frame_slot, store_program_counter};
 use super::stubs::BlockWord;
 use crate::trace_events::Annotation;
@@ -224,9 +224,9 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
         compile,
         Leaf::Twin.index(),
         [
-            Operand::CodeAddress,
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::Immediate(0),
+            LeafArgument::CodeAddress,
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::Immediate(0),
         ],
         program_counter,
         reload,
@@ -328,9 +328,9 @@ fn check_site(body: &mut BodyAssembler, site: usize, registers: &ClosureRegister
         refill,
         Leaf::ClosureSite.index(),
         [
-            Operand::BodyWord(site),
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::CodeAddress,
+            LeafArgument::BodyWord(site),
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::CodeAddress,
         ],
         leaf_result,
         check,
@@ -387,9 +387,9 @@ fn reify_frame(body: &mut BodyAssembler, site: usize, registers: &ClosureRegiste
         slow,
         Leaf::Allocate.index(),
         [
-            Operand::Immediate(word_count as u64),
-            Operand::Register(header),
-            Operand::Register(class_word),
+            LeafArgument::Immediate(word_count as u64),
+            LeafArgument::Register(header),
+            LeafArgument::Register(class_word),
         ],
         object,
         placed,
@@ -716,9 +716,9 @@ fn allocate_closure(
         slow,
         Leaf::Allocate.index(),
         [
-            Operand::Immediate(word_count as u64),
-            Operand::Register(header),
-            Operand::Register(class_word),
+            LeafArgument::Immediate(word_count as u64),
+            LeafArgument::Register(header),
+            LeafArgument::Register(class_word),
         ],
         object,
         placed,
@@ -817,9 +817,9 @@ pub(super) fn make_future(body: &mut BodyAssembler, destination: u16, closure: u
         slow,
         Leaf::Step.index(),
         [
-            Operand::Register(frame),
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::CodeAddress,
+            LeafArgument::Register(frame),
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::CodeAddress,
         ],
         program_counter,
         done,
@@ -927,9 +927,9 @@ pub(super) fn resolve_future(body: &mut BodyAssembler, destination: u16, source:
     macro_assembler.call_leaf(
         Leaf::Forcing.index(),
         [
-            Operand::Register(frame),
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::CodeAddress,
+            LeafArgument::Register(frame),
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::CodeAddress,
         ],
     );
     super::sends::call_decided(
@@ -1433,9 +1433,9 @@ fn divorced_local(
         refill,
         Leaf::OuterLocalSite.index(),
         [
-            Operand::BodyWord(site),
-            Operand::Register(frame),
-            Operand::CodeAddress,
+            LeafArgument::BodyWord(site),
+            LeafArgument::Register(frame),
+            LeafArgument::CodeAddress,
         ],
         leaf_result,
         start,

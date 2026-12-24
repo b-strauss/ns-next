@@ -1127,7 +1127,7 @@ impl Interpreter {
     /// the run's activations held stays in the heap's table, where it
     /// would keep what it names alive. And no nested class's creation
     /// outlives the run that began it.
-    fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
+    pub(crate) fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
         debug_assert!(
             !self.running,
             "internal: the run loop was re-entered from Rust"

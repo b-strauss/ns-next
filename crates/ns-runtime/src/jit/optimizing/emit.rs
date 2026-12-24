@@ -646,6 +646,28 @@ impl Emitter<'_> {
         }
     }
 
+    /// The physical registers of `reads`, a frame node's at `position`, whose
+    /// values machine registers an operand may lie in hold there.
+    fn operands_in_registers(
+        &self,
+        roles: crate::jit::macro_assembler::Roles,
+        reads: &[(u16, ValueId)],
+        position: u32,
+    ) -> Vec<(u16, Register)> {
+        reads
+            .iter()
+            .filter_map(|(register, value)| {
+                let machine = self.allocation.register_holding(*value, position)?;
+                #[cfg(debug_assertions)]
+                debug_assert!(
+                    self.held.held_at(position).contains(&machine),
+                    "internal: a value a frame node reads is in the register it is said to be in"
+                );
+                roles.takes_operand(machine).then_some((*register, machine))
+            })
+            .collect()
+    }
+
     /// The float register the `Float64` `value` is in at `position`, which
     /// the allocation placed it in because the code there reads it there.
     fn float_register_of(&self, value: ValueId, position: u32) -> FloatRegister {
@@ -1482,6 +1504,7 @@ impl Emitter<'_> {
                 scope,
                 program_counter,
                 instruction,
+                reads,
                 ..
             } => self.frame_node(
                 body,
@@ -1490,6 +1513,7 @@ impl Emitter<'_> {
                 *scope,
                 *program_counter,
                 instruction,
+                reads,
                 use_position,
             ),
         }
@@ -1745,7 +1769,10 @@ impl Emitter<'_> {
     /// A frame node: the write-back the allocation owes the frame there,
     /// then the instruction by the template the baseline's arm for it
     /// emits, with nothing held, the frame register at the register 0 of
-    /// the node's scope and the scope's facts.
+    /// the node's scope and the scope's facts. What the instruction reads
+    /// from its frame lies in the frame's words then, and a value a machine
+    /// register holds as well is handed over there, where an operand may
+    /// lie in it (`BodyAssembler::operands_in_registers`).
     #[expect(
         clippy::too_many_arguments,
         reason = "the node's fields, as the block's walk hands them over"
@@ -1758,6 +1785,7 @@ impl Emitter<'_> {
         scope: ScopeId,
         program_counter: u32,
         instruction: &SnapshotInstruction,
+        reads: &[(u16, ValueId)],
         use_position: u32,
     ) {
         let (point_index, point) = self.points[&use_position];
@@ -1786,6 +1814,8 @@ impl Emitter<'_> {
         body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
+        body.operands_in_registers =
+            self.operands_in_registers(body.macro_assembler.roles(), reads, use_position);
         body.literal_row = emitted
             .snapshot
             .literal_rows
@@ -1868,6 +1898,7 @@ impl Emitter<'_> {
             ),
         };
         body.finish_lowering(lowering);
+        body.operands_in_registers.clear();
         body.macro_assembler.assembler().bind(after);
         body.enter_scope(&own);
         body.macro_assembler.set_site(Site::Undescribed);

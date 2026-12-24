@@ -30,7 +30,7 @@ use crate::trace_events::Annotation;
 
 use super::baseline::{BodyAssembler, BodyRole, Lowering};
 use super::leaves::Leaf;
-use super::macro_assembler::{KnownLevel, MacroAssembler, Operand};
+use super::macro_assembler::{KnownLevel, LeafArgument, MacroAssembler};
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
@@ -712,9 +712,9 @@ fn divorce_if_reified(body: &mut BodyAssembler) {
         retained,
         Leaf::Divorce.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::CodeAddress,
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::CodeAddress,
         ],
         roles.leaf_result,
         unreified,
@@ -986,9 +986,9 @@ pub(super) fn initialize(
     macro_assembler.call_leaf(
         Leaf::Initializer.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Immediate(u64::from(program_counter)),
-            Operand::CodeAddress,
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Immediate(u64::from(program_counter)),
+            LeafArgument::CodeAddress,
         ],
     );
     call_decided(
@@ -1213,9 +1213,9 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
         grow,
         Leaf::GrowStack.index(),
         [
-            Operand::Register(extent),
-            Operand::Immediate(0),
-            Operand::Immediate(0),
+            LeafArgument::Register(extent),
+            LeafArgument::Immediate(0),
+            LeafArgument::Immediate(0),
         ],
         program_counter,
         rejoin,
@@ -1291,6 +1291,7 @@ fn send_through_cell(
         return Lowering::Exit;
     }
     let (argument_count, program_counter) = (body.argument_count, body.program_counter);
+    let (self_operand, class_operand) = (body.receiver_operand(), body.current_class_operand());
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (value, class) = (roles.callee_receiver(), roles.callee_class());
@@ -1305,7 +1306,7 @@ fn send_through_cell(
     match receiver {
         Receiver::Register(register) => macro_assembler.load_frame_register(value, register),
         Receiver::Lexical(depth) => {
-            macro_assembler.load_enclosing_object(value, argument_count, depth);
+            macro_assembler.load_enclosing_object(value, self_operand, class_operand, depth);
         }
         Receiver::Super => {
             macro_assembler.load_superclass(class, argument_count, program_counter);

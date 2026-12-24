@@ -28,21 +28,20 @@
 use crate::builtins::collections;
 use crate::builtins::primitive::{CollectionPrimitive, MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
-use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
+use crate::heap::{ActivationReference, ArgumentSlots, Heap, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
-use crate::interpreter::instantiate::FeedbackSlot;
-use crate::interpreter::locals::receiver_keeps_entered_level;
+use crate::interpreter::instantiate::{FeedbackSlot, initialize_checked_slot};
+use crate::interpreter::literals::loaded_literal_object;
+use crate::interpreter::locals::guard_at_entered_level;
 use crate::interpreter::mirror::{self, MachineMirrorAnswer};
+use crate::interpreter::sends::declaration_enclosing_object;
 use crate::interpreter::{Arguments, Mutator, Step, StepArguments};
 use crate::jit;
 use crate::mixin::DispatchId;
 use crate::trace_events::ProfileKind;
 use crate::trace_events::profile::Noted;
 use crate::types::Value;
-use crate::vm::{
-    allocate_instance_into, argument_window, initialize_slot, load_enclosing_object_into,
-    load_literal_into, load_wide_literal_into, make_future_into,
-};
+use crate::vm::{argument_window, make_future_into};
 
 use super::cut::{cut, cut_frame};
 use super::macro_assembler::{LeafIndex, Spend};
@@ -300,10 +299,10 @@ fn counting<const LEAF: usize>(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -
 /// the receiver it was handed, read before the target runs, which may
 /// hand over another, answered for `count_after`.
 fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> Option<DispatchId> {
-    // The frame's own body and program counter, for a leaf handed the
-    // frame's register 0, the program counter and an address in the body:
-    // inside optimized code the innermost inlined scope's, whose frame the
-    // leaf runs in.
+    // The body and program counter of the instruction a leaf is called for,
+    // handed over after the frame's register 0 or an operand as the program
+    // counter and an address in the body: inside optimized code the
+    // innermost inlined scope's.
     let [_, program_counter, code_address] = arguments;
     let site = || {
         mutator
@@ -453,181 +452,207 @@ fn note_stub_leaf(
     crate::trace_events::profile::count(mutator, kind, site, receiver);
 }
 
-/// What `step` answers when it ran the instruction.
+/// What a leaf answers when it did what it was called for and has no word
+/// to answer.
 const DONE: u64 = 0;
-/// What `step` answers when it refused the instruction before changing
+/// What such a leaf answers when it refused the instruction before changing
 /// anything, so that the interpreter runs it again and raises the error
-/// itself.
+/// itself. One that answers a word refuses with `Word::NO_VALUE_BITS`,
+/// which is no value's.
 const REFUSED: u64 = 1;
 /// What `mirror` answers when the row's leaf declined, so that the send
 /// goes on at its failure block.
 pub(super) const FAILED: u64 = 2;
 
-/// The generic leaf: runs the straight-line instruction at
-/// `arguments[1]`, the program counter, of the frame whose register 0
-/// machine code holds at `arguments[0]` and whose body `arguments[2]`, an
-/// address inside it, names (`materialize::leaf_frame`), through the
-/// interpreter's own effect function, the one `vm::run_stretch` calls, so
-/// the two cannot drift: an allocated literal's load, and an
-/// `InitializeSlot` whose value §3.1.1's check of a value's slot
-/// must look at (`jit::baseline`'s own-slot templates), an
-/// `AllocateInstance` the inline bump does not make, a `MakeFuture` the
-/// inline bump does not make -- the heap's first future, which sets the
-/// flag every check for a future reads, one past eden's limit, and one of
-/// an operand that is no closure -- a `CheckAppliedClause`, and a
-/// body-less declaration's own `LoadEnclosingObject`. Answers `DONE`, or
-/// `REFUSED` for an instruction the interpreter refuses -- which fails
-/// before it writes anything -- so that the exit after the call
-/// re-executes the instruction and the interpreter raises the error, or
-/// forces the future a value's slot is handed (`vm`'s
-/// `initialize_slot_refused`), as no leaf can.
+/// The generic leaf: does the work of the straight-line instruction at
+/// `arguments[1]`, a program counter, of the body `arguments[2]`, an
+/// address inside it, names, on the operands its template hands over, and
+/// answers its result, through the function the interpreter's own effect of
+/// the instruction runs, so the two cannot drift. The first operand is
+/// `arguments[0]`, any further one a machine word
+/// (`MachineWord::LeafOperand`): the leaf reads and writes no word of a
+/// frame, and the template stores what it answers. By instruction:
+///
+/// - a `LoadLiteral` whose literal is made once: no operand, the literal's
+///   object, never refused;
+/// - an `InitializeSlot` whose value §3.1.1's check of a value's slot must
+///   look at (`jit::baseline`'s own-slot templates): the value, then the
+///   receiver and the level the frame was entered at; the slot written and
+///   `DONE`, or `REFUSED` for a value the slot does not take, or for the
+///   future the interpreter forces there (`vm`'s
+///   `initialize_slot_refused`), as no leaf can;
+/// - an `AllocateInstance` the inline bump does not make: the receiver; the
+///   instance, or `Word::NO_VALUE_BITS`;
+/// - a `CheckAppliedClause`: the current class; `DONE` or `REFUSED`;
+/// - a body-less declaration's own `LoadEnclosingObject`: the receiver, then
+///   the current class; the object, never refused.
+///
+/// A refusal changed nothing, so that the exit after it re-executes the
+/// instruction and the interpreter raises the error.
+///
+/// A `MakeFuture` the inline bump does not make -- the heap's first future,
+/// which sets the flag every check for a future reads, one past eden's
+/// limit, and one of an operand that is no closure -- runs in its frame
+/// instead, whose register 0 is at `arguments[0]` (`future_in_its_frame`).
 ///
 /// # Panics
 ///
 /// On an instruction no lowering hands this leaf, which only a defect of
 /// the JIT does; it aborts the process, as every panic in a leaf does.
 fn step(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
+    let [operand, program_counter, code_address] = arguments;
     let Ok(program_counter) = u32::try_from(program_counter) else {
         unreachable!("internal: a program counter fits 32 bits");
     };
+    let Some(code) = mutator.jit.code_at_address(code_address) else {
+        unreachable!("internal: a leaf is called from an installed body");
+    };
+    let index = program_counter as usize;
+    match code.slot(index) {
+        CompactInstruction::LoadLiteral { .. } => loaded_literal(mutator, &code, index),
+        CompactInstruction::InitializeSlot { own_index, .. } => {
+            initialize_slot(mutator, operand, own_index)
+        }
+        CompactInstruction::AllocateInstance { .. } => allocate_instance(mutator, operand),
+        CompactInstruction::CheckAppliedClause { steps, selector } => {
+            check_applied_clause(mutator, operand, steps, selector)
+        }
+        CompactInstruction::LoadEnclosingObject { depth, .. } => {
+            load_enclosing_object(mutator, operand, depth)
+        }
+        CompactInstruction::MakeFuture {
+            destination,
+            closure,
+        } => future_in_its_frame(
+            mutator,
+            (operand, program_counter, code_address),
+            u16::from(destination),
+            u16::from(closure),
+        ),
+        CompactInstruction::Wide { index: wide } => match code.body().wide(wide as usize) {
+            Instruction::LoadLiteral { .. } => loaded_literal(mutator, &code, index),
+            Instruction::InitializeSlot { own_index, .. } => {
+                initialize_slot(mutator, operand, *own_index)
+            }
+            Instruction::AllocateInstance { .. } => allocate_instance(mutator, operand),
+            Instruction::CheckAppliedClause { steps, selector } => {
+                check_applied_clause(mutator, operand, *steps, *selector)
+            }
+            Instruction::LoadEnclosingObject { depth, .. } => {
+                load_enclosing_object(mutator, operand, *depth)
+            }
+            Instruction::MakeFuture {
+                destination,
+                closure,
+            } => future_in_its_frame(
+                mutator,
+                (operand, program_counter, code_address),
+                *destination,
+                *closure,
+            ),
+            other => unreachable!("internal: the generic leaf is handed {other:?}"),
+        },
+        other => unreachable!("internal: the generic leaf is handed {other:?}"),
+    }
+}
+
+/// `step`'s `LoadLiteral` at `program_counter` of `code`.
+fn loaded_literal(
+    mutator: &mut Mutator<'_>,
+    code: &std::rc::Rc<CompiledCode>,
+    program_counter: usize,
+) -> u64 {
+    let object = loaded_literal_object(mutator, code, program_counter);
+    mutator.heap.machine_word_of(object)
+}
+
+/// `step`'s `InitializeSlot` of the word `value` into the own slot
+/// `own_index`.
+fn initialize_slot(mutator: &mut Mutator<'_>, value: u64, own_index: u32) -> u64 {
+    let value = mutator.heap.machine_value(value);
+    let receiver = mutator.heap.machine_leaf_operand(0);
+    let entered_level = mutator.heap.machine_leaf_level(1);
+    let field = mutator.heap.level_slot_base(entered_level) + own_index as usize;
+    match initialize_checked_slot(mutator, receiver, field, value) {
+        Ok(()) => DONE,
+        Err(_) => REFUSED,
+    }
+}
+
+/// `step`'s `AllocateInstance` of the class object whose word is
+/// `receiver`.
+fn allocate_instance(mutator: &mut Mutator<'_>, receiver: u64) -> u64 {
+    let receiver = mutator.heap.machine_value(receiver);
+    mutator
+        .allocate_instance(receiver)
+        .map_or(Word::NO_VALUE_BITS, |instance| {
+            mutator.heap.machine_word_of(instance)
+        })
+}
+
+/// `step`'s `CheckAppliedClause` in code whose current class is the word
+/// `current_class`, `nil` where it has none.
+fn check_applied_clause(
+    mutator: &mut Mutator<'_>,
+    current_class: u64,
+    steps: u16,
+    selector: crate::Symbol,
+) -> u64 {
+    let verified = mutator
+        .heap
+        .machine_value(current_class)
+        .as_object()
+        .is_some_and(|class| mutator.clause_verified(class, steps, selector));
+    if verified { DONE } else { REFUSED }
+}
+
+/// `step`'s `LoadEnclosingObject` of a body-less declaration's own code,
+/// `depth` levels out from the receiver whose word is `receiver`.
+fn load_enclosing_object(mutator: &mut Mutator<'_>, receiver: u64, depth: u16) -> u64 {
+    let receiver = mutator.heap.machine_value(receiver);
+    let current_class = mutator.heap.machine_leaf_operand(0).as_object();
+    let enclosing = declaration_enclosing_object(&mutator.heap, receiver, current_class, depth);
+    mutator.heap.machine_word_of(enclosing)
+}
+
+/// `step`'s `MakeFuture`, run by the interpreter's own effect function in
+/// the frame whose register 0, program counter and code address `frame`
+/// is (`materialize::leaf_frame`), whose registers it reads and writes.
+/// Answers `DONE`, or `REFUSED` where the interpreter raises an error.
+fn future_in_its_frame(
+    mutator: &mut Mutator<'_>,
+    (frame_address, program_counter, code_address): (u64, u32, u64),
+    destination: u16,
+    closure: u16,
+) -> u64 {
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    let answer = step_in(mutator, frame.activation, program_counter as usize);
+    let made = make_future_into(mutator, frame.activation, destination, closure);
+    let answer = if made.is_ok() { DONE } else { REFUSED };
     materialize::release_leaf_frame(mutator, frame);
     answer
 }
 
-/// `step`, in `activation`.
-fn step_in(
-    mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    program_counter: usize,
-) -> u64 {
-    let register_base = mutator.heap.activation_register_base(activation);
-    let code = mutator.heap.activation_code(activation);
-    let body = code.body();
-    let done = match code.slot(program_counter) {
-        CompactInstruction::LoadLiteral {
-            destination,
-            literal,
-        } => load_literal_into(
-            mutator,
-            activation,
-            register_base,
-            u16::from(destination),
-            &code,
-            usize::from(literal),
-            false,
-        )
-        .is_ok(),
-        CompactInstruction::InitializeSlot { source, own_index } => initialize_slot(
-            mutator,
-            activation,
-            register_base,
-            u16::from(source),
-            own_index,
-        )
-        .is_ok(),
-        CompactInstruction::AllocateInstance { destination } => {
-            allocate_instance_into(mutator, activation, register_base, u16::from(destination))
-                .is_ok()
-        }
-        CompactInstruction::CheckAppliedClause { steps, selector } => mutator
-            .check_applied_clause(activation, steps, selector)
-            .is_ok(),
-        CompactInstruction::MakeFuture {
-            destination,
-            closure,
-        } => make_future_into(
-            mutator,
-            activation,
-            u16::from(destination),
-            u16::from(closure),
-        )
-        .is_ok(),
-        CompactInstruction::LoadEnclosingObject { destination, depth } => {
-            load_enclosing_object_into(
-                mutator,
-                activation,
-                register_base,
-                u16::from(destination),
-                depth,
-                code.is_declaration_code(),
-            );
-            true
-        }
-        CompactInstruction::Wide { index } => match body.wide(index as usize) {
-            Instruction::LoadLiteral {
-                destination,
-                literal,
-            } => load_wide_literal_into(
-                mutator,
-                activation,
-                register_base,
-                *destination,
-                literal,
-                program_counter,
-                false,
-            )
-            .is_ok(),
-            Instruction::InitializeSlot { source, own_index } => {
-                initialize_slot(mutator, activation, register_base, *source, *own_index).is_ok()
-            }
-            Instruction::AllocateInstance { destination } => {
-                allocate_instance_into(mutator, activation, register_base, *destination).is_ok()
-            }
-            Instruction::CheckAppliedClause { steps, selector } => mutator
-                .check_applied_clause(activation, *steps, *selector)
-                .is_ok(),
-            Instruction::MakeFuture {
-                destination,
-                closure,
-            } => make_future_into(mutator, activation, *destination, *closure).is_ok(),
-            Instruction::LoadEnclosingObject { destination, depth } => {
-                load_enclosing_object_into(
-                    mutator,
-                    activation,
-                    register_base,
-                    *destination,
-                    *depth,
-                    code.is_declaration_code(),
-                );
-                true
-            }
-            other => unreachable!("internal: the generic leaf is handed {other:?}"),
-        },
-        other => unreachable!("internal: the generic leaf is handed {other:?}"),
-    };
-    if done { DONE } else { REFUSED }
-}
-
 /// `Leaf::OwnSlots`: the cold half of `check_own_slots`
-/// (`interpreter::locals`) for the own-slot instruction at
-/// `arguments[1]`, the program counter, of the frame whose register 0
-/// machine code holds at `arguments[0]` and whose body `arguments[2]`
-/// names, as `step` finds it: whether its receiver, an object, still has
-/// the slots of the level the frame was entered at, in which case the
-/// receiver's guard is recorded in the frame, so that the accesses after
-/// it take the template's hot path, and the leaf answers `DONE`. A
-/// receiver without the level, an immediate -- whose own-slot access the
-/// interpreter answers without a field -- and an object whose guard is
-/// `NONE`, which the hot path never matches, change nothing and answer
-/// `REFUSED`, so that the exit after the call re-executes the instruction
-/// and the interpreter raises the error or answers as it does.
+/// (`interpreter::locals`) for an own-slot instruction whose receiver is
+/// `arguments[0]` and whose frame was entered at the level handed over in
+/// the machine words, the instruction and its body named as for `step`:
+/// answers the word of the receiver's guard where the receiver, an object,
+/// still has the slots of that level, for the template to record in the
+/// frame, so that the accesses after it take the hot path. A receiver
+/// without the level, an immediate -- whose own-slot access the interpreter
+/// answers without a field -- and an object whose guard is `NONE`, which
+/// the hot path never matches, answer `Word::NO_VALUE_BITS`, so that the
+/// exit after the call re-executes the instruction and the interpreter
+/// raises the error or answers as it does. Changes nothing.
 fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
-    let Ok(program_counter) = u32::try_from(program_counter) else {
-        unreachable!("internal: a program counter fits 32 bits");
-    };
-    let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    let receiver = mutator.heap.activation_receiver(frame.activation);
+    let [receiver, ..] = arguments;
+    let receiver = mutator.heap.machine_value(receiver);
+    let entered_level = mutator.heap.machine_leaf_level(0);
     // A receiver whose guard is `NONE` would take the cold check again at
     // the template's second compare, which never holds for it, and again.
-    let kept = receiver.as_object().is_some()
-        && mutator.heap.dispatch_id(receiver) != DispatchId::NONE
-        && receiver_keeps_entered_level(mutator, frame.activation, receiver);
-    materialize::release_leaf_frame(mutator, frame);
-    if kept { DONE } else { REFUSED }
+    guard_at_entered_level(&mutator.heap, receiver, entered_level)
+        .filter(|guard| *guard != DispatchId::NONE)
+        .map_or(Word::NO_VALUE_BITS, Heap::machine_guard_word)
 }
 
 /// The initializer leaf, which an initializer invocation's template calls

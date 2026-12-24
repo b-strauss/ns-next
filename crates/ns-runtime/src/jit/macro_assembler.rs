@@ -25,7 +25,8 @@ use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
 use crate::bytecode::IntegerOperation;
-use crate::heap::machine_words::{MachineWord, MachineWords};
+use crate::heap::machine_words::{LEAF_OPERAND_COUNT, MachineWord, MachineWords};
+use crate::jit::optimizing::description::FrameSlot;
 use crate::trace_events::{Annotation, Architecture};
 use crate::types::BuiltinClass;
 
@@ -620,6 +621,31 @@ impl Roles {
         }
     }
 
+    /// The scratch registers a template of `jit::baseline` computes in, by
+    /// role: the division's two first, then three more.
+    pub(crate) fn template_registers(self) -> [Register; 5] {
+        let mut others = self
+            .scratch
+            .iter()
+            .copied()
+            .filter(|register| *register != self.dividend && *register != self.remainder);
+        let mut next = || {
+            others
+                .next()
+                .expect("internal: the roles leave a template three scratch registers")
+        };
+        [self.dividend, self.remainder, next(), next(), next()]
+    }
+
+    /// Whether an operand may lie in `register` (`Operand::Register`): one a
+    /// value is allocated to that a leaf call preserves, since a template
+    /// may read an operand past its leaf's call, and that no template
+    /// computes in, so that a template that declines has written none.
+    pub(crate) fn takes_operand(self, register: Register) -> bool {
+        self.allocatable[..self.survive_leaf_calls].contains(&register)
+            && !self.template_registers().contains(&register)
+    }
+
     /// The two registers under `abi` that play no role and are no scratch
     /// registers (`of`): preserved by the convention and saved by the
     /// entry stub, the free registers a value survives a leaf call in,
@@ -670,7 +696,7 @@ pub(crate) enum Site {
 
 /// An argument of a leaf call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Operand {
+pub(crate) enum LeafArgument {
     /// The word a register holds.
     Register(Register),
     /// A constant word.
@@ -685,6 +711,87 @@ pub(crate) enum Operand {
     /// The address of the body's data word at this index
     /// (`MacroAssembler::take_body_words`).
     BodyWord(usize),
+}
+
+/// Where a value an instruction reads, or the place its result goes to,
+/// lies: what a template takes instead of the number of an interpreter's
+/// register, so that the same template serves baseline code, whose values
+/// lie in the frame's registers, and optimized code, which may hold a value
+/// elsewhere (`docs/design/execution.md`, "A template's operands").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Operand {
+    /// A word of the physical frame.
+    Slot(FrameSlot),
+    /// A machine register, one of those `Roles::takes_operand` names. No
+    /// template writes one but as its result, so that an exit past a
+    /// decline finds the value where the point's description says it is.
+    Register(Register),
+}
+
+/// The operands of the instruction a template lowers: the values it reads,
+/// in the order the template states, and where its result goes, which the
+/// template writes only after its last decline or exit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Operands<'operands> {
+    pub(crate) reads: &'operands [Operand],
+    pub(crate) result: Option<Operand>,
+}
+
+impl Operands<'_> {
+    /// The operands read, as many as the template takes.
+    pub(crate) fn read<const COUNT: usize>(&self) -> [Operand; COUNT] {
+        self.reads
+            .try_into()
+            .expect("internal: a template is handed the operands it takes")
+    }
+
+    /// Where the result goes, of an instruction that has one.
+    pub(crate) fn destination(&self) -> Operand {
+        self.result
+            .expect("internal: a template with a result is handed its place")
+    }
+}
+
+/// A word a template hands an instruction's leaf in the machine words,
+/// beside the operand the call's own argument carries
+/// (`MacroAssembler::hand_leaf_operand`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HandedOperand {
+    /// The word a register holds.
+    Register(Register),
+    /// The level the frame was entered at, loaded through `through`.
+    EnteredLevel { word: Memory, through: Register },
+}
+
+/// The call of an instruction's leaf: its arguments, the operand among
+/// them, and the further operands handed over before it
+/// (`MacroAssembler::hand_leaf_operand`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InstructionLeaf {
+    pub(crate) leaf: LeafIndex,
+    pub(crate) arguments: [LeafArgument; 3],
+    pub(crate) handed: [Option<HandedOperand>; LEAF_OPERAND_COUNT],
+}
+
+/// Where the answer of an instruction's leaf goes
+/// (`MacroAssembler::call_instruction_leaf_out_of_line`), for a leaf that
+/// answers a word or `Word::NO_VALUE_BITS` where it refuses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LeafAnswer {
+    /// Into a register, from which the straight line goes on.
+    Register(Register),
+    /// Into the frame's recorded own-slot guard.
+    RecordedGuard(Memory),
+}
+
+/// Where a frame keeps what its own-slot instructions compare the receiver
+/// with and address its slots by (`MacroAssembler::own_slot_words`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OwnSlotWords {
+    /// The guard of the receiver last found to have the level's slots.
+    pub(crate) guard: Memory,
+    /// The application the frame was entered at.
+    pub(crate) entered_level: Memory,
 }
 
 /// The size of an object `bump_allocate` places.
@@ -713,6 +820,15 @@ pub(crate) enum FloatOperand {
 
 pub(crate) use crate::jit::optimizing::snapshot::KnownLevel;
 
+/// The word no value is (`Word::NO_VALUE_BITS`), as an immediate operand.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the word is a tag over a payload of 0, asserted below"
+)]
+pub(crate) const NO_VALUE_IMMEDIATE: i32 = crate::heap::Word::NO_VALUE_BITS as i32;
+
+const _: () = assert!(crate::heap::Word::NO_VALUE_BITS < 8);
+
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
 #[derive(Clone, Copy, Debug)]
@@ -727,7 +843,7 @@ enum ColdPath {
     LeafCall {
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
         result: Register,
         rejoin: Label,
     },
@@ -737,9 +853,20 @@ enum ColdPath {
     /// instruction there, or the budget's run-out (`spend_budget`).
     CheckedLeafCall {
         label: Label,
-        leaf: LeafIndex,
-        arguments: [Operand; 3],
+        call: InstructionLeaf,
         kind: ExitKind,
+        program_counter: u32,
+        rejoin: Label,
+    },
+    /// The call of an instruction's leaf that answers a word
+    /// (`call_instruction_leaf_out_of_line`), its further operands handed
+    /// over first, then back into the straight line at `rejoin` with the
+    /// answer where `answer` says; the exit that re-executes the
+    /// instruction at `program_counter` when the leaf refused.
+    InstructionLeafCall {
+        label: Label,
+        call: InstructionLeaf,
+        answer: LeafAnswer,
         program_counter: u32,
         rejoin: Label,
     },
@@ -1054,6 +1181,16 @@ impl MacroAssembler {
         self.frame_shift = words;
     }
 
+    /// Where the physical frame holds the register `register` of the frame
+    /// whose register 0 the frame register stands at: an operand's slot,
+    /// which names its word wherever the frame register stands after.
+    pub(crate) fn frame_operand_slot(&self, register: u16) -> FrameSlot {
+        let Ok(physical) = u16::try_from(i32::from(register) + self.frame_shift) else {
+            unreachable!("internal: a frame's register lies in its physical frame");
+        };
+        FrameSlot(physical)
+    }
+
     /// The physical frame's register `physical`, wherever the frame
     /// register stands (`shift_frame`).
     fn physical_slot(&self, physical: u16) -> Memory {
@@ -1068,6 +1205,56 @@ impl MacroAssembler {
     pub(crate) fn load_physical_register(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.load_frame_slot(target, slot, physical);
+    }
+
+    /// `target :=` `operand`: a slot's word, refused in a debug build when
+    /// it is a dead register's, as `load_frame_register` refuses it, or a
+    /// register's. The operand's register is kept. Clobbers the flags and
+    /// the idiom scratch register.
+    pub(crate) fn load_operand(&mut self, target: Register, operand: Operand) {
+        match operand {
+            Operand::Slot(slot) => self.load_physical_register(target, slot.0),
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler.move_register(target, register);
+            }
+        }
+    }
+
+    /// The register `operand` is in: its own, or `through`, into which a
+    /// slot's word is loaded (`load_operand`). For a template that keeps the
+    /// register as it is, since the operand's own must outlast every
+    /// decline (`Operand::Register`).
+    pub(crate) fn operand_in_register(&mut self, operand: Operand, through: Register) -> Register {
+        match operand {
+            Operand::Slot(_) => {
+                self.load_operand(through, operand);
+                through
+            }
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                register
+            }
+        }
+    }
+
+    /// `operand :=` `source`: an instruction's result into its place, after
+    /// the template's last decline or exit. Keeps the flags.
+    pub(crate) fn store_operand(&mut self, operand: Operand, source: Register) {
+        match operand {
+            Operand::Slot(slot) => self.store_physical_register(slot.0, source),
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler.move_register(register, source);
+            }
+        }
+    }
+
+    fn check_operand_register(&self, register: Register) {
+        debug_assert!(
+            self.roles.takes_operand(register),
+            "internal: {register:?} is no register an operand may lie in"
+        );
     }
 
     /// `store_frame_register` into the physical frame's register
@@ -1548,10 +1735,7 @@ impl MacroAssembler {
     /// never relies on the flags across it, in either build.
     pub(crate) fn load_frame_register(&mut self, target: Register, register: u16) {
         let slot = self.frame_slot(register);
-        let Ok(physical) = u16::try_from(i32::from(register) + self.frame_shift) else {
-            unreachable!("internal: a frame's register lies in its physical frame");
-        };
-        self.load_frame_slot(target, slot, physical);
+        self.load_frame_slot(target, slot, self.frame_operand_slot(register).0);
     }
 
     /// `target :=` the frame word at `slot`, the physical frame's register
@@ -2040,7 +2224,7 @@ impl MacroAssembler {
     ///
     /// On an operand in the stack pointer, which the alignment overwrites
     /// before the operand is read.
-    pub(crate) fn call_leaf(&mut self, leaf: LeafIndex, arguments: [Operand; 3]) {
+    pub(crate) fn call_leaf(&mut self, leaf: LeafIndex, arguments: [LeafArgument; 3]) {
         let roles = self.roles;
         // A value held past the survivors would be clobbered by the call
         // or by its arguments' placement.
@@ -2066,7 +2250,7 @@ impl MacroAssembler {
         let layout = LeafCallLayout::of_abi(self.abi);
         for argument in arguments {
             assert!(
-                argument != Operand::Register(stack_pointer),
+                argument != LeafArgument::Register(stack_pointer),
                 "a leaf call's operand cannot be the stack pointer it realigns"
             );
         }
@@ -2083,7 +2267,7 @@ impl MacroAssembler {
         self.assembler.add_stack(-layout.frame_bytes);
         let assignments = arguments.into_iter().zip(layout.places).zip(layout.copies);
         for ((argument, place), copy) in assignments.clone() {
-            if let Operand::Register(source) = argument {
+            if let LeafArgument::Register(source) = argument {
                 let displacement = match place {
                     Place::Register(_) => copy,
                     Place::Stack(displacement) => displacement,
@@ -2094,15 +2278,15 @@ impl MacroAssembler {
         }
         for ((argument, place), copy) in assignments {
             match (argument, place) {
-                (Operand::Register(_), Place::Register(target)) => {
+                (LeafArgument::Register(_), Place::Register(target)) => {
                     self.assembler.load(Width::Word64, target, stack_slot(copy));
                 }
-                (Operand::Register(_), Place::Stack(_)) => {}
-                (Operand::Block(word), Place::Register(target)) => {
+                (LeafArgument::Register(_), Place::Stack(_)) => {}
+                (LeafArgument::Block(word), Place::Register(target)) => {
                     let address = self.block_word(word);
                     self.assembler.load(Width::Word64, target, address);
                 }
-                (Operand::Block(word), Place::Stack(displacement)) => {
+                (LeafArgument::Block(word), Place::Stack(displacement)) => {
                     let address = self.block_word(word);
                     self.assembler
                         .load(Width::Word64, roles.idiom_scratch, address);
@@ -2112,15 +2296,15 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::CodeAddress, Place::Register(target)) => {
+                (LeafArgument::CodeAddress, Place::Register(target)) => {
                     self.load_code_address(target);
                 }
-                (Operand::BodyWord(index), Place::Register(target)) => {
+                (LeafArgument::BodyWord(index), Place::Register(target)) => {
                     let (label, displacement) = self.body_word(index);
                     self.assembler
                         .load_label_address(target, label, displacement);
                 }
-                (Operand::BodyWord(index), Place::Stack(displacement)) => {
+                (LeafArgument::BodyWord(index), Place::Stack(displacement)) => {
                     let (label, word) = self.body_word(index);
                     self.assembler
                         .load_label_address(roles.idiom_scratch, label, word);
@@ -2130,7 +2314,7 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::CodeAddress, Place::Stack(displacement)) => {
+                (LeafArgument::CodeAddress, Place::Stack(displacement)) => {
                     self.load_code_address(roles.idiom_scratch);
                     self.assembler.store(
                         Width::Word64,
@@ -2138,10 +2322,10 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::Immediate(word), Place::Register(target)) => {
+                (LeafArgument::Immediate(word), Place::Register(target)) => {
                     self.assembler.move_immediate(target, word);
                 }
-                (Operand::Immediate(word), Place::Stack(displacement)) => {
+                (LeafArgument::Immediate(word), Place::Stack(displacement)) => {
                     if let Ok(value) = i32::try_from(word.cast_signed()) {
                         self.assembler
                             .store_immediate32(stack_slot(displacement), value);
@@ -2280,7 +2464,7 @@ impl MacroAssembler {
         &mut self,
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
         result: Register,
         rejoin: Label,
     ) {
@@ -2304,18 +2488,100 @@ impl MacroAssembler {
         &mut self,
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.call_checking_leaf_out_of_line(
+            label,
+            InstructionLeaf {
+                leaf,
+                arguments,
+                handed: [None; LEAF_OPERAND_COUNT],
+            },
+            program_counter,
+            rejoin,
+        );
+    }
+
+    /// `call_leaf_out_of_line_or_exit` of an instruction's leaf that takes
+    /// more operands than its call's argument.
+    pub(crate) fn call_checking_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        call: InstructionLeaf,
         program_counter: u32,
         rejoin: Label,
     ) {
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label,
-            leaf,
-            arguments,
+            call,
             kind: ExitKind::Reexecute,
             program_counter,
             rejoin,
         });
+    }
+
+    /// Makes `call`, of the leaf of the instruction at `program_counter`, out
+    /// of line at `label`; puts the word it answers where `answer` says and
+    /// jumps back to `rejoin`, or, where it refused
+    /// (`Word::NO_VALUE_BITS`), having changed nothing, takes the exit that
+    /// re-executes the instruction. The leaf reads and writes no register of
+    /// the frame, so the operands are as they were at that exit. The call
+    /// keeps only the pinned roles and the registers `Roles::takes_operand`
+    /// names.
+    pub(crate) fn call_instruction_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        call: InstructionLeaf,
+        answer: LeafAnswer,
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::InstructionLeafCall {
+            label,
+            call,
+            answer,
+            program_counter,
+            rejoin,
+        });
+    }
+
+    /// Hands a leaf called next the operand `index` past the one its call
+    /// carries (`MachineWord::LeafOperand`), outside the activation, whose
+    /// registers no leaf of an instruction with operands reads. Clobbers the
+    /// idiom scratch register.
+    fn hand_leaf_operand(&mut self, index: usize, operand: HandedOperand) {
+        let source = match operand {
+            HandedOperand::Register(register) => register,
+            HandedOperand::EnteredLevel { word, through } => {
+                self.assembler.load(Width::Word64, through, word);
+                through
+            }
+        };
+        let machine_words = self.roles.idiom_scratch;
+        debug_assert_ne!(
+            source, machine_words,
+            "internal: an operand handed over is not in the idioms' scratch register"
+        );
+        self.load_machine_words(machine_words);
+        self.assembler.store(
+            Width::Word64,
+            Self::machine_word(machine_words, MachineWord::LeafOperand(index)),
+            source,
+        );
+    }
+
+    /// `call_leaf` of an instruction's leaf, its further operands handed
+    /// over first. The call's own operand is kept meanwhile, since a level is
+    /// loaded through a register that holds none.
+    pub(crate) fn call_instruction_leaf(&mut self, call: InstructionLeaf) {
+        for (index, operand) in call.handed.into_iter().enumerate() {
+            if let Some(operand) = operand {
+                self.hand_leaf_operand(index, operand);
+            }
+        }
+        self.call_leaf(call.leaf, call.arguments);
     }
 
     /// When `condition` holds -- the frame a prologue pushes, ending
@@ -3208,9 +3474,9 @@ impl MacroAssembler {
             remember,
             super::leaves::Leaf::Remember.index(),
             [
-                Operand::Register(holder),
-                Operand::Immediate(0),
-                Operand::Immediate(0),
+                LeafArgument::Register(holder),
+                LeafArgument::Immediate(0),
+                LeafArgument::Immediate(0),
             ],
             holder,
             done,
@@ -4257,15 +4523,18 @@ impl MacroAssembler {
         self.assembler.bind(rejoin);
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label: cold,
-            leaf: match spend {
-                Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
-                Spend::BackJump => super::leaves::Leaf::Budget.index(),
+            call: InstructionLeaf {
+                leaf: match spend {
+                    Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
+                    Spend::BackJump => super::leaves::Leaf::Budget.index(),
+                },
+                arguments: [
+                    LeafArgument::Register(scratch),
+                    LeafArgument::Register(self.roles.frame),
+                    LeafArgument::CodeAddress,
+                ],
+                handed: [None; LEAF_OPERAND_COUNT],
             },
-            arguments: [
-                Operand::Register(scratch),
-                Operand::Register(self.roles.frame),
-                Operand::CodeAddress,
-            ],
             kind: ExitKind::BudgetSpent,
             program_counter,
             rejoin,
@@ -4451,37 +4720,33 @@ impl MacroAssembler {
         assembler.bind(done);
     }
 
-    /// `target :=` §3.3's enclosing object at lexical `depth` of the frame
-    /// whose code takes `argument_count` arguments, as
+    /// `target :=` §3.3's enclosing object at lexical `depth` of code that
+    /// runs for `receiver` with `current_class` as its current class, as
     /// `dispatch::kth_enclosing_object` finds it from
-    /// `LexicalOrigin::Class`, instruction for instruction: the receiver,
-    /// header place 0, at depth 0; otherwise the walk out from the current
-    /// class, header place 1, along the declaring-class fields, each
-    /// level's enclosing-object field the object one step out, and `nil`
-    /// where a level, or the object, is missing -- a top-level
-    /// activation's, a module root's. Both header places are written by
-    /// the time the frame's code runs. Clobbers the flags and the idiom
+    /// `LexicalOrigin::Class`, instruction for instruction: the receiver at
+    /// depth 0; otherwise the walk out from the current class along the
+    /// declaring-class fields, each level's enclosing-object field the
+    /// object one step out, and `nil` where a level, or the object, is
+    /// missing -- a top-level activation's, a module root's. Only the
+    /// operand the depth asks for is read. Clobbers the flags and the idiom
     /// scratch register.
     pub(crate) fn load_enclosing_object(
         &mut self,
         target: Register,
-        argument_count: u16,
+        receiver: Operand,
+        current_class: Operand,
         depth: u16,
     ) {
-        let receiver_place = crate::heap::Heap::receiver_register(argument_count);
-        let receiver = self.frame_slot(receiver_place);
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
+        if depth == 0 {
+            self.load_operand(target, receiver);
+            return;
+        }
+        self.load_operand(target, current_class);
         let layout = crate::heap::Heap::machine_layout();
         let object_space = self.roles.object_space;
         let scratch = self.roles.idiom_scratch;
         let assembler = &mut self.assembler;
-        if depth == 0 {
-            assembler.load(Width::Word64, target, receiver);
-            return;
-        }
         let (missing, done) = (assembler.label(), assembler.label());
-        assembler.load(Width::Word64, target, current_class);
         for step in 1..=depth {
             // The level: the current class, then each declaring class.
             assembler.test_immediate(target, layout.tag_mask);
@@ -5045,15 +5310,27 @@ impl MacroAssembler {
         assembler.add(row, scratch);
     }
 
-    /// Jumps to `cold` unless the receiver of the frame, whose code takes
-    /// `argument_count` arguments, is an object whose header's guard is
-    /// the one the frame recorded (`frame_header::GUARD`) and not
+    /// Where the frame whose code takes `argument_count` arguments keeps
+    /// the guard its own-slot instructions record (`frame_header::GUARD`)
+    /// and the level it was entered at (`frame_header::ENTERED_LEVEL`): no
+    /// values of the program and so no operands, and found here alone by
+    /// every template that reads or records one.
+    pub(crate) fn own_slot_words(&self, argument_count: u16) -> OwnSlotWords {
+        let (guard, entered_level) = crate::heap::Heap::own_slot_registers(argument_count);
+        OwnSlotWords {
+            guard: self.frame_slot(guard),
+            entered_level: self.frame_slot(entered_level),
+        }
+    }
+
+    /// Jumps to `cold` unless `receiver` holds an object whose header's
+    /// guard is the one the frame recorded (`own_slot_words`) and not
     /// `DispatchId::NONE`: the hot path of
     /// `interpreter::locals::check_own_slots`, one header load and one
-    /// compare. `receiver :=` the receiver; clobbers the flags and `guard`.
+    /// compare. `receiver` is kept; clobbers the flags and `guard`.
     pub(crate) fn check_own_slot_guard(
         &mut self,
-        argument_count: u16,
+        words: OwnSlotWords,
         receiver: Register,
         guard: Register,
         cold: Label,
@@ -5063,10 +5340,7 @@ impl MacroAssembler {
             "internal: the guard check keeps its receiver"
         );
         let layout = crate::heap::Heap::machine_layout();
-        let (guard_register, _) = crate::heap::Heap::own_slot_registers(argument_count);
-        let recorded = self.frame_slot(guard_register);
         let object_space = self.roles.object_space;
-        self.load_receiver(receiver, argument_count);
         self.jump_unless_object(receiver, cold);
         let assembler = &mut self.assembler;
         assembler.move_register(guard, receiver);
@@ -5088,13 +5362,13 @@ impl MacroAssembler {
         assembler.and_immediate(guard, layout.guard_mask);
         assembler.shift_left(guard, layout.tag_bits);
         assembler.or_immediate(guard, layout.small_integer_tag);
-        assembler.compare_memory(guard, recorded);
+        assembler.compare_memory(guard, words.guard);
         assembler.jump_if(Condition::NotEqual, cold);
     }
 
     /// `address :=` the address of the receiver's own slot `own_index` --
     /// mixin-relative, offset by the own slot base of the level the frame
-    /// was entered at (`frame_header::ENTERED_LEVEL`), read from that
+    /// was entered at (`own_slot_words`), read from that
     /// level's row of the application id table, as
     /// `Heap::activation_slot_base` reads it -- for a receiver in
     /// `receiver` whose guard `check_own_slot_guard` found the frame's.
@@ -5105,7 +5379,7 @@ impl MacroAssembler {
     /// and the idiom scratch register.
     pub(crate) fn load_own_slot_address(
         &mut self,
-        argument_count: u16,
+        words: OwnSlotWords,
         own_index: i32,
         receiver: Register,
         address: Register,
@@ -5117,11 +5391,9 @@ impl MacroAssembler {
             "internal: the own slot's idiom takes distinct registers"
         );
         let layout = crate::heap::Heap::machine_layout();
-        let (_, entered_level) = crate::heap::Heap::own_slot_registers(argument_count);
-        let entered_level = self.frame_slot(entered_level);
         let object_space = self.roles.object_space;
         let assembler = &mut self.assembler;
-        assembler.load(Width::Word64, address, entered_level);
+        assembler.load(Width::Word64, address, words.entered_level);
         assembler.shift_right_arithmetic(address, layout.tag_bits);
         self.load_application_row(address, failed);
         let assembler = &mut self.assembler;
@@ -5483,17 +5755,42 @@ impl MacroAssembler {
                 }
                 ColdPath::CheckedLeafCall {
                     label,
-                    leaf,
-                    arguments,
+                    call,
                     kind,
                     program_counter,
                     rejoin,
                 } => {
                     self.assembler.bind(label);
-                    self.call_leaf(leaf, arguments);
+                    self.call_instruction_leaf(call);
                     self.assembler.compare_immediate(self.roles.leaf_result, 0);
                     self.assembler.jump_if(Condition::Equal, rejoin);
                     self.exit(kind, program_counter);
+                }
+                ColdPath::InstructionLeafCall {
+                    label,
+                    call,
+                    answer,
+                    program_counter,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.call_instruction_leaf(call);
+                    let refused = self.assembler.label();
+                    let result = self.roles.leaf_result;
+                    self.assembler.compare_immediate(result, NO_VALUE_IMMEDIATE);
+                    self.assembler.jump_if(Condition::Equal, refused);
+                    match answer {
+                        LeafAnswer::Register(target) => {
+                            let target = self.temporary(target);
+                            self.assembler.move_register(target, result);
+                        }
+                        LeafAnswer::RecordedGuard(guard) => {
+                            self.assembler.store(Width::Word64, guard, result);
+                        }
+                    }
+                    self.assembler.jump(rejoin);
+                    self.assembler.bind(refused);
+                    self.exit(ExitKind::Reexecute, program_counter);
                 }
                 ColdPath::StackGrowth {
                     label,
@@ -5510,9 +5807,9 @@ impl MacroAssembler {
                     self.call_leaf(
                         leaf,
                         [
-                            Operand::Register(extent),
-                            Operand::Immediate(0),
-                            Operand::Immediate(0),
+                            LeafArgument::Register(extent),
+                            LeafArgument::Immediate(0),
+                            LeafArgument::Immediate(0),
                         ],
                     );
                     // A debug build's check of the handover: every scratch
@@ -6191,7 +6488,7 @@ mod encoding_tests {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
         macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls], &[]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6202,7 +6499,7 @@ mod encoding_tests {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
         macro_assembler.hold_values(&[], &roles.float_allocatable[..1]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6212,7 +6509,7 @@ mod encoding_tests {
         let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
         let survivors = roles.float_allocatable.len() - roles.float_survive_leaf_calls;
         macro_assembler.hold_values(&[], &roles.float_allocatable[survivors..]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6229,7 +6526,7 @@ mod encoding_tests {
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
-            [super::Operand::Immediate(0); 3],
+            [super::LeafArgument::Immediate(0); 3],
             roles.leaf_result,
             rejoin,
         );
@@ -6251,7 +6548,7 @@ mod encoding_tests {
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
-            [super::Operand::Immediate(0); 3],
+            [super::LeafArgument::Immediate(0); 3],
             held,
             rejoin,
         );
@@ -6271,7 +6568,7 @@ mod encoding_tests {
             macro_assembler.call_leaf_out_of_line(
                 label,
                 super::LeafIndex(0),
-                [super::Operand::Immediate(0); 3],
+                [super::LeafArgument::Immediate(0); 3],
                 roles.leaf_result,
                 rejoin,
             );
@@ -6286,7 +6583,7 @@ mod encoding_tests {
             let roles = Roles::of_abi(abi);
             let mut macro_assembler = super::MacroAssembler::new(abi);
             macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
-            macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+            macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
             let unheld = roles.allocatable[roles.survive_leaf_calls];
             assert_eq!(macro_assembler.temporary(unheld), unheld);
         }
@@ -6496,7 +6793,14 @@ mod tests {
         let [first] = scratch();
         let mut machine = Machine::new();
         let body = machine.body(|macro_assembler| {
-            macro_assembler.load_enclosing_object(first, 0, depth);
+            macro_assembler.load_enclosing_object(
+                first,
+                super::Operand::Slot(super::FrameSlot(crate::heap::Heap::receiver_register(0))),
+                super::Operand::Slot(super::FrameSlot(crate::heap::Heap::current_class_register(
+                    0,
+                ))),
+                depth,
+            );
             macro_assembler.store_frame_register(15, first);
             macro_assembler.exit(ExitKind::Reexecute, 0);
         });
@@ -7363,8 +7667,10 @@ mod tests {
                 macro_assembler.assembler().label(),
                 macro_assembler.assembler().label(),
             );
-            macro_assembler.check_own_slot_guard(0, first, second, cold);
-            macro_assembler.load_own_slot_address(0, own_index, first, third, second, failed);
+            let words = macro_assembler.own_slot_words(0);
+            macro_assembler.load_receiver(first, 0);
+            macro_assembler.check_own_slot_guard(words, first, second, cold);
+            macro_assembler.load_own_slot_address(words, own_index, first, third, second, failed);
             macro_assembler.assembler().load(
                 ns_assembler::Width::Word64,
                 fourth,

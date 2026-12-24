@@ -1507,7 +1507,7 @@ pub(crate) struct LeafFrame {
 
 /// The frame whose register 0 machine code holds at `frame_address`,
 /// running the body `code_address` lies in -- an address a leaf call's
-/// `Operand::CodeAddress` handed over (`JitState::body_at_code_address`)
+/// `LeafArgument::CodeAddress` handed over (`JitState::body_at_code_address`)
 /// -- stopped at `program_counter`, as a leaf it calls reads it: the
 /// stretch's entry frame as it is, a frame machine code pushed with its
 /// header written as the walk writes it, its caller left out, which no

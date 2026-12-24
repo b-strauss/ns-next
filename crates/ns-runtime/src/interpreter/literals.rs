@@ -65,6 +65,27 @@ pub(crate) fn literal_object<'gc>(
     object
 }
 
+/// The object of the literal the `LoadLiteral` at `program_counter` of
+/// `code` loads, one made once (`made_once`): its row's, or a new one for a
+/// body without rows. What the leaf answers machine code (`jit::leaves`),
+/// which raises no literal's error and evaluates nothing checked.
+#[cfg(ns_jit)]
+pub(crate) fn loaded_literal_object<'gc>(
+    mutator: &mut Mutator<'gc>,
+    code: &Rc<CompiledCode>,
+    program_counter: usize,
+) -> Value<'gc> {
+    if let Some(row) = code.body().literal_row(program_counter) {
+        return literal_object(mutator, code, row);
+    }
+    match code.instruction(program_counter) {
+        crate::bytecode::Instruction::LoadLiteral { literal, .. } => {
+            make_literal(mutator, &literal)
+        }
+        other => unreachable!("internal: a literal is loaded by {other:?}"),
+    }
+}
+
 /// A new object of `literal`, which `made_once` holds of.
 pub(crate) fn make_literal<'gc>(mutator: &mut Mutator<'gc>, literal: &Literal) -> Value<'gc> {
     match literal {

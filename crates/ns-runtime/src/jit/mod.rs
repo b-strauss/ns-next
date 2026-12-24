@@ -41,6 +41,8 @@ pub(crate) mod leaves;
 pub(crate) mod macro_assembler;
 #[cfg(ns_jit)]
 pub(crate) mod materialize;
+#[cfg(all(test, ns_jit))]
+mod operand_tests;
 pub(crate) mod optimizing;
 #[cfg(ns_jit)]
 pub(crate) mod sends;
@@ -3269,7 +3271,7 @@ impl JitState {
 
     /// The body an address inside the code lies in, by the byte before it
     /// as `body_at` looks it up -- an address `MacroAssembler::exit` or a
-    /// leaf call's `Operand::CodeAddress` handed over -- its method and its
+    /// leaf call's `LeafArgument::CodeAddress` handed over -- its method and its
     /// feedback base.
     ///
     /// Inline into every caller, `upgraded` with it: answered through
@@ -3288,7 +3290,7 @@ impl JitState {
         self.body_at_code_address(address)
     }
 
-    /// `body_of` for an address a leaf call's `Operand::CodeAddress`
+    /// `body_of` for an address a leaf call's `LeafArgument::CodeAddress`
     /// handed over: the address after the instruction that loaded it,
     /// never a call's return address, so `returns`, which could never
     /// answer it, is not probed on the way of every step, initializer and
@@ -12431,7 +12433,7 @@ mod tests {
         use crate::heap::Immediate;
         use crate::interpreter::FeedbackBase;
         use crate::interpreter::Interpreter;
-        use crate::jit::macro_assembler::{Abi, LeafIndex, MacroAssembler, Operand};
+        use crate::jit::macro_assembler::{Abi, LeafArgument, LeafIndex, MacroAssembler};
         use crate::jit::stubs::testing::run_in;
         use crate::jit::stubs::{ExitKind, MachineExit};
         use ns_memory::CodeOffset;
@@ -12739,7 +12741,7 @@ mod tests {
                 code: body_with_a_loop(),
             };
             let mut macro_assembler = MacroAssembler::new(Abi::host());
-            macro_assembler.call_leaf(LeafIndex(0), [Operand::Immediate(0); 3]);
+            macro_assembler.call_leaf(LeafIndex(0), [LeafArgument::Immediate(0); 3]);
             macro_assembler.exit(ExitKind::Reexecute, 0);
             let caller = macro_assembler.finish().expect("assembled");
             let zone = context.state.zone.as_mut().expect("a zone");

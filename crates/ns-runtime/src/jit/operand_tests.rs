@@ -1,0 +1,1141 @@
+//! The templates' operands (`macro_assembler::Operands`), each instruction
+//! run alone in machine code with every operand where no register it names
+//! lies, and compared with the interpreter.
+//!
+//! `Subject::check` is the harness: it lowers one instruction through
+//! `baseline::lower`, as baseline code and as optimized code -- there in an
+//! inlined scope, the frame register shifted, its operands in slots and then
+//! in machine registers --, with `Displaced` naming each operand's place.
+//! The registers the instruction names hold the dead word meanwhile, and the
+//! header's receiver and current class a word that is neither, so that a
+//! template or a leaf that reads one fails. The instruction done, the
+//! instructions after it run interpreted, so that what a case observes --
+//! the result, a field, an element of a vector -- is read by the interpreter
+//! in both runs. A new instruction whose template takes operands is one more
+//! case.
+
+use indoc::formatdoc;
+
+use super::baseline;
+use super::macro_assembler::{Abi, MacroAssembler, Operand};
+use super::optimizing::description::FrameSlot;
+use super::stubs::SavedRegisters;
+use super::{CompileSettings, Resumption, enter_machine_code, install_body};
+use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, Literal};
+use crate::compiler::Lowering;
+use crate::heap::{ActivationHeader, ActivationReference, Heap, Root, Word};
+use crate::interpreter::instantiate::InitializerBody;
+use crate::interpreter::{Arguments, HostSignal, HostStart, Interpreter, Mutator};
+use crate::types::{ActivationKind, Continuation};
+use crate::{SourceOrigin, Symbol, Value, ValueKind};
+
+/// Where a test has the instruction being lowered find its operands: each
+/// register it names, the header's receiver and current class among them,
+/// with the place its template is handed instead.
+#[derive(Clone, Debug)]
+pub(crate) struct Displaced {
+    places: Vec<(u16, Operand)>,
+}
+
+impl Displaced {
+    /// The place of the register `register`: every one the instruction
+    /// names is displaced.
+    pub(super) fn operand(&self, register: u16) -> Operand {
+        self.places
+            .iter()
+            .find(|(named, _)| *named == register)
+            .unwrap_or_else(|| {
+                panic!("a template asked for the operand {register}, which no case names")
+            })
+            .1
+    }
+
+    /// Each place that is a machine register, with the slot whose word it
+    /// starts with (`slot_of`).
+    pub(super) fn in_registers(&self) -> impl Iterator<Item = (FrameSlot, ns_assembler::Register)> {
+        self.places
+            .iter()
+            .zip(0u16..)
+            .filter_map(|((_, operand), index)| match operand {
+                Operand::Register(register) => Some((slot_of(index), *register)),
+                Operand::Slot(_) => None,
+            })
+    }
+}
+
+/// The first register a case's instructions may name.
+const FIRST: u16 = HEADER_REGISTERS;
+/// How many they may name.
+const NAMED: u16 = 8;
+/// The first slot operands are displaced to.
+const DISPLACED: u16 = FIRST + NAMED;
+/// The register 0 of the inlined scope the optimized runs lower in, past
+/// every operand's slot.
+const SCOPE: u16 = DISPLACED + NAMED + 3;
+/// The registers of a case's frame: the scope's header and the registers it
+/// names among them, so that a read of one is a read of the frame.
+const REGISTERS: u16 = SCOPE + FIRST + NAMED;
+
+/// The slot the place of this index starts in.
+fn slot_of(index: u16) -> FrameSlot {
+    assert!(index < NAMED + 3, "a case names few registers");
+    FrameSlot(DISPLACED + index)
+}
+
+/// Who runs the case's first instruction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tier {
+    Interpreter,
+    /// Baseline code, the operands in slots.
+    Baseline,
+    /// Optimized code in an inlined scope, the operands in slots.
+    OptimizedFromSlots,
+    /// The same, as many operands as fit in machine registers.
+    OptimizedFromRegisters,
+}
+
+/// What a case's frame starts with.
+struct Start {
+    receiver: Root,
+    current_class: Root,
+    kind: Kind,
+    /// The registers holding a value, the others dead.
+    registers: Vec<(u16, Root)>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// An initializer's part of its class's level, which names no method.
+    Level,
+    Factory,
+    /// A body-less declaration's own code.
+    Declaration,
+}
+
+/// Builds what a case's frame starts with.
+type StartOf<'case> = &'case dyn Fn(&mut Subject) -> Start;
+
+/// One instruction, and how what it did is read.
+struct Case<'case> {
+    name: &'static str,
+    /// The instruction, then those the interpreter observes it by.
+    instructions: Vec<Instruction>,
+    /// The registers the instruction reads, and the header's two if so.
+    reads: Vec<u16>,
+    result: Option<u16>,
+    /// Builds the frame's values, afresh for each run.
+    start: StartOf<'case>,
+    /// Whether the template exits for the interpreter to run the
+    /// instruction again.
+    declines: bool,
+    /// Whether the frame's recorded guard is dropped first, so that an
+    /// own-slot access takes its leaf.
+    drops_guard: bool,
+    /// Whether the literal table has no range for the body.
+    without_literal_rows: bool,
+}
+
+impl Default for Case<'_> {
+    fn default() -> Self {
+        Case {
+            name: "",
+            instructions: Vec::new(),
+            reads: Vec::new(),
+            result: None,
+            start: &|_| unreachable!("a case builds its frame"),
+            declines: false,
+            drops_guard: false,
+            without_literal_rows: false,
+        }
+    }
+}
+
+fn receiver() -> u16 {
+    Heap::receiver_register(0)
+}
+
+fn current_class() -> u16 {
+    Heap::current_class_register(0)
+}
+
+/// The module the cases' objects come from.
+struct Subject {
+    interpreter: Interpreter,
+    module: Root,
+    /// Whether only the cases that decline are run.
+    only_declines: bool,
+    /// How many cases ran.
+    checked: usize,
+}
+
+impl Subject {
+    fn new() -> Subject {
+        let slots: String = (0..300).map(|index| format!("slot{index} ")).collect();
+        let source = formatdoc! {"
+            class Subject = Value new () (
+              public class Plain = Object new (
+                |
+                  public first ::= 11.
+                  public second ::= 22.
+                |
+              ) ()
+              public class Wide = Object new (
+                |
+                  {slots}
+                |
+              ) ()
+              public class Constant of: anObject = Value new (
+                |
+                  public held = anObject.
+                |
+              ) ()
+              public class Mixed = Object new () ()
+              public class Applying = Object new <: Mixed () ()
+              public class Library = Object new () (
+                public class Marker = Object new () ()
+              )
+              public class Declared = Object new <: marker.
+              marker = (
+                ^Library new Marker
+              )
+              public vector = (
+                ^{{31. 32. 33}}
+              )
+              public text = (
+                ^'text'
+              )
+              public unshared = (
+                ^Plain new
+              )
+              public warm = (
+                ^self
+              )
+            )
+        "};
+        let module = ns_syntax::parse(&source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            source.as_str().into(),
+            SourceOrigin::File("test.ns".into()),
+        )
+        .unwrap_or_else(|_| panic!("the module resolves"));
+        let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        interpreter.set_jit_enabled(true);
+        // A case's body reads registers its frame starts with, which no
+        // compiled body does, so the analysis every trace of the stack asks
+        // (`bytecode::leftovers`) refuses it: no stress mode traces at a
+        // case's safepoints.
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress_moves(false);
+            interpreter.set_stress_collect(false);
+            interpreter.set_stress_scavenge(false);
+            interpreter.set_stress_suspend(false);
+        }
+        // The zone, which the first compile makes; nothing the cases run
+        // interpreted compiles after it.
+        interpreter.set_jit_stress(true);
+        let class = interpreter.load_module(&resolved);
+        let module = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        expect_ok(
+            interpreter.send(&module, Symbol::intern("warm"), &[]),
+            "warm",
+        );
+        interpreter.set_jit_stress(false);
+        Subject {
+            interpreter,
+            module,
+            only_declines: false,
+            checked: 0,
+        }
+    }
+
+    /// What `selector` answers, sent to `receiver`.
+    fn send(&mut self, receiver: &Root, selector: &str, arguments: &[Root]) -> Root {
+        expect_ok(
+            self.interpreter
+                .send(receiver, Symbol::intern(selector), arguments),
+            selector,
+        )
+    }
+
+    fn integer(&mut self, integer: i64) -> Root {
+        self.interpreter
+            .enter(|mutator| mutator.stash(Value::small_integer(integer)))
+    }
+
+    /// What the module itself answers to `selector`.
+    fn made(&mut self, selector: &str) -> Root {
+        let module = self.module();
+        self.send(&module, selector, &[])
+    }
+
+    fn module(&mut self) -> Root {
+        self.interpreter
+            .enter(|mutator| mutator.stash(mutator.fetch(&self.module)))
+    }
+
+    /// A frame running for `receiver` at the level of `current_class`.
+    fn in_level(receiver: Root, current_class: Root, registers: Vec<(u16, Root)>) -> Start {
+        Start {
+            receiver,
+            current_class,
+            kind: Kind::Level,
+            registers,
+        }
+    }
+
+    /// Runs `case` in every tier and holds each to the interpreter's
+    /// answer.
+    fn check(&mut self, case: &Case<'_>) {
+        if self.only_declines && !case.declines {
+            return;
+        }
+        self.checked += 1;
+        let interpreted = self.run(case, Tier::Interpreter);
+        for tier in [
+            Tier::Baseline,
+            Tier::OptimizedFromSlots,
+            Tier::OptimizedFromRegisters,
+        ] {
+            assert_eq!(
+                self.run(case, tier),
+                interpreted,
+                "{} in {tier:?}",
+                case.name
+            );
+        }
+    }
+
+    /// Runs `case`, its first instruction in `tier` and the rest
+    /// interpreted, and answers what it answered or the error it raised.
+    fn run(&mut self, case: &Case<'_>, tier: Tier) -> String {
+        let start = (case.start)(self);
+        let code = body_of(&case.instructions, &start);
+        self.interpreter
+            .set_literal_rows_refused(case.without_literal_rows);
+        let depth = self
+            .interpreter
+            .enter(|mutator| mutator.heap.activation_depth());
+        let ran = self.interpreter.enter(|mutator| {
+            let activation = push(mutator, &start, &code);
+            if case.drops_guard {
+                mutator
+                    .heap
+                    .activation_record_guard(activation, crate::mixin::DispatchId::NONE);
+            }
+            if tier == Tier::Interpreter {
+                return Ran::GoesOn(activation);
+            }
+            run_first_in_machine_code(mutator, activation, &code, &start, case, tier)
+        });
+        match ran {
+            Ran::Returned(value) => value,
+            Ran::GoesOn(activation) => {
+                match self
+                    .interpreter
+                    .run_from_host(HostStart::Run(activation), depth)
+                {
+                    Ok(answer) => self
+                        .interpreter
+                        .enter(|mutator| rendered(mutator, mutator.fetch(&answer))),
+                    Err(HostSignal::Error(error)) => format!("raised {}", error.message),
+                    Err(HostSignal::Return) => panic!("{}: a return left the run", case.name),
+                }
+            }
+        }
+    }
+}
+
+/// How a case's frame goes on after its first instruction.
+enum Ran {
+    /// Interpreted, from this frame's first instruction.
+    GoesOn(ActivationReference),
+    /// Not at all: the instruction returned this value.
+    Returned(String),
+}
+
+/// The frame `start` describes, pushed to run `code`.
+fn push<'gc>(
+    mutator: &mut Mutator<'gc>,
+    start: &Start,
+    code: &std::rc::Rc<CompiledCode>,
+) -> ActivationReference {
+    let class = mutator
+        .fetch(&start.current_class)
+        .as_object()
+        .expect("a class object");
+    let kind = match start.kind {
+        Kind::Level => ActivationKind::Initializer(class, InitializerBody::OwnPart),
+        Kind::Factory => ActivationKind::Factory(class),
+        Kind::Declaration => ActivationKind::Initializer(class, InitializerBody::Full),
+    };
+    let feedback_base = mutator.feedback_base_for(code);
+    let header = ActivationHeader {
+        receiver: mutator.fetch(&start.receiver),
+        current_class: Some(class),
+        kind,
+        method: None,
+        feedback_base,
+        code: std::rc::Rc::clone(code),
+        then: Continuation::Deliver,
+        counted: true,
+    };
+    let Ok(activation) = mutator.heap.push_activation(
+        header,
+        Arguments::Values(&[].as_slice()),
+        usize::from(REGISTERS - HEADER_REGISTERS),
+    ) else {
+        panic!("the stack has room for one frame");
+    };
+    for (register, value) in &start.registers {
+        let value = mutator.fetch(value);
+        mutator
+            .heap
+            .activation_set_local(activation, *register, value);
+    }
+    activation
+}
+
+/// A word of the frame's header a template of an instruction with operands
+/// has no business with, in the receiver's and the current class's places.
+const NO_OPERAND: i64 = 0x5EED;
+
+/// Runs the first instruction of `code` in machine code in the frame
+/// `activation`, its operands displaced as `tier` has them. Once it is done
+/// the frame is replaced by one that runs the case's other instructions, its
+/// registers as the interpreter would have left them; where it declined, the
+/// frame is put back, to run the instruction again.
+fn run_first_in_machine_code(
+    mutator: &mut Mutator<'_>,
+    activation: ActivationReference,
+    code: &std::rc::Rc<CompiledCode>,
+    start: &Start,
+    case: &Case<'_>,
+    tier: Tier,
+) -> Ran {
+    let mut macro_assembler = MacroAssembler::new(Abi::host());
+    macro_assembler.set_count_back_edges(false);
+    let roles = macro_assembler.roles();
+    let mut free: Vec<ns_assembler::Register> = roles
+        .allocatable
+        .iter()
+        .copied()
+        .filter(|register| roles.takes_operand(*register))
+        .collect();
+    assert!(free.len() >= 3, "every convention holds three operands");
+    let named: Vec<u16> = case
+        .result
+        .into_iter()
+        .chain(case.reads.iter().copied())
+        .collect();
+    let displaced = Displaced {
+        places: named
+            .iter()
+            .zip(0u16..)
+            .map(|(register, index)| {
+                let place = match (tier, free.is_empty()) {
+                    (Tier::OptimizedFromRegisters, false) => Operand::Register(free.remove(0)),
+                    _ => Operand::Slot(slot_of(index)),
+                };
+                (*register, place)
+            })
+            .collect(),
+    };
+    let shift = if tier == Tier::Baseline { 0 } else { SCOPE };
+
+    // The operands' words into their slots, a result's place among them,
+    // which starts with a word of its own.
+    let physical: Vec<u64> = (0..REGISTERS)
+        .map(|index| mutator.heap.physical_word(activation, index))
+        .collect();
+    let mut words = vec![Word::DEAD_REGISTER_BITS; usize::from(REGISTERS)];
+    let header = usize::from(FIRST);
+    words[..header].copy_from_slice(&physical[..header]);
+    let no_operand = mutator
+        .heap
+        .machine_word_of(Value::small_integer(NO_OPERAND));
+    let mut started = Vec::new();
+    for (register, index) in named.iter().zip(0u16..) {
+        let is_result = index == 0 && case.result.is_some();
+        let word = if is_result {
+            no_operand
+        } else {
+            physical[usize::from(*register)]
+        };
+        words[usize::from(slot_of(index).0)] = word;
+        started.push(word);
+    }
+    for register in [receiver(), current_class()] {
+        words[usize::from(register)] = no_operand;
+    }
+    if shift > 0 {
+        let scope = usize::from(shift);
+        let (own, inlined) = words.split_at_mut(scope);
+        inlined[..header].copy_from_slice(&own[..header]);
+        // The physical frame's own guard and level are another body's.
+        let (guard, level) = Heap::own_slot_registers(0);
+        for register in [guard, level] {
+            own[usize::from(register)] = no_operand;
+        }
+    }
+    for (word, index) in words.iter().zip(0u16..) {
+        mutator.heap.set_physical_word(activation, index, *word);
+    }
+
+    let literal_base = mutator.heap.literal_base(code);
+    assert_eq!(
+        literal_base.is_none(),
+        case.without_literal_rows || code.body().literal_row(0).is_none(),
+        "{}: a literal has a row unless the case refuses it",
+        case.name
+    );
+    let feedback_base = mutator.feedback_base_for(code);
+    let settings = CompileSettings {
+        counting: false,
+        futures_exit: false,
+        annotate: false,
+        literal_base,
+    };
+    let body = baseline::compile_displaced(
+        code,
+        macro_assembler,
+        feedback_base,
+        literal_base,
+        &displaced,
+        shift,
+    )
+    .unwrap_or_else(|_| panic!("{}: the instruction assembles", case.name));
+    let offset = body.map.starts()[0];
+    let Ok(index) = install_body(
+        &mut mutator.jit,
+        code,
+        None,
+        feedback_base,
+        body,
+        settings,
+        None,
+    ) else {
+        panic!("{}: the zone has room for one instruction", case.name);
+    };
+    let entry = ns_memory::CodeOffset(mutator.jit.bodies[index as usize].start + offset);
+    let register_base = mutator.heap.activation_register_base(activation);
+    let resumption = enter_machine_code(mutator, activation, register_base, entry);
+
+    let program_counter = match resumption {
+        Resumption::Returned { value } => {
+            assert!(!case.declines, "{}: the instruction declines", case.name);
+            // The return took the count back, which the pop takes too.
+            mutator.heap.adjust_counted_depth(1);
+            mutator.heap.pop_activation(activation);
+            let value = mutator.heap.machine_value(value);
+            return Ran::Returned(rendered(mutator, value));
+        }
+        Resumption::Interpreted {
+            activation: innermost,
+            program_counter,
+        } => {
+            assert!(innermost.same(activation), "{}: one frame", case.name);
+            program_counter
+        }
+        Resumption::Safepoint { .. } => panic!("{}: nothing polls", case.name),
+    };
+    assert_eq!(
+        program_counter,
+        u32::from(!case.declines),
+        "{} in {tier:?}: declined at 0, done at 1",
+        case.name
+    );
+    // Each operand's place as machine code left it: one read is unchanged,
+    // and so is a result's after a decline.
+    let left: Vec<u64> = displaced
+        .places
+        .iter()
+        .map(|(_, operand)| match operand {
+            Operand::Slot(slot) => mutator.heap.physical_word(activation, slot.0),
+            Operand::Register(register) => {
+                mutator.jit.block.get(SavedRegisters::word_of(register.0))
+            }
+        })
+        .collect();
+    let written = usize::from(case.result.is_some() && !case.declines);
+    assert_eq!(
+        left[written..],
+        started[written..],
+        "{} in {tier:?}: every operand read is as it was",
+        case.name
+    );
+    for (word, index) in words.iter().zip(0u16..).skip(header) {
+        // The scope's own header holds the guard an own-slot access records.
+        let in_a_header = (SCOPE..SCOPE + FIRST).contains(&index);
+        let is_a_place = (DISPLACED..SCOPE).contains(&index);
+        assert!(
+            in_a_header || is_a_place || mutator.heap.physical_word(activation, index) == *word,
+            "{} in {tier:?}: register {index} is written, which is no operand's",
+            case.name
+        );
+    }
+    for (word, index) in physical.iter().zip(0u16..) {
+        mutator.heap.set_physical_word(activation, index, *word);
+    }
+    if case.declines {
+        return Ran::GoesOn(activation);
+    }
+    // A run starts at its frame's first instruction.
+    mutator.heap.pop_activation(activation);
+    let observing = push(mutator, start, &body_of(&case.instructions[1..], start));
+    if let Some(result) = case.result {
+        mutator.heap.set_physical_word(observing, result, left[0]);
+    }
+    Ran::GoesOn(observing)
+}
+
+/// The body of `instructions`, as `start`'s kind of code.
+fn body_of(instructions: &[Instruction], start: &Start) -> std::rc::Rc<CompiledCode> {
+    let code = std::rc::Rc::new(CompiledCode::new(
+        CodeKind::Initializer,
+        instructions.to_vec(),
+        0,
+        REGISTERS,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    ));
+    if matches!(start.kind, Kind::Declaration) {
+        code.mark_declaration_code();
+    }
+    code
+}
+
+/// `value` as a case compares it: an `Array` by its elements, any other by
+/// its description, an object under construction as one.
+fn rendered<'gc>(mutator: &Mutator<'gc>, value: Value<'gc>) -> String {
+    match value.kind() {
+        ValueKind::Object(array) if mutator.heap.array_element_count(array).is_some() => {
+            let elements: Vec<String> = mutator
+                .heap
+                .array_elements(array)
+                .into_iter()
+                .flatten()
+                .map(|element| rendered(mutator, element))
+                .collect();
+            format!("[{}]", elements.join(" "))
+        }
+        _ => {
+            let unfinished = value
+                .as_object()
+                .is_some_and(|object| mutator.heap.object_under_construction(object));
+            let state = if unfinished {
+                " under construction"
+            } else {
+                ""
+            };
+            format!("{}{state}", mutator.heap.describe(value))
+        }
+    }
+}
+
+fn expect_ok(result: crate::interpreter::HostResult, what: &str) -> Root {
+    match result {
+        Ok(value) => value,
+        Err(HostSignal::Error(error)) => panic!("{what}: {}", error.message),
+        Err(HostSignal::Return) => panic!("{what}: a return left the run"),
+    }
+}
+
+/// The registers the cases name.
+const FIRST_LOCAL: u16 = FIRST;
+const SECOND_LOCAL: u16 = FIRST + 1;
+const THIRD_LOCAL: u16 = FIRST + 2;
+const FOURTH_LOCAL: u16 = FIRST + 3;
+const FIFTH_LOCAL: u16 = FIRST + 4;
+
+fn returns(register: u16) -> Instruction {
+    Instruction::Return { register }
+}
+
+/// Every case of the instructions whose templates take operands.
+fn check_every_case(subject: &mut Subject) {
+    literals(subject);
+    vectors(subject);
+    enclosing_objects(subject);
+    own_slots(subject);
+    instances(subject);
+    clauses(subject);
+}
+
+/// A frame of the module's own method whose registers hold small integers.
+fn plain(subject: &mut Subject) -> Start {
+    let (receiver, class) = (subject.made("Plain"), subject.made("Plain"));
+    let registers = [
+        FIRST_LOCAL,
+        SECOND_LOCAL,
+        THIRD_LOCAL,
+        FOURTH_LOCAL,
+        FIFTH_LOCAL,
+    ]
+    .iter()
+    .zip(1i64..)
+    .map(|(register, integer)| (*register, subject.integer(integer)))
+    .collect();
+    Subject::in_level(receiver, class, registers)
+}
+
+fn literals(subject: &mut Subject) {
+    for (name, literal, without_literal_rows) in [
+        ("a string's literal", Literal::String("abc".into()), false),
+        (
+            "a string's literal without a row",
+            Literal::String("abc".into()),
+            true,
+        ),
+        ("a boxed float's literal", Literal::Float(1e300), false),
+    ] {
+        subject.check(&Case {
+            name,
+            instructions: vec![
+                Instruction::LoadLiteral {
+                    destination: FIRST_LOCAL,
+                    literal,
+                },
+                returns(FIRST_LOCAL),
+            ],
+            result: Some(FIRST_LOCAL),
+            start: &plain,
+            without_literal_rows,
+            ..Case::default()
+        });
+    }
+}
+
+fn vectors(subject: &mut Subject) {
+    for size in [0, 3, 300] {
+        subject.check(&Case {
+            name: "MakeVector",
+            instructions: vec![
+                Instruction::MakeVector {
+                    destination: FIRST_LOCAL,
+                    size,
+                },
+                returns(FIRST_LOCAL),
+            ],
+            result: Some(FIRST_LOCAL),
+            start: &plain,
+            ..Case::default()
+        });
+    }
+    for elements in [
+        vec![],
+        vec![SECOND_LOCAL],
+        vec![
+            FIRST_LOCAL,
+            SECOND_LOCAL,
+            THIRD_LOCAL,
+            FOURTH_LOCAL,
+            FIFTH_LOCAL,
+        ],
+    ] {
+        subject.check(&Case {
+            name: "MakeArray",
+            instructions: vec![
+                Instruction::MakeArray {
+                    destination: FIFTH_LOCAL + 1,
+                    element_registers: elements.clone(),
+                },
+                returns(FIFTH_LOCAL + 1),
+            ],
+            reads: elements,
+            result: Some(FIFTH_LOCAL + 1),
+            start: &plain,
+            ..Case::default()
+        });
+    }
+    let with_a_vector = |subject: &mut Subject| {
+        let mut start = plain(subject);
+        start.registers[0].1 = subject.made("vector");
+        start
+    };
+    for (name, index, declines) in [
+        ("LoadVector", 1, false),
+        ("LoadVector past the vector's end", 9, true),
+    ] {
+        subject.check(&Case {
+            name,
+            instructions: vec![
+                Instruction::LoadVector {
+                    destination: SECOND_LOCAL,
+                    vector: FIRST_LOCAL,
+                    index,
+                },
+                returns(SECOND_LOCAL),
+            ],
+            reads: vec![FIRST_LOCAL],
+            result: Some(SECOND_LOCAL),
+            start: &with_a_vector,
+            declines,
+            ..Case::default()
+        });
+        subject.check(&Case {
+            name: "StoreVector",
+            instructions: vec![
+                Instruction::StoreVector {
+                    vector: FIRST_LOCAL,
+                    index,
+                    source: THIRD_LOCAL,
+                },
+                returns(FIRST_LOCAL),
+            ],
+            reads: vec![FIRST_LOCAL, THIRD_LOCAL],
+            start: &with_a_vector,
+            declines,
+            ..Case::default()
+        });
+    }
+    subject.check(&Case {
+        name: "LoadVector of no vector",
+        instructions: vec![
+            Instruction::LoadVector {
+                destination: SECOND_LOCAL,
+                vector: FIRST_LOCAL,
+                index: 0,
+            },
+            returns(SECOND_LOCAL),
+        ],
+        reads: vec![FIRST_LOCAL],
+        result: Some(SECOND_LOCAL),
+        start: &plain,
+        declines: true,
+        ..Case::default()
+    });
+}
+
+fn enclosing_objects(subject: &mut Subject) {
+    let in_a_method = |subject: &mut Subject| {
+        let class = subject.made("Plain");
+        let receiver = subject.send(&class, "new", &[]);
+        Subject::in_level(receiver, class, Vec::new())
+    };
+    let in_a_declaration = |subject: &mut Subject| {
+        let class = subject.made("Declared");
+        let receiver = subject.send(&class, "new", &[]);
+        Start {
+            kind: Kind::Declaration,
+            ..Subject::in_level(receiver, class, Vec::new())
+        }
+    };
+    for depth in 0..3 {
+        for (name, start) in [
+            ("LoadEnclosingObject", &in_a_method as StartOf<'_>),
+            (
+                "LoadEnclosingObject in a declaration's own code",
+                &in_a_declaration,
+            ),
+        ] {
+            subject.check(&Case {
+                name,
+                instructions: vec![
+                    Instruction::LoadEnclosingObject {
+                        destination: FIRST_LOCAL,
+                        depth,
+                    },
+                    returns(FIRST_LOCAL),
+                ],
+                reads: vec![receiver(), current_class()],
+                result: Some(FIRST_LOCAL),
+                start,
+                ..Case::default()
+            });
+        }
+    }
+}
+
+fn own_slots(subject: &mut Subject) {
+    let with_its_level = |subject: &mut Subject| {
+        let class = subject.made("Plain");
+        let receiver = subject.send(&class, "new", &[]);
+        let registers = vec![
+            (FIRST_LOCAL, subject.integer(5)),
+            (SECOND_LOCAL, subject.integer(6)),
+        ];
+        Subject::in_level(receiver, class, registers)
+    };
+    let without_its_level = |subject: &mut Subject| {
+        let class = subject.made("Plain");
+        let receiver = subject.module();
+        let registers = vec![
+            (FIRST_LOCAL, subject.integer(5)),
+            (SECOND_LOCAL, subject.integer(6)),
+        ];
+        Subject::in_level(receiver, class, registers)
+    };
+    let starts: [(StartOf<'_>, bool, bool); 3] = [
+        (&with_its_level, false, false),
+        (&with_its_level, true, false),
+        (&without_its_level, false, true),
+    ];
+    for (start, drops_guard, declines) in starts {
+        let case = |name, first, result, reads| Case {
+            name,
+            instructions: first,
+            reads,
+            result,
+            start,
+            declines,
+            drops_guard,
+            ..Case::default()
+        };
+        subject.check(&case(
+            "LoadOwnSlot",
+            vec![
+                Instruction::LoadOwnSlot {
+                    destination: SECOND_LOCAL,
+                    own_index: 1,
+                },
+                returns(SECOND_LOCAL),
+            ],
+            Some(SECOND_LOCAL),
+            vec![receiver()],
+        ));
+        subject.check(&case(
+            "ReturnSlotIfFilled",
+            vec![
+                Instruction::ReturnSlotIfFilled { own_index: 1 },
+                returns(SECOND_LOCAL),
+            ],
+            None,
+            vec![receiver()],
+        ));
+        let read_back = Instruction::LoadOwnSlot {
+            destination: SECOND_LOCAL,
+            own_index: 1,
+        };
+        for initialize in [
+            Instruction::InitializeSlot {
+                source: FIRST_LOCAL,
+                own_index: 1,
+            },
+            Instruction::InitializeSlotProvisionally {
+                source: FIRST_LOCAL,
+                own_index: 1,
+            },
+        ] {
+            subject.check(&case(
+                "InitializeSlot",
+                vec![initialize, read_back.clone(), returns(SECOND_LOCAL)],
+                None,
+                vec![receiver(), FIRST_LOCAL],
+            ));
+        }
+    }
+    // §3.1.1: a value's slot, whose store its class checks.
+    let in_a_value = |held: &'static str| {
+        move |subject: &mut Subject| {
+            let class = subject.made("Constant");
+            let five = subject.integer(5);
+            let receiver = subject.send(&class, "of:", &[five]);
+            let held = subject.made(held);
+            Subject::in_level(receiver, class, vec![(FIRST_LOCAL, held)])
+        }
+    };
+    let (of_a_value, of_no_value) = (in_a_value("text"), in_a_value("unshared"));
+    for (start, declines) in [(&of_a_value as StartOf<'_>, false), (&of_no_value, true)] {
+        subject.check(&Case {
+            name: "InitializeSlot of a value",
+            instructions: vec![
+                Instruction::InitializeSlot {
+                    source: FIRST_LOCAL,
+                    own_index: 0,
+                },
+                Instruction::LoadOwnSlot {
+                    destination: SECOND_LOCAL,
+                    own_index: 0,
+                },
+                returns(SECOND_LOCAL),
+            ],
+            reads: vec![receiver(), FIRST_LOCAL],
+            start,
+            declines,
+            ..Case::default()
+        });
+    }
+}
+
+fn instances(subject: &mut Subject) {
+    let factory_of = |class: &'static str| {
+        move |subject: &mut Subject| {
+            let class_object = subject.made(class);
+            Start {
+                kind: Kind::Factory,
+                ..Subject::in_level(class_object, subject.made(class), Vec::new())
+            }
+        }
+    };
+    let (plain_class, wide, constant) = (
+        factory_of("Plain"),
+        factory_of("Wide"),
+        factory_of("Constant"),
+    );
+    let no_class = |subject: &mut Subject| Start {
+        receiver: subject.integer(4),
+        ..factory_of("Plain")(subject)
+    };
+    let starts: [(StartOf<'_>, bool); 4] = [
+        (&plain_class, false),
+        (&wide, false),
+        (&constant, false),
+        (&no_class, true),
+    ];
+    for (start, declines) in starts {
+        subject.check(&Case {
+            name: "AllocateInstance",
+            instructions: vec![
+                Instruction::AllocateInstance {
+                    destination: FIRST_LOCAL,
+                },
+                returns(FIRST_LOCAL),
+            ],
+            reads: vec![receiver()],
+            result: Some(FIRST_LOCAL),
+            start,
+            declines,
+            ..Case::default()
+        });
+    }
+    let with_an_instance = |subject: &mut Subject| {
+        let class = subject.made("Constant");
+        let instance = subject.interpreter.enter(|mutator| {
+            let receiver = mutator.fetch(&class);
+            let Ok(instance) = mutator.allocate_instance(receiver) else {
+                panic!("the class is instantiated");
+            };
+            mutator.stash(instance)
+        });
+        let receiver = subject.module();
+        Subject::in_level(receiver, class, vec![(FIRST_LOCAL, instance)])
+    };
+    subject.check(&Case {
+        name: "CompleteInstance",
+        instructions: vec![
+            Instruction::CompleteInstance {
+                instance: FIRST_LOCAL,
+            },
+            returns(FIRST_LOCAL),
+        ],
+        reads: vec![FIRST_LOCAL],
+        start: &with_an_instance,
+        ..Case::default()
+    });
+}
+
+fn clauses(subject: &mut Subject) {
+    let start = |subject: &mut Subject| {
+        let class = subject.made("Applying");
+        let receiver = subject.send(&class, "new", &[]);
+        let registers = vec![(FIRST_LOCAL, subject.integer(5))];
+        Subject::in_level(receiver, class, registers)
+    };
+    for (selector, declines) in [("new", false), ("other", true)] {
+        subject.check(&Case {
+            name: "CheckAppliedClause",
+            instructions: vec![
+                Instruction::CheckAppliedClause {
+                    steps: 1,
+                    selector: Symbol::intern(selector),
+                },
+                returns(FIRST_LOCAL),
+            ],
+            reads: vec![current_class()],
+            start: &start,
+            declines,
+            ..Case::default()
+        });
+    }
+}
+
+/// Every template takes its operands from the places it is handed, in
+/// baseline and in optimized code, and answers the interpreter's result.
+// spec: vm.machine.leaf-contract
+#[test]
+fn every_template_with_operands_answers_the_interpreters_result() {
+    check_every_case(&mut Subject::new());
+}
+
+/// A template that declines, by itself or because its leaf refused, exits
+/// with every operand it read as it was, in a slot and in a machine
+/// register, and with its result's place not written, so that the exit's
+/// description still names each value and the interpreter runs the
+/// instruction again (`run_first_in_machine_code` compares them).
+// spec: vm.machine.decline-before-write
+#[test]
+fn a_leaf_that_declines_leaves_every_operand_unchanged() {
+    let mut subject = Subject::new();
+    subject.only_declines = true;
+    check_every_case(&mut subject);
+    assert!(subject.checked >= 10, "the declining cases ran");
+}
+
+/// A copy of `middle:` with `made` inlined in it, whose `MakeArray` finds its
+/// first elements in machine registers. `made`'s registers are numbered
+/// from its own scope, and the register the first element lies in has, as a
+/// number of the physical frame's, that of a later element's in the scope:
+/// each element must be the value of the register the instruction names in
+/// its own scope. `middle:` is too heavy to be inlined itself and holds
+/// little else, so that registers an operand may lie in are left.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn an_inlined_scopes_operands_are_its_own_registers() {
+    const ELEMENTS: usize = 24;
+    const ROUNDS: usize = 30_000;
+    let constants: Vec<String> = (2..ELEMENTS).map(|index| index.to_string()).collect();
+    let source = formatdoc! {"
+        class Subject = Object new (
+          |
+            first ::= 0.
+            second = 1.
+          |
+        ) (
+          made = (
+            ^{{first. second. {}}}
+          )
+          middle: value = (
+            value < 0 ifTrue: [
+              ^{{{}}}
+            ].
+            ^self made
+          )
+          public run = (
+            |
+              round ::= 0.
+              last
+            |
+            [round < {ROUNDS}] whileTrue: [
+              first:: round.
+              last:: self middle: round.
+              round:: round + 1.
+            ].
+            ^last
+          )
+        )
+    ", constants.join(". "), ["0"; 60].join(". ")};
+    let module = ns_syntax::parse(&source).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        source.as_str().into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let made = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let read = interpreter.enter(|mutator| rendered(mutator, mutator.fetch(&made)));
+    assert_eq!(
+        read,
+        format!("[{} 1 {}]", ROUNDS - 1, constants.join(" ")),
+        "an element is not the value of the callee's own register"
+    );
+}

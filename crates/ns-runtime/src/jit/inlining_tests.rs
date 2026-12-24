@@ -326,15 +326,48 @@ const NESTED: &str = indoc! {"
     )
 "};
 
-/// `middle:` reads a string literal, which machine code loads through the
-/// generic leaf (`leaves::step`), inside its scope inlined into `outer:`,
-/// the literal table refusing the body a range
-/// (`Interpreter::set_literal_rows_refused`): with a row, the literal
-/// would be read from it, with no leaf.
+/// `middle:` sends `three` to receivers of more classes than a site's
+/// entries hold, inside its scope inlined into `outer:`: with a global cache
+/// of two entries the send keeps missing, and its miss leaf reads the
+/// sending frame (`materialize::sender_leaf_frame`).
 const LEAF_IN_A_CALLEE: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      |
+        receivers = {First new. Second new. Third new. Fourth new. Fifth new. Sixth new}.
+      |
+    ) (
+      class First = Object new () (
+        public three = (
+          ^3
+        )
+      )
+      class Second = Object new () (
+        public three = (
+          ^3
+        )
+      )
+      class Third = Object new () (
+        public three = (
+          ^3
+        )
+      )
+      class Fourth = Object new () (
+        public three = (
+          ^3
+        )
+      )
+      class Fifth = Object new () (
+        public three = (
+          ^3
+        )
+      )
+      class Sixth = Object new () (
+        public three = (
+          ^3
+        )
+      )
       middle: value = (
-        ^'abc' size + value
+        ^value + (receivers at: value \\\\ 6 + 1) three
       )
       outer: value = (
         ^self middle: value
@@ -380,9 +413,10 @@ fn run_recording(source: &str, deopt: bool, sends: &[(&str, &str)]) -> Recording
     run_recording_after(source, (false, deopt), sends)
 }
 
-/// `run_recording`, `run` run once before with no stress mode of the
-/// test's own and nothing recorded when `warmed`, so that the caches hold
-/// what every send of a run reaches before the first body is optimized.
+/// `run_recording`, `run` run once before with nothing recorded when
+/// `warmed`, no body optimized by a stress mode of the test's or of the
+/// process, so that the caches hold what every send of a run reaches before
+/// the first body is optimized.
 fn run_recording_after(
     source: &str,
     (warmed, deopt): (bool, bool),
@@ -422,6 +456,9 @@ fn run_recording_configured(
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     if warmed {
+        // Under the optimize stress mode this run would optimize each body
+        // before its caches hold what the plans of the recorded run read.
+        interpreter.set_optimize_stress(false);
         expect_ok(
             interpreter.send(&instance, Symbol::intern("run"), &[]),
             "run",
@@ -715,9 +752,9 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
 }
 
 /// A leaf called inside an inlined scope runs in that scope's frame, its
-/// header written as the walk writes it: the generic leaf loading
-/// `middle:`'s string literal reads `middle:`'s body at its own program
-/// counter, never `outer:`'s, and the answer is the interpreter's.
+/// header written as the walk writes it: the miss leaf of `middle:`'s send of
+/// `three` reads `middle:`'s body at that send, never `outer:`'s, and the
+/// answer is the interpreter's.
 // spec: vm.machine.inlined-callee-ends-sender-bindings
 #[test]
 fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
@@ -728,12 +765,12 @@ fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
         ..
     } = run_recording_configured(
         LEAF_IN_A_CALLEE,
-        (false, false),
-        &[("middle:", "size")],
-        |interpreter| interpreter.set_literal_rows_refused(true),
+        (true, false),
+        &[("middle:", "three")],
+        |interpreter| interpreter.set_global_cache_size(2),
     );
     assert_eq!(answer, sum_of_indices(3));
-    let [(middle, size_send)] = sends[..] else {
+    let [(middle, three)] = sends[..] else {
         panic!("one send");
     };
     let in_middle: Vec<&RecordedFrame> = recorder
@@ -746,10 +783,7 @@ fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
     for frame in in_middle {
         assert_eq!(frame.selector, Some(Symbol::intern("middle:")));
         assert_eq!(frame.code, middle);
-        assert!(
-            frame.program_counter < size_send,
-            "the literal's load, before the send"
-        );
+        assert_eq!(frame.program_counter, three, "at the send that missed");
     }
 }
 

@@ -12,7 +12,7 @@ use ns_assembler::{Assembled, Condition, Memory, Width};
 use ns_memory::{ENTRY_BLOCK_WORDS, EntryBlock};
 
 use super::leaves::Leaf;
-use super::macro_assembler::{Abi, MacroAssembler, Operand, RAW_WORDS_MASK};
+use super::macro_assembler::{Abi, LeafArgument, MacroAssembler, RAW_WORDS_MASK};
 use crate::heap::machine_words::MachineWord;
 
 /// The words of the entry block, by index. `CodeZone::enter` writes the
@@ -638,9 +638,9 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     macro_assembler.call_leaf(
         Leaf::WalkExit.index(),
         [
-            Operand::Block(BlockWord::WalkCursor),
-            Operand::Register(roles.exit_kind()),
-            Operand::Immediate(0),
+            LeafArgument::Block(BlockWord::WalkCursor),
+            LeafArgument::Register(roles.exit_kind()),
+            LeafArgument::Immediate(0),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -655,9 +655,9 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     macro_assembler.call_leaf(
         Leaf::MaterializeFrame.index(),
         [
-            Operand::Immediate(0),
-            Operand::Immediate(0),
-            Operand::Immediate(0),
+            LeafArgument::Immediate(0),
+            LeafArgument::Immediate(0),
+            LeafArgument::Immediate(0),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -669,9 +669,9 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     macro_assembler.call_leaf(
         Leaf::MaterializeInnermost.index(),
         [
-            Operand::Block(BlockWord::ExitCodeAddress),
-            Operand::Block(BlockWord::ExitKind),
-            Operand::Block(BlockWord::ExitProgramCounter),
+            LeafArgument::Block(BlockWord::ExitCodeAddress),
+            LeafArgument::Block(BlockWord::ExitKind),
+            LeafArgument::Block(BlockWord::ExitProgramCounter),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -728,9 +728,9 @@ pub(crate) fn assemble_cut_stub(abi: Abi) -> Assembled {
     macro_assembler.call_leaf(
         Leaf::Cut.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Register(answer),
-            Operand::Register(roles.return_address),
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(answer),
+            LeafArgument::Register(roles.return_address),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -746,9 +746,9 @@ pub(crate) fn assemble_cut_stub(abi: Abi) -> Assembled {
     macro_assembler.call_leaf(
         Leaf::CutFrame.index(),
         [
-            Operand::Register(slot),
-            Operand::Immediate(0),
-            Operand::Immediate(0),
+            LeafArgument::Register(slot),
+            LeafArgument::Immediate(0),
+            LeafArgument::Immediate(0),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -799,9 +799,9 @@ pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
     macro_assembler.call_leaf(
         Leaf::Miss.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Register(roles.return_address),
-            Operand::Immediate(0),
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(roles.return_address),
+            LeafArgument::Immediate(0),
         ],
     );
     let answer = roles.leaf_result;
@@ -1306,7 +1306,7 @@ mod tests {
     use super::testing::Machine;
     use super::{BlockWord, ExitKind, MachineExit, SavedRegisters};
     use crate::jit::macro_assembler::{
-        Abi, LeafIndex, MacroAssembler, Operand, Roles, leaf_call_argument_registers,
+        Abi, LeafArgument, LeafIndex, MacroAssembler, Roles, leaf_call_argument_registers,
     };
 
     /// The host's first `COUNT` scratch registers, in the roles' order:
@@ -1538,9 +1538,9 @@ mod tests {
             macro_assembler.call_leaf(
                 LeafIndex(0),
                 [
-                    Operand::Immediate(5),
-                    Operand::Immediate(6),
-                    Operand::Immediate(7),
+                    LeafArgument::Immediate(5),
+                    LeafArgument::Immediate(6),
+                    LeafArgument::Immediate(7),
                 ],
             );
             let result = macro_assembler.roles().leaf_result;
@@ -1590,9 +1590,9 @@ mod tests {
             macro_assembler.call_leaf(
                 LeafIndex(0),
                 [
-                    Operand::Register(third),
-                    Operand::Register(first),
-                    Operand::Register(second),
+                    LeafArgument::Register(third),
+                    LeafArgument::Register(first),
+                    LeafArgument::Register(second),
                 ],
             );
             // Immediates beside a register, the third one too wide for a
@@ -1601,9 +1601,9 @@ mod tests {
             macro_assembler.call_leaf(
                 LeafIndex(1),
                 [
-                    Operand::Immediate(1 << 40),
-                    Operand::Register(second),
-                    Operand::Immediate(u64::MAX - (1 << 40)),
+                    LeafArgument::Immediate(1 << 40),
+                    LeafArgument::Register(second),
+                    LeafArgument::Immediate(u64::MAX - (1 << 40)),
                 ],
             );
             macro_assembler.exit(ExitKind::Reexecute, 2);
@@ -1637,7 +1637,7 @@ mod tests {
                 for _ in 0..depth {
                     macro_assembler.assembler().push(pushed);
                 }
-                macro_assembler.call_leaf(LeafIndex(0), [Operand::Immediate(0); 3]);
+                macro_assembler.call_leaf(LeafIndex(0), [LeafArgument::Immediate(0); 3]);
                 let result = macro_assembler.roles().leaf_result;
                 macro_assembler.store_frame_register(depth, result);
                 for _ in 0..depth {
@@ -1664,7 +1664,7 @@ mod tests {
         let body = machine.body(|macro_assembler| {
             macro_assembler.load_immediate_word(survivor, 0x1234_5678_9ABC);
             macro_assembler.assembler().push(pushed);
-            macro_assembler.call_leaf(LeafIndex(0), [Operand::Immediate(0); 3]);
+            macro_assembler.call_leaf(LeafIndex(0), [LeafArgument::Immediate(0); 3]);
             macro_assembler.assembler().pop(popped);
             macro_assembler.store_frame_register(0, survivor);
             macro_assembler.exit(ExitKind::Reexecute, 0);

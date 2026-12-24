@@ -426,6 +426,20 @@ impl Allocation {
         records[before - 1].1
     }
 
+    /// The machine register that holds `value` at `position`, if one does:
+    /// none past the value's last range, where another value may be in the
+    /// register it was in, so that a frame node's read of a value its frame
+    /// word holds asks here before it reads the register instead.
+    pub(crate) fn register_holding(&self, value: ValueId, position: u32) -> Option<Register> {
+        let live = self.ranges[value.index()]
+            .iter()
+            .any(|(start, end)| *start <= position && position < *end);
+        match live.then(|| self.location_of(value, position)) {
+            Some(Location::Register(register)) => Some(register),
+            _ => None,
+        }
+    }
+
     /// How many values live at `position` are in their frame words.
     #[cfg(test)]
     pub(crate) fn in_frame_word_at(&self, position: u32) -> usize {

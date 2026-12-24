@@ -41,7 +41,8 @@ use super::floats::{self, Declines, FloatRegisters};
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::macro_assembler::{
-    Abi, IntegerRegisters, KnownSmallIntegers, MacroAssembler, Operand, Roles,
+    Abi, IntegerRegisters, KnownSmallIntegers, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
+    Roles,
 };
 use super::stubs::{BlockWord, ExitKind, emit_miss, finish_stub};
 use crate::builtins::primitive::{MIRROR, MachineCall, ROW_STUB_COUNT, RowStub};
@@ -935,9 +936,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     macro_assembler.call_leaf(
         Leaf::MirrorMethod.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Register(field),
-            Operand::Register(roles.return_address),
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(field),
+            LeafArgument::Register(roles.return_address),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -965,9 +966,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     macro_assembler.call_leaf(
         Leaf::Act.index(),
         [
-            Operand::Register(roles.frame),
-            Operand::Register(roles.return_address),
-            Operand::Register(roles.send_cells),
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Register(roles.return_address),
+            LeafArgument::Register(roles.send_cells),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -1657,15 +1658,6 @@ const _: () = assert!((SETTER_STUBS as i32) < WORD_COUNT_FIELD_MASK - 1);
 
 /// How far a field's index is shifted to be its byte offset.
 const WORD_SHIFT: u8 = 3;
-
-/// The word no value is (`Word::NO_VALUE_BITS`), as an immediate operand.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the word is a tag over a payload of 0, asserted below"
-)]
-const NO_VALUE_IMMEDIATE: i32 = crate::heap::Word::NO_VALUE_BITS as i32;
-
-const _: () = assert!(crate::heap::Word::NO_VALUE_BITS < 8);
 
 /// These run machine code, on every architecture with an encoder: the
 /// registers they name are roles.

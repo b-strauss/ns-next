@@ -11012,10 +11012,15 @@ impl<'gc> Heap<'gc> {
     /// instruction runs in, answers 0.
     pub fn activation_slot_base(&self, activation: ActivationReference) -> usize {
         self.check_activation(activation);
-        self.tables
-            .applications
-            .get(self.activation_entered_level_of(activation.offset).index())
-            .and_then(Option::as_ref)
+        self.level_slot_base(self.activation_entered_level_of(activation.offset))
+    }
+
+    /// Where the own slots of the application `level` start among an
+    /// instance's fields: `activation_slot_base` of a frame entered there; 0
+    /// for `UNREGISTERED`.
+    #[inline(always)]
+    pub(crate) fn level_slot_base(&self, level: ApplicationIndex) -> usize {
+        self.application_ref(level)
             .map_or(0, |application| application.own_slot_base)
     }
 
@@ -12966,6 +12971,55 @@ impl<'gc> Heap<'gc> {
             } else {
                 0
             }
+    }
+
+    /// The word `index` of `activation`'s frame counted from its register
+    /// 0, its header's among them, checked for nothing: what a test of
+    /// machine code's operands compares (`jit::operand_tests`).
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn physical_word(&self, activation: ActivationReference, index: u16) -> u64 {
+        self.check_activation(activation);
+        self.stack
+            .frames
+            .word(self.activation_register_base(activation).index as usize + usize::from(index))
+    }
+
+    /// Writes what `physical_word` reads.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn set_physical_word(
+        &mut self,
+        activation: ActivationReference,
+        index: u16,
+        word: u64,
+    ) {
+        self.check_activation(activation);
+        let base = self.activation_register_base(activation).index as usize;
+        self.stack.frames.set_word(base + usize::from(index), word);
+    }
+
+    /// The value machine code handed a leaf in the machine words as the
+    /// operand `index` past the one the call carries
+    /// (`MachineWord::LeafOperand`).
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_leaf_operand(&self, index: usize) -> Value<'gc> {
+        self.machine_value(self.machine_words.get(MachineWord::LeafOperand(index)))
+    }
+
+    /// The level a frame was entered at, which machine code handed a leaf
+    /// in the machine words as the operand `index`: the word
+    /// `frame_header::ENTERED_LEVEL` holds.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_leaf_level(&self, index: usize) -> ApplicationIndex {
+        let word = self.machine_words.get(MachineWord::LeafOperand(index));
+        ApplicationIndex::from_raw(frames::number_as_u32(Word::from_bits(word)))
+    }
+
+    /// The word a frame's header records `guard` as
+    /// (`frame_header::GUARD`): what the own-slot leaf answers machine code,
+    /// which records it.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_guard_word(guard: DispatchId) -> u64 {
+        frames::number_word(u64::from(guard.bits())).bits()
     }
 
     /// The receiver machine code handed a leaf in the machine words

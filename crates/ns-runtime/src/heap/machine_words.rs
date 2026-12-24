@@ -56,7 +56,15 @@ const IMMEDIATE_CLASSES: usize = 4;
 const IMMEDIATE_GUARDS: usize = IMMEDIATE_CLASSES + IMMEDIATE_COUNT;
 
 /// Where the first `BuiltinClassWord` lies: past every word before it.
-const BUILTIN_CLASSES: usize = 38;
+const BUILTIN_CLASSES: usize = LEAF_OPERANDS + LEAF_OPERAND_COUNT;
+
+/// How many operands machine code hands a leaf beside the one its call
+/// carries: as many as an `InitializeSlot` needs, its receiver and the
+/// level its frame was entered at beside the value.
+pub(crate) const LEAF_OPERAND_COUNT: usize = 2;
+
+/// Where the first `LeafOperand` lies.
+const LEAF_OPERANDS: usize = 38;
 
 /// The words of the area. Every word's index is fixed: the fieldless words
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
@@ -69,7 +77,8 @@ const BUILTIN_CLASSES: usize = 38;
 /// counts 29 and 30, a future's class word and header 31 and 32, the
 /// unpointed budget 33, the deopt stress mode's countdown 34, a wide
 /// `String`'s header 35, a boxed `Float`'s header 36, the native stack's
-/// limit 37, and the builtin classes 38 to 75, in `BuiltinClass::ALL`'s
+/// limit 37, a leaf's further operands 38 and 39, and the builtin classes
+/// 40 to 77, in `BuiltinClass::ALL`'s
 /// order; the rest are free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
@@ -224,6 +233,17 @@ pub(crate) enum MachineWord {
     /// allows still finds its return address's room below it
     /// (`jit::sends::prologue`, `r[vm.machine.native-stack-room]`).
     NativeStackLimit,
+    /// An operand of an instruction, as a stored word, which machine code
+    /// hands the instruction's leaf beside the one the call's own argument
+    /// carries (`MacroAssembler::hand_leaf_operand`): a value of the frame
+    /// or the level the frame was entered at, so that the leaf reads no
+    /// word of the frame. Read only right after it was written, as
+    /// `CalleeReceiver` is.
+    #[cfg_attr(
+        all(not(ns_jit), not(test)),
+        expect(dead_code, reason = "only machine code hands a leaf an operand")
+    )]
+    LeafOperand(usize),
     /// The builtin class object of that kind, as the class word of an
     /// object stores it: rewritten after every scavenge, compaction and
     /// move, as `ImmediateClass` is (`Heap::set_builtin_classes`). What a
@@ -282,6 +302,10 @@ impl MachineWord {
             MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
             MachineWord::NativeStackLimit => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 23,
+            MachineWord::LeafOperand(index) => {
+                assert!(index < LEAF_OPERAND_COUNT);
+                LEAF_OPERANDS + index
+            }
             MachineWord::BuiltinClassWord(class) => BUILTIN_CLASSES + class as usize,
         }
     }
@@ -291,7 +315,7 @@ impl MachineWord {
 /// later stages put here, so that adding one moves none.
 pub(super) const WORD_COUNT: usize = 80;
 
-const _: () = assert!(MachineWord::NativeStackLimit.index() < BUILTIN_CLASSES);
+const _: () = assert!(MachineWord::NativeStackLimit.index() < LEAF_OPERANDS);
 const _: () = assert!(BUILTIN_CLASSES + BuiltinClass::ALL.len() <= WORD_COUNT);
 
 /// The area. One per heap, created with it and never replaced; a clone
@@ -429,6 +453,9 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::DeoptCountdown));
         offsets.push(MachineWords::offset(MachineWord::FloatHeader));
         offsets.push(MachineWords::offset(MachineWord::NativeStackLimit));
+        for index in 0..LEAF_OPERAND_COUNT {
+            offsets.push(MachineWords::offset(MachineWord::LeafOperand(index)));
+        }
         for class in BuiltinClass::ALL {
             offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
         }
@@ -436,7 +463,7 @@ mod tests {
         offsets.dedup();
         assert_eq!(
             offsets.len(),
-            28 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
+            28 + 2 * IMMEDIATE_COUNT + LEAF_OPERAND_COUNT + BuiltinClass::ALL.len()
         );
     }
 

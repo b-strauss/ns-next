@@ -251,12 +251,26 @@ pub(crate) fn receiver_keeps_entered_level<'gc>(
         return true;
     }
     let entered_level = mutator.heap.activation_entered_level(activation);
-    if !mutator.heap.receiver_has_level(receiver, entered_level) {
+    let Some(guard) = guard_at_entered_level(&mutator.heap, receiver, entered_level) else {
         return false;
-    }
-    let guard = mutator.heap.dispatch_id(receiver);
+    };
     mutator.heap.activation_record_guard(activation, guard);
     true
+}
+
+/// The guard an activation entered at `entered_level` records for
+/// `receiver`: its current one where it still has the level's slots,
+/// `None` otherwise, an immediate's among them. What
+/// `receiver_keeps_entered_level` decides for the interpreter and the
+/// own-slot leaf for machine code (`jit::leaves`), each recording the guard
+/// itself.
+pub(crate) fn guard_at_entered_level<'gc>(
+    heap: &Heap<'gc>,
+    receiver: Value<'gc>,
+    entered_level: crate::heap::ApplicationIndex,
+) -> Option<DispatchId> {
+    heap.receiver_has_level(receiver, entered_level)
+        .then(|| heap.dispatch_id(receiver))
 }
 
 /// The error of an own-slot instruction whose receiver no longer has the

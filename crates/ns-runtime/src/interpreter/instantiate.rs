@@ -22,6 +22,7 @@ use crate::mixin::{
 use crate::types::*;
 
 use super::inline_cache::FeedbackBase;
+use super::locals::store_instance_field;
 use super::{
     HostError, HostResult, HostSignal, HostStart, Interpreter, Mutator, Signal, Step, StepArguments,
 };
@@ -807,16 +808,15 @@ impl<'gc> Mutator<'gc> {
         Ok((pushed, 0))
     }
 
-    /// `AllocateInstance`'s work: a fresh instance of the class object
-    /// `activation` runs on, a factory body's receiver. A receiver that is
-    /// no class object -- only a crafted image can put the instruction
-    /// anywhere but a factory body -- is refused as `instantiate` refuses
-    /// one.
+    /// `AllocateInstance`'s work, the interpreter's and the leaf's alike
+    /// (`jit::leaves`): a fresh instance of the class object `receiver`, a
+    /// factory body's. A receiver that is no class object -- only a crafted
+    /// image can put the instruction anywhere but a factory body -- is
+    /// refused as `instantiate` refuses one.
     pub(crate) fn allocate_instance(
         &mut self,
-        activation: ActivationReference,
+        receiver: Value<'gc>,
     ) -> Result<Value<'gc>, Signal<'gc>> {
-        let receiver = self.heap.activation_receiver(activation);
         let class = self.class_receiver(receiver)?;
         self.allocate_for_factory(class)
     }
@@ -1171,13 +1171,25 @@ impl<'gc> Mutator<'gc> {
     ) -> bool {
         let mut checks = clause_check_run(code).peekable();
         checks.peek().is_some()
-            && checks.all(|(steps, selector)| {
-                self.level_above(level, steps)
-                    .filter(|applied| self.heap.class_is_applied_level(*applied))
-                    .is_some_and(|applied| {
-                        self.check_clause_names_the_factory(level, applied, selector)
-                            .is_ok()
-                    })
+            && checks.all(|(steps, selector)| self.clause_verified(level, steps, selector))
+    }
+
+    /// Whether `check_applied_clause` passes for `steps` and `selector` in
+    /// an activation whose current class is `level`, asked of the class
+    /// alone, which decides it: the initializer cell's question
+    /// (`clauses_verified`) and the leaf's (`jit::leaves`), neither of which
+    /// raises the error.
+    pub(crate) fn clause_verified(
+        &self,
+        level: ClassReference<'gc>,
+        steps: u16,
+        selector: Symbol,
+    ) -> bool {
+        self.level_above(level, steps)
+            .filter(|applied| self.heap.class_is_applied_level(*applied))
+            .is_some_and(|applied| {
+                self.check_clause_names_the_factory(level, applied, selector)
+                    .is_ok()
             })
     }
 
@@ -2125,14 +2137,14 @@ fn value_class_refusal_error<'gc>(
 ///
 /// Decided here rather than in `vm.rs`, which only calls it: an error's
 /// text and the rule behind it live in `interpreter/`, so the reference
-/// lowering, running the same instruction, raises the same error.
-pub(crate) fn check_value_slot<'gc>(
+/// lowering, running the same instruction, raises the same error. The
+/// refusal is `receiver`'s class, which the error names
+/// (`non_value_slot_error`): a leaf asks too, which raises none.
+fn check_value_slot<'gc>(
     mutator: &Mutator<'gc>,
-    activation: crate::heap::ActivationReference,
     receiver: Value<'gc>,
-    own_index: usize,
     value: Value<'gc>,
-) -> Result<(), Signal<'gc>> {
+) -> Result<(), ClassReference<'gc>> {
     // Every immediate is a value, whatever holds it, and this answers
     // without reading the heap at all: an initializer that stores a number
     // or `nil` -- most of them -- never reaches a class.
@@ -2149,9 +2161,24 @@ pub(crate) fn check_value_slot<'gc>(
     if is_a_value(mutator, stored) {
         return Ok(());
     }
-    Err(Signal::Error(non_value_slot_error(
-        mutator, activation, class, receiver, own_index, value,
-    )))
+    Err(class)
+}
+
+/// `InitializeSlot`'s effect on a receiver whose slot is known to be there
+/// (`interpreter::locals::check_own_slots`), the interpreter's and the
+/// leaf's alike (`jit::leaves`): `value` stored into field `field` of
+/// `receiver`, unless §3.1.1 refuses it there, the refusal
+/// `check_value_slot`'s.
+#[inline(always)]
+pub(crate) fn initialize_checked_slot<'gc>(
+    mutator: &mut Mutator<'gc>,
+    receiver: Value<'gc>,
+    field: usize,
+    value: Value<'gc>,
+) -> Result<(), ClassReference<'gc>> {
+    check_value_slot(mutator, receiver, value)?;
+    store_instance_field(&mut mutator.heap, receiver, field, value);
+    Ok(())
 }
 
 /// Whether `object` is a value object: §3.1.1's "its class inherits from
@@ -2298,7 +2325,7 @@ fn class_object_is_a_value_in<'gc>(
 /// different answer: the store happens on the getter's send, long after
 /// the instantiation, so the selector the program sent is the getter's.
 #[cold]
-fn non_value_slot_error<'gc>(
+pub(crate) fn non_value_slot_error<'gc>(
     mutator: &Mutator<'gc>,
     activation: crate::heap::ActivationReference,
     instantiated: ClassReference<'gc>,

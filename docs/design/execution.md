@@ -16926,7 +16926,7 @@ the baseline JIT's foundation moved" that of the first two.
   stack pointer to the saved one and returns to `enter`'s caller. A body
   names itself to an exit or a leaf by the address of the instruction
   after a `lea`, or an `adr` on AArch64 (`Assembler::load_code_address`,
-  `Operand::CodeAddress`),
+  `LeafArgument::CodeAddress`),
   never by an absolute address. A body that returns from the entry's
   frame returns into the entry stub, which stores the value and the kind
   `Returned`. The call stub (`assemble_call_stub`) is the entry stub for
@@ -16986,6 +16986,29 @@ the baseline JIT's foundation moved" that of the first two.
   `Leaf::Remember`, which is `Heap::remember`, the request of a scavenge past
   the set's limit included, and answers the holder again, so that a setter
   finds its receiver after the call.
+  - **A template's operands** (`macro_assembler::Operands`). A template of
+    `LoadLiteral` of a literal made once, `MakeVector`, `MakeArray`,
+    `LoadVector`, `StoreVector`, `LoadEnclosingObject`, the own-slot
+    instructions, `AllocateInstance`, `CompleteInstance` and
+    `CheckAppliedClause` names no register of the frame by its number: it
+    takes the place of each value it reads and of its result, an `Operand`,
+    a word of the physical frame (`Slot`) or a machine register
+    (`Register`), the receiver and the current class among them. Baseline
+    code hands it the frame's registers and the header's words
+    (`BodyAssembler::operand`, `receiver_operand`,
+    `current_class_operand`). Optimized code hands it the same words, which
+    hold every value at a frame node, but a value a machine register holds
+    there as well from that register, if it is one an operand may lie in
+    (`Roles::takes_operand`): one a leaf call keeps and no template computes
+    in. A template never writes an operand it reads and writes its result's
+    place only after its last decline or exit
+    (`r[vm.machine.decline-before-write]`), so that an exit's description
+    finds each value where it says. The recorded guard and the entered level
+    are no values of the program: every own-slot template finds them through
+    `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs each of
+    these templates alone with its operands displaced from the registers its
+    instruction names. A send, a mirror send, a block's and a future's
+    instructions read and write the frame's registers by their numbers.
   - **The literal's row** (`r[bytecode.instruction.load-literal]`,
     `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
     a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address
@@ -16997,10 +17020,11 @@ the baseline JIT's foundation moved" that of the first two.
     the twin and to a listing assembled again), plus the literal's
     (`EncodedBody::literal_row`); optimized code takes each scope's rows
     from its snapshot (`Snapshot::literal_rows`). A row not filled is the
-    template's miss: the generic leaf out of line, which runs the
-    interpreter's `load_literal_into` -- making the literal, filling its
-    row and writing the destination -- and rejoins after the template. A
-    body the table has no room for keeps the plain generic leaf. The code
+    template's miss: the generic leaf out of line, which makes the
+    literal and fills its row as the interpreter does
+    (`interpreter::literals::loaded_literal_object`), answers the object
+    and rejoins before the template's store. A body the table has no room
+    for calls the generic leaf at every evaluation. The code
     holds no handle and no address, only the row's offset
     (`r[vm.machine.code-holds-no-handle]`).
   - The generic leaf, `Leaf::Step`
@@ -17008,19 +17032,25 @@ the baseline JIT's foundation moved" that of the first two.
   whose value §3.1.1's check of a value's slot must look at, an
   `AllocateInstance` the inline bump does not make, a `CheckAppliedClause` and
   a body-less declaration's own `LoadEnclosingObject`, through the
-  interpreter's own function for it, and answers "re-execute" only before it
+  function the interpreter's own effect of it runs. It takes the
+  instruction's values, not their places -- the first in the call's
+  argument, any further one in the machine words `LeafOperand` -- and
+  answers the result, which the template stores; it reads and writes no word
+  of the frame. It refuses, `Word::NO_VALUE_BITS` or `REFUSED`, only before it
   has changed anything (`r[vm.machine.leaf-contract]`), so the interpreter
-  raises the error, or forces a future, itself.
+  raises the error, or forces a future, itself. A `MakeFuture` it runs in the
+  frame, whose registers it reads and writes.
   - **Own slots in machine code** (`r[vm.machine.own-slot-access-guarded]`).
     An own-slot template first makes
     `check_own_slots`' hot path inline
     (`MacroAssembler::check_own_slot_guard`): the receiver an object
     whose header's guard is the one its frame recorded, and not `NONE`.
-    On anything else it calls `Leaf::OwnSlots` out of line, which runs
-    the cold check (`receiver_keeps_entered_level`), records the
-    receiver's guard in the frame and answers 0, after which the
-    compare is made again and holds; for a receiver without the level,
-    an immediate and an object whose guard is `NONE` it changes nothing
+    On anything else it calls `Leaf::OwnSlots` out of line with the
+    receiver and the level the frame was entered at, which runs the cold
+    check (`interpreter::locals::guard_at_entered_level`) and answers the
+    receiver's guard; the template records it in the frame, after which
+    the compare is made again and holds. For a receiver without the level,
+    an immediate and an object whose guard is `NONE` it refuses
     and the template exits to re-execute, so the interpreter raises the
     error or answers as it does. The field's address comes from the
     slot base in the entered level's row of the application id table
@@ -18030,6 +18060,8 @@ leaf (`CalleeReceiver`, `CalleeClass`: the miss leaf writes the callee's for
 the miss stub to hand the callee's machine entry, an interpreter's send the
 callee's for the call stub, the leaf stub and the mirror method stub the
 send's receiver for their leaves, each read only right after it was written);
+the operands an instruction's leaf takes past the one its call carries
+(`LeafOperand(index)`, two, read only right after they were written);
 and the application id table's address and the number of its rows recorded
 (`ApplicationIds`, `ApplicationIdRows`; [memory.md](memory.md), "The
 application id table"); the objects machine code's inline bump placed since
