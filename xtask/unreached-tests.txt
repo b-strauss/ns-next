@@ -1341,6 +1341,7 @@ ns-runtime heap::value::tests::the_kind_of_the_zero_word_panics
 ns-runtime heap::value::tests::the_small_float_range_is_spurs
 ns-runtime heap::value::tests::the_words_are_spurs
 ns-runtime heap::value::tests::the_zero_word_names_no_object
+ns-runtime heap::walk::tests::a_position_is_the_register_it_was_made_from
 ns-runtime image::encode::wire_tests::the_books_wire_tags_are_the_encoders
 ns-runtime image::shipped_names::tests::a_clause_index_no_class_can_number_is_refused
 ns-runtime image::shipped_names::tests::a_count_past_the_bytes_left_is_refused
@@ -1380,6 +1381,9 @@ ns-runtime jit::optimizing::allocate::tests::a_back_edge_s_raw_copies_are_made_a
 ns-runtime jit::optimizing::allocate::tests::a_cycle_of_moves_goes_through_the_scratch_register
 ns-runtime jit::optimizing::allocate::tests::an_edge_s_moves_of_every_kind_are_made_at_once
 ns-runtime jit::optimizing::build::inlining_tests::a_small_integer_row_with_a_mixed_counterpart_is_both
+ns-runtime jit::optimizing::description::tests::a_caller_s_record_is_stored_once
+ns-runtime jit::optimizing::description::tests::a_description_reads_back_as_it_was_written
+ns-runtime jit::optimizing::graph::tests::a_callee_s_dead_arguments_are_joined_within_what_both_hold
 ns-runtime jit::optimizing::graph::tests::a_node_stays_the_size_the_optimizer_was_measured_at
 ns-runtime jit::optimizing::internal_failures::tests::a_failed_check_of_a_guarded_compile_is_a_refusal_naming_it
 ns-runtime jit::optimizing::plan::tests::every_leaf_the_plan_inlines_the_graph_expresses
@@ -1540,6 +1544,8 @@ ns-runtime::core_library_documentation every_member_of_a_documented_module_has_i
 ns-runtime::core_library_documentation the_tag_check_finds_each_fault
 ns-runtime::debugger a_mark_past_index_99_is_read
 ns-runtime::element_access an_element_access_answers_what_it_was_made_of
+ns-runtime::frame_walk_split only_the_walk_compares_stack_offsets
+ns-runtime::frame_walk_split the_scan_finds_a_comparison_but_not_prose_or_an_equality
 ns-runtime::image a_backwards_source_span_is_a_decode_error_not_a_panic
 ns-runtime::image a_bad_magic_is_rejected
 ns-runtime::image a_clause_body_count_past_the_rows_clauses_is_refused_as_it_is_read
@@ -2799,6 +2805,7 @@ ns-runtime bytecode::compact::tests::past_sixteen_bits_the_other_tables_take_the
 ns-runtime bytecode::compact::tests::the_family_size_and_outer_reach_read_off_the_encoding_are_the_decoded_ones
 ns-runtime bytecode::compact::tests::the_visit_stops_at_the_first_error_and_answers_it
 ns-runtime bytecode::leftovers::tests::a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made
+ns-runtime bytecode::leftovers::tests::a_body_keeps_its_dead_registers_apart_by_what_is_kept
 ns-runtime bytecode::leftovers::tests::a_copied_variable_is_read_where_its_closure_is_made
 ns-runtime bytecode::leftovers::tests::a_crafted_body_s_cost_stays_within_the_bound
 ns-runtime bytecode::leftovers::tests::a_factory_keeps_its_arguments_until_it_hands_them_on
@@ -2818,6 +2825,8 @@ ns-runtime bytecode::leftovers::tests::the_equations_find_a_register_dropped_acr
 ns-runtime bytecode::leftovers::tests::the_flat_worst_case_stays_within_the_bound
 ns-runtime bytecode::leftovers::tests::the_kernels_does_not_understand_keeps_its_message
 ns-runtime bytecode::leftovers::tests::the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries
+ns-runtime bytecode::leftovers::tests::what_a_crafted_body_keeps_of_its_dead_registers_is_bounded
+ns-runtime bytecode::leftovers::tests::what_crafted_bodies_keep_of_their_dead_registers_is_bounded_together
 ns-runtime bytecode::register_effects_tests::every_instruction_has_the_register_effects_the_book_gives
 ns-runtime bytecode::tests::a_body_built_narrow_equals_the_same_body_built_wide
 ns-runtime bytecode::tests::a_body_with_an_own_slot_instruction_addresses_its_own_slots
@@ -2992,6 +3001,7 @@ ns-runtime image::encode::wire_tests::each_instruction_is_written_as_the_book_la
 ns-runtime jit::baseline::tests::a_forward_diamond_without_a_loop_is_no_reason_to_enter
 ns-runtime jit::baseline::tests::a_loop_reachable_only_past_an_exit_is_no_reason_to_enter
 ns-runtime jit::baseline::tests::a_return_is_a_reason_to_enter
+ns-runtime jit::optimizing::build::inlining_tests::a_graph_of_too_many_registers_for_its_steps_is_refused
 ns-runtime jit::optimizing::build::inlining_tests::a_loop_headed_by_an_unguarded_inlined_send_polls_in_its_sender
 ns-runtime jit::optimizing::build::inlining_tests::an_accessor_taken_without_a_test_is_a_field_load_where_the_send_stands
 ns-runtime jit::optimizing::build::inlining_tests::an_edge_into_an_unguarded_entry_is_its_sender_s
@@ -3116,6 +3126,7 @@ ns-runtime heap::literal_rows::tests::a_body_that_died_gives_its_rows_back_empti
 ns-runtime heap::literal_rows::tests::a_body_without_a_literal_to_make_has_no_range
 ns-runtime heap::literal_rows::tests::rows_past_the_floor_request_a_collection
 ns-runtime heap::tests::a_body_answers_its_id_from_the_cache_after_the_first_lookup
+ns-runtime heap::tests::a_class_carrying_operand_is_taken_from_the_current_class
 ns-runtime heap::tests::a_cloned_body_starts_with_an_empty_cache
 ns-runtime heap::tests::a_closure_a_frame_and_a_float_allocated_while_allocating_old_go_old
 ns-runtime heap::tests::a_closure_activations_home_and_captured_frame_are_its_closures
@@ -3171,6 +3182,7 @@ ns-runtime heap::tests::marking_reaches_what_a_root_reaches_and_nothing_else
 ns-runtime heap::tests::marking_terminates_on_a_cycle_between_two_ordinary_objects
 ns-runtime heap::tests::materialize_writes_a_closure_frame
 ns-runtime heap::tests::nested_activations_keep_separate_register_windows
+ns-runtime heap::tests::nil_leftovers::a_body_past_the_limit_for_good_is_filled_among_those_that_share
 ns-runtime heap::tests::nil_leftovers::a_collection_keeps_a_named_local_until_its_last_read
 ns-runtime heap::tests::nil_leftovers::a_collection_keeps_a_register_written_after_the_send
 ns-runtime heap::tests::nil_leftovers::a_collection_nils_a_senders_registers_above_a_shorter_callee
@@ -3182,6 +3194,8 @@ ns-runtime heap::tests::nil_leftovers::a_frame_in_flight_keeps_its_registers_bel
 ns-runtime heap::tests::nil_leftovers::a_frame_without_a_set_below_a_claiming_frame_is_nilled_as_one_with_it
 ns-runtime heap::tests::nil_leftovers::a_loop_head_keeps_what_it_reads
 ns-runtime heap::tests::nil_leftovers::a_rerun_instruction_takes_the_set_before_it
+ns-runtime heap::tests::nil_leftovers::a_walk_past_the_room_for_sets_fills_it_afresh_as_it_goes
+ns-runtime heap::tests::nil_leftovers::crafted_bodies_share_one_room_for_their_sets
 ns-runtime heap::tests::nil_leftovers::marking_traces_no_tainted_register_and_keeps_a_claimed_one
 ns-runtime heap::tests::nil_leftovers::repeated_and_interleaved_frames_take_their_own_sets
 ns-runtime heap::tests::nil_leftovers::the_scavenge_traces_no_tainted_register_and_keeps_a_claimed_one
@@ -3201,6 +3215,9 @@ ns-runtime heap::tests::the_depth_count_is_a_machine_word
 ns-runtime heap::tests::the_divorce_into_a_tenured_frame_keeps_its_young_registers
 ns-runtime heap::tests::the_ordinary_end_follows_growth
 ns-runtime heap::tests::two_heaps_holding_one_body_each_get_their_own_id
+ns-runtime heap::walk::tests::a_cursor_answers_where_each_register_lies
+ns-runtime heap::walk::tests::a_run_s_frames_lie_above_its_floor
+ns-runtime heap::walk::tests::a_walk_meets_the_senders_innermost_first_across_suspended_frames
 ns-runtime interpreter::inline_cache::tests::a_family_keeps_the_range_it_was_first_given
 ns-runtime interpreter::inline_cache::tests::a_family_nothing_runs_gives_its_range_back
 ns-runtime interpreter::inline_cache::tests::a_family_without_sends_takes_no_room
