@@ -3104,10 +3104,10 @@ impl JitState {
 
     /// `inlined_at` for `address` in the code of the installed body at
     /// `index` of `bodies` (`Installed::index`), found without a
-    /// second search. Inline wherever it is called: a leaf's frame in an
-    /// inlined scope finds its scope through it on every call, and the
-    /// profile's counting leaves calling it too must not make it a call
-    /// there.
+    /// second search. Inline wherever it is called: a leaf called in an
+    /// inlined scope finds the scope's code through it on every call
+    /// (`running_at`), and the profile's counting leaves calling it too
+    /// must not make it a call there.
     #[cfg(ns_jit)]
     #[inline(always)]
     pub(crate) fn inlined_in(&self, index: u32, address: usize) -> Option<InlinedAt> {
@@ -3133,9 +3133,7 @@ impl JitState {
     /// The site of the send whose call returns to `return_address`, as the
     /// profile keys it (`trace_events::profile`): the body of the frame the
     /// send stands in -- inside optimized code, the innermost inlined
-    /// scope's own, as the leaf's frame would be -- and the send's program
-    /// counter. Read without making the frame, which a leaf that needs
-    /// none does not make for its count.
+    /// scope's own -- and the send's program counter.
     #[cfg(ns_jit)]
     pub(crate) fn sending_site(
         &self,
@@ -3825,9 +3823,9 @@ pub(crate) struct Installed {
     /// The body's index in `JitState::bodies`.
     pub(crate) index: u32,
     /// Whether the code is optimized code with an address
-    /// `OptimizedMetadata::by_address` names: the only code a leaf's frame
-    /// is looked up in the metadata for, found with the body, so that every
-    /// other leaf call pays nothing for it and this one one probe of the
+    /// `OptimizedMetadata::by_address` names: the only code whose metadata
+    /// a leaf asks for its scope, found with the body, so that every other
+    /// leaf call pays nothing for it and this one one probe of the
     /// metadata's table.
     pub(crate) described: bool,
     /// The words of the code's raw area (`InstalledBody::raw_words`).
@@ -3891,14 +3889,17 @@ pub(crate) struct OptimizedMetadata {
     /// leaf call's and a call's return address, by its offset from the
     /// copy's start, which a compaction keeps. Asked where a description
     /// would be decoded for one number: by a leaf called in a scope, whose
-    /// frame it reads, by the profile, and by the cut, which pops no such
-    /// frame.
+    /// code and feedback base it takes, by the profile, and by the cut, which
+    /// pops no such frame.
     pub(crate) by_address: IdentityMap<u32, optimizing::graph::ScopeId>,
     /// Each scope's body, by its `ScopeId`; `None` for the copy's own,
     /// which its installed body names.
     pub(crate) scopes: Vec<Option<InlinedScope>>,
-    /// Whether the copy's own scope notes that it retains its registers
-    /// (`InlinedScope::notes_retained`).
+    /// Whether the copy's own scope notes in its flags word that it made an
+    /// eliminated block naming its registers by reference
+    /// (`optimizing::graph::Node::NoteRetained`). An inlined scope's
+    /// descriptions say so themselves
+    /// (`optimizing::description::RetainedRegisters`).
     pub(crate) notes_retained: bool,
 }
 
@@ -4003,10 +4004,6 @@ pub(crate) struct InlinedScope {
     /// How its current class is found, which an exit computes and
     /// writes: optimized code computes it only before a frame node.
     pub(crate) class: optimizing::graph::ClassRecipe,
-    /// Whether its code notes in its flags word that it made an eliminated
-    /// block naming its registers by reference
-    /// (`optimizing::graph::Node::NoteRetained`).
-    pub(crate) notes_retained: bool,
 }
 
 /// How many bodies `BodyLookup` remembers: a power of two.
@@ -8676,12 +8673,11 @@ fn optimized_metadata(
             feedback_base: scope.feedback_base,
             offset: scope.offset,
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
-            notes_retained: false,
         }));
     }
     let mut notes_retained = false;
-    // A block naming its home's registers by reference has the home note
-    // that it made it.
+    // A block naming the copy's own registers by reference has its frame
+    // note that it made it.
     for block in &optimized.eliminated {
         debug_assert!(
             optimized
@@ -8692,12 +8688,7 @@ fn optimized_metadata(
             "internal: a copy keeps the bodies of its blocks named"
         );
         let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
-        if code.outer_reach > 0 {
-            match &mut scopes[block.home.0 as usize] {
-                Some(home) => home.notes_retained = true,
-                None => notes_retained |= block.home == optimizing::graph::ScopeId::ROOT,
-            }
-        }
+        notes_retained |= code.outer_reach > 0 && block.home == optimizing::graph::ScopeId::ROOT;
     }
     Ok(Rc::new(OptimizedMetadata {
         descriptions: std::mem::take(&mut optimized.descriptions),
@@ -9612,7 +9603,7 @@ fn switch_refusal<'gc>(
     // A description lists what a block reading its frame's registers by
     // reference still reads only for a scope whose code decides whether the
     // frame made one, and only there does an inlined scope's header, written
-    // afresh at every exit and leaf call, keep the mark: for a frame marked
+    // afresh at every exit, keep the mark: for a frame marked
     // before it came, any other scope's would leave out registers the block
     // still reads. The copy's own frame comes marked and not reified where
     // another copy eliminated the block; a reified one enters the twin,

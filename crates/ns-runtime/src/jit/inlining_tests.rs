@@ -1,8 +1,9 @@
 //! What the exit leaves of a frame of optimized code that inlines, read
 //! where only the crate can read it (`docs/design/execution.md`,
 //! "Inlining"): the activations each inlined scope stands for at an exit,
-//! the frame a leaf called inside one runs in, and the prologue's refusal
-//! of a call its deepest chain of scopes would take past the depth limit.
+//! the class a leaf called inside one looks a send up from, and the
+//! prologue's refusal of a call its deepest chain of scopes would take past
+//! the depth limit.
 
 use indoc::indoc;
 
@@ -170,7 +171,7 @@ struct RecordedFrame {
 }
 
 fn describe(heap: &Heap<'_>, activation: ActivationReference) -> RecordedFrame {
-    // A leaf's view of an inlined block's activation names no closure yet:
+    // An inlined block's activation names no closure until its exit made it:
     // its kind is read only of a method's.
     let selector = heap.activation_method_selector(activation);
     let (receiver, current_class) = heap.activation_receiver_and_current_class(activation);

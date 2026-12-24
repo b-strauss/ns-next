@@ -20,7 +20,7 @@
 //! stands; every block is entered with it at the physical register 0, and
 //! every way out of optimized code -- an exit, a trap, a poll's -- leaves
 //! it at the register 0 of the innermost scope the interrupt point stops
-//! in, whose frame the exit's walk and the leaves read. Every address
+//! in, whose frame the exit's walk reads. Every address
 //! inside the code that a leaf or an exit is handed, and every return
 //! address of its calls, is recorded with its interrupt point
 //! (`MacroAssembler::set_site`), so that whoever is handed it finds what

@@ -193,9 +193,10 @@ const TRAPPED_BIT: u64 = 1 << 27;
 /// Past every field of `FrameFlags`, which reads none of them: the slots a
 /// compiled call shifted a block's frame up by, so that the block writes
 /// none of the send's slots (`jit::targets`'s closure stubs). Written by the
-/// block's prologue, kept by a leaf's view of the frame
-/// (`Heap::write_machine_frame`) and read by its machine code's return,
-/// which shifts the frame register back before it returns to the send.
+/// block's prologue, kept by the divorce of a frame that
+/// retains its registers (`Heap::write_machine_frame`) and read by its
+/// machine code's return, which shifts the frame register back before it
+/// returns to the send.
 #[cfg(ns_jit)]
 pub(crate) const CALL_SHIFT_BITS: u64 = 0b11 << 58;
 #[cfg(debug_assertions)]
@@ -953,8 +954,8 @@ impl FrameStack {
 
     /// Sets the top to `top`, above or below it, inside the committed
     /// stack: an exit's materialization of the frames machine code pushed
-    /// past it (`jit::materialize`), and a leaf's view of its own frame
-    /// (`Heap::with_machine_frame`).
+    /// past it (`jit::materialize`), and the view of one machine code
+    /// pops while it is divorced (`Heap::view_machine_frame`).
     #[cfg(ns_jit)]
     pub(super) fn set_top(&mut self, top: usize) {
         debug_assert!(

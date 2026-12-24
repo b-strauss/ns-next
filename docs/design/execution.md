@@ -458,11 +458,11 @@ pub struct ActivationReference {
   the feedback bases, a frame's push and pop, suspension, resumption,
   reification and divorce, which are the stack's own work and run on every
   collection or every return; the folding of the scopes a poll's exit
-  wrote (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`) and a
-  leaf's view of its own frame (`Heap::view_machine_frame`); an outer
-  local's access, which goes to the captured frame and walks nothing
-  (`interpreter/locals.rs`); and the running activation the run loop holds
-  (`Heap::top_activation`).
+  wrote (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`) and the
+  view of a frame machine code pops while it is divorced
+  (`Heap::view_machine_frame`); an outer local's access, which goes to the
+  captured frame and walks nothing (`interpreter/locals.rs`); and the running
+  activation the run loop holds (`Heap::top_activation`).
 - **Two handle types, not one tagged handle**
   (`r[vm.handle.activation-never-stored]`). `ActivationReference` names a live
   stack frame; `FrameReference` names a frame object and is the only
@@ -13135,15 +13135,24 @@ sees.
   frame tests it, and every other return tests nothing. The continuation
   word and the reified word are read only on the loop's path, as
   `vm::finish` reads them today.
-- **A fallback closure is made as the interpreter makes it**
-  (`r[vm.machine.no-fallback-closure]`): an inlined conditional whose
-  receiver is not a Boolean traps out of optimized code where its
-  fallback path never ran, as Cog converts its frame at `mustBeBoolean`
-  (`cointerp.c:22380-22400`). Where it ran, the closure is made in
-  machine code, over the frame it reads by reference: lean code and a
-  copy transfer the frame into the body's twin, and the copy's optimized
-  twin makes the closure itself. The frame is marked to retain its
-  registers, which its divorce copies out.
+- **A fallback closure is the one the interpreter would make**
+  (`r[vm.machine.fallback-closure-as-interpreter]`): an inlined
+  conditional whose receiver is not a Boolean traps out of optimized code
+  where its fallback path never ran, as Cog converts its frame at
+  `mustBeBoolean` (`cointerp.c:22380-22400`). Where it ran, optimized
+  code eliminates a block that does not escape the compile, as any other
+  ("Blocks with their home"): an exit that finds it live makes it. One
+  that escapes is made over the frame of the body's own scope in the
+  body's twin, into which lean code and a copy transfer the frame, or in
+  the copy's optimized twin, or by the interpreter where a block the
+  compile eliminated is live or may have marked the frame. In an inlined scope
+  optimized code leaves at the `MakeClosure` and the interpreter makes it over
+  the activation the exit wrote: the plan sends the callee of every other
+  scope that would create a block, but does not count a fallback path
+  (`Planner::creates_a_block`). A block that reads its home's registers by
+  reference marks the home's frame to retain them, an eliminated one by a
+  store in the code (`Node::NoteRetained`), and the frame's divorce copies
+  them out.
 
 ### Safepoints and the depth limit
 
@@ -14380,9 +14389,9 @@ nodes, `compiled_ways`), `graph.rs` (`GraphScope`, `Node::CurrentClass`,
 (`InterruptPoint`, `ScopeAtPoint`, `poll_restores`), `description.rs`
 (`Descriptions`) and `emit.rs`; in
 `crates/ns-runtime/src/jit/`, `materialize.rs` (the scopes' headers, the
-blocks, the leaves' view of a scope) and `mod.rs` (`OptimizedMetadata`,
-`CopyDependencies`, `find_recompilee`, the poll's re-entry); and
-`heap/tables.rs`'s table from dispatch id to application.
+blocks, the current class a leaf finds for a scope) and `mod.rs`
+(`OptimizedMetadata`, `CopyDependencies`, `find_recompilee`, the poll's
+re-entry); and `heap/tables.rs`'s table from dispatch id to application.
 
 Open: [issue 58](../issues/0058-about-one-nbody-run-in-thirty-five-is.md),
 about one NBody run in thirty-five is slow since its `do:` block is
@@ -14439,9 +14448,10 @@ literal unsnapshotted, so that its closure is made and runs the block's
 own code ([debugger.md](debugger.md), "Where the original lives"). Nor
 is a callee
 whose scope would create a block the plan does not eliminate, on a way
-that ran (`Planner::creates_a_block`): optimized code creates a block
-only in its outermost scope until stage 4, and a `MakeClosure` in an
-inlined scope left the copy every time it ran.
+that ran and that is no conditional's fallback path
+(`Planner::creates_a_block`): optimized code creates a block only in its
+outermost scope until stage 4, and a `MakeClosure` in an inlined scope left
+the copy every time it ran.
 
 **A type-case** (decided with the user on 2026-11-07) has up to
 `POLYMORPHIC_WIDTH`, 4, arms, one per cached type whose callee is
@@ -15340,10 +15350,10 @@ divorce copying them into the frame object for a block that outlives the
 frame. Optimized code already keeps those registers current across
 every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
 lean copy lacks is the end: its return pops the frame without the
-divorce, and the cut's divorce and a leaf's view take lean code's frame
-for one never reified. So a reified frame switches into the copy's
-**optimized twin**, an optimizing compile of its own, made at the first
-such switch (`jit::optimized_twin`, `optimizing::compile_twin`): a tree
+divorce, and the cut divorces no frame of lean code, which it takes for
+one never reified. So a reified frame switches into the copy's **optimized
+twin**, an optimizing compile of its own, made at the first such switch
+(`jit::optimized_twin`, `optimizing::compile_twin`): a tree
 of the copy's body taken there (`SnapshotTree::take`) with the copy's
 feedback base and customization, planned afresh, and compiled under the
 role and the speculation the copy was compiled under -- the small facts
@@ -17083,14 +17093,15 @@ the baseline JIT's foundation moved" that of the first two.
     (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
     its own class calls no leaf. An inlined scope has no prologue: its
     entry writes both words, the level from the plan and the guard
-    `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's walk and
-    a leaf's view of a frame that was called or pushed leave both words
-    alone for such code, which would otherwise throw a recorded guard
-    away at every leaf call (`Heap::write_machine_frame`); of an inlined
-    scope's frame they write both afresh, from its current class
-    (`Heap::write_inlined_scope_frame`). `InitializeSlot` and
-    `InitializeSlotProvisionally` store through the write barrier;
-    `InitializeSlot` with an object value first reads the flags of its
+    `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's walk, and the
+    divorce of a frame machine code pops, write the header of a frame that
+    was called or pushed but leave both words alone for such code, so that
+    a recorded guard is kept (`Heap::write_machine_frame`); an inlined
+    scope's, which only the walk writes, it writes afresh, from the
+    scope's current class (`Heap::write_inlined_scope_frame`).
+    `InitializeSlot` and `InitializeSlotProvisionally` store through the write
+    barrier; `InitializeSlot` with an object value first reads the flags of
+    its
     receiver's class's application -- not the entered level's, since a
     `<:` clause can apply `Value` below the level -- and, for one whose
     slots take §3.1.1's check, or a class with no row, runs the store
@@ -19416,12 +19427,13 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     its sender's window. So a closure stub lays the block past the send's
     slots: it shifts the frame register up by the slots before it jumps into
     the block, the prologue records the shift in two bits of the flags word
-    past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), a
-    leaf's view of the frame keeps them, and the block's return shifts the
-    frame register back before its `ret`. The block's arguments lie right past
-    the slots: `cull:`'s one, the receiver, which the prologue places once its
-    checks have passed; a block row's, the send's own, copied there from the
-    slots by the stub, before the prologue's check of the frame's room. The
+    past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), the
+    divorce of a frame that retains its registers keeps them as it writes
+    the header, and the block's return shifts the frame register back
+    before its `ret`. The block's arguments lie right past the slots:
+    `cull:`'s one, the receiver, which the prologue places once its checks
+    have passed; a block row's, the send's own, copied there from the slots by
+    the stub, before the prologue's check of the frame's room. The
     stub copies them only where they end at or below the ordinary end
     (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that
     the interpreter's push grows the stack otherwise. The copies a call the

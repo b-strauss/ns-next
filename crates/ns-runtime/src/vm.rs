@@ -30,8 +30,8 @@ use crate::interpreter::instantiate::{
     FeedbackSlot, initialize_checked_slot, non_value_slot_error,
 };
 use crate::interpreter::literals::{
-    BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
-    unbuilt_error, unresolved_identifier_error,
+    body_too_large_error, literal_object, made_once, make_literal, unbuilt_error,
+    unresolved_identifier_error,
 };
 use crate::interpreter::locals::{
     check_own_slots, filled_own_slot, load_own_slot, load_vector, read_local, read_outer_local,
@@ -4188,14 +4188,8 @@ fn make_value<'gc>(
         }
         Literal::BodyTooLarge(limit) => {
             let receiver = mutator.heap.activation_receiver(activation);
-            // The activation of an inlined block a leaf runs in names no
-            // closure yet: a block's body is named without it.
-            let named = if mutator.heap.activation_runs_a_block(activation) {
-                BLOCK_BODY
-            } else {
-                body_named(mutator.heap.activation_kind(activation))
-            };
-            return Err(body_too_large_error_named(named, receiver, *limit));
+            let kind = mutator.heap.activation_kind(activation);
+            return Err(body_too_large_error(kind, receiver, *limit));
         }
         Literal::Unbuilt(unbuilt) => {
             let receiver = mutator.heap.activation_receiver(activation);

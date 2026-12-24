@@ -15,9 +15,9 @@ related: [81, 83, 86, 412]
 leaf stub's leaf decides the send again (`inline_cache::act_at`) for every
 target but a slot accessor its send hit on its site's own cell directly -- a
 builtin class's accessor, a slot accessor whose field lies past the stubs
-`jit::stub_entry` assembles -- writing a frame for a sender machine code pushed,
-and the mirror method leaf finds its send's selector and argument count by a
-hash lookup of the call's return address (`JitState::call_site`).
+`jit::stub_entry` assembles -- and the mirror method leaf finds its send's
+selector and argument count by a hash lookup of the call's return address
+(`JitState::call_site`).
 
 ### Measurement
 

@@ -1653,11 +1653,7 @@ impl<'tree> Planner<'tree> {
     /// root is a block's body, whose own home lies below the compile. An
     /// inlined block reaches its homes' registers as physical ones and
     /// returns from its home as a jump, which neither can be past the
-    /// compile. Nothing else of a block keeps it out: a leaf called inside
-    /// its scope reads an activation whose closure is not made yet, and
-    /// every reader a leaf reaches -- the kind a body too large to compile
-    /// is named after, whether the code is a body-less declaration's own --
-    /// decides it from the code (`Heap::activation_runs_a_block`).
+    /// compile. Nothing else of a block keeps it out.
     fn reaches_past_the_compile(&self, block: BlockKey, snapshot: &Snapshot) -> bool {
         // The scope that is `depth` frames out from the block's own: its
         // home, then each home's home while each is a block scope.

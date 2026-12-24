@@ -766,7 +766,8 @@ impl<'gc> Heap<'gc> {
     /// The stack frame `frame` is married to, as `frame_activation` finds
     /// it, without minting a handle: the frame may be one machine code
     /// pushed, whose header its call has not written whole, which no handle
-    /// may name before an exit or a leaf writes it (`write_machine_frame`).
+    /// may name before an exit or its divorce writes it
+    /// (`write_machine_frame`).
     /// The cut looks for it among the compiled frames it walks
     /// (`jit::cut`).
     #[cfg(ns_jit)]

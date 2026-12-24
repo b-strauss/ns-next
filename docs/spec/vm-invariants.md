@@ -2483,7 +2483,8 @@ of the frame and its inlined scopes, but the arguments the body's own sender
 stored, so that no reader of a frame meets a word that is no value of it. A
 frame is marked to retain its registers exactly where the interpreter would have
 marked it, by a store in the code where the block that names them was
-eliminated, and every exit and leaf that writes its header keeps the mark.
+eliminated, and whatever writes its header, an exit or the divorce of a
+frame machine code pops, keeps the mark.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2604,17 +2605,31 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.method.return`](language/semantics.md#r-semantics.method.return),
 [`semantics.block.cannot-return`](language/semantics.md#r-semantics.block.cannot-return)
 
-r[vm.machine.no-fallback-closure]
-An inlined conditional whose receiver is not a Boolean goes on in
-machine code as the interpreter goes on there. Optimized code leaves at a
-fallback path the feedback says never ran, its frame going on at that
-instruction, which runs again. Every other fallback closure is made over
-the frame whose registers it reads by reference, as the interpreter makes
-it: that frame is reified, in the body's baseline twin, into which lean
-code and a copy transfer it, or in the copy's optimized twin
-([`vm.machine.reify-only-in-twin`](#r-vm.machine.reify-only-in-twin)), and
-marked to retain its registers, which it hands to its frame object
-wherever machine code pops it.
+r[vm.machine.fallback-closure-as-interpreter]
+An inlined conditional whose receiver is not a Boolean sends the message
+with the closures of its blocks that the interpreter would send, whichever
+code runs it:
+
+- Optimized code traps where the feedback says the fallback path never
+  ran: its frame goes on in baseline code or the interpreter at that
+  instruction, which runs again.
+- A block that does not escape the compile is made by nobody there. Only
+  an exit that finds it live makes it, over its home's activation.
+- A block of the running body's own that is made is made over its frame,
+  reified: by the baseline twin, into which lean code and a copy transfer
+  the frame, or by the copy's optimized twin
+  ([`vm.machine.reify-only-in-twin`](#r-vm.machine.reify-only-in-twin)).
+  Optimized code leaves to the interpreter there instead where a block it
+  did not make is live, or where its frame may be marked on account of
+  one.
+- A block of an inlined scope that is made is the interpreter's: optimized
+  code leaves at the instruction that makes it, and the exit writes the
+  scope as an activation, over which it is made.
+
+Where such a block reads its home's registers by reference, the home's
+frame is marked to retain them from there on, a block nobody made
+included, and as machine code pops a reified frame so marked, its divorce
+hands them to the frame object.
 
 Protects:
 [`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions),
@@ -2856,7 +2871,8 @@ r[vm.machine.reify-only-in-twin]
 A lean body's frame is never reified while it runs: its closure creation
 transfers the frame into the body's reifying twin -- optimized code's
 after its write-back, a block escaping an inlined scope having its
-callee sent instead -- no leaf reifies a frame, and a frame the
+callee sent instead, or, on the fallback path of an inlined conditional,
+being left to the interpreter -- no leaf reifies a frame, and a frame the
 interpreter reified runs only twin code: the baseline twin, or, switched
 at a loop's head, the optimized twin of its copy, an optimizing compile
 of its own from a tree taken at its first switch, whose own scope's
@@ -3120,11 +3136,12 @@ level those read is written with the guard before the first access: by
 the push or the prologue of a frame's own body, and for an inlined scope
 by its entry, which writes the application the compile enters the scope
 at, one the copy depends on, or, where the compile knows none, that of
-the scope's current class. The exit's walk and a leaf's view leave a
-recorded guard and entered level alone in a frame that was pushed or
-called, and write both from the current class in an inlined scope's; and
-an initializing store reads the flags of the receiver's class's
-application, not the entered level's.
+the scope's current class. The exit's walk, and the divorce of a
+frame machine code pops, leave a recorded guard and entered level alone
+in a frame that was pushed or called; an inlined scope's, which only the
+walk writes, it writes from the scope's current class; and an
+initializing store reads the flags of the receiver's class's application,
+not the entered level's.
 
 Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),
 [`runtime.slot.read`](runtime.md#r-runtime.slot.read),
@@ -3854,10 +3871,10 @@ rules whose breach it finds.
 | SCAVENGE | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter` |
 | WIDE | stress | Builds every instruction in its wide form, so the whole suite runs the wide arm, the four wide send forms and the reach derived for them. | `vm.activation.outer-reach` |
 | SUSPEND | stress | Suspends every activation of the run into its frame object at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
-| JIT | stress | Compiles every body at its first entry and enters its machine code at every push, even code that exits at once, so the entry, the stubs, the exit and the resumption run under every golden. | `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.unguarded-sends-receiver-independent`, `vm.dispatch.exception-reports-change-nothing`, `vm.machine.observers-after-exit`, `vm.machine.call-writes-receiver-and-class`, `vm.machine.no-fallback-closure`, `vm.machine.depth-count-agrees`, `vm.machine.on-stack-replacement-at-loops`, `vm.machine.decline-before-write`, `vm.machine.leaf-contract`, `vm.machine.own-slot-access-guarded`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter`, `vm.machine.block-frame-room`, `vm.machine.outer-local-at-its-frame`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.application-id-table`, `vm.machine.row-stub-as-leaf` |
+| JIT | stress | Compiles every body at its first entry and enters its machine code at every push, even code that exits at once, so the entry, the stubs, the exit and the resumption run under every golden. | `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.unguarded-sends-receiver-independent`, `vm.dispatch.exception-reports-change-nothing`, `vm.machine.observers-after-exit`, `vm.machine.call-writes-receiver-and-class`, `vm.machine.fallback-closure-as-interpreter`, `vm.machine.depth-count-agrees`, `vm.machine.on-stack-replacement-at-loops`, `vm.machine.decline-before-write`, `vm.machine.leaf-contract`, `vm.machine.own-slot-access-guarded`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter`, `vm.machine.block-frame-room`, `vm.machine.outer-local-at-its-frame`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.application-id-table`, `vm.machine.row-stub-as-leaf` |
 | EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
 | ZONE | stress | Compacts the code zone at the safepoints its schedule picks, freeing every body no activation runs, so every program runs with its bodies freed, compiled again and moved. | `vm.machine.back-into-optimized-code`, `vm.machine.reify-only-in-twin`, `vm.machine.dispatching-rows`, `vm.machine.code-ids-kept-with-code`, `vm.machine.cells-follow-entries`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.zone-compacted-at-safepoint`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.frame-names-body-by-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.code-holds-no-handle` |
-| OPTIMIZE | stress | Arms every body's optimization budget at 0, so its first spend requests an optimized copy the next safepoint compiles and installs. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.depth-count-agrees`, `vm.machine.entered-only-at-entries`, `vm.machine.feedback-decides-layout`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.code-ids-kept-with-code`, `vm.machine.observed-never-inlined`, `vm.machine.no-fallback-closure`, `vm.machine.budget-words-name-own-row`, `vm.machine.float-rows-as-leaf`, `vm.machine.row-stub-as-leaf` |
+| OPTIMIZE | stress | Arms every body's optimization budget at 0, so its first spend requests an optimized copy the next safepoint compiles and installs. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.depth-count-agrees`, `vm.machine.entered-only-at-entries`, `vm.machine.feedback-decides-layout`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.code-ids-kept-with-code`, `vm.machine.observed-never-inlined`, `vm.machine.fallback-closure-as-interpreter`, `vm.machine.budget-words-name-own-row`, `vm.machine.float-rows-as-leaf`, `vm.machine.row-stub-as-leaf` |
 | DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout`, `vm.machine.raw-area` |
 | INVALIDATE | stress | Implies OPTIMIZE; after a fixed number of interrupt points optimized code leaves for a safepoint that frees every copy, so copies are freed while frames still run them and bodies are optimized afresh. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.unguarded-slot-reads-verified`, `vm.machine.stale-copies-freed`, `vm.machine.own-slot-access-guarded` |
 | PAUSE | stress | Stops the run as for a debugger's pause at the safepoints its schedule picks, reads the whole stack and every value one level deep, evaluates in the top frame, and continues. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.evaluation-above-every-window`, `vm.compiler.debug-tables-describe-their-body`, `vm.machine.observers-after-exit`, `vm.machine.written-frame-goes-on-interpreted`, `vm.machine.safepoint-request-bits`, `vm.machine.no-return-address-at-safepoint` |

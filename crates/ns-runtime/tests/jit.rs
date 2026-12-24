@@ -2278,10 +2278,13 @@ ns_runtime::for_each_lowering! {
     /// A frame that retains its registers is divorced with them copied out
     /// wherever machine code pops it -- at its return from its body's
     /// baseline twin and from its copy's optimized twin, where a cut passes
-    /// it in the one and where a cut ends at it in the other -- so that the closure that kept it goes on with
-    /// the variables as the interpreter's does.
+    /// it in the one and where a cut ends at it in the other -- so that the
+    /// closure that kept it goes on with the variables as the interpreter's
+    /// does. The optimized lowering's half is the one that finds a missing
+    /// divorce: the reference lowering's holds the answers alone, and stayed
+    /// green with each of the divorces left out.
     // spec: vm.machine.cut-pops-as-returns-pop
-    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.fallback-closure-as-interpreter
     // spec: vm.machine.reify-only-in-twin
     fn a_frame_that_retains_its_registers_leaves_them_to_its_closure(lowering) {
         for (selector, in_the_optimized_twin, cut) in [
@@ -10507,7 +10510,7 @@ ns_runtime::for_each_lowering! {
     /// compiled once, at the first transfer, the later runs make no exit
     /// but a safepoint's, and both lowerings answer what the interpreter
     /// does.
-    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.fallback-closure-as-interpreter
     fn a_conditional_sent_to_a_non_boolean_runs_in_the_twin(lowering) {
         let run = |jit: bool| {
             let (mut interpreter, class) = load_with(OUTER_LOCALS, lowering);
@@ -13353,7 +13356,7 @@ ns_runtime::for_each_lowering! {
     /// `choose:`, optimized on Booleans, given an object with an
     /// `ifTrue:ifFalse:` of its own: the conditional traps, and the
     /// interpreter sends it.
-    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.fallback-closure-as-interpreter
     fn a_non_boolean_after_warm_up_traps_once_and_answers_right(lowering) {
         let (answer, statistics) = after_warm_up(lowering, "withNonBoolean");
         assert_eq!(answer, 3);
@@ -14280,7 +14283,6 @@ ns_runtime::for_each_lowering! {
 /// send at depth 1 to the enclosing library, whose cell misses inside the
 /// inlined block once the second library arrives. `helper:` answers
 /// `count` either way, so `run` answers 240600000.
-#[cfg(debug_assertions)]
 const A_LEXICAL_SEND_IN_AN_APPLIED_MIXIN_S_BLOCK: &str = indoc! {"
     class Subject = Object new () (
       class Library = Object new () (
@@ -14327,15 +14329,12 @@ const A_LEXICAL_SEND_IN_AN_APPLIED_MIXIN_S_BLOCK: &str = indoc! {"
     ) : ()
 "};
 
-/// A leaf called inside an inlined block -- the miss leaf deciding the
-/// lexical send whose cell misses -- reads the block's activation, whose
-/// closure the copy never made, as the interpreter's would read: whether
-/// its code is a body-less declaration's own is its code's to say, which a
-/// debug build holds the frame to. The answer is the interpreter's. A
-/// debug build's, as the check is.
-#[cfg(debug_assertions)]
+/// The miss leaf decides a lexical send of an inlined block whose cell
+/// misses, a block of an applied mixin's, whose closure the copy never made:
+/// from the scope's current class and its code, no activation read. The
+/// answer is the interpreter's.
 #[test]
-fn a_leaf_reads_an_inlined_block_s_activation_whose_closure_is_not_made() {
+fn a_leaf_decides_a_lexical_send_of_an_inlined_block_whose_closure_is_not_made() {
     let (mut interpreter, class) = load_spending_with(
         A_LEXICAL_SEND_IN_AN_APPLIED_MIXIN_S_BLOCK,
         Lowering::Optimized,

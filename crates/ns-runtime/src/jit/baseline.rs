@@ -1178,12 +1178,11 @@ impl BodyAssembler {
     /// operands are the closure the frame runs and the value returned, both
     /// handed over in the machine words, so that the cut reads neither from
     /// the frame. Nothing is stored into the frame: the cut records the
-    /// program counter of a
-    /// frame it divorces. The call's return address is recorded nowhere:
-    /// the stub hands its leaves this frame in a register and they walk
-    /// from its caller's return address outwards, no leaf of it runs
-    /// Newspeak code or can collect, and it returns here only for the exit,
-    /// which hands over an address of its own.
+    /// program counter of a frame it divorces. The call's return address is
+    /// recorded nowhere: the stub hands its leaves this frame in a register
+    /// and they walk from its caller's return address outwards, no leaf of
+    /// it runs Newspeak code or can collect, and it returns here only for
+    /// the exit, which hands over an address of its own.
     fn non_local_return(&mut self, operands: Operands<'_>) -> Lowering {
         let program_counter = self.program_counter;
         let TemplateRegisters { first, second, .. } = self.registers();
