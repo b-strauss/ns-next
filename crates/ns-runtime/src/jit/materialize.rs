@@ -2,13 +2,14 @@
 //! materializes"): a frame machine code pushed holds only the receiver and
 //! the current class its call wrote, and its return address on the native
 //! stack names the send it was pushed for. Before any exit reaches the run
-//! loop, the exit stub walks those return addresses, outermost first, and
-//! hands each to `materialize_frame`, which writes the frame the address
-//! lies in -- the stretch's entry frame, the one the run loop entered
-//! machine code at, first -- and works out where the send's callee lies;
-//! `materialize_innermost` then writes the innermost frame, the one the
-//! exit left. Each is the stack's as soon as it is written, so that each
-//! reads as an interpreted frame word for word.
+//! loop, `walk_exit` steps from the innermost frame to its caller
+//! (`caller_of`) down to the stretch's entry frame, the one the run loop
+//! entered machine code at or an interpreter's send called, reading each
+//! return address on the native stack; `materialize_frame` then writes the
+//! frames it found, outermost first, and `materialize_innermost` writes the
+//! innermost frame, the one the exit left. Each is the stack's as soon as
+//! it is written, so that each reads as an interpreted frame word for
+//! word.
 //!
 //! A frame of baseline code is the interpreter's already but for its header
 //! (`machine_frame`). A frame of optimized code stands for every scope its
@@ -26,8 +27,8 @@
 //! (`divorce_machine_frame`).
 //!
 //! Every word written here is derived: a return address names its body and
-//! send (`JitState::return_site`), the send its callee's place on its
-//! argument slots, and the address inside the code an exit or a leaf call
+//! send and where the send placed its callee (`JitState::return_call`), and
+//! the address inside the code an exit or a leaf call
 //! hands over its body (`JitState::body_of`).
 
 use std::rc::Rc;
@@ -47,25 +48,61 @@ use crate::types::BuiltinClass;
 use super::optimizing::description::{DescribedPlace, FrameSlot, Point, ResultKind, VirtualObject};
 use super::optimizing::graph::{ClassRecipe, ClassStart};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
-use super::{InlinedScope, Installed, OptimizedMetadata, Resumption, RunningCode};
+use super::{InlinedScope, Installed, OptimizedMetadata, Resumption, ReturnCall, RunningCode};
 
-/// Where the exit's walk stands: where the last frame's send placed its
-/// callee, in which the next return address lies. Rust's alone; machine
-/// code never reads it.
+/// Where the exit's materialization stands: the next frame to write, unless
+/// it is the stretch's entry frame, which the run loop pushed. Rust's
+/// alone; machine code never reads it.
 #[derive(Default)]
 pub(crate) struct Walk {
     callee: Option<Callee>,
 }
 
-/// What the exit's walk found on the native stack (`walk_exit`), Rust's
-/// alone: the frames' return addresses below the innermost, each with
-/// where its raw area begins and the call it returns to, found once
-/// (`JitState::return_call`), outermost last; and the innermost frame's
-/// raw area, copied while it is there (`r[vm.machine.raw-area]`).
+/// What the exit's walk found (`walk_exit`), Rust's alone: the frames below
+/// the innermost, outermost last; where the innermost lies, or the callee
+/// a refused call never pushed; and the innermost frame's raw area, copied
+/// while it is there (`r[vm.machine.raw-area]`).
 #[derive(Default)]
 pub(crate) struct RawWalk {
-    frames: Vec<(u64, u64, super::ReturnCall)>,
+    frames: Vec<WalkedFrame>,
+    innermost_registers: StackPosition,
     innermost: Vec<u64>,
+}
+
+/// A compiled frame the exit's walk stepped to from its callee's.
+#[derive(Clone, Copy)]
+struct WalkedFrame {
+    /// Where its register 0 lies.
+    registers: StackPosition,
+    /// Where its raw area begins on the native stack.
+    raw_area: u64,
+    /// The address the call it made returns to, and that call.
+    return_address: u64,
+    call: ReturnCall,
+}
+
+/// Where register 0 lies of the frame that made `call`, whose callee's lies
+/// at `callee`: the one place that finds a compiled frame from its callee's
+/// (`docs/design/execution.md`, "The exit materializes"). A callee lies on
+/// the slots its call placed its arguments on -- a send's, an
+/// initializer invocation's, whatever the level its decision passed on to
+/// takes of them, or those above the window (`sends::call_slots`) --, which
+/// a call inside an inlined scope numbers from the scope's own register 0;
+/// `past_slots` a block a closure stub laid past them
+/// (`targets::ClosureStub`). The callee need not have been pushed: a
+/// refused call's is where the frame register stood when it was refused.
+#[inline(always)]
+pub(crate) fn caller_of(
+    callee: StackPosition,
+    past_slots: bool,
+    call: &ReturnCall,
+) -> StackPosition {
+    let shift = if past_slots { call.argument_count } else { 0 };
+    let register = u32::from(call.scope_offset) + u32::from(call.argument_base) + u32::from(shift);
+    let Some(caller) = callee.base_of_register(register) else {
+        unreachable!("internal: a callee lies above its caller's slots");
+    };
+    caller
 }
 
 /// A frame of optimized code a collection's exit left: the frame, and the
@@ -168,15 +205,22 @@ fn note_out_for_a_collection(
 /// the exiting frame's raw area, if it has one, begins there -- with
 /// `kind_word`, the exit's kind and above it the raw area's words
 /// (`macro_assembler::exit_kind_word`), which the stub wrote without them
-/// into the block. Copies the innermost raw area, and finds, from the
-/// innermost frame's return address down to the frame the entry stub
-/// called, each frame's return address and where its raw area begins, the
-/// next one up lying above it. Answers 0 when the entry stub's frame
-/// exited with nothing above it, which the run loop pushed and so is the
+/// into the block, and the frame register at `frame_address`: the
+/// innermost frame's register 0, or, for a refused call, that of the
+/// callee it did not push. Copies the innermost raw area, and steps from
+/// that frame to its caller (`caller_of`) until it stands at the stretch's
+/// entry frame. Each frame's return address and raw area are read on the
+/// native stack, the next one's above them. Answers 0 when the entry
+/// stub's frame exited with nothing above it, which the run loop pushed and so is the
 /// interpreter's already; otherwise one past the frames found, which the
 /// stub has materialized one by one (`materialize_frame`) before the
 /// innermost.
-pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word: u64) -> u64 {
+pub(crate) fn walk_exit(
+    mutator: &mut Mutator<'_>,
+    stack_pointer: u64,
+    kind_word: u64,
+    frame_address: u64,
+) -> u64 {
     let raw_words = kind_word >> super::macro_assembler::RAW_WORDS_SHIFT;
     let block = &mutator.jit.block;
     let saved = block.get(BlockWord::SavedStackPointer.index());
@@ -187,14 +231,26 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word
         };
         word
     };
+    let Some(innermost) = mutator.heap.position_of_machine_address(frame_address) else {
+        unreachable!("internal: a frame's registers lie in the activation stack");
+    };
+    let entry = entry_registers(mutator);
+    #[cfg(test)]
+    let lookups_before = mutator.jit.return_lookups.get();
     let walk = &mut mutator.jit.raw_walk;
     walk.frames.clear();
+    walk.innermost_registers = innermost;
     walk.innermost = (0..raw_words)
         .map(|slot| word(stack_pointer + slot * WORD_BYTES))
         .collect();
     let slot_bytes = return_address_bytes();
     let mut cursor = stack_pointer + raw_words * WORD_BYTES;
-    while cursor + slot_bytes != saved {
+    let mut registers = innermost;
+    // A block's prologue refuses a call where the block would lie, a stub
+    // on the send's slots: the exit's address tells the two apart.
+    let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
+    let mut past_slots = registers != entry && mutator.jit.lies_in_a_block(left_at);
+    while registers != entry {
         assert!(
             cursor + slot_bytes < saved,
             "internal: the walk stays below the entry's return address"
@@ -203,24 +259,50 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word
         // The call is found once a frame, here, and handed on to its
         // materialization: an exit walks every compiled frame of its
         // stretch.
-        let Some((call, caller_raw_words)) =
-            mutator.jit.return_call(return_address_of(return_address))
-        else {
+        let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
             unreachable!("internal: a compiled frame's return address lies in an installed body");
         };
         let raw_area = cursor + slot_bytes;
-        mutator
-            .jit
-            .raw_walk
-            .frames
-            .push((return_address, raw_area, call));
-        cursor = raw_area + u64::from(caller_raw_words) * WORD_BYTES;
+        registers = caller_of(registers, past_slots, &call);
+        past_slots = call.from_a_block;
+        mutator.jit.raw_walk.frames.push(WalkedFrame {
+            registers,
+            raw_area,
+            return_address,
+            call,
+        });
+        cursor = raw_area + u64::from(call.raw_words) * WORD_BYTES;
+    }
+    assert!(
+        cursor + slot_bytes == saved,
+        "internal: the entry's frame returns to the entry stub"
+    );
+    #[cfg(test)]
+    {
+        let walked = mutator.jit.raw_walk.frames.iter();
+        let registers = std::iter::once(innermost)
+            .chain(walked.map(|frame| frame.registers))
+            .collect();
+        super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
     }
     let frames = mutator.jit.raw_walk.frames.len() as u64;
     if frames == 0 && !entered_by_call {
         return 0;
     }
     frames + 1
+}
+
+/// Where register 0 lies of the frame the stretch began at: the callee an
+/// interpreter's send called (`Walk::seed_call`), or the frame the run loop
+/// entered machine code at.
+fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
+    if let Some(callee) = mutator.jit.walk.callee {
+        return callee.registers;
+    }
+    let Some(entry) = mutator.heap.top_activation() else {
+        unreachable!("internal: machine code runs above its entry's frame");
+    };
+    Heap::register_base_position(mutator.heap.activation_register_base(entry))
 }
 
 /// The bytes of a word of a raw area.
@@ -536,12 +618,11 @@ pub(crate) fn rebuild<'gc>(
     written.sort_unstable();
     let innermost_scope = &scopes[0];
     let callee_from = (point.result != ResultKind::None && result.is_none()).then(|| {
-        let (start, _) = callee_of_call(
+        callee_of_call(
             innermost_scope.code,
             innermost_scope.program_counter,
             innermost_scope.offset,
-        );
-        start
+        )
     });
     drop_unwritten_registers(mutator, register_base, &scopes, &written, callee_from);
 
@@ -1001,26 +1082,17 @@ pub(crate) fn captured_of_the_homes(blocks: &[UnmadeBlock]) -> Vec<KeptForBlock>
 
 impl Walk {
     /// Seeds the walk for a call from an interpreter's send (`jit::called`):
-    /// the sender's frame `sender`, whose register 0 lies at
-    /// `sender_registers`, its send's callee placed on its slots from
-    /// register `argument_base` -- `slots` of them. So the callee is the
+    /// the sender's frame `sender`, and where its callee's register 0
+    /// lies, on the send's slots. So the callee is the
     /// walk's first frame, materialized as any compiled callee is, and the
     /// sender, interpreted and stopped at its send already, its caller; a
     /// refused call leaves the sender the innermost frame, with nothing
     /// added. An entry at a push leaves the walk unseeded, starting at the
     /// entry's frame.
-    pub(crate) fn seed_call(
-        &mut self,
-        sender: PhysicalFrame,
-        sender_registers: StackPosition,
-        argument_base: u16,
-        slots: u16,
-    ) {
+    pub(crate) fn seed_call(&mut self, sender: PhysicalFrame, registers: StackPosition) {
         self.callee = Some(Callee {
-            start: sender_registers.register(u32::from(argument_base)),
-            slots: u32::from(slots),
+            registers,
             caller: sender,
-            by_machine_code: false,
         });
     }
 
@@ -1038,34 +1110,13 @@ impl Walk {
     }
 }
 
-/// The callee a send places on its argument slots: where its first slot
-/// lies, how many slots the send placed, its caller, and whether a
-/// compiled send called it rather than an interpreter's (`Walk::seed_call`).
-/// Its header lies past as many arguments as its own code takes
-/// (`Callee::frame`) -- an initializer a passed level decided takes none,
-/// whatever its invocation placed -- but for a block's: a block an
-/// interpreter's send called lies on the slots, its arguments the send's, and
-/// one a compiled send called lies past them, where its closure stub placed it
-/// (`targets::ClosureStub`), its arguments after the slots.
+/// A frame machine code pushed, to be written as the interpreter's push
+/// would have: where its register 0 lies, and its caller. Its header lies
+/// past as many arguments as its own code takes.
 #[derive(Clone, Copy)]
 struct Callee {
-    start: StackPosition,
-    slots: u32,
+    registers: StackPosition,
     caller: PhysicalFrame,
-    by_machine_code: bool,
-}
-
-impl Callee {
-    /// Its frame, for a callee running `code`.
-    fn frame(self, code: &CompiledCode) -> PhysicalFrame {
-        match code.kind {
-            CodeKind::Block if self.by_machine_code => {
-                self.start.register(self.slots).header(code.argument_count)
-            }
-            CodeKind::Block => self.start.register(self.slots).header(0),
-            _ => self.start.header(code.argument_count),
-        }
-    }
 }
 
 /// The id of `code` in `heap`, registered with `method` when it is one's
@@ -1183,7 +1234,7 @@ enum ClassedReceiver {
 
 /// The current class of the code `running` of the body `installed`, which
 /// machine code runs at `return_address`, the return address of a call it
-/// is making, its register 0 at `register_zero`: what the decision of a
+/// is making, the frame's register 0 at `register_base`: what the decision of a
 /// lexical or a `super` send starts from. A frame's own code finds it in
 /// its header, where its call or the run loop's push wrote it. An inlined
 /// scope's is found as the exit finds it (`scope_class`), from the
@@ -1195,22 +1246,14 @@ enum ClassedReceiver {
 pub(crate) fn current_class_at<'gc>(
     mutator: &Mutator<'gc>,
     (installed, running): (&Installed, &RunningCode),
-    return_address: u64,
-    register_zero: u64,
+    return_address: usize,
+    register_base: StackPosition,
 ) -> Option<ClassReference<'gc>> {
-    let Some(register_zero) = mutator.heap.position_of_machine_address(register_zero) else {
-        unreachable!("internal: a frame's registers lie in the activation stack");
-    };
-    let Some(inlined) = &running.inlined else {
-        let header = register_zero.header(running.code.argument_count);
+    if running.inlined.is_none() {
+        let header = register_base.header(running.code.argument_count);
         return mutator.heap.walked_current_class(header);
-    };
-    let offset = u32::from(inlined.scope().offset);
-    let Some(register_base) = register_zero.base_of_register(offset) else {
-        unreachable!("internal: a scope's registers lie in its physical frame");
-    };
-    let (copy, point) =
-        description_at(mutator, installed, return_address_of(return_address), false);
+    }
+    let (copy, point) = description_at(mutator, installed, return_address, false);
     let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
     for scope in point.scopes.iter().rev() {
         let class = match copy.inlined_scope(scope.scope) {
@@ -1319,18 +1362,15 @@ fn inlined_depth(point: &Point) -> i64 {
         .expect("internal: a chain is bounded by the plan's limits")
 }
 
-/// The register of the calling frame the call at `program_counter` of
-/// `code` places its callee's first argument at, counted from `offset`, the
-/// number of that frame's register 0 -- on its argument slots, or above the
-/// window (`sends::call_slots`) -- and how many it places.
-fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> (u16, u32) {
+/// The register from which on a callee's frame may lie of the call at
+/// `program_counter` of `code`, a scope whose register 0 is `offset` of its
+/// frame: where the call places its first argument, on its argument slots or
+/// above the window (`sends::call_slots`).
+fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> u16 {
     let Some(slots) = super::sends::call_slots(code, program_counter) else {
         unreachable!("internal: a compiled call's return address names a send or an initializer's");
     };
-    (
-        offset + slots.argument_base,
-        u32::from(slots.argument_count),
-    )
+    offset + slots.argument_base
 }
 
 /// `Leaf::MaterializeFrame`: the frame the return address
@@ -1338,15 +1378,21 @@ fn callee_of_call(code: &CompiledCode, program_counter: u32, offset: u16) -> (u1
 /// written -- for the stretch's entry frame, which the run loop pushed or
 /// resumed, its program counter and compiled bit alone; a called callee,
 /// the first frame of a seeded walk (`Walk::seed_call`), whole; and
-/// one of optimized code rebuilt (`rebuild`) -- and its send's callee placed
-/// for the next. The last frame of a walk whose exit is a refused push,
-/// whose callee was never pushed, runs its send again: it is the
+/// one of optimized code rebuilt (`rebuild`) -- and the next one's caller
+/// taken from the stack it leaves. The last frame of a walk whose exit is
+/// a refused push, whose callee was never pushed, runs its send again: it is the
 /// innermost, and `materialize_innermost` finds nothing above it.
 pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
-    let Some((return_address, raw_area, call)) = mutator.jit.raw_walk.frames.pop() else {
+    let Some(walked) = mutator.jit.raw_walk.frames.pop() else {
         unreachable!("internal: the stub materializes the frames its walk found");
     };
-    let Some((installed, program_counter)) = mutator.jit.returned_into(call) else {
+    let WalkedFrame {
+        registers: _,
+        raw_area,
+        return_address,
+        call,
+    } = walked;
+    let Some(installed) = mutator.jit.returned_into(&call) else {
         unreachable!("internal: a compiled frame's return address lies in an installed body");
     };
     // The last frame's, which a refused push leaves the innermost.
@@ -1372,7 +1418,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
             (refused, false),
         );
     } else {
-        write_baseline_frame(mutator, &installed, program_counter, callee);
+        write_baseline_frame(mutator, &installed, call.program_counter, callee);
     }
     if refused {
         return;
@@ -1380,19 +1426,19 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     let Some(sender) = mutator.heap.top_activation() else {
         unreachable!("internal: the frame just written is the stack's");
     };
-    let code = mutator.heap.activation_code(sender);
-    let (start, slots) = callee_of_call(&code, program_counter, 0);
-    let register_base = Heap::register_base_position(mutator.heap.activation_register_base(sender));
+    let walk = &mutator.jit.raw_walk;
+    let registers = match walk.frames.last() {
+        Some(next) => next.registers,
+        None => walk.innermost_registers,
+    };
     mutator.jit.walk.callee = Some(Callee {
-        start: register_base.register(u32::from(start)),
-        slots,
+        registers,
         caller: Heap::physical_frame_of(sender),
-        by_machine_code: true,
     });
 }
 
 /// The frame of baseline code a walk met, stopped at `program_counter`: the
-/// callee `callee` places, or the stretch's entry frame.
+/// one `callee` says machine code pushed, or the stretch's entry frame.
 fn write_baseline_frame(
     mutator: &mut Mutator<'_>,
     installed: &Installed,
@@ -1405,7 +1451,7 @@ fn write_baseline_frame(
     };
     let header = machine_frame(
         &mut mutator.heap,
-        callee.frame(&installed.code),
+        callee.registers.header(installed.code.argument_count),
         installed,
         program_counter,
         Some(callee.caller),
@@ -1414,9 +1460,9 @@ fn write_baseline_frame(
 }
 
 /// The frame of the copy of optimized code `installed` a walk met at
-/// `address`, rebuilt, its raw area `raw_area`: the callee `callee` places,
-/// or the stretch's entry frame. `refused` says whether it runs a send again
-/// whose push was refused, `defers_blocks` whether the blocks it holds stay
+/// `address`, rebuilt, its raw area `raw_area`: the one `callee` says
+/// machine code pushed, or the stretch's entry frame. `refused` says
+/// whether it runs a send again whose push was refused, `defers_blocks` whether the blocks it holds stay
 /// unmade. Answers how many inlined scopes the frame stood for
 /// (`inlined_depth`), which the depth count lacks unless a call inside one
 /// of them counted them.
@@ -1437,7 +1483,7 @@ fn rebuild_walked(
             (Heap::physical_frame_of(entry), FrameHeader::Waiting)
         }
         Some(callee) => (
-            callee.frame(&installed.code),
+            callee.registers.header(installed.code.argument_count),
             FrameHeader::Unwritten {
                 caller: callee.caller,
             },
@@ -1481,7 +1527,7 @@ pub(crate) fn materialize_innermost(
             unreachable!("internal: the innermost frame of a walk lies above a materialized one");
         };
         let address = return_address_of(code_address);
-        let Some(installed) = mutator.jit.body_of(address) else {
+        let Some(installed) = mutator.jit.body_at_code_address(address) else {
             unreachable!("internal: an exit inside a compiled frame leaves an installed body");
         };
         let Ok(program_counter) = u32::try_from(program_counter) else {

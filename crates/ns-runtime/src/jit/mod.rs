@@ -1517,13 +1517,30 @@ pub(crate) enum Refusal {
     Internal(&'static str),
 }
 
-/// A call a compiled frame's return address names, as the exit's walk
-/// found it (`JitState::return_call`): the installed body the call lies
-/// in, by its index in `bodies`, and the send's program counter.
+/// A call a compiled frame's return address names, as one lookup finds it
+/// (`JitState::return_call`): where it stands, and what a walk of the
+/// compiled frames takes its step to the calling frame by, so that a step
+/// looks nothing up again and upgrades no body for it.
 #[derive(Clone, Copy)]
 pub(crate) struct ReturnCall {
+    /// The installed body the call lies in, by its index in `bodies`.
     body: u32,
-    program_counter: u32,
+    /// The send's program counter, in the body of the inlined scope the
+    /// call stands in, if it stands in one.
+    pub(crate) program_counter: u32,
+    /// The call's placement (`materialize::caller_of`): the first slot it
+    /// lays its callee on, numbered in the scope the call stands in, how
+    /// many arguments it places there, and that scope's register 0's number
+    /// in the calling frame, 0 for the frame's own.
+    pub(crate) argument_base: u16,
+    pub(crate) argument_count: u16,
+    pub(crate) scope_offset: u16,
+    /// The words of the calling frame's raw area
+    /// (`InstalledBody::raw_words`).
+    pub(crate) raw_words: u16,
+    /// Whether the calling frame is itself a block's, which a call from
+    /// machine code laid past its send's slots (`InstalledBody::is_block`).
+    pub(crate) from_a_block: bool,
 }
 
 /// What a call's return address says of its send (`JitState::returns`).
@@ -1537,6 +1554,9 @@ struct ReturnSite {
     argument_base: u16,
     /// How many arguments the send has.
     argument_count: u16,
+    /// Register 0's number in the calling frame of the inlined scope the
+    /// call stands in, 0 for the frame's own scope.
+    scope_offset: u16,
     /// The send's selector.
     selector: crate::Symbol,
 }
@@ -1699,6 +1719,9 @@ struct InstalledBody {
     /// reserves below the frame's return address and the exit's walk
     /// steps over (`r[vm.machine.raw-area]`); 0 for baseline code.
     raw_words: u16,
+    /// Whether the body is a block's, whose frame a closure stub lays past
+    /// its send's slots (`materialize::caller_of`).
+    is_block: bool,
     /// Whether optimized code notes in its own frame's flags word that it
     /// made an eliminated block naming the frame's registers by reference
     /// (`optimizing::graph::Node::NoteRetained`).
@@ -1881,6 +1904,10 @@ pub(crate) struct JitState {
     /// stack, as a binary search over `bodies` and then over the body's
     /// returns, which the leaf stub's leaf made on every call, was not.
     returns: IdentityMap<u32, ReturnSite>,
+    /// How many times `returns` was asked, which a test holds a walk's
+    /// growth to.
+    #[cfg(test)]
+    return_lookups: Cell<u64>,
     /// The bodies the last lookups by an address inside the code found
     /// (`installed_index_at`), so that a leaf handed the code's own
     /// address rather than a call's return address finds its body
@@ -2431,6 +2458,8 @@ impl JitState {
             unavailable,
             bodies: Vec::new(),
             returns: IdentityMap::default(),
+            #[cfg(test)]
+            return_lookups: Cell::new(0),
             body_lookup: BodyLookup::default(),
             counting: false,
             statistics: JitStatistics::default(),
@@ -3071,37 +3100,51 @@ impl JitState {
             .collect()
     }
 
-    /// The body a call returns into at `return_address`, its method, the
-    /// feedback base it was compiled against, and the program counter of
-    /// the send whose call returns there: what a compiled frame's return
-    /// address on the native stack says of its caller. `None` for an
-    /// address no call of an installed body returns to.
-    pub(crate) fn return_site(&self, return_address: usize) -> Option<(Installed, u32)> {
+    /// The call that returns to `return_address`: what a compiled frame's
+    /// return address says of its caller, found by the one lookup a step of
+    /// a walk makes, and without an upgrade of the body, which
+    /// `returned_into` makes. `None` for an address no call of an installed
+    /// body returns to.
+    #[inline(always)]
+    pub(crate) fn return_call(&self, return_address: usize) -> Option<ReturnCall> {
         let site = self.call_return(return_address)?;
         let body = self.live_body(site.body)?;
-        Some((upgraded(body, site.body)?, site.program_counter))
+        Some(ReturnCall {
+            body: site.body,
+            program_counter: site.program_counter,
+            argument_base: site.argument_base,
+            argument_count: site.argument_count,
+            scope_offset: site.scope_offset,
+            raw_words: body.raw_words,
+            from_a_block: body.is_block,
+        })
     }
 
-    /// The call that returns to `return_address`, and the words of the raw
-    /// area of the frame it returns into (`InstalledBody::raw_words`):
-    /// what the exit's walk steps over and hands on to `returned_into`,
-    /// found without `return_site`'s upgrade of the body.
-    pub(crate) fn return_call(&self, return_address: usize) -> Option<(ReturnCall, u16)> {
-        let site = self.call_return(return_address)?;
-        let raw_words = self.live_body(site.body)?.raw_words;
-        Some((
-            ReturnCall {
-                body: site.body,
-                program_counter: site.program_counter,
-            },
-            raw_words,
-        ))
+    /// The body `call` returns into, while it lives. Inline, as `body_of`
+    /// is.
+    #[inline(always)]
+    pub(crate) fn returned_into(&self, call: &ReturnCall) -> Option<Installed> {
+        upgraded(self.live_body(call.body)?, call.body)
     }
 
-    /// `return_site` for the call `return_call` found.
-    pub(crate) fn returned_into(&self, call: ReturnCall) -> Option<(Installed, u32)> {
-        let body = self.live_body(call.body)?;
-        Some((upgraded(body, call.body)?, call.program_counter))
+    /// Records that the calls of the body at `index` of `bodies` stand in
+    /// an inlined scope whose register 0 lies `scope_offset` words up, as
+    /// an install reads it off optimized code's metadata: for a body the
+    /// tests make of one instruction, which has none.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn stand_calls_in_scope(&mut self, index: u32, scope_offset: u16) {
+        for site in self.returns.values_mut().filter(|site| site.body == index) {
+            site.scope_offset = scope_offset;
+        }
+    }
+
+    /// Whether an address machine code handed over -- never a call's return
+    /// address -- lies in a block's body. An address in a stub lies in
+    /// none.
+    #[cfg(ns_jit)]
+    pub(crate) fn lies_in_a_block(&self, address: usize) -> bool {
+        self.installed_body_at(address)
+            .is_some_and(|body| body.is_block)
     }
 
     /// The scope an address inside optimized code belongs to -- an address
@@ -3310,6 +3353,8 @@ impl JitState {
         let zone = self.zone.as_ref()?;
         let base = zone.writer.zone().executable_address(CodeOffset(0));
         let offset = u32::try_from(return_address.checked_sub(base)?).ok()?;
+        #[cfg(test)]
+        self.return_lookups.update(|lookups| lookups + 1);
         self.returns.get(&offset).copied()
     }
 
@@ -3343,16 +3388,6 @@ impl JitState {
     pub(crate) fn body_at_code_address(&self, address: usize) -> Option<Installed> {
         let index = self.installed_index_at(address)?;
         upgraded(&self.bodies[index as usize], index)
-    }
-
-    /// The sending frame's register 0 and the program counter of the send
-    /// whose call returns to `return_address` and whose callee's register
-    /// 0 lies at `callee_address`: the callee lies on the send's argument
-    /// slots.
-    pub(crate) fn sender_of(&self, callee_address: u64, return_address: u64) -> Option<(u64, u32)> {
-        let site = self.call_return(usize::try_from(return_address).ok()?)?;
-        let sender = Heap::machine_sender_address(callee_address, site.argument_base)?;
-        Some((sender, site.program_counter))
     }
 
     /// Writes `words` at `address`, data words of the installed body the
@@ -3758,6 +3793,8 @@ impl JitState {
             unavailable: None,
             bodies: Vec::new(),
             returns: IdentityMap::default(),
+            #[cfg(test)]
+            return_lookups: Cell::new(0),
             body_lookup: BodyLookup::default(),
             enabled: true,
             counting: false,
@@ -6013,14 +6050,13 @@ fn install_body(
     let offset = install_aligned(zone, &body.code.bytes, body.code.alignment)?;
     let length = u32::try_from(body.code.bytes.len()).map_err(|_| Refusal::ZoneFull)?;
     for call in &body.map.returns {
-        // A call made inside an inlined scope is its scope's body's send.
-        let scope_code = metadata.as_ref().and_then(|metadata| {
+        // A call made inside an inlined scope is its scope's body's send,
+        // its slots numbered in the scope.
+        let scope = metadata.as_ref().and_then(|metadata| {
             let scope = metadata.by_address.get(&call.machine_offset)?;
-            metadata.scopes[scope.0 as usize]
-                .as_ref()
-                .map(|scope| Rc::clone(&scope.code))
+            metadata.scopes[scope.0 as usize].as_ref()
         });
-        let call_code = scope_code.as_ref().unwrap_or(code);
+        let call_code = scope.map_or(code, |scope| &scope.code);
         // Every call of a body is a cached send's or an initializer
         // invocation's (`sends`).
         let Some(slots) = sends::call_slots(call_code, call.program_counter) else {
@@ -6033,6 +6069,7 @@ fn install_body(
                 program_counter: call.program_counter,
                 argument_base: slots.argument_base,
                 argument_count: slots.argument_count,
+                scope_offset: scope.map_or(0, |scope| scope.offset),
                 selector: slots.selector,
             },
         );
@@ -6135,6 +6172,7 @@ fn install_body(
         raw_words: optimized
             .as_ref()
             .map_or(0, |optimized| optimized.raw_words),
+        is_block: code.kind == crate::bytecode::CodeKind::Block,
         polls: optimized
             .as_ref()
             .map_or_else(Vec::new, |optimized| optimized.polls.clone()),
@@ -10278,18 +10316,15 @@ fn call_through(
     };
     let zone_code = Rc::clone(zone.writer.zone());
     let call_stub = stub(zone);
-    let sender_registers = Heap::register_base_position(register_base);
-    mutator.jit.walk.seed_call(
-        Heap::physical_frame_of(sender),
-        sender_registers,
-        argument_base,
-        slots,
-    );
-    let block = prepared_block(
-        mutator,
-        sender_registers.register(u32::from(argument_base)),
-        machine_entry,
-    );
+    // Only a debug build's check of the frame below asks how many slots.
+    #[cfg(not(debug_assertions))]
+    let _ = slots;
+    let callee = Heap::register_base_position(register_base).register(u32::from(argument_base));
+    mutator
+        .jit
+        .walk
+        .seed_call(Heap::physical_frame_of(sender), callee);
+    let block = prepared_block(mutator, callee, machine_entry);
     mutator.jit.statistics.called_entries += 1;
     mutator.jit.walked = None;
     mutator.jit.walked_optimized = false;
@@ -10305,9 +10340,7 @@ fn call_through(
         // as `vm::machine_code_switch` holds the entry's frame.
         #[cfg(debug_assertions)]
         {
-            let frame_address = mutator
-                .heap
-                .machine_address_of(sender_registers.register(u32::from(argument_base)));
+            let frame_address = mutator.heap.machine_address_of(callee);
             debug_assert!(
                 !mutator.heap.machine_frame_reified(frame_address, slots),
                 "internal: machine code returned from a called frame it left reified"

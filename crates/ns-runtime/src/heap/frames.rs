@@ -1092,14 +1092,6 @@ impl FrameStack {
             .saturating_sub((position + 1) * 8) as u64
     }
 
-    /// The address of the word `words` positions before the one at `address`,
-    /// 8 bytes higher for each: a sender's register 0 from its callee's.
-    /// `None` past the last address.
-    #[inline(always)]
-    pub(super) fn address_before(address: u64, words: u16) -> Option<u64> {
-        address.checked_add(u64::from(words) * 8)
-    }
-
     /// The position whose word lies at `address`, `None` for an address that
     /// is no word's at or below the stack's highest. It may lie past the
     /// committed end, and past the reservation's: the caller compares.

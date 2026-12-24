@@ -507,7 +507,7 @@ pub(crate) const CLOSURE_VALUE_ARITIES: u8 = 4;
 /// register back before it returns to the send. The block's arguments lie
 /// right past the slots, its header past them, which the collector's
 /// trace checks of every frame on the stack (`Heap::trace_stack`) and the
-/// exit's walk derives from a call's return address (`jit::materialize`):
+/// exit's walk derives from a call (`materialize::caller_of`):
 /// a block row's, the send's own arguments, copied there from the slots;
 /// `cull:`'s one, the receiver, which the prologue places; none for
 /// `^<parameter> value`'s and `cull:`'s of none.

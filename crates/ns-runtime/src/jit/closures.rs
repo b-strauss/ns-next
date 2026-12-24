@@ -235,9 +235,7 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
     );
     // The twin runs without the raw area, which goes with the transfer: a
     // value only a raw slot held is in no register the twin reads
-    // (`represent::keeps`), and the test of the stretch's entry below
-    // reads the stack pointer at the frame's return address
-    // (`r[vm.machine.raw-area]`).
+    // (`represent::keeps`; `r[vm.machine.raw-area]`).
     macro_assembler.release_raw_area();
     let frame = roles.frame;
     let nil = Heap::machine_layout().nil_word;
@@ -289,8 +287,12 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
 /// say otherwise, which the exit stub's own test tells apart
 /// (`MacroAssembler::branch_on_stretch_entry`). Clobbers the flags and
 /// `spare`.
-#[cfg(not(debug_assertions))]
-fn called_frame_flags(macro_assembler: &mut MacroAssembler, argument_count: u16, spare: Register) {
+#[cfg(any(test, not(debug_assertions)))]
+pub(super) fn called_frame_flags(
+    macro_assembler: &mut MacroAssembler,
+    argument_count: u16,
+    spare: Register,
+) {
     let divorce = Heap::machine_divorce(argument_count);
     let roles = macro_assembler.roles();
     let assembler = macro_assembler.assembler();

@@ -7,7 +7,8 @@
 
 use indoc::indoc;
 
-use crate::heap::walk::ScopeCursor;
+use crate::bytecode::CodeKind;
+use crate::heap::walk::{ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
@@ -50,6 +51,67 @@ pub(crate) struct Recorder {
     /// the body of the copy's frame and how many activations between them
     /// the copy inlined.
     optimized_switches: Vec<(CodeId, CodeId, u16)>,
+    /// Each walk an exit made over the compiled frames of its stretch
+    /// (`materialize::walk_exit`).
+    walks: Vec<RecordedWalk>,
+    /// Each non-local return the cut carried out: the frames it passed
+    /// above the home, and how often it asked the return addresses' table.
+    cuts: Vec<(usize, u64)>,
+}
+
+/// A walk an exit made: where it found register 0 of each compiled frame of
+/// its stretch, innermost first, the first that of the callee a refused
+/// call did not push where `refused` says so.
+struct RecordedWalk {
+    registers: Vec<StackPosition>,
+    refused: bool,
+    /// Whether an interpreter's send called the frame the stretch began at.
+    entered_by_call: bool,
+    /// How often it asked the return addresses' table.
+    lookups: u64,
+    /// The exits recorded before it: the index of its own.
+    exits: usize,
+}
+
+/// Where a scope lies on the stack an exit left, and where the instruction
+/// it stopped at lays a callee, as its body's bytecode says.
+#[derive(Clone, Copy)]
+struct Placement {
+    registers: StackPosition,
+    is_block: bool,
+    is_initializer: bool,
+    argument_count: u16,
+    /// The first slot and how many arguments are placed.
+    call: Option<(u16, u16)>,
+}
+
+/// Records a walk, the table asked `lookups_before` times before it.
+pub(crate) fn record_walk(
+    mutator: &mut Mutator<'_>,
+    registers: Vec<StackPosition>,
+    entered_by_call: bool,
+    lookups_before: u64,
+) {
+    use crate::jit::stubs::{BlockWord, ExitKind};
+
+    let lookups = mutator.jit.return_lookups.get() - lookups_before;
+    let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
+    if let Some(recorder) = mutator.jit.recorder.as_mut() {
+        recorder.walks.push(RecordedWalk {
+            registers,
+            refused: kind == ExitKind::PushRefused as u64,
+            entered_by_call,
+            lookups,
+            exits: recorder.exits.len(),
+        });
+    }
+}
+
+/// Records a cut that passed `passed` frames above its home.
+pub(crate) fn record_cut(mutator: &mut Mutator<'_>, passed: usize, lookups: u64) {
+    if let Some(recorder) = mutator.jit.recorder.as_mut() {
+        recorder.cuts.push((passed, lookups));
+    }
 }
 
 /// A send a leaf decided or ran.
@@ -156,6 +218,8 @@ struct RecordedExit {
     inlined: bool,
     /// Whether the exit is a trap.
     trapped: bool,
+    /// Where each frame lies, as `frames` lists them.
+    placements: Vec<Placement>,
 }
 
 /// One activation as an observer reads it.
@@ -199,11 +263,24 @@ pub(crate) fn record_exit(
     }
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();
+    let mut placements = Vec::new();
     let innermost = ScopeCursor::standing(innermost);
     for scope in mutator.heap.standing_scopes_from(innermost) {
         let activation = scope.standing_activation();
         frames.push(describe(&mutator.heap, activation));
-        let takes_one = mutator.heap.activation_code(activation).argument_count > 0;
+        let code = mutator.heap.activation_code(activation);
+        let base = mutator.heap.activation_register_base(activation);
+        let program_counter = u32::try_from(mutator.heap.activation_program_counter(activation))
+            .expect("a program counter fits 32 bits");
+        placements.push(Placement {
+            registers: Heap::register_base_position(base),
+            is_block: code.kind == CodeKind::Block,
+            is_initializer: code.kind == CodeKind::Initializer,
+            argument_count: code.argument_count,
+            call: crate::jit::sends::call_slots(&code, program_counter)
+                .map(|slots| (slots.argument_base, slots.argument_count)),
+        });
+        let takes_one = code.argument_count > 0;
         first_arguments.push(takes_one.then(|| {
             let base = mutator.heap.activation_register_base(activation);
             mutator.heap.frame_word_bits(base, 0)
@@ -219,6 +296,7 @@ pub(crate) fn record_exit(
             first_arguments,
             inlined,
             trapped,
+            placements,
         });
     }
 }
@@ -8322,5 +8400,335 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
             .all(|role| copied_as(role, false) && copied_as(role, true))
             && copied_as("Factory", false),
         "{filled:?}"
+    );
+}
+
+/// `outer:`, `middle:` inlined into it, sends `value:value:` to a block
+/// machine code finds in a slot, so that it calls it through a closure
+/// stub, which shifts it past two slots. The block sends a factory whose
+/// superclass clause places one argument on a class without code of its
+/// own: the level is passed, and `Base`'s initializer, which takes none, lies
+/// on the slot. It and the block send `leave:` to the module, whose
+/// `ensure:`, at every 501st call, machine code does not run, so that its
+/// call is refused.
+const EVERY_CALL: &str = indoc! {"
+    class Subject = Object new (
+      |
+        action = [:first :second | (Bottom taking: first) kept + (leave: second)].
+        count ::= 0.
+      |
+    ) (
+      class Base = Object new (
+        | public kept = leave: 3. |
+      ) ()
+      class Middle taking: ignored = Base new () ()
+      class Bottom taking: number = Middle taking: number (
+        | public own = number. |
+      ) ()
+      private leave: value = (
+        count:: count + 1.
+        ^count \\\\ 501 = 0
+          ifTrue: [[value] ensure: [nil]]
+          ifFalse: [value]
+      )
+      middle: value = (
+        ^action value: value value: 1
+      )
+      outer: value = (
+        ^1 + (self middle: value)
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self outer: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// `EVERY_CALL`'s run, recorded as `run_recording_after` does.
+fn every_call_recorded(warmed_and_deopt: (bool, bool)) -> Recorder {
+    let configure = |_interpreter: &mut Interpreter| {
+        // A debug build's trace takes an initializer of a passed level that
+        // machine code laid on slots it does not take for a frame that lies
+        // on no send's slots (`Heap::trace_stack`'s check of a callee), and
+        // these modes collect while one stands.
+        #[cfg(debug_assertions)]
+        {
+            _interpreter.set_stress_moves(false);
+            _interpreter.set_stress_collect(false);
+            _interpreter.set_stress_scavenge(false);
+        }
+    };
+    let Recording {
+        answer, recorder, ..
+    } = run_recording_configured(EVERY_CALL, warmed_and_deopt, &[], configure);
+    assert_eq!(answer, 3000 * 5);
+    recorder
+}
+
+/// What `check_walks` met among the walks it checked.
+#[derive(Default, Debug)]
+struct Met {
+    /// Walks that found a frame above the entry's.
+    walks: usize,
+    /// Blocks machine code called with arguments, past the send's slots.
+    shifted_blocks: usize,
+    /// Initializers that take none of the arguments their call placed.
+    passed_levels: usize,
+    /// Frames that stand for more than one scope, below another.
+    inlined_scopes: usize,
+    refused: usize,
+    /// Refused calls whose callee stood past the send's slots.
+    refused_past_the_slots: usize,
+    entered_by_call: usize,
+    entered_at_push: usize,
+    /// Stretches that began at a block machine code had shifted when it
+    /// called it, in an earlier stretch.
+    entered_at_a_shifted_block: usize,
+    /// Stretches of one shape with all four at once: a shifted block, a
+    /// passed level's initializer, an inlined scope and a refused call.
+    of_every_kind: usize,
+}
+
+/// Holds every walk `recorder` holds to the stack its exit left: each frame
+/// the walk found begins a scope of that stack, and lies where the scope
+/// that called it lays a callee by its own bytecode -- on the slots, a block
+/// machine code called past them --, which the walk did not ask; and the
+/// walk asked the return addresses' table once for each frame it stepped
+/// to. Answers what the walks met.
+fn check_walks(recorder: &Recorder) -> Met {
+    let mut met = Met::default();
+    for walk in &recorder.walks {
+        assert_eq!(
+            walk.lookups,
+            walk.registers.len() as u64 - 1,
+            "one lookup for each frame stepped to"
+        );
+        if walk.entered_by_call {
+            met.entered_by_call += 1;
+        } else {
+            met.entered_at_push += 1;
+        }
+        // A call refused at once leaves the sender interpreting, no exit.
+        if walk.registers.len() == 1 {
+            continue;
+        }
+        met.walks += 1;
+        let stack = &recorder.exits[walk.exits].placements;
+        let mut here = (0, 0, 0);
+        let mut position = 0;
+        for (step, callee) in walk.registers.iter().enumerate() {
+            let caller = if step == 0 && walk.refused {
+                let caller = stack[0];
+                let (first, count) = caller.call.expect("a refused call's sender stands at it");
+                let lies = caller.registers.register_at(*callee).expect("above");
+                if lies == u32::from(first) + u32::from(count) && count > 0 {
+                    met.refused_past_the_slots += 1;
+                } else {
+                    assert_eq!(lies, u32::from(first));
+                }
+                met.refused += 1;
+                0
+            } else {
+                let found = stack[position..]
+                    .iter()
+                    .position(|scope| scope.registers == *callee)
+                    .expect("a walked frame begins a scope of the stack");
+                if found > 0 {
+                    here.2 += 1;
+                }
+                let scope = stack[position + found];
+                let entry = step + 1 == walk.registers.len();
+                let Some(caller) = stack.get(position + found + 1) else {
+                    assert!(entry, "only the entry's frame lies at the bottom");
+                    continue;
+                };
+                let (Some((first, count)), Some(lies)) =
+                    (caller.call, caller.registers.register_at(*callee))
+                else {
+                    assert!(entry, "machine code calls only at a call");
+                    continue;
+                };
+                let past = scope.is_block && count > 0;
+                if entry {
+                    // Whoever began the stretch laid it, some push above the
+                    // sender's window.
+                    if past && !walk.entered_by_call && lies == u32::from(first + count) {
+                        met.entered_at_a_shifted_block += 1;
+                    }
+                    continue;
+                }
+                let shift = if past { count } else { 0 };
+                assert_eq!(lies, u32::from(first + shift), "the callee's place");
+                here.0 += usize::from(past);
+                here.1 += usize::from(scope.is_initializer && scope.argument_count < count);
+                position + found + 1
+            };
+            position = caller;
+        }
+        met.shifted_blocks += here.0;
+        met.passed_levels += here.1;
+        met.inlined_scopes += here.2;
+        if walk.refused && here.0 > 0 && here.1 > 0 && here.2 > 0 {
+            met.of_every_kind += 1;
+        }
+    }
+    met
+}
+
+/// The exit's walk steps from each compiled frame to its caller's: over an
+/// inlined scope, a block a closure stub shifted, an initializer of a
+/// passed level and a refused call, all in one stretch, each found where
+/// the bytecode of the scope that called it lays it.
+// spec: vm.machine.observers-after-exit
+#[test]
+fn the_walk_finds_every_frame_of_a_stretch() {
+    let recorder = every_call_recorded((true, false));
+    let met = check_walks(&recorder);
+    assert!(met.of_every_kind > 0, "{met:?}");
+}
+
+/// Under the deopt stress mode optimized code leaves at its interrupt points,
+/// so that stretches begin wherever a frame goes on: at a push and at an
+/// interpreter's call, in a scope an exit rebuilt from an inlined one, and
+/// in a block that a closure stub shifted when it called it. Every walk
+/// still ends at the frame its stretch began at.
+// spec: vm.machine.observers-after-exit
+#[test]
+fn a_walk_ends_at_the_frame_its_stretch_began_at() {
+    let recorder = every_call_recorded((false, true));
+    let met = check_walks(&recorder);
+    // The zone stress mode's compactions at every safepoint leave too few
+    // compiled frames in a stretch.
+    if the_zone_stress_mode_is_on() {
+        return;
+    }
+    assert!(met.entered_by_call > 0, "{met:?}");
+    assert!(met.entered_at_push > 0, "{met:?}");
+    assert!(met.entered_at_a_shifted_block > 0, "{met:?}");
+    let begins_in_an_inlined_scope = recorder.walks.iter().any(|walk| {
+        let entry = walk.registers.last().expect("the entry's frame");
+        recorder.exits[..walk.exits].last().is_some_and(|before| {
+            before.inlined
+                && (before.placements[0].registers == *entry
+                    || walk.entered_by_call
+                        && before.placements[0].registers.register_at(*entry).is_some())
+        })
+    });
+    assert!(begins_in_an_inlined_scope);
+}
+
+/// Blocks of two arguments that call themselves until the depth limit
+/// refuses the call: in the prologue of a block its closure stub has
+/// shifted already, so that the walk begins past the send's slots, at a
+/// callee that was never pushed.
+const BLOCKS_TO_THE_LIMIT: &str = indoc! {"
+    class Subject = Object new (
+      | action ::= nil. |
+    ) (
+      public run = (
+        action:: [:first :second | (action value: first + 1 value: second) + 1].
+        ^[action value: 0 value: 1] on: Error do: [:error | 7]
+      )
+    )
+"};
+
+/// A refused call's walk begins at the callee that was not pushed, where the
+/// frame register stood: past the send's slots for a block's own prologue,
+/// on them for a stub that refuses (`the_walk_finds_every_frame_of_a_stretch`).
+// spec: vm.machine.observers-after-exit
+#[test]
+fn a_walk_from_a_block_refused_at_the_limit_begins_past_the_slots() {
+    let Recording {
+        answer, recorder, ..
+    } = run_recording_after(BLOCKS_TO_THE_LIMIT, (true, false), &[]);
+    assert_eq!(answer, 7);
+    let met = check_walks(&recorder);
+    assert!(met.refused_past_the_slots > 0, "{met:?}");
+}
+
+/// `down:` calls itself through a block of one argument to a depth, and at
+/// the bottom either evaluates `end`, whose `^` returns from `run` machine
+/// code's way, or meets an `ensure:`, which machine code leaves for.
+const TO_A_DEPTH: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        public depth ::= 0.
+        step = [:number :end | self down: number to: end].
+      |
+    ) (
+      down: number to: end = (
+        number = 0 ifTrue: [^end value].
+        ^(step value: number - 1 value: end) + 1
+      )
+      cut = (
+        ^1 + (self down: depth to: [^100])
+      )
+      leave = (
+        ^self down: depth to: [[0] ensure: [nil]]
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 20] whileTrue: [
+          sum:: sum + self cut + self leave.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// An exit's walk and the cut each ask the return addresses' table once a
+/// frame, however deep the stretch: at ten times the depth the longest
+/// walk is about ten times as long and asks about ten times as often.
+// spec: vm.machine.cut-pops-as-returns-pop
+#[test]
+fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
+    let longest = |depth: i64| {
+        let source = TO_A_DEPTH.replace("depth ::= 0", &format!("depth ::= {depth}"));
+        // In baseline code throughout: a scope inlined on the way would
+        // leave the cut to the unwinder.
+        let (mut interpreter, _, instance) = subject_of(&source, true);
+        interpreter.set_deopt_stress(false);
+        interpreter.set_optimize_stress(false);
+        interpreter.set_optimization_budget(i64::MAX);
+        // A collection or a compaction at a poll on the way down ends the
+        // stretch there, so that no cut passes the whole depth.
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress_collect(false);
+            interpreter.set_stress_zone(false);
+        }
+        let answer = send_for_integer(&mut interpreter, &instance, "run");
+        assert_eq!(answer, 20 * (100 + depth));
+        let recorder = interpreter
+            .enter(|mutator| mutator.jit.recorder.take())
+            .expect("recording");
+        check_walks(&recorder);
+        for (passed, lookups) in &recorder.cuts {
+            assert_eq!(*lookups, *passed as u64, "one lookup for each frame");
+        }
+        let walk = recorder.walks.iter().map(|walk| walk.lookups).max();
+        let cut = recorder.cuts.iter().map(|(_, lookups)| *lookups).max();
+        (walk.unwrap_or(0), cut.unwrap_or(0))
+    };
+    let (shallow, deep) = (longest(10), longest(100));
+    assert!(shallow.0 >= 10 && shallow.1 >= 10, "{shallow:?}");
+    assert!(
+        deep.0 >= 100 && deep.0 <= 12 * shallow.0,
+        "{shallow:?} {deep:?}"
+    );
+    assert!(
+        deep.1 >= 100 && deep.1 <= 12 * shallow.1,
+        "{shallow:?} {deep:?}"
     );
 }

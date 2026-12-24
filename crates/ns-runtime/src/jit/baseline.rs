@@ -1546,7 +1546,8 @@ pub(super) fn compile_displaced(
     body.macro_assembler.shift_frame(i32::from(shift));
     let lowering = lower(&code.instruction(0), &mut body);
     body.finish_lowering(lowering);
-    body.macro_assembler.shift_frame(-i32::from(shift));
+    // Each instruction after it is an exit, which moves the frame register
+    // back itself, wherever the first goes on or jumps to.
     for (next, program_counter) in body.starts.clone().into_iter().zip(0..).skip(1) {
         body.macro_assembler.assembler().bind(next);
         body.macro_assembler

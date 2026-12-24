@@ -726,6 +726,7 @@ fn run_first_in_machine_code(
     ) else {
         panic!("{}: the zone has room for one instruction", case.name);
     };
+    mutator.jit.stand_calls_in_scope(index, shift);
     let entry = ns_memory::CodeOffset(mutator.jit.bodies[index as usize].start + offset);
     let register_base = mutator.heap.activation_register_base(activation);
     let resumption = enter_machine_code(mutator, activation, register_base, entry);

@@ -112,8 +112,8 @@ pub(crate) enum Leaf {
     /// The budget leaf for the spend at a body's entry, where the frame
     /// stands at no loop's backward jump (`entry_budget`).
     EntryBudget = 20,
-    /// Finds the return addresses of the compiled frames an exit leaves,
-    /// stepping over their raw areas (`materialize::walk_exit`).
+    /// Finds the compiled frames an exit leaves, innermost first, with
+    /// their return addresses and raw areas (`materialize::walk_exit`).
     WalkExit = 21,
 }
 
@@ -1108,13 +1108,14 @@ fn sending<'gc>(
     callee_address: u64,
     return_address: u64,
 ) -> SendFacts<'gc> {
-    let Some((sender_address, program_counter)) =
-        mutator.jit.sender_of(callee_address, return_address)
-    else {
+    let address = materialize::return_address_of(return_address);
+    let Some(call) = mutator.jit.return_call(address) else {
         unreachable!("internal: a send's call returns into an installed body");
     };
-    let address = materialize::return_address_of(return_address);
-    let installed = installed_at_return(mutator, address);
+    let Some(installed) = mutator.jit.returned_into(&call) else {
+        unreachable!("internal: a send's call returns into a body that lives");
+    };
+    let program_counter = call.program_counter;
     let running = mutator.jit.running_at(&installed, address);
     let Some(send) = running.code.cached_send(program_counter as usize) else {
         unreachable!("internal: only a cached send calls through its cell");
@@ -1123,12 +1124,14 @@ fn sending<'gc>(
     super::inlining_tests::record_leaf_send(mutator, &running, program_counter, send.selector);
     let current_class = match send.kind {
         CachedSendKind::Public { .. } => None,
-        CachedSendKind::Lexical { .. } | CachedSendKind::Super => materialize::current_class_at(
-            mutator,
-            (&installed, &running),
-            return_address,
-            sender_address,
-        ),
+        CachedSendKind::Lexical { .. } | CachedSendKind::Super => {
+            let Some(callee) = mutator.heap.position_of_machine_address(callee_address) else {
+                unreachable!("internal: a send's slots lie in the activation stack");
+            };
+            // Nothing entered a callee yet, so none is shifted past them.
+            let sender = materialize::caller_of(callee, false, &call);
+            materialize::current_class_at(mutator, (&installed, &running), address, sender)
+        }
     };
     SendFacts {
         code: running.code,
@@ -1373,10 +1376,11 @@ fn materialize_frame(mutator: &mut Mutator<'_>, _arguments: [u64; 3]) -> u64 {
 
 /// The exit stub's walk from the stack pointer it left at,
 /// `arguments[0]`, the exit's kind word, `arguments[1]`, with the raw
-/// area's words above the kind (`materialize::walk_exit`).
+/// area's words above the kind, and the frame register, `arguments[2]`
+/// (`materialize::walk_exit`).
 fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [stack_pointer, kind_word, _] = arguments;
-    materialize::walk_exit(mutator, stack_pointer, kind_word)
+    let [stack_pointer, kind_word, frame_address] = arguments;
+    materialize::walk_exit(mutator, stack_pointer, kind_word, frame_address)
 }
 
 /// The exit stub's last call of its walk: the exit's code address, kind

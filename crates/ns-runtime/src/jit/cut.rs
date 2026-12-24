@@ -9,8 +9,9 @@
 //! The cut stub (`stubs::assemble_cut_stub`) walks the native stack's
 //! return addresses from the innermost frame down, handing each to Rust:
 //! `cut` takes the block's home as `Mutator::raise_return` takes it, then
-//! `cut_frame` names the caller of one frame after another by its return
-//! address, as the exit's walk does (`jit::materialize`), until it reaches
+//! `cut_frame` finds the caller of one frame after another, its code by the
+//! return address and its place by the callee's
+//! (`materialize::caller_of`), as the exit's walk does, until it reaches
 //! the home. Nothing is changed before the home is found: every answer of
 //! `EXIT` leaves the frames as machine code left them. Once it is found,
 //! every frame above it and the home itself are popped as their returns
@@ -29,8 +30,7 @@ use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::interpreter::Mutator;
 
 use super::Installed;
-use super::materialize::divorce_machine_frame;
-use super::sends::call_slots;
+use super::materialize::{caller_of, divorce_machine_frame};
 use super::stubs::BlockWord;
 
 /// What `cut` and `cut_frame` answer when the cut cannot carry the return
@@ -83,6 +83,10 @@ pub(crate) struct CutWalk {
     entry: PhysicalFrame,
     /// The value the `^` returns, as a frame register holds it.
     value: u64,
+    /// How often the return addresses' table had been asked before the
+    /// walk (`JitState::return_lookups`).
+    #[cfg(test)]
+    lookups_before: u64,
 }
 
 impl CutWalk {
@@ -170,7 +174,13 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     }
     let value = heap.machine_word_of(heap.machine_leaf_operand(1));
     let header = register_base.header(code.argument_count);
+    #[cfg(test)]
+    let lookups_before = mutator.jit.return_lookups.get();
     let walk = &mut mutator.jit.cut;
+    #[cfg(test)]
+    {
+        walk.lookups_before = lookups_before;
+    }
     walk.home = home;
     walk.entry_base = entry_base;
     walk.entry = entry;
@@ -191,13 +201,13 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// address -- the one the cut resumes at, when the caller is the home
 /// (`r[vm.machine.raw-area]`). A frame passed sets the walk's cursor at
 /// its caller's raw area. The return address names the caller and the
-/// send it is stopped at (`JitState::return_site`), whose callee lies on
-/// the send's argument slots, a block past them (`materialize`'s
-/// `Callee`). A caller that is the home and catches a return -- a method's
-/// activation, or a superclass clause's -- is where the walk ends: the cut
-/// pops every frame above it and the home, and answers the home's return
-/// address (`CutAnswer`). `EXIT` for a home that catches none -- an
-/// initializer's, whose `^` escapes -- for a return address into a stub,
+/// send it is stopped at (`JitState::return_call`), from which the
+/// caller's frame is found (`materialize::caller_of`). A caller that is the
+/// home and catches a return -- a method's activation, or a superclass
+/// clause's -- is where the walk ends: the cut pops every frame above it
+/// and the home, and answers the home's return address (`CutAnswer`).
+/// `EXIT` for a home that catches none -- an initializer's, whose `^`
+/// escapes -- for a return address into a stub,
 /// whose caller is the interpreter's, for the entry's frame reached
 /// without finding the home, and for a caller whose code carries an unwind
 /// marker -- `ensure:`, `ifCurtailed:`, `on:do:` -- whose pending block or
@@ -212,23 +222,22 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(return_address) = ns_memory::native_stack::machine_word(slot) else {
         unreachable!("internal: a compiled frame's return address lies on the native stack");
     };
-    let Some((caller, program_counter)) = usize::try_from(return_address)
+    let Some((address, call)) = usize::try_from(return_address)
         .ok()
-        .and_then(|address| mutator.jit.return_site(address))
+        .and_then(|address| Some((address, mutator.jit.return_call(address)?)))
     else {
         mutator.jit.cut.reset();
         return u64::from(EXIT);
     };
+    let Some(caller) = mutator.jit.returned_into(&call) else {
+        unreachable!("internal: a body a compiled frame returns into lives");
+    };
+    let program_counter = call.program_counter;
     // A caller that called inside an inlined scope stands for several
     // activations, which the exit's walk materializes and the unwinder
     // pops one by one; one that called where a block its code eliminated
     // is live is left to the exit too, which makes the block.
-    if caller.optimized
-        && usize::try_from(return_address)
-            .ok()
-            .and_then(|address| mutator.jit.inlined_at(address))
-            .is_some()
-    {
+    if caller.optimized && mutator.jit.inlined_in(caller.index, address).is_some() {
         mutator.jit.cut.reset();
         return u64::from(EXIT);
     }
@@ -243,21 +252,7 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         mutator.jit.cut_declined_for_a_method_exit = true;
         return u64::from(EXIT);
     }
-    let Some(slots) = call_slots(&caller.code, program_counter) else {
-        unreachable!("internal: a compiled call's return address names a send or an initializer's");
-    };
-    // A block a compiled send called lies past the send's slots, where its
-    // closure stub laid it (`targets::ClosureStub`); every other callee on
-    // them.
-    let shift = if current.code.kind == CodeKind::Block {
-        u32::from(slots.argument_count)
-    } else {
-        0
-    };
-    let Some(caller_base) = current_base.base_of_register(shift + u32::from(slots.argument_base))
-    else {
-        unreachable!("internal: a callee lies above its caller's slots");
-    };
+    let caller_base = caller_of(current_base, current.code.kind == CodeKind::Block, &call);
     let walk = &mut mutator.jit.cut;
     let (home, entry) = (walk.home, walk.entry);
     let at_entry = caller_base == walk.entry_base;
@@ -325,6 +320,11 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// resumes at.
 fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer: CutAnswer) -> u64 {
     let passed = std::mem::take(&mut mutator.jit.cut.passed);
+    #[cfg(test)]
+    {
+        let lookups = mutator.jit.return_lookups.get() - mutator.jit.cut.lookups_before;
+        super::inlining_tests::record_cut(mutator, passed.len(), lookups);
+    }
     for frame in passed.iter().chain(home.iter()) {
         if frame.installed.reifies {
             divorce_machine_frame(

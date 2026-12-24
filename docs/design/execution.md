@@ -294,7 +294,7 @@ pub struct ActivationReference {
   so *above*, *highest* and `[0, top)` compare positions, a deeper frame
   above the one that called it. One place in Rust turns a position into an
   address or a slice's index (`heap/frames.rs`: `FrameStack::address_of`,
-  `address_before`, `position_at`, and `StackWords`, `StackWordsMut` and
+  `position_at`, and `StackWords`, `StackWordsMut` and
   `FrameHeader`, the words of a run by position), and one in machine code turns a register into a
   displacement (`macro_assembler::register_displacement`);
   `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds
@@ -13111,7 +13111,7 @@ section are to the generated C under
   iteration. No observer reads the native stack -- the collector, the
   leftover pre-pass, the debug poison, the debugger, a reification and
   a divorce read the activation stack alone -- so none of them changes;
-  the exit's walk of the return addresses, which runs while the native
+  the exit's walk of the compiled frames, which runs while the native
   stack stands, reads each raw area and writes its values into their
   frame words ("Numbers", under "The optimizing JIT"). The activation
   stack has no room for it: a send's callee lies on its sending scope's
@@ -13130,8 +13130,8 @@ request, sends to a body that has no machine code, meets a continuation
 other than `Deliver`, unwinds what it cannot cut itself ("Non-local
 return and unwinding" below), raises an error, or calls a leaf that
 reads or writes another activation. Before it leaves, the exit walks the
-return addresses on the native stack down to the run loop's entry and writes
-each compiled frame's header but the two words its call wrote: its code, its program counter, its
+compiled frames from the innermost down to the stretch's entry frame and
+writes each compiled frame's header but the two words its call wrote: its code, its program counter, its
 caller word, its flags with the compiled bit, its continuation (`Deliver`),
 its feedback base, for code that addresses no own slot its guard
 (none) and entered level (`UNREGISTERED`), as the push records them --
@@ -13143,9 +13143,21 @@ instructions may have recorded a guard since, so the walk leaves them
 ("Own slots in machine code", under "The baseline JIT's foundation"
 below) -- and its reified word, nil unless the frame reified
 itself, whose reification wrote it then ("Returns" below). Everything it writes is derived: a return
-address names a call site, the call site its code and program counter,
-and a callee's frame lies at a fixed offset of its caller's, the call
-site's, so the caller word follows. Each compiled frame's registers hold
+address names a call site, the call site its code and program counter
+and where it lays its callee, so that the callee's register 0 and the
+call give the caller's (`materialize::caller_of`, the one place that knows
+a caller's position), and the caller word follows. A callee lies on its
+send's argument slots, counted from the register 0 of the scope that sends
+-- in an inlined scope that scope's window in the physical frame --, a
+block entered through a closure stub past the arguments besides, a passed
+level's initializer on the slots though it takes no argument. The walk
+begins at the frame register an exit hands over, which the exiting code
+moves back from an inlined scope's register 0 to its frame's own, and which
+a refused call leaves where the callee would lie; it ends at the frame
+whose register 0 the entry gave the frame register (the block's
+`RegisterBase`; `materialize::entry_registers`). The return addresses and
+the raw areas it reads on the native stack, one frame's after the other's;
+where they end decides nothing. Each compiled frame's registers hold
 by then every value an observer can need, spilled at its send. In an
 optimized frame the walk writes, beside, the whole header of every
 inlined scope the interrupt point's metadata names, and makes the
@@ -15908,7 +15920,7 @@ solves for every node after such a merge (below, and
    stack stands, finds every compiled frame's return address past the
    raw areas below it and copies the exiting frame's area
    (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
-   with the area's words above the kind), finding each frame's call once
+   with the area's words above the kind and the frame register), finding each frame's call once
    and handing it on to the frame's materialization
    (`JitState::return_call`), since an exit walks every compiled frame
    of its stretch -- a run that signals walks many of baseline code at
@@ -17109,7 +17121,7 @@ the baseline JIT's foundation moved" that of the first two.
   never returns unbalances the processor's return-address predictor and
   no body holds an absolute address; the exit stub writes the program
   counter, the kind and the exiting code's address (block words 8, 9 and
-  18), walks the return addresses of the compiled frames above the entry
+  18), has the compiled frames above the entry's walked
   ("Sends, returns and the exit that materializes" below), resets the
   stack pointer to the saved one and returns to `enter`'s caller. A body
   names itself to an exit or a leaf by the address of the instruction
@@ -17979,9 +17991,12 @@ sends and the inline caches in machine code.
   refusing stub and the next send exits at once rather than calling the miss
   leaf again.
 - **The exit materializes** (`jit/materialize.rs`): an exit at any depth
-  of compiled frames jumps to the exit stub, which walks the return
-  addresses above the entry's on the native stack, outermost first,
-  calling `Leaf::MaterializeFrame` for each -- the frame's header written
+  of compiled frames jumps to the exit stub. Unless the exiting frame is the
+  one the stretch began at and has no raw area -- the frame's register 0
+  compared with the one the entry gave the frame register
+  (`MacroAssembler::branch_on_stretch_entry`) --, the stub has the frames
+  found from the innermost down (`Leaf::WalkExit`), then goes over them,
+  outermost first, calling `Leaf::MaterializeFrame` for each -- the frame's header written
   as the interpreter's push writes it, its program counter at its send,
   its compiled bit set -- and then `Leaf::MaterializeInnermost`, which
   writes the innermost frame and makes the walked frames the stack's.
@@ -18569,7 +18584,7 @@ the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
   thread's default 2 MiB is close to AArch64's bound, so the `aarch64`
   gate runs the suite with `RUST_MIN_STACK=8388608` ("Tests" below).
 - **The exit resets the stack pointer in the entry stub** to the value
-  the entry saved, after the walk over the return addresses "The exit
+  the entry saved, after the walk over the compiled frames "The exit
   materializes" above describes, and returns to the run loop. No Rust
   frame lies between the entry and the compiled frames except a leaf
   call's, which has returned before any exit.
@@ -19186,7 +19201,7 @@ that make everything that grows reclaimable (plan
     left stopped in its code resumes interpreted, as every frame stopped
     in freed code does (below).
   - A freed body is skipped by every lookup (`installed`,
-    `installed_body_at`, `body_of`, `return_site`) until the next
+    `installed_body_at`, `body_of`, `returned_into`) until the next
     compaction reclaims its bytes.
   - A lookup by an address inside the code -- which the step and
     initializer leaves make, handed the code's own address rather than a
@@ -19713,12 +19728,12 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   home as `raise_return` takes it, from the closure its frame holds, and
   declines at once a body that is no block's, a block that is the stretch's
   entry frame, and a home not running, suspended or below the stretch's entry
-  frame. Then it walks the compiled frames of the current stretch by their
-  return addresses, innermost first: Rust reads no native stack, so the stub
-  hands it each return address with the word it lies in and the word above it,
-  one leaf call per frame (`Leaf::CutFrame`), and the return address names the
-  caller and the send it stopped at, whose argument slots the callee lies on
-  -- a block past them, as the exit's walk places it. A caller whose code
+  frame. Then it walks the compiled frames of the current stretch, innermost
+  first, one leaf call per frame (`Leaf::CutFrame`): the return address, read
+  on the native stack, names the caller and the send it stopped at
+  (`JitState::return_call`, one lookup a frame), and the callee's register 0
+  and that call give the caller's, as in the exit's walk
+  (`materialize::caller_of`). A caller whose code
   carries an unwind marker -- `ensure:`, `ifCurtailed:`, `on:do:`, the
   `ifCurtailed:` a future's `resolve` evaluates its computation inside -- a
   return address into a stub, and the stretch's entry frame reached first end
@@ -19821,7 +19836,7 @@ the second time only on demand (`jit::baseline::BodyCopy`):
 - **Whether a frame reifies is decided by the code it runs.** The twin is
   an installed body of its own, with its own program-counter map and call
   returns, so the maps the exit's walk, the cut and the leaves read
-  (`JitState::return_site`, `body_of`, `returns`) answer the copy's
+  (`JitState::returned_into`, `body_of`, `returns`) answer the copy's
   `reifies` (`MachineFrame::reifies`). No cell and no machine entry row
   names a twin. The pair is one body to the zone (`jit::zone`): a twin is
   freed whenever its lean body is -- by death, abandonment, a moved

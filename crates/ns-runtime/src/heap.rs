@@ -12115,7 +12115,7 @@ impl<'gc> Heap<'gc> {
     /// `argument_count` arguments stopped in machine code, generation 0:
     /// what a release build's prologue adds an initializer's kind to
     /// (`MacroAssembler::record_frame_kind`).
-    #[cfg(all(ns_jit, not(debug_assertions)))]
+    #[cfg(all(ns_jit, any(test, not(debug_assertions))))]
     pub(crate) fn machine_flags_word(argument_count: u16) -> u64 {
         FrameFlags {
             compiled: true,
@@ -13050,13 +13050,6 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn machine_frame_value(&self, address: u64, register: u16) -> Option<Value<'gc>> {
         self.machine_frame_word(address, register)
             .map(|word| self.load(word))
-    }
-
-    /// Where register 0 of the sender lies whose send's slots, from its
-    /// register `argument_base` on, begin at `callee_address`, the callee's
-    /// own register 0 (`jit::JitState::sender_of`).
-    pub(crate) fn machine_sender_address(callee_address: u64, argument_base: u16) -> Option<u64> {
-        FrameStack::address_before(callee_address, argument_base)
     }
 
     /// The receiver and the current class of the frame machine code runs

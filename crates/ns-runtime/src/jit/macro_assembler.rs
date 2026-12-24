@@ -1002,10 +1002,11 @@ pub(crate) struct MacroAssembler {
     /// Each address recorded so (`site`): a label bound at it, and its
     /// point.
     site_addresses: Vec<(Label, u32)>,
-    /// For each cold path, by its index, the site it was queued in and
-    /// the raw area's words there (`raw_words`), which `finish` emits it
-    /// in and with: one list, so that a body pays one allocation for both.
-    cold_path_sites: Vec<(Site, u16)>,
+    /// For each cold path, by its index, the site it was queued in, the raw
+    /// area's words (`raw_words`) and where the frame register stood
+    /// (`frame_shift`) there, which `finish` emits it in and with: one
+    /// list, so that a body pays one allocation for all.
+    cold_path_sites: Vec<(Site, u16, i32)>,
     /// The words of the raw area the code being emitted runs with
     /// reserved below its frame's return address (`reserve_raw_area`):
     /// what each exit hands the exit stub with its kind, so that the walk
@@ -1367,7 +1368,8 @@ impl MacroAssembler {
         #[cfg(debug_assertions)]
         self.cold_path_holds
             .push((self.values_held.clone(), self.floats_held.clone()));
-        self.cold_path_sites.push((self.site, self.raw_words));
+        self.cold_path_sites
+            .push((self.site, self.raw_words, self.frame_shift));
         self.cold_paths.push(cold_path);
     }
 
@@ -1606,14 +1608,17 @@ impl MacroAssembler {
         }
     }
 
-    /// Tells apart, where the native stack pointer stands at a body's
-    /// base -- at an instruction boundary, or in the exit stub, which a
-    /// body jumps to -- the frame the stub that made the entry called
-    /// from every frame machine code pushed: jumps to `above` when a
-    /// compiled frame's return address lies above the entry's, and to
-    /// `entered_at_push` when the body is the entry stub's -- the run
-    /// loop's entry frame, whose header its push wrote -- and falls
-    /// through for the call stub's callee, a frame its prologue pushed.
+    /// Tells apart, where the frame register stands at a compiled frame's
+    /// register 0, the frame the stub that made the entry called from
+    /// every frame machine code pushed: jumps to `above` when the frame
+    /// lies above the entry's, and to `entered_at_push` when it is the
+    /// entry stub's -- the run loop's entry frame, whose header its push
+    /// wrote -- and falls through for a call stub's callee, a frame its
+    /// prologue pushed. It compares the address of the frame's register 0
+    /// with the one every stub that makes an entry gave the frame register,
+    /// the block's `StackOrigin` less its `RegisterBase` in words: a frame
+    /// machine code pushed lies past its caller's header, so no other frame
+    /// of the stretch has the entry's.
     /// The one test of which frame began the stretch, shared by the exit
     /// stub (`stubs::assemble_exit_stub`) and a lean body's transfer
     /// (`closures::transfer_to_twin`), so that the two cannot drift. Clobbers
@@ -1624,16 +1629,21 @@ impl MacroAssembler {
         above: Label,
         entered_at_push: Label,
     ) {
-        let saved_stack_pointer = self.block_word(BlockWord::SavedStackPointer);
+        debug_assert_eq!(
+            self.frame_shift, 0,
+            "internal: a frame is known by its own register 0, not an inlined scope's"
+        );
+        let register_base = self.block_word(BlockWord::RegisterBase);
+        let stack_origin = self.block_word(BlockWord::StackOrigin);
         let entered_by_call = self.block_word(BlockWord::EnteredByCall);
-        let slot_bytes = self.abi.stack_slot_bytes();
+        let frame = self.roles.frame;
         let assembler = &mut self.assembler;
-        // The body was called with the stack pointer one slot below the
-        // saved one, the entry stub's return address; a compiled frame
-        // above it pushed one more each.
-        assembler.move_register(scratch, self.roles.stack_pointer);
-        assembler.add_immediate(scratch, slot_bytes);
-        assembler.compare_memory(scratch, saved_stack_pointer);
+        // The stack grows down: a frame's address and its distance from
+        // the origin add up to the origin for the entry's alone.
+        assembler.load(Width::Word64, scratch, register_base);
+        assembler.shift_left(scratch, WORD_SHIFT);
+        assembler.add(scratch, frame);
+        assembler.compare_memory(scratch, stack_origin);
         assembler.jump_if(Condition::NotEqual, above);
         assembler.load(Width::Word64, scratch, entered_by_call);
         assembler.compare_immediate(scratch, 0);
@@ -2451,10 +2461,16 @@ impl MacroAssembler {
         address
     }
 
-    /// The rest of an exit once the code address is loaded: the kind and
-    /// the program counter, and the jump into the exit stub.
+    /// The rest of an exit once the code address is loaded: the frame
+    /// register moved back from an inlined scope's register 0 to the
+    /// frame's own, by which the stub and the exit's walk know the frame,
+    /// the kind and the program counter, and the jump into the exit stub.
     fn jump_to_the_exit_stub(&mut self, kind: ExitKind, program_counter: u32) {
         let roles = self.roles;
+        // The code emitted next, on another way, runs where it stood.
+        let shift = self.frame_shift;
+        self.shift_frame(-shift);
+        self.assume_frame_shift(shift);
         self.assembler
             .move_immediate(roles.exit_kind(), exit_kind_word(kind, self.raw_words));
         self.assembler
@@ -5797,10 +5813,11 @@ impl MacroAssembler {
         let mut sites = std::mem::take(&mut self.cold_path_sites).into_iter();
         for cold_path in std::mem::take(&mut self.cold_paths) {
             // A cold path's addresses are those of the site it was queued
-            // in, and its exits leave the raw area reserved there.
-            (self.site, self.raw_words) = sites
+            // in, and its exits leave the raw area reserved there and the
+            // frame register standing where it stood there.
+            (self.site, self.raw_words, self.frame_shift) = sites
                 .next()
-                .expect("internal: every cold path records its site and raw area");
+                .expect("internal: every cold path records where it was queued");
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]

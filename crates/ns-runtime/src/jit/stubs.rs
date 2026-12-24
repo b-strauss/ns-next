@@ -466,7 +466,7 @@ pub(crate) fn assemble_closure_call_stub(abi: Abi) -> Assembled {
 
 /// How the entry and the call stubs enter a body.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Entered {
+pub(crate) enum Entered {
     /// The run loop's push, past the body's prologue.
     AtPush,
     /// An interpreter's send of a method, a factory or an initializer, at
@@ -578,16 +578,16 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// `exit_program_counter` and `exit_code_address`: it writes the three
 /// into the block, and first of all every register the exiting code may
 /// hold a value in (`MacroAssembler::save_registers`), since a description
-/// may say that a value lies there; when compiled frames lie above the
-/// frame the entry stub called -- the stack pointer below the entry's return
-/// address -- or the exiting frame has a raw area, it has their return
-/// addresses found from the innermost frame's down (`Leaf::WalkExit`), stepping
-/// over each frame's raw area, then materializes each frame, outermost first
+/// may say that a value lies there; when the exiting frame is not the one
+/// the stretch began at (`MacroAssembler::branch_on_stretch_entry`) or has a
+/// raw area, it has every frame of the stretch found from the innermost down
+/// (`Leaf::WalkExit`), each frame's caller from its place and its call, then
+/// materializes each frame, outermost first
 /// (`Leaf::MaterializeFrame`), then the innermost
 /// (`Leaf::MaterializeInnermost`), so that every frame reads as an interpreted
 /// one before the run loop or any observer runs. The callee the call stub
 /// called is a compiled frame too, whose walk `jit::called` seeded: the walk
-/// starts at the return address of its own send, or, with none above it,
+/// ends at its frame, and with none above it the stub
 /// materializes it as the innermost. Then it resets the stack pointer to the
 /// one the entry stub saved -- dropping every return address a body pushed --
 /// restores the registers the entry stub saved, the float ones among them, and
@@ -633,7 +633,7 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     assembler.jump(innermost);
     assembler.bind(walk);
     // The walk, handed the kind word with the raw area's words above the
-    // kind, finds the return addresses from the innermost frame's down
+    // kind and the frame register, steps from the innermost frame's down
     // and answers how many frames it materializes, one past it, or 0 when
     // nothing is: the entry stub's body exited with nothing above it.
     assembler.move_register(scratch, roles.stack_pointer);
@@ -643,7 +643,7 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
         [
             LeafArgument::Block(BlockWord::WalkCursor),
             LeafArgument::Register(roles.exit_kind()),
-            LeafArgument::Immediate(0),
+            LeafArgument::Register(roles.frame),
         ],
     );
     let assembler = macro_assembler.assembler();
@@ -851,8 +851,8 @@ pub(super) mod testing {
     use ns_memory::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
 
     use super::{
-        BlockWord, MachineExit, assemble_call_stub, assemble_entry_stub, assemble_exit_stub,
-        decode_exit,
+        BlockWord, Entered, MachineExit, assemble_call_stub, assemble_closure_call_stub,
+        assemble_entry_stub, assemble_exit_stub, decode_exit,
     };
     use crate::heap::machine_words::{MachineWord, MachineWords};
     use crate::jit::macro_assembler::{Abi, MacroAssembler};
@@ -864,6 +864,7 @@ pub(super) mod testing {
         zone: CodeWriter,
         entry: CodeOffset,
         call: CodeOffset,
+        closure_call: CodeOffset,
         exit: CodeOffset,
         next: u32,
         /// Block words every run sets besides the frame's and the stubs'.
@@ -879,6 +880,7 @@ pub(super) mod testing {
                 zone,
                 entry: CodeOffset(0),
                 call: CodeOffset(0),
+                closure_call: CodeOffset(0),
                 exit: CodeOffset(0),
                 next: 0,
                 block_words: Vec::new(),
@@ -886,6 +888,7 @@ pub(super) mod testing {
             };
             machine.entry = machine.install(&assemble_entry_stub(Abi::host()));
             machine.call = machine.install(&assemble_call_stub(Abi::host()));
+            machine.closure_call = machine.install(&assemble_closure_call_stub(Abi::host()));
             machine.exit = machine.install(&assemble_exit_stub(Abi::host()));
             machine
         }
@@ -960,12 +963,32 @@ pub(super) mod testing {
             context: &mut C,
             leaves: &[Leaf<C>],
         ) -> (MachineExit, [u64; ENTRY_BLOCK_WORDS]) {
+            self.run_entered(Entered::ByCall, body, frame, 0, context, leaves)
+        }
+
+        /// Runs `body`, entered as `entered` says -- a call's through its
+        /// `enter_called`, a push's past it --, on `frame`, its registers
+        /// starting `register_base` words into it.
+        pub(crate) fn run_entered<C>(
+            &self,
+            entered: Entered,
+            body: CodeOffset,
+            frame: &mut [u64],
+            register_base: u64,
+            context: &mut C,
+            leaves: &[Leaf<C>],
+        ) -> (MachineExit, [u64; ENTRY_BLOCK_WORDS]) {
+            let stub = match entered {
+                Entered::AtPush => self.entry,
+                Entered::ByCall => self.call,
+                Entered::ByClosureCall => self.closure_call,
+            };
             run_with(
                 self.zone.zone(),
-                [self.call, self.exit],
+                [stub, self.exit],
                 body,
                 frame,
-                0,
+                register_base,
                 false,
                 context,
                 leaves,
@@ -1327,7 +1350,7 @@ mod tests {
     use ns_memory::Leaf;
 
     use super::testing::Machine;
-    use super::{BlockWord, ExitKind, MachineExit, SavedRegisters};
+    use super::{BlockWord, Entered, ExitKind, MachineExit, SavedRegisters};
     use crate::jit::macro_assembler::{
         Abi, LeafArgument, LeafIndex, MacroAssembler, Roles, leaf_call_argument_registers,
     };
@@ -1733,5 +1756,252 @@ mod tests {
         let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
         assert_eq!(exit, MachineExit::Safepoint { program_counter: 3 });
         assert_eq!(frame[0], 0, "nothing after the poll ran");
+    }
+    /// What `branch_on_stretch_entry` finds: a compiled frame above, or the
+    /// frame the stretch began at, entered at a push or by a call.
+    const ABOVE: u64 = 1;
+    const AT_PUSH: u64 = 2;
+    const BY_CALL: u64 = 3;
+
+    /// Emits the test and returns what it found.
+    fn classify(macro_assembler: &mut MacroAssembler) {
+        let roles = macro_assembler.roles();
+        let assembler = macro_assembler.assembler();
+        let (above, at_push, found) = (assembler.label(), assembler.label(), assembler.label());
+        macro_assembler.branch_on_stretch_entry(roles.idiom_scratch, above, at_push);
+        let assembler = macro_assembler.assembler();
+        assembler.move_immediate(roles.leaf_result, BY_CALL);
+        assembler.jump(found);
+        assembler.bind(above);
+        assembler.move_immediate(roles.leaf_result, ABOVE);
+        assembler.jump(found);
+        assembler.bind(at_push);
+        assembler.move_immediate(roles.leaf_result, AT_PUSH);
+        assembler.bind(found);
+    }
+
+    /// Emits a send's call of the body at `callee`, laid on the slots from
+    /// register `slots` on.
+    fn call_laid_at(macro_assembler: &mut MacroAssembler, callee: u64, slots: i32) {
+        let roles = macro_assembler.roles();
+        macro_assembler.shift_frame(slots);
+        let assembler = macro_assembler.assembler();
+        assembler.move_immediate(roles.idiom_scratch, callee);
+        assembler.call_register(roles.idiom_scratch);
+        macro_assembler.shift_frame(-slots);
+    }
+
+    /// The fewest registers a callee's register 0 lies from its caller's: a
+    /// send's slots lie past the header.
+    fn fewest_slots() -> i32 {
+        i32::from(crate::bytecode::HEADER_REGISTERS)
+    }
+
+    /// Where a test's entry frame lies: at the stack's outermost end, and
+    /// where a block a closure stub shifted by one to three slots or a scope
+    /// an exit rebuilt from an inlined one lies, past others' registers.
+    const ENTRY_BASES: [u64; 5] = [0, 1, 2, 3, 29];
+
+    /// The one test of which frame began the stretch tells an entry at a
+    /// push, by a call and by a closure call apart, and each from a frame
+    /// machine code pushed above it, by the frame alone: wherever the entry's
+    /// frame lies, and whatever lies on the native stack below its return
+    /// address.
+    // spec: vm.machine.observers-after-exit
+    #[test]
+    fn the_frame_a_stretch_began_at_is_told_from_every_one_above() {
+        let mut machine = Machine::new();
+        let called = machine.body(|macro_assembler| {
+            macro_assembler.assembler().enter_called();
+            classify(macro_assembler);
+            macro_assembler.assembler().return_();
+        });
+        let inner = machine.executable_address(called);
+        // Entered at a push, past the prologue.
+        let pushed = machine.body(|macro_assembler| {
+            classify(macro_assembler);
+            macro_assembler.assembler().return_();
+        });
+        let with_a_raw_area = machine.body(|macro_assembler| {
+            macro_assembler.reserve_raw_area(2);
+            classify(macro_assembler);
+            macro_assembler.release_raw_area();
+            macro_assembler.assembler().return_();
+        });
+        let pushed_calls = machine.body(|macro_assembler| {
+            call_laid_at(macro_assembler, inner, fewest_slots());
+            macro_assembler.assembler().return_();
+        });
+        let called_calls = machine.body(|macro_assembler| {
+            macro_assembler.assembler().enter_called();
+            call_laid_at(macro_assembler, inner, fewest_slots());
+            macro_assembler.assembler().return_();
+        });
+        let mut frame = [0u64; 64];
+        for base in ENTRY_BASES {
+            for (entered, body, found) in [
+                (Entered::AtPush, pushed, AT_PUSH),
+                (Entered::AtPush, with_a_raw_area, AT_PUSH),
+                (Entered::AtPush, pushed_calls, ABOVE),
+                (Entered::ByCall, called, BY_CALL),
+                (Entered::ByCall, called_calls, ABOVE),
+                (Entered::ByClosureCall, called, BY_CALL),
+                (Entered::ByClosureCall, called_calls, ABOVE),
+            ] {
+                let (exit, _) = machine.run_entered(entered, body, &mut frame, base, &mut (), &[]);
+                let raw_area = body == with_a_raw_area;
+                assert_eq!(
+                    exit,
+                    MachineExit::Returned { value: found },
+                    "at {base}, a raw area {raw_area}"
+                );
+            }
+        }
+    }
+
+    /// The exit stub walks for a frame above the one the stretch began at,
+    /// handing the walk the exiting frame's register 0 -- an inlined scope's
+    /// exit its physical frame's --, materializes the callee alone that an
+    /// interpreter's send or closure call began the stretch at, and nothing
+    /// for the run loop's frame.
+    // spec: vm.machine.observers-after-exit
+    #[test]
+    fn the_exit_stub_walks_for_a_frame_above_the_entry_s_alone() {
+        /// Each call of a leaf: the walk's with its frame register, the
+        /// innermost's materialization with 0.
+        fn walk(recorded: &mut Vec<(&'static str, u64)>, arguments: [u64; 3]) -> u64 {
+            recorded.push(("walk", arguments[2]));
+            // No frame to materialize but the innermost.
+            1
+        }
+        fn innermost(recorded: &mut Vec<(&'static str, u64)>, _: [u64; 3]) -> u64 {
+            recorded.push(("innermost", 0));
+            0
+        }
+        fn other(recorded: &mut Vec<(&'static str, u64)>, _: [u64; 3]) -> u64 {
+            recorded.push(("other", 0));
+            0
+        }
+        use crate::jit::leaves::Leaf as Named;
+        let mut leaves: Vec<Leaf<Vec<(&'static str, u64)>>> =
+            vec![other; Named::WalkExit as usize + 1];
+        leaves[Named::WalkExit as usize] = walk;
+        leaves[Named::MaterializeInnermost as usize] = innermost;
+
+        let mut machine = Machine::new();
+        // In an inlined scope's window, its check's failure out of line.
+        let in_a_scope = |macro_assembler: &mut MacroAssembler, out_of_line: bool| {
+            let scope = fewest_slots();
+            macro_assembler.shift_frame(scope);
+            if out_of_line {
+                let failed = macro_assembler.assembler().label();
+                macro_assembler.assembler().jump(failed);
+                macro_assembler.exit_at(failed, ExitKind::Reexecute, 7);
+                macro_assembler.shift_frame(-scope);
+                macro_assembler.assembler().return_();
+            } else {
+                macro_assembler.exit(ExitKind::Reexecute, 7);
+            }
+        };
+        for out_of_line in [false, true] {
+            let pushed = machine.body(|macro_assembler| in_a_scope(macro_assembler, out_of_line));
+            let called = machine.body(|macro_assembler| {
+                macro_assembler.assembler().enter_called();
+                in_a_scope(macro_assembler, out_of_line);
+            });
+            let inner = machine.executable_address(called);
+            let pushed_calls = machine.body(|macro_assembler| {
+                call_laid_at(macro_assembler, inner, fewest_slots());
+                macro_assembler.assembler().return_();
+            });
+            let called_calls = machine.body(|macro_assembler| {
+                macro_assembler.assembler().enter_called();
+                call_laid_at(macro_assembler, inner, fewest_slots());
+                macro_assembler.assembler().return_();
+            });
+            let mut frame = [0u64; 64];
+            for base in ENTRY_BASES {
+                for (entered, body, above) in [
+                    (Entered::AtPush, pushed, false),
+                    (Entered::AtPush, pushed_calls, true),
+                    (Entered::ByCall, called, false),
+                    (Entered::ByCall, called_calls, true),
+                    (Entered::ByClosureCall, called, false),
+                    (Entered::ByClosureCall, called_calls, true),
+                ] {
+                    let mut recorded = Vec::new();
+                    let (exit, block) = machine.run_entered(
+                        entered,
+                        body,
+                        &mut frame,
+                        base,
+                        &mut recorded,
+                        &leaves,
+                    );
+                    assert_eq!(exit, MachineExit::Reexecute { program_counter: 7 });
+                    let expected = match (above, entered) {
+                        (true, _) => {
+                            let register = base + u64::from(crate::bytecode::HEADER_REGISTERS);
+                            let address = block[BlockWord::StackOrigin.index()] - 8 * register;
+                            vec![("walk", address), ("innermost", 0)]
+                        }
+                        (false, Entered::AtPush) => Vec::new(),
+                        (false, _) => vec![("innermost", 0)],
+                    };
+                    assert_eq!(recorded, expected, "at {base}, above {above}");
+                }
+            }
+        }
+    }
+
+    /// A lean body's transfer into its twin writes a called frame's flags
+    /// word, its raw area given back, and leaves the one the run loop's push
+    /// wrote.
+    // spec: vm.machine.reify-only-in-twin
+    #[test]
+    fn a_transfer_writes_the_flags_of_every_frame_but_a_pushed_entry_s() {
+        const PUSHED: u64 = 0x5A;
+        let spare = scratch::<1>()[0];
+        let transfer = |macro_assembler: &mut MacroAssembler| {
+            macro_assembler.reserve_raw_area(3);
+            macro_assembler.release_raw_area();
+            crate::jit::closures::called_frame_flags(macro_assembler, 0, spare);
+            macro_assembler.assembler().return_();
+        };
+        let mut machine = Machine::new();
+        let pushed = machine.body(transfer);
+        let called = machine.body(|macro_assembler| {
+            macro_assembler.assembler().enter_called();
+            transfer(macro_assembler);
+        });
+        let inner = machine.executable_address(called);
+        let pushed_calls = machine.body(|macro_assembler| {
+            call_laid_at(macro_assembler, inner, fewest_slots());
+            macro_assembler.assembler().return_();
+        });
+        let called_calls = machine.body(|macro_assembler| {
+            macro_assembler.assembler().enter_called();
+            call_laid_at(macro_assembler, inner, fewest_slots());
+            macro_assembler.assembler().return_();
+        });
+        let written = crate::heap::Heap::machine_flags_word(0);
+        let flags = usize::from(crate::heap::Heap::machine_divorce(0).flags_register);
+        let above = usize::try_from(fewest_slots()).expect("few") + flags;
+        for base in ENTRY_BASES {
+            let base_index = usize::try_from(base).expect("few");
+            for (entered, body, entry_s, above_s) in [
+                (Entered::AtPush, pushed, PUSHED, PUSHED),
+                (Entered::AtPush, pushed_calls, PUSHED, written),
+                (Entered::ByCall, called, written, PUSHED),
+                (Entered::ByCall, called_calls, PUSHED, written),
+                (Entered::ByClosureCall, called, written, PUSHED),
+                (Entered::ByClosureCall, called_calls, PUSHED, written),
+            ] {
+                let mut frame = [PUSHED; 64];
+                machine.run_entered(entered, body, &mut frame, base, &mut (), &[]);
+                assert_eq!(frame[base_index + flags], entry_s, "the entry's, at {base}");
+                assert_eq!(frame[base_index + above], above_s, "above it, at {base}");
+            }
+        }
     }
 }
