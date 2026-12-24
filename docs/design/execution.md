@@ -9117,8 +9117,8 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   of `55b4124c` that optimizes nothing (a budget of 2^50) runs DeltaBlue
   at 226 ms like `55b4124c`'s build a, against `master`'s 240, and
   Havlak at 1,152 ms against 1,134 and 1,176 -- about half of Havlak's
-  gain. Every leaf called from a frame machine code pushed asks
-  `materialize::leaf_frame` for the frame, which asks
+  gain. Every leaf that works in the frame machine code called it from
+  asks `materialize::leaf_frame` for the frame, which asks
   `JitState::body_of` for its body. `body_of` and `upgraded` are inline
   into every caller: answered through memory, their `Option<Installed>`
   is stored field by field -- the feedback base, `reifies`, `optimized`
@@ -9621,7 +9621,7 @@ difference is:
   for `bench_new`, in proportion to the leaf calls a run makes -- four an
   instantiation in the first two, three initializer leaves and an
   own-slot one, two in `bench_new`, the same number in both trees.
-  Every step, initializer and own-slot leaf writes its frame's view
+  Every step, initializer and own-slot leaf wrote its frame's view
   through `Heap::write_machine_frame`, which inlining had widened with
   the header of an inlined scope -- a generation minted, a guard recorded
   from the receiver -- inlined into every leaf's way. That way is the one
@@ -10331,8 +10331,8 @@ there:
 - The builder records whether it made a node that may define a
   `Float64` (`Graph::float_candidates`). A graph without one is left as
   built without a walk of its nodes or values, its blocks hold no step
-  starts, and emission scans no point for raw slots ("Numbers", "A copy computing no `Float` pays
-  nothing for the representations").
+  starts, and emission scans no point for raw slots ("Numbers", "A copy
+  computing no `Float` pays nothing for the representations").
 
 A temporary harness compiled DeltaBlueTon80's nine copies 300 times
 each, on both sides in one sitting, the passes timed; each cell is the
@@ -12535,9 +12535,9 @@ Four rules keep the path in registers, and a gate holds them.
   flow, so it counts candidate sites, cold ones among them; what it
   catches is a jump in their number. A stall whose narrow stores lie in
   a callee it cannot see, so a function may also be held to never
-  calling a named callee: `materialize::leaf_frame`, which every leaf a
-  compiled frame calls passes through, calls neither `JitState::body_of`
-  nor `upgraded`, both `#[inline(always)]`, since through memory their
+  calling a named callee: `materialize::leaf_frame`, which every leaf
+  that works in its compiled frame passes through, calls neither
+  `JitState::body_of` nor `upgraded`, both `#[inline(always)]`, since through memory their
   `Option<Installed>` -- written field by field, read back as one word
   -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
   tier's foundation moved").
@@ -14617,8 +14617,15 @@ callee's from the chain's start and the target's level, and an exit's walk
 computes it for every scope it writes (`materialize::scope_class`) before the
 scope's header, whose write records the guard and entered level of that class
 (`materialize::write_headers`). A scope whose code
-addresses its own slots has its own-slot guard word reset at its entry
-(`Node::ResetOwnSlotGuard`), as a push records none. The prologue of a copy
+addresses its own slots, which no prologue ran for, has the two words its
+own-slot templates read written at its entry (`Node::EnterOwnSlotLevel`): the
+guard, none, as a push records none, and the entered level. The level is a
+constant of the compile, the application the plan enters the scope at
+(`ScopePlan::entered`), on which the copy depends, so that it is freed before
+the application is; a block inlined in a body whose receiver the compile does
+not know takes the application of its current class, computed there. Left
+unwritten, the word would hold what the last frame laid there left, and an
+image's method would store into another level's slot. The prologue of a copy
 that inlines checks its deepest chain against the depth limit and its deepest
 extent against the stack's end, and a call d scopes deep counts d more for its
 length ("Safepoints and the depth limit" above); the run loop's push enters
@@ -17067,10 +17074,14 @@ the baseline JIT's foundation moved" that of the first two.
     object-model.md, "The display") -- and `NONE` otherwise, a
     successor's level included, which the cold check then records
     (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
-    its own class calls no leaf. The
-    exit's walk and a leaf's view of a frame leave both words alone for
-    such code, which would otherwise throw a recorded guard away at
-    every leaf call (`Heap::write_machine_frame`). `InitializeSlot` and
+    its own class calls no leaf. An inlined scope has no prologue: its
+    entry writes both words, the level from the plan and the guard
+    `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's walk and
+    a leaf's view of a frame that was called or pushed leave both words
+    alone for such code, which would otherwise throw a recorded guard
+    away at every leaf call (`Heap::write_machine_frame`); of an inlined
+    scope's frame they write both afresh, from its current class
+    (`Heap::write_inlined_scope_frame`). `InitializeSlot` and
     `InitializeSlotProvisionally` store through the write barrier;
     `InitializeSlot` with an object value first reads the flags of its
     receiver's class's application -- not the entered level's, since a

@@ -14,6 +14,9 @@
 //! in both runs. A new instruction whose template takes operands is one more
 //! case.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use indoc::formatdoc;
 
 use super::baseline;
@@ -26,6 +29,7 @@ use crate::compiler::Lowering;
 use crate::heap::{ActivationHeader, ActivationReference, Heap, Root, Word};
 use crate::interpreter::instantiate::InitializerBody;
 use crate::interpreter::{Arguments, HostSignal, HostStart, Interpreter, Mutator};
+use crate::mixin::MethodEntry;
 use crate::types::{ActivationKind, Continuation};
 use crate::{SourceOrigin, Symbol, Value, ValueKind};
 
@@ -158,6 +162,18 @@ fn current_class() -> u16 {
     Heap::current_class_register(0)
 }
 
+thread_local! {
+    /// How many operands of inlined scopes this thread's compiles found in
+    /// machine registers.
+    static INLINED_REGISTER_OPERANDS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Notes that a template of an inlined scope was handed an operand in a
+/// machine register (`BodyAssembler::operand`).
+pub(super) fn note_inlined_register_operand() {
+    INLINED_REGISTER_OPERANDS.set(INLINED_REGISTER_OPERANDS.get() + 1);
+}
+
 /// The module the cases' objects come from.
 struct Subject {
     interpreter: Interpreter,
@@ -285,21 +301,22 @@ impl Subject {
         }
     }
 
-    /// Runs `case` in every tier and holds each to the interpreter's
-    /// answer.
+    /// Runs `case` in every tier, twice on one body, and holds each run to
+    /// the interpreter's: a literal's first run fills its row through the
+    /// leaf, and its second loads it from the row.
     fn check(&mut self, case: &Case<'_>) {
         if self.only_declines && !case.declines {
             return;
         }
         self.checked += 1;
-        let interpreted = self.run(case, Tier::Interpreter);
+        let interpreted = self.run_twice(case, Tier::Interpreter);
         for tier in [
             Tier::Baseline,
             Tier::OptimizedFromSlots,
             Tier::OptimizedFromRegisters,
         ] {
             assert_eq!(
-                self.run(case, tier),
+                self.run_twice(case, tier),
                 interpreted,
                 "{} in {tier:?}",
                 case.name
@@ -307,18 +324,41 @@ impl Subject {
         }
     }
 
-    /// Runs `case`, its first instruction in `tier` and the rest
-    /// interpreted, and answers what it answered or the error it raised.
-    fn run(&mut self, case: &Case<'_>, tier: Tier) -> String {
+    /// What `case`'s two runs in `tier` on one body answer.
+    fn run_twice(&mut self, case: &Case<'_>, tier: Tier) -> [String; 2] {
         let start = (case.start)(self);
         let code = body_of(&case.instructions, &start);
         self.interpreter
             .set_literal_rows_refused(case.without_literal_rows);
+        let first = self.run(case, tier, &start, &code);
+        if !case.without_literal_rows && code.body().literal_row(0).is_some() {
+            self.interpreter.enter(|mutator| {
+                let row = mutator.heap.literal_base(&code).expect("the body's rows");
+                assert!(
+                    mutator.heap.literal_row(row).is_some(),
+                    "{} in {tier:?}: the first run fills the row",
+                    case.name
+                );
+            });
+        }
+        let start = (case.start)(self);
+        [first, self.run(case, tier, &start, &code)]
+    }
+
+    /// Runs `case` on `code`, its first instruction in `tier` and the rest
+    /// interpreted, and answers what it answered or the error it raised.
+    fn run(
+        &mut self,
+        case: &Case<'_>,
+        tier: Tier,
+        start: &Start,
+        code: &Rc<CompiledCode>,
+    ) -> String {
         let depth = self
             .interpreter
             .enter(|mutator| mutator.heap.activation_depth());
         let ran = self.interpreter.enter(|mutator| {
-            let activation = push(mutator, &start, &code);
+            let activation = push(mutator, start, code);
             if case.drops_guard {
                 mutator
                     .heap
@@ -327,7 +367,7 @@ impl Subject {
             if tier == Tier::Interpreter {
                 return Ran::GoesOn(activation);
             }
-            run_first_in_machine_code(mutator, activation, &code, &start, case, tier)
+            run_first_in_machine_code(mutator, activation, code, start, case, tier)
         });
         match ran {
             Ran::Returned(value) => value,
@@ -359,7 +399,7 @@ enum Ran {
 fn push<'gc>(
     mutator: &mut Mutator<'gc>,
     start: &Start,
-    code: &std::rc::Rc<CompiledCode>,
+    code: &Rc<CompiledCode>,
 ) -> ActivationReference {
     let class = mutator
         .fetch(&start.current_class)
@@ -377,7 +417,7 @@ fn push<'gc>(
         kind,
         method: None,
         feedback_base,
-        code: std::rc::Rc::clone(code),
+        code: Rc::clone(code),
         then: Continuation::Deliver,
         counted: true,
     };
@@ -409,7 +449,7 @@ const NO_OPERAND: i64 = 0x5EED;
 fn run_first_in_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
-    code: &std::rc::Rc<CompiledCode>,
+    code: &Rc<CompiledCode>,
     start: &Start,
     case: &Case<'_>,
     tier: Tier,
@@ -591,20 +631,29 @@ fn run_first_in_machine_code(
 }
 
 /// The body of `instructions`, as `start`'s kind of code.
-fn body_of(instructions: &[Instruction], start: &Start) -> std::rc::Rc<CompiledCode> {
-    let code = std::rc::Rc::new(CompiledCode::new(
-        CodeKind::Initializer,
-        instructions.to_vec(),
-        0,
-        REGISTERS,
-        0,
-        Vec::new(),
-        ns_syntax::Span::new(0, 0),
-    ));
+fn body_of(instructions: &[Instruction], start: &Start) -> Rc<CompiledCode> {
+    let code = body_of_kind(CodeKind::Initializer, instructions, 0);
     if matches!(start.kind, Kind::Declaration) {
         code.mark_declaration_code();
     }
     code
+}
+
+/// The body of `instructions`, of `kind` and `argument_count` arguments.
+fn body_of_kind(
+    kind: CodeKind,
+    instructions: &[Instruction],
+    argument_count: u16,
+) -> Rc<CompiledCode> {
+    Rc::new(CompiledCode::new(
+        kind,
+        instructions.to_vec(),
+        argument_count,
+        REGISTERS,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    ))
 }
 
 /// `value` as a case compares it: an `Array` by its elements, any other by
@@ -1074,6 +1123,38 @@ fn a_leaf_that_declines_leaves_every_operand_unchanged() {
     assert!(subject.checked >= 10, "the declining cases ran");
 }
 
+/// The class `source` declares, loaded for optimized code to run.
+fn loaded(source: &str) -> (Interpreter, Root) {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    let class = interpreter.load_module(&resolved);
+    (interpreter, class)
+}
+
+/// What `instance` answers to `run`, which must have been optimized
+/// meanwhile, or a method it runs, with another inlined in it whose
+/// instructions found operands in machine registers.
+fn run_with_inlined_register_operands(interpreter: &mut Interpreter, instance: &Root) -> String {
+    INLINED_REGISTER_OPERANDS.set(0);
+    let sites = interpreter.jit_statistics().inlined_sites;
+    let answer = expect_ok(
+        interpreter.send(instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    assert!(
+        interpreter.jit_statistics().inlined_sites > sites,
+        "the callee is inlined"
+    );
+    assert!(
+        INLINED_REGISTER_OPERANDS.get() > 0,
+        "an operand of the callee lies in a machine register"
+    );
+    interpreter.enter(|mutator| rendered(mutator, mutator.fetch(&answer)))
+}
+
 /// A copy of `middle:` with `made` inlined in it, whose `MakeArray` finds its
 /// first elements in machine registers. `made`'s registers are numbered
 /// from its own scope, and the register the first element lies in has, as a
@@ -1117,25 +1198,106 @@ fn an_inlined_scopes_operands_are_its_own_registers() {
           )
         )
     ", constants.join(". "), ["0"; 60].join(". ")};
-    let module = ns_syntax::parse(&source).expect("parse");
-    let resolved = crate::resolve(
-        module,
-        source.as_str().into(),
-        SourceOrigin::File("test.ns".into()),
-    )
-    .unwrap_or_else(|_| panic!("the module resolves"));
-    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    interpreter.set_jit_enabled(true);
-    let class = interpreter.load_module(&resolved);
+    let (mut interpreter, class) = loaded(&source);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    let made = expect_ok(
-        interpreter.send(&instance, Symbol::intern("run"), &[]),
-        "run",
-    );
-    let read = interpreter.enter(|mutator| rendered(mutator, mutator.fetch(&made)));
     assert_eq!(
-        read,
+        run_with_inlined_register_operands(&mut interpreter, &instance),
         format!("[{} 1 {}]", ROUNDS - 1, constants.join(" ")),
         "an element is not the value of the callee's own register"
+    );
+}
+
+/// A store into its receiver's own slot by an inlined method, the value it
+/// stores in a machine register and its scope's entered level poisoned: the
+/// frame of `p:…`, popped just before, held in that word the id of the
+/// class's ancestor, at whose level the slot is `a`. Only an image holds a
+/// method that addresses its own slots, so `store:`'s body is made here.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
+    const ROUNDS: usize = 30_000;
+    const POISONED: usize = 14;
+    let keywords = |argument: &dyn Fn(usize) -> String| {
+        (0..POISONED)
+            .map(|index| format!("p: {}", argument(index)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let source = formatdoc! {"
+        class Subject = Object new () (
+          public class Base = Object new (
+            | public a ::= 1. |
+          ) ()
+          public class Derived = Base new (
+            | public b ::= 2. public level ::= 0. |
+          ) (
+            {} = (
+              p0 isNil ifTrue: [
+                ^{{{}}}
+              ].
+              ^p0
+            )
+            store: value = (
+              ^value
+            )
+            public run = (
+              | round ::= 0. |
+              [round < {ROUNDS}] whileTrue: [
+                self {}.
+                self store: round.
+                round:: round + 1.
+              ].
+              ^{{a. b}}
+            )
+          )
+        )
+    ", keywords(&|index| format!("p{index}")), ["0"; 60].join(". "), keywords(&|_| "level".to_owned())};
+    let (mut interpreter, class) = loaded(&source);
+    let module = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let derived = expect_ok(
+        interpreter.send(&module, Symbol::intern("Derived"), &[]),
+        "Derived",
+    );
+    let ancestor = interpreter.enter(|mutator| {
+        let class = mutator.fetch(&derived).as_object().expect("a class object");
+        let application = mutator.heap.class_application(class).expect("applied");
+        let superclass = application.superclass.clone().expect("a superclass");
+        let argument = 0;
+        let store = body_of_kind(
+            CodeKind::Method,
+            &[
+                Instruction::InitializeSlot {
+                    source: argument,
+                    own_index: 0,
+                },
+                returns(argument),
+            ],
+            1,
+        );
+        let mut mixin = (*application.mixin).clone();
+        let selector = Symbol::intern("store:");
+        let mut method = (**mixin.compiled_method(selector).expect("store:")).clone();
+        method.code = store;
+        mixin
+            .methods
+            .insert(selector, MethodEntry::Compiled(Rc::new(method)));
+        let doctored = mutator.apply_mixin(&Rc::new(mixin), Some(&superclass));
+        assert!(mutator.heap.class_set_application(class, doctored));
+        let index = i64::try_from(superclass.index().index()).expect("an id fits an i64");
+        mutator.stash(Value::small_integer(index))
+    });
+    let instance = expect_ok(
+        interpreter.send(&derived, Symbol::intern("new"), &[]),
+        "new",
+    );
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("level:"), &[ancestor]),
+        "level:",
+    );
+    assert_eq!(
+        run_with_inlined_register_operands(&mut interpreter, &instance),
+        format!("[1 {}]", ROUNDS - 1),
+        "a store left its class's own slots"
     );
 }

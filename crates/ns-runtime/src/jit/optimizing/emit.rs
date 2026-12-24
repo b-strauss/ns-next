@@ -50,8 +50,8 @@ use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, RawSpot, Spot};
 use super::description::Descriptions;
 use super::graph::{
-    BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
-    ValueKind,
+    BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind,
+    ValueId, ValueKind,
 };
 use super::liveness::poll_target;
 use super::metadata::{Metadata, PollSource};
@@ -459,7 +459,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::Copy { .. }
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
-        | Node::ResetOwnSlotGuard
+        | Node::EnterOwnSlotLevel { .. }
         | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::Overlay { .. }
@@ -1138,7 +1138,9 @@ impl Emitter<'_> {
             // Its registers are the callee's: what the sender held there
             // is never stored.
             Node::Overlay { .. } => {}
-            Node::ResetOwnSlotGuard => self.reset_own_slot_guard(body, block_id),
+            Node::EnterOwnSlotLevel { level } => {
+                self.enter_own_slot_level(body, block_id, *level, use_position);
+            }
             Node::NoteRetained { scope, retained } => {
                 self.note_retained(body, *scope, *retained);
             }
@@ -1677,18 +1679,39 @@ impl Emitter<'_> {
         macro_assembler.move_register(target, class);
     }
 
-    /// Makes the own-slot guard word of `block_id`'s scope `none`
-    /// (`Node::ResetOwnSlotGuard`), since no push wrote it: the first
-    /// own-slot access the scope's templates make then takes the cold
-    /// check, which records it as the push would, and no guard a frame
-    /// laid there before vouches for this scope's entered level.
-    fn reset_own_slot_guard(&self, body: &mut BodyAssembler, block_id: BlockId) {
+    /// `Node::EnterOwnSlotLevel`: the guard word of `block_id`'s scope
+    /// `none`, so that the first own-slot access its templates make takes
+    /// the cold check, which records it as the push would, and its entered
+    /// level `level`, which that check and every access read.
+    fn enter_own_slot_level(
+        &self,
+        body: &mut BodyAssembler,
+        block_id: BlockId,
+        level: EnteredLevel,
+        use_position: u32,
+    ) {
         let scope = self.scope(self.graph.block(block_id).scope);
-        let (guard, _) = Heap::own_slot_registers(scope.facts.argument_count);
+        let (guard, entered_level) = Heap::own_slot_registers(scope.facts.argument_count);
+        let (guard, entered_level) = (scope.offset + guard, scope.offset + entered_level);
         let (none_word, _) = Heap::machine_own_slot_words();
-        let none_word = i32::try_from(none_word).expect("internal: the guard none is a small word");
-        body.macro_assembler
-            .store_physical_immediate(scope.offset + guard, none_word);
+        let small = |word: u64| {
+            i32::try_from(word).expect("internal: a dispatch or application id is a small word")
+        };
+        let macro_assembler = &mut body.macro_assembler;
+        macro_assembler.store_physical_immediate(guard, small(none_word));
+        match level {
+            EnteredLevel::Known(application) => macro_assembler.store_physical_immediate(
+                entered_level,
+                small(Heap::machine_level_word(application)),
+            ),
+            EnteredLevel::OfClass(class) => {
+                let class = self.register_of(class, use_position);
+                let word = macro_assembler.roles().integer_temporaries().left;
+                let word = macro_assembler.temporary(word);
+                macro_assembler.load_level_word(word, class);
+                macro_assembler.store_physical_register(entered_level, word);
+            }
+        }
     }
 
     /// `Node::NoteRetained`: the flag set or cleared in `scope`'s flags

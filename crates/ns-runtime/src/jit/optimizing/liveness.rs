@@ -468,7 +468,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::OwnSlotLoad { .. }
                 | Node::CurrentClass { .. }
                 | Node::Overlay { .. }
-                | Node::ResetOwnSlotGuard
+                | Node::EnterOwnSlotLevel { .. }
                 | Node::NoteRetained { .. }
                 | Node::StoreProgramCounter { .. }
                 | Node::FieldLoad { .. }
@@ -669,7 +669,7 @@ pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
         | Node::Receiver { .. }
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
-        | Node::ResetOwnSlotGuard
+        | Node::EnterOwnSlotLevel { .. }
         | Node::NoteRetained { .. }
         | Node::StoreProgramCounter { .. }
         | Node::FieldLoad { .. }

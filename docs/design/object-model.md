@@ -3259,9 +3259,9 @@ registered and given back past the bound after a full collection
 same check: an initializer's optimized copy is entered through the
 prologue every compiled initializer shares, and the inlining plan
 inlines no initializer invocation, so that no inlined scope of an
-initializer resets its guard (`Node::ResetOwnSlotGuard` stands only in
-a scope of a method body addressing its own slots, which no lowering
-of source inlines; `jit/materialize.rs`).
+initializer writes its guard and level (`Node::EnterOwnSlotLevel` stands
+only in a scope of a method's or a block's body addressing its own slots,
+which no lowering of source inlines; `jit/materialize.rs`).
 
 The display answers what the walk of the class objects did because the
 two chains are one: a class object's superclass is a class object of its

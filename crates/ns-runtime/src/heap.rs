@@ -11883,8 +11883,15 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn machine_own_slot_words() -> (u64, u64) {
         (
             frames::number_word(u64::from(DispatchId::NONE.bits())).bits(),
-            frames::number_word(ApplicationIndex::UNREGISTERED.index() as u64).bits(),
+            Self::machine_level_word(ApplicationIndex::UNREGISTERED),
         )
+    }
+
+    /// The word a frame entered at `level` holds as its entered level
+    /// (`frame_header::ENTERED_LEVEL`).
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_level_word(level: ApplicationIndex) -> u64 {
+        frames::number_word(level.index() as u64).bits()
     }
 
     /// The register number machine code reads a frame's receiver at: the

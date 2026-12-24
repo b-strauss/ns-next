@@ -5516,6 +5516,22 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, label);
     }
 
+    /// `target :=` the entered level's word of a frame whose current class is
+    /// the class object in `class`: its application word, or `UNREGISTERED`'s
+    /// for a class that names none (`Heap::machine_own_slot_words`).
+    /// Clobbers the flags; `class` is kept.
+    pub(crate) fn load_level_word(&mut self, target: Register, class: Register) {
+        let layout = crate::heap::Heap::machine_layout();
+        let (_, unregistered_word) = crate::heap::Heap::machine_own_slot_words();
+        self.load_application_word(target, class);
+        let registered = self.assembler.label();
+        self.assembler
+            .test_immediate(target, layout.small_integer_tag);
+        self.assembler.jump_if(Condition::NotEqual, registered);
+        self.assembler.move_immediate(target, unregistered_word);
+        self.assembler.bind(registered);
+    }
+
     /// `target :=` the application word of the class object in `class`
     /// (`Heap::class_application_word`). Clobbers the flags; `class` is
     /// kept unless it is `target`.

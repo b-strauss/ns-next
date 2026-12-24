@@ -24,7 +24,7 @@ use ns_runtime::image::{decode, encode, mixins, symbols};
 use ns_runtime::modules::{ModuleId, ModuleIdentity, Version};
 use ns_runtime::{
     ArbitraryInteger, BuiltinClass, ClassReference, DispatchId, FrameKind, Heap, HostResult,
-    HostSignal, Interpreter, Mixin, MixinApplication, Mutator, NewClass, NewClosure,
+    HostSignal, Interpreter, MethodSide, Mixin, MixinApplication, Mutator, NewClass, NewClosure,
     ObjectReference, ObjectShape, Root, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, SourceOrigin, Symbol,
     Value, ValueKind,
 };
@@ -2163,6 +2163,302 @@ fn an_own_slot_past_its_receivers_fields_is_read_as_nil_and_written_nowhere() {
                 "own slot {own_index}'s write changed no slot"
             );
         });
+    }
+}
+
+/// `Derived`, whose own slots are `b` and `c`, over `Base`, whose slot is
+/// `a`. `store` stands for the body a test puts there. `run:` first sends a
+/// message whose fourteen arguments are all `number` and that is too heavy
+/// to be inlined, so that its frame leaves `number` in every word a frame
+/// pushed there after it has its header in, then `store`. It answers the
+/// three slots' digits.
+const OWN_SLOTS_OVER_A_BASE: &str = indoc! {"
+    class X = Object new () (
+      public class Base = Object new (
+        | public a ::= 1. |
+      ) ()
+      public class Derived = Base new (
+        | public b ::= 2. public c ::= 3. |
+      ) (
+        p: a1 p: a2 p: a3 p: a4 p: a5 p: a6 p: a7 p: a8 p: a9 p: a10 p: a11 p: a12 p: a13 p: a14 = (
+          a1 isNil ifTrue: [
+            ^{0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0}
+          ].
+          ^a14
+        )
+        store = (
+          ^1
+        )
+        public run: number = (
+          | index ::= 0. |
+          [index < 60] whileTrue: [
+            self p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number.
+            self store.
+            index:: index + 1.
+          ].
+          ^a * 1000000 + (b * 1000) + c
+        )
+      )
+      public derived = (
+        ^Derived new
+      )
+    ) : ()
+"};
+
+/// `source`, `OWN_SLOTS_OVER_A_BASE` or a variant of it, as `image::load`
+/// answers it with `doctor`'s edit of `Derived`, its bodies optimized after
+/// a few turns where `optimized` says so and interpreted otherwise, with an
+/// instance of `Derived` and the class.
+fn loaded_over_a_base(
+    source: &str,
+    doctor: impl FnOnce(Mixin) -> Mixin,
+    optimized: bool,
+) -> (image::LoadedImage, Root, Root) {
+    let (mut interpreter, class) = load(source);
+    let bytes = interpreter.enter(|mutator| {
+        let class = class_reference(mutator, &class);
+        let doctored = with_nested(mutator.heap(), class, "Derived", doctor);
+        install_mixin(mutator, class, doctored);
+        snapshot_one(mutator, false, "t.ns", class, &[]).expect("snapshot")
+    });
+    let mut loaded = image::load(&bytes).expect("load");
+    loaded.interpreter.set_jit_enabled(optimized);
+    if optimized {
+        loaded.interpreter.set_jit_stress(true);
+        loaded.interpreter.set_optimization_budget(200);
+    }
+    let module = expect_ok(
+        loaded
+            .interpreter
+            .instantiate(&loaded.modules[0].class, &[]),
+        "instantiate",
+    );
+    let derived = expect_ok(
+        loaded
+            .interpreter
+            .send(&module, Symbol::intern("derived"), &[]),
+        "derived",
+    );
+    let class = expect_ok(
+        loaded
+            .interpreter
+            .send(&module, Symbol::intern("Derived"), &[]),
+        "Derived",
+    );
+    (loaded, derived, class)
+}
+
+/// `run: number`'s answer.
+fn run_over_a_base(loaded: &mut image::LoadedImage, derived: &Root, number: i64) -> Option<i64> {
+    let number = loaded
+        .interpreter
+        .enter(|mutator| mutator.stash(Value::small_integer(number)));
+    let answer = expect_ok(
+        loaded
+            .interpreter
+            .send(derived, Symbol::intern("run:"), &[number]),
+        "run:",
+    );
+    loaded
+        .interpreter
+        .enter(|mutator| mutator.fetch(&answer).as_small_integer())
+}
+
+/// `OWN_SLOTS_OVER_A_BASE` loaded with a `store` that stores each number
+/// of `stores` into the own slot beside it and answers the last.
+fn loaded_storing(stores: &[(u32, i64)], optimized: bool) -> (image::LoadedImage, Root, Root) {
+    let mut instructions = Vec::new();
+    for (own_index, number) in stores {
+        instructions.push(Instruction::LoadLiteral {
+            destination: HEADER_REGISTERS,
+            literal: Literal::SmallInteger(*number),
+        });
+        instructions.push(Instruction::InitializeSlot {
+            source: HEADER_REGISTERS,
+            own_index: *own_index,
+        });
+    }
+    instructions.push(Instruction::Return {
+        register: HEADER_REGISTERS,
+    });
+    let end = instructions.len();
+    let body = Rc::new(CompiledCode::new(
+        CodeKind::Method,
+        instructions,
+        0,
+        HEADER_REGISTERS + 1,
+        0,
+        vec![(0, 0..end)],
+        Span::new(0, 0),
+    ));
+    loaded_over_a_base(
+        OWN_SLOTS_OVER_A_BASE,
+        |derived| with_method_code(derived, "store", body),
+        optimized,
+    )
+}
+
+/// Holds an optimized `run:`, `store` a store into `b` inlined in it, to
+/// the interpreter's answer for each of `numbers`.
+fn an_inlined_store_stays_in_its_level(numbers: impl Iterator<Item = i64>) {
+    let (mut interpreted, reference, _) = loaded_storing(&[(0, 99)], false);
+    let (mut optimized, derived, class) = loaded_storing(&[(0, 99)], true);
+    let mut inlined = false;
+    for number in numbers {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(1_099_003), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+        // Asked after each run: a stress mode may free the copy later.
+        inlined |= optimized.interpreter.jit_inlined_bodies(
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("run:"),
+        ) > 0;
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        assert!(inlined, "`store` is inlined into `run:`");
+    }
+}
+
+/// A method that addresses its own slots, which only an image can hold,
+/// inlined where a popped frame left a number in the word its entered level
+/// lies in: it stores into its own class's slot though the number is an
+/// application's id, an ancestor's among them.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_ignores_an_ancestor_s_id_a_popped_frame_left() {
+    an_inlined_store_stays_in_its_level(0..700);
+}
+
+/// The same where the number is no application's id, one past 32 bits.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_ignores_a_number_past_every_id_a_popped_frame_left() {
+    an_inlined_store_stays_in_its_level([1 << 40, 1 << 32, -1].into_iter());
+}
+
+/// `code`, each block in it at any depth that only answers a literal made to
+/// store 99 into the own slot 0 instead.
+fn with_storing_blocks(code: &CompiledCode) -> CompiledCode {
+    let mut instructions = code.instructions().to_vec();
+    for instruction in &mut instructions {
+        if let Instruction::MakeClosure { code, .. } = instruction {
+            *code = Rc::new(with_storing_blocks(code));
+        }
+    }
+    if let [
+        Instruction::LoadLiteral { destination, .. },
+        answer @ Instruction::ImplicitReturn { .. },
+    ] = &instructions[..]
+    {
+        instructions = vec![
+            Instruction::LoadLiteral {
+                destination: *destination,
+                literal: Literal::SmallInteger(99),
+            },
+            Instruction::InitializeSlot {
+                source: *destination,
+                own_index: 0,
+            },
+            answer.clone(),
+        ];
+    }
+    let end = instructions.len();
+    let mut storing = CompiledCode::new(
+        code.kind,
+        instructions,
+        code.argument_count,
+        code.register_count,
+        code.copied_count,
+        vec![(0, 0..end)],
+        code.source,
+    );
+    storing.local_count = code.local_count;
+    storing.inlined_lifetimes = code.inlined_lifetimes.clone();
+    storing
+}
+
+/// A block that addresses its home's own slots, inlined into a block
+/// optimized on its own, whose compile knows no receiver and so no level:
+/// the level is that of its current class, whatever a popped frame left.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_own_slot_store_of_an_inlined_block_takes_its_current_class_s_level() {
+    let source = OWN_SLOTS_OVER_A_BASE
+        .replace("public c ::= 3. |", "public c ::= 3. kept |")
+        .replace("p: number", "p: given")
+        .replace("self store.", "[1] value.")
+        .replace("| index ::= 0. |", "kept:: [:given | | index ::= 0. |")
+        .replace("^a * 1000000", "]. kept value: number. ^a * 1000000");
+    let load = |optimized| {
+        loaded_over_a_base(
+            &source,
+            |derived| {
+                let selector = Symbol::intern("run:");
+                let run =
+                    with_storing_blocks(&derived.compiled_method(selector).expect("run:").code);
+                with_method_code(derived, "run:", Rc::new(run))
+            },
+            optimized,
+        )
+    };
+    let (mut interpreted, reference, _) = load(false);
+    let (mut optimized, derived, _) = load(true);
+    for number in (0..200).chain([1 << 32, 1 << 40, -1]) {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(1_099_003), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        let inlined = optimized.interpreter.jit_statistics().inlined_sites;
+        assert!(inlined > 0, "the inner block is inlined");
+    }
+}
+
+/// The same scope left by an exit between two stores: the interpreter goes
+/// on in the frame the exit wrote, at the level the first store took.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.exit-writes-every-scope
+#[test]
+fn an_exit_out_of_an_inlined_own_slot_scope_goes_on_at_its_level() {
+    let stores = [(0, 99), (1, 77), (0, 98), (1, 76)];
+    let (mut interpreted, reference, _) = loaded_storing(&stores, false);
+    let (mut optimized, derived, _) = loaded_storing(&stores, true);
+    // The caches say what each send reaches before the first body is
+    // optimized.
+    optimized.interpreter.set_optimization_budget(i64::MAX);
+    run_over_a_base(&mut optimized, &derived, 0);
+    optimized.interpreter.set_deopt_stress(true);
+    let before = optimized
+        .interpreter
+        .jit_statistics()
+        .inlined_frames_materialized;
+    for number in (0..200).chain([1 << 32, 1 << 40, -1]) {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(1_098_076), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        let materialized = optimized
+            .interpreter
+            .jit_statistics()
+            .inlined_frames_materialized;
+        assert!(materialized > before, "an exit inside `store`'s scope");
     }
 }
 

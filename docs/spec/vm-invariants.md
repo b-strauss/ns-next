@@ -2536,8 +2536,8 @@ r[vm.machine.inlined-scope-current-class]
 An inlined scope's current class is computed before each frame node of
 the scope and, by an exit's walk, before the scope's header is written,
 whose write records that class's guard and entered level; a scope whose
-code addresses its own slots has its own-slot guard reset at its entry,
-as a push records none.
+code addresses its own slots has its entered level written and its
+own-slot guard reset at its entry, as a push records none.
 
 Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),
 [`semantics.outer.lexical`](language/semantics.md#r-semantics.outer.lexical),
@@ -3100,9 +3100,15 @@ r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the
 one its frame recorded, calls the cold check otherwise, whose guard it
 records before it compares again, and accesses a
-field only if it is one of the receiver's counted fields; the exit's
-walk and a leaf's view leave a recorded guard and entered level alone,
-and an initializing store reads the flags of the receiver's class's
+field only if it is one of the receiver's counted fields. The entered
+level those read is written with the guard before the first access: by
+the push or the prologue of a frame's own body, and for an inlined scope
+by its entry, which writes the application the compile enters the scope
+at, one the copy depends on, or, where the compile knows none, that of
+the scope's current class. The exit's walk and a leaf's view leave a
+recorded guard and entered level alone in a frame that was pushed or
+called, and write both from the current class in an inlined scope's; and
+an initializing store reads the flags of the receiver's class's
 application, not the entered level's.
 
 Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),

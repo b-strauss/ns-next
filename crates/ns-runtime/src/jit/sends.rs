@@ -390,16 +390,12 @@ fn own_slot_words(
         frame_slot(roles.frame, guard),
         frame_slot(roles.frame, entered_word),
     );
-    let (none_word, unregistered_word) = Heap::machine_own_slot_words();
+    let (none_word, _) = Heap::machine_own_slot_words();
     let none_word = i32::try_from(none_word).expect("internal: the guard none is a small word");
     let receiver = roles.callee_receiver();
-    macro_assembler.load_application_word(scratch, roles.callee_class());
+    macro_assembler.load_level_word(scratch, roles.callee_class());
     let assembler = macro_assembler.assembler();
-    let (registered, recorded) = (assembler.label(), assembler.label());
-    assembler.test_immediate(scratch, layout.small_integer_tag);
-    assembler.jump_if(Condition::NotEqual, registered);
-    assembler.move_immediate(scratch, unregistered_word);
-    assembler.bind(registered);
+    let recorded = assembler.label();
     assembler.store(Width::Word64, entered_word, scratch);
     assembler.store_immediate32(guard, none_word);
     macro_assembler.jump_unless_object(receiver, recorded);

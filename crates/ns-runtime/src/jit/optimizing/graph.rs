@@ -671,11 +671,13 @@ pub(crate) enum Node {
         start: ClassStart,
         steps: u16,
     },
-    /// The own-slot guard word of the block's inlined scope, made `none` at
-    /// the scope's entry, as a push records none for a frame whose code
-    /// addresses own slots: its own-slot templates check the receiver's
-    /// level once and record it. Emits no call.
-    ResetOwnSlotGuard,
+    /// The two words of the block's inlined scope its own-slot instructions
+    /// read, written at the scope's entry as a push writes them: the
+    /// recorded guard `none`, so that the first access checks the receiver
+    /// and records its guard, and the entered level `level`. No prologue
+    /// wrote either, and a frame laid there before may have left any word in
+    /// them. Emits no call.
+    EnterOwnSlotLevel { level: EnteredLevel },
     /// The `retains_registers` flag of `scope`'s frame, set where the scope
     /// makes a block that names registers by reference and that the compile
     /// eliminated, and cleared at the entry of an inlined scope that makes
@@ -887,6 +889,18 @@ pub(crate) enum SizedKind {
     String,
 }
 
+/// The application an inlined scope whose code addresses its own slots is
+/// entered at (`Node::EnterOwnSlotLevel`), its current class's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EnteredLevel {
+    /// The one the plan knows (`plan::ScopePlan::entered`), which the copy
+    /// relies on.
+    Known(ApplicationIndex),
+    /// That of the class in this value: for a block inlined in a body whose
+    /// receiver the compile does not know.
+    OfClass(ValueId),
+}
+
 /// Where a `Node::CurrentClass` starts its steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClassStart {
@@ -994,7 +1008,7 @@ impl Node {
             Node::Copy { .. }
             | Node::Frame { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
             | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldStore { .. }
@@ -1029,7 +1043,7 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
             | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
@@ -1120,7 +1134,7 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
             | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
@@ -1148,13 +1162,18 @@ impl Node {
             | Node::Constant { .. }
             | Node::Receiver { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::Known(_),
+            }
             | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::OfClass(source),
+            }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
@@ -1191,13 +1210,18 @@ impl Node {
             | Node::Constant { .. }
             | Node::Receiver { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::Known(_),
+            }
             | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::OfClass(source),
+            }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }

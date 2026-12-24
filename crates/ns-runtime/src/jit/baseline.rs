@@ -573,6 +573,10 @@ impl BodyAssembler {
             .iter()
             .find(|(held, _)| *held == slot.0)
             .map_or(Operand::Slot(slot), |(_, machine)| {
+                #[cfg(test)]
+                if slot.0 != register {
+                    super::operand_tests::note_inlined_register_operand();
+                }
                 Operand::Register(*machine)
             })
     }

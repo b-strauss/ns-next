@@ -70,9 +70,9 @@ use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, KeptRegisters, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind, StepStarts,
-    ValueId, ValueKind, dead_at,
+    Block, BlockId, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, Graph, GraphScope,
+    HeaderBinding, IndexedKind, KeptRegisters, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind,
+    StepStarts, ValueId, ValueKind, dead_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -899,6 +899,10 @@ struct FlatStep {
 struct FlatScope<'snapshot> {
     snapshot: &'snapshot Snapshot,
     own_slot_base: Option<u32>,
+    /// The application the scope is entered at, where the plan knows it
+    /// (`plan::ScopePlan::entered`): read for an inlined scope alone, since a
+    /// push or the prologue writes the root's level.
+    entered: Option<ApplicationIndex>,
 }
 
 /// A compile's scopes laid out as one body of steps, every register
@@ -960,6 +964,7 @@ impl<'snapshot> Flat<'snapshot> {
                 own_slot_base: snapshot
                     .customization
                     .map(|customization| customization.own_slot_base),
+                entered: None,
             }],
             graph_scopes: vec![graph_scope_of(snapshot, None, 0, None, Vec::new())],
             steps_of: vec![(0..snapshot.instructions.len()).collect()],
@@ -1164,6 +1169,7 @@ impl<'snapshot> Flat<'snapshot> {
                 .map(|(scope, snapshot)| FlatScope {
                     snapshot,
                     own_slot_base: scope.own_slot_base,
+                    entered: scope.entered,
                 })
                 .collect(),
             graph_scopes,
@@ -3862,13 +3868,6 @@ impl<'flat> Builder<'flat> {
             .iter()
             .map(|(parameter, source)| (*parameter, self.read(block, state, *source)))
             .collect();
-        if self.flat.scopes[self.blocks[block].scope.0 as usize]
-            .snapshot
-            .facts
-            .addresses_own_slots
-        {
-            self.blocks[block].nodes.push(Node::ResetOwnSlotGuard);
-        }
         let scope = self.blocks[block].scope;
         if self.flat.graph_scopes[scope.0 as usize].notes_retained() {
             self.blocks[block].nodes.push(Node::NoteRetained {
@@ -3892,6 +3891,15 @@ impl<'flat> Builder<'flat> {
                 source: value,
             });
             self.bind(state, register, value);
+        }
+        if self.flat.graph_scopes[scope.0 as usize].addresses_own_slots {
+            let level = match self.flat.scope(scope).entered {
+                Some(application) => EnteredLevel::Known(application),
+                None => EnteredLevel::OfClass(self.scope_class(block, state, scope)),
+            };
+            self.blocks[block]
+                .nodes
+                .push(Node::EnterOwnSlotLevel { level });
         }
         // The current class is computed where a frame node reads it
         // (`Builder::scope_class`): until then its header word is the
@@ -3958,6 +3966,18 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
         Step::Enter(entry) => {
             let mut reads = receiver_reads(flat, entry.receiver);
             reads.extend(entry.arguments.iter().map(|(_, source)| *source));
+            // The level of a scope the plan knows none of is its current
+            // class's (`Builder::enter`), computed once the entry has bound
+            // the scope's own receiver.
+            if flat.graph_scopes[step.scope.0 as usize].addresses_own_slots
+                && flat.scope(step.scope).entered.is_none()
+            {
+                reads.extend(
+                    class_reads(flat, step.scope)
+                        .into_iter()
+                        .filter(|register| *register != entry.receiver_register),
+                );
+            }
             reads
         }
         Step::Return { source, .. } => vec![*source],
