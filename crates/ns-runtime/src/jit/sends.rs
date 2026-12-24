@@ -452,14 +452,17 @@ fn own_slot_words(
 /// a frame since returned and pushed again is refused; and the reified
 /// word nil, which a release build's lean frame leaves as the stack held
 /// it, so that a transfer can hold the frame to being unreified
-/// (`closures::transfer_to_twin`).
+/// (`closures::transfer_to_twin`); and the register count, by which a
+/// block's access to a variable of the frame checks the variable's register
+/// (`closures::check_married_window`).
 #[cfg(debug_assertions)]
 fn debug_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let header_end = facts.argument_count + HEADER_REGISTERS;
     let first_scratch = facts.local_count.max(header_end);
-    let window_end = header_end + u16::try_from(facts.registers_above_header()).unwrap_or(u16::MAX);
+    let register_count = u16::try_from(facts.registers_above_header()).unwrap_or(u16::MAX);
+    let window_end = header_end + register_count;
     let poison = roles.poison;
     let assembler = macro_assembler.assembler();
     assembler.move_immediate(poison, crate::heap::Word::DEAD_REGISTER_BITS);
@@ -469,6 +472,13 @@ fn debug_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
     let reified = Heap::machine_divorce(facts.argument_count).reified_register;
     let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
     assembler.store_immediate32(frame_slot(roles.frame, reified), nil);
+    assembler.store_immediate32(
+        frame_slot(
+            roles.frame,
+            facts.argument_count + Heap::register_count_register(),
+        ),
+        Heap::machine_register_count_word(register_count),
+    );
     macro_assembler.store_frame_generation(facts.argument_count);
 }
 
@@ -1121,9 +1131,9 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     match start {
         InitializerStart::Receiver {
             instance,
-            class: factory_s,
+            class: factory_class,
         } => {
-            macro_assembler.load_operand(class, factory_s);
+            macro_assembler.load_operand(class, factory_class);
             macro_assembler.load_operand(receiver, instance);
         }
         InitializerStart::Superclass {

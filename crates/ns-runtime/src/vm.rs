@@ -3595,7 +3595,7 @@ fn initialize_instance<Mode: RunMode>(
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
             let receiver = mutator.heap.activation_receiver(sender.activation);
-            mutator.initialize_instance(receiver, instance, arguments, slot)
+            mutator.initialize_instance(receiver, instance, arguments.len(), slot)
         },
     )
 }
@@ -3644,7 +3644,7 @@ fn initialize_superclass<Mode: RunMode>(
                     .activation_receiver_and_current_class(sender.activation),
                 steps,
                 selector,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },
@@ -3693,7 +3693,7 @@ fn initialize_applied_level<Mode: RunMode>(
                     .heap
                     .activation_receiver_and_current_class(sender.activation),
                 steps,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },

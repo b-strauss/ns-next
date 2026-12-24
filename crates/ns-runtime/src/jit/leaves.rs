@@ -664,9 +664,9 @@ fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// one `vm.rs`'s arm hands `send`, and acts on nothing. The instance and
 /// the class object the decision starts from -- the factory's receiver, or
 /// the current class, `nil` where there is none -- are handed over in the
-/// machine words (`MachineWord::LeafOperand`); the arguments lie where the
-/// template placed them, in the callee's slots above the register 0 at
-/// `arguments[0]`, the only words of a frame the leaf reads. For a body to
+/// machine words (`MachineWord::LeafOperand`); of the
+/// arguments, which the template placed in the callee's slots, a decision
+/// asks the count alone, and the leaf reads no word of a frame. For a body to
 /// run, it counts the callee's entry as the miss leaf does, compiling and
 /// installing it at its second (`jit::note_entry_by_call`), and answers its
 /// machine entry, the receiver, the level and the body's kind handed over in
@@ -677,7 +677,7 @@ fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// placed, so that the exit after the call re-executes the instruction and the
 /// interpreter raises the error or pushes the body.
 fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
+    let [_, program_counter, code_address] = arguments;
     let Ok(program_counter) = u32::try_from(program_counter) else {
         unreachable!("internal: a program counter fits 32 bits");
     };
@@ -698,12 +698,7 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: the initializer leaf is handed {instruction:?}");
     };
     let placed = placement.argument_count;
-    let callee_address = frame_address + u64::from(placement.argument_base) * 8;
-    let Some(values) = PlacedArguments::read(&mutator.heap, callee_address, placed) else {
-        return 0;
-    };
-    let values = values.as_slice();
-    let arguments = Arguments::Values(&values);
+    let argument_count = usize::from(placed);
     let instance = mutator.heap.machine_leaf_operand(0);
     let class = mutator.heap.machine_leaf_operand(1);
     // The cell machine code read before it called the leaf, which the
@@ -715,7 +710,7 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     };
     let decided = match instruction {
         Instruction::InitializeInstance { .. } => {
-            mutator.initialize_instance(class, instance, arguments, slot)
+            mutator.initialize_instance(class, instance, argument_count, slot)
         }
         Instruction::InitializeSuperclass {
             steps, selector, ..
@@ -723,14 +718,14 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             (instance, class.as_object()),
             steps,
             selector,
-            arguments,
+            argument_count,
             slot,
         ),
         Instruction::InitializeAppliedLevel { steps, .. } => mutator
             .decide_applied_level_initializer_cached(
                 (instance, class.as_object()),
                 steps,
-                arguments,
+                argument_count,
                 slot,
             ),
         other => unreachable!("internal: the initializer leaf is handed {other:?}"),
@@ -1035,13 +1030,13 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     })
 }
 
-/// How many arguments a leaf that runs or decides a call holds beside its
+/// How many arguments a leaf that runs a call's target holds beside its
 /// own frame's words; more are collected in a vector.
 const FEW_ARGUMENTS: usize = 4;
 
 /// The arguments of a call machine code makes, read off its callee's slots,
-/// where the call placed them: what a leaf runs a target on or decides an
-/// initializer by, without a frame of the sender. No leaf collects, so
+/// where the call placed them: what a leaf runs a target on, without a
+/// frame of the sender. No leaf collects, so
 /// that they stay what the slots hold.
 struct PlacedArguments<'gc> {
     few: [Value<'gc>; FEW_ARGUMENTS],

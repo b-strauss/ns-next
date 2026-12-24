@@ -210,8 +210,9 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
         functions: 1,
     },
-    // Every leaf called from a frame machine code pushed finds the frame
-    // here. Measured 303 and 0, with `body_of` inline:
+    // The leaves that still read a frame machine code pushed find it here:
+    // the mirror, forcing and divorce leaves, and the one that makes a
+    // future. Measured 303 and 0, with `body_of` inline:
     // called, its `Option<Installed>`, written field by field, was read
     // back as one word, a tenth of `bench_new2`'s samples
     // (`docs/design/execution.md`, "What the optimizing tier's foundation
@@ -247,13 +248,15 @@ const BUDGETS: &[Budget] = &[
         wide_loads: 22,
         never_calls: &[
             "step_in",
-            "initializer_in",
             "forcing_in",
             "mirror_in",
             "decide_at",
             "decided_at",
             "act_at",
             "act_on_a_site_slot",
+            "sending",
+            "running_at_return",
+            "PlacedArguments",
             "send_inlined_for_machine_code",
             "execute_method_for_machine_code",
             "trace_events",

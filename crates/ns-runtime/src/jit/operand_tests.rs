@@ -838,6 +838,7 @@ fn check_every_case(subject: &mut Subject) {
     clauses(subject);
     returns_of_a_value(subject);
     public_sends(subject);
+    sends_to_the_mirror(subject);
     lexical_sends(subject);
     super_sends(subject);
     initializers(subject);
@@ -1387,6 +1388,54 @@ fn public_sends(subject: &mut Subject) {
     }
 }
 
+/// The sends of a row to the mirror, which the leaf stub's leaf decides
+/// (`inline_cache::act_at`): it runs one, and declines `Array new:`'s, whose
+/// leaf would record a decline of the inlined allocation at the send of
+/// whichever activation is innermost.
+fn sends_to_the_mirror(subject: &mut Subject) {
+    let of_the_mirror = |subject: &mut Subject| {
+        let mut start = below(subject);
+        let (mirror, class) = subject.interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(crate::types::BuiltinClass::Array);
+            (
+                mutator.stash(mutator.vm_mirror()),
+                mutator.stash(Value::object(class)),
+            )
+        });
+        start.registers[0].1 = mirror;
+        start.registers[1].1 = class;
+        start
+    };
+    for (selector, arguments, declines) in [
+        ("integer:floorDivide:ifFail:", [5, 2, 3], false),
+        ("arrayClass:new:ifFail:", [1, 2, 3], true),
+    ] {
+        subject.check(&Case {
+            name: "SendPublic of a row to the mirror",
+            instructions: vec![
+                Instruction::SendPublic {
+                    selector: Symbol::intern(selector),
+                    receiver_register: FIRST,
+                    argument_base: PLACED,
+                    argument_sources: arguments.iter().map(|index| FIRST + index).collect(),
+                    destination: ANSWER,
+                    call_site: crate::bytecode::CallSite { number: 0 },
+                },
+                returns(ANSWER),
+            ],
+            reads: std::iter::once(0)
+                .chain(arguments)
+                .map(|index| FIRST + index)
+                .collect(),
+            result: Some(ANSWER),
+            start: &of_the_mirror,
+            declines,
+            interpreted_before: UNTIL_COMPILED,
+            ..Case::default()
+        });
+    }
+}
+
 fn lexical_sends(subject: &mut Subject) {
     let send = |selector: &str, depth: u16| Instruction::SendLexical {
         depth,
@@ -1773,5 +1822,85 @@ fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
         run_with_inlined_register_operands(&mut interpreter, &instance),
         format!("[1 {}]", ROUNDS - 1),
         "a store left its class's own slots"
+    );
+}
+
+/// A block reaches a variable of a frame machine code pushed -- a
+/// conditional's fallback block, since its receiver is no Boolean --, whose
+/// method reified it with no leaf call before: a debug build's check of the
+/// variable's register reads the frame's register count, which only the
+/// frame's prologue has written by then. The call before lays an argument
+/// that is no register count over the word.
+#[cfg(debug_assertions)]
+// spec: vm.activation.marriage
+#[test]
+fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
+    const ROUNDS: usize = 40;
+    const LAID_OVER: usize = 14;
+    let keywords = |argument: &dyn Fn(usize) -> String| {
+        (0..LAID_OVER)
+            .map(|index| format!("p: {}", argument(index)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let source = formatdoc! {"
+        class Subject = Object new (
+          | yes = Yes new. |
+        ) (
+          class Yes = Object new () (
+            public ifTrue: action = (
+              ^action value
+            )
+          )
+          {} = (
+            ^p0
+          )
+          counting = (
+            | count ::= 1. |
+            yes ifTrue: [
+              count:: count + 1.
+            ].
+            ^count
+          )
+          public run = (
+            |
+              round ::= 0.
+              sum ::= 0.
+            |
+            [round < {ROUNDS}] whileTrue: [
+              self {}.
+              sum:: sum + self counting.
+              round:: round + 1.
+            ].
+            ^sum
+          )
+        )
+    ", keywords(&|index| format!("p{index}")), keywords(&|_| "0".to_owned())};
+    let (mut interpreter, class) = loaded(&source);
+    // Each has machine code exit where it otherwise would not.
+    interpreter.set_deopt_stress(false);
+    interpreter.set_invalidate_stress(false);
+    interpreter.set_switch_stress(false);
+    interpreter.set_stress_moves(false);
+    interpreter.set_stress_collect(false);
+    interpreter.set_stress_scavenge(false);
+    interpreter.set_stress_pause(false);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let run = |interpreter: &mut Interpreter| {
+        let answer = expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "run",
+        );
+        let rendered = interpreter.enter(|mutator| rendered(mutator, mutator.fetch(&answer)));
+        assert_eq!(rendered, (2 * ROUNDS).to_string());
+    };
+    run(&mut interpreter);
+    run(&mut interpreter);
+    let before = interpreter.jit_statistics();
+    run(&mut interpreter);
+    let after = interpreter.jit_statistics();
+    assert_eq!(
+        after.exits, before.exits,
+        "every access found its register in the frame's window"
     );
 }

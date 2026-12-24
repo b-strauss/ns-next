@@ -924,6 +924,139 @@ fn a_leaf_called_from_an_inlined_scope_looks_up_from_that_scopes_class() {
     );
 }
 
+/// `outer:` inlines `ask:`, whose body is `ASK`, down to a `super` send of
+/// `probe:`, which `Base` answers, in a method too heavy to be inlined as
+/// well: from `outer:`'s own superclass a lookup finds another one.
+const SUPER_LEAF_IN_A_CALLEE: &str = indoc! {"
+    class Subject = Object new () (
+      class Base = Object new () (
+        public probe: value = (
+          value < 0 ifTrue: [
+            ^{HEAVY}
+          ].
+          ^value + 1
+        )
+      )
+      class Asked = Base new () (
+        public probe: value = (
+          ^-1
+        )
+        private hidden: value = (
+          ^super probe: value
+        )
+        with: action = (
+          ^action value
+        )
+        public ask: value = (
+          ASK
+        )
+      )
+      class Further = Asked new () ()
+      class CallerBase = Object new () (
+        public probe: value = (
+          ^-2
+        )
+      )
+      class Caller = CallerBase new (
+        | asked = Further new. |
+      ) (
+        public outer: value = (
+          ^asked ask: value
+        )
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          caller = Caller new.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (caller outer: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// The miss leaf of a `super` send inside an inlined scope starts its
+/// lookup above that scope's own class, wherever the class comes from: the
+/// scope's receiver, the current class of the scope that sent it a private
+/// message, or, for a block's, its home's -- past a scope between the two
+/// whose receiver is a `Float` the frame holds raw. No program has a scope
+/// there whose receiver is a block optimized code never made: a method of
+/// `Closure`'s that is inlined sends its receiver something, for which the
+/// block is made. The caches are vacated once the copy is there, as an install
+/// vacates them, so that the leaf decides the send.
+// spec: vm.dispatch.cache-records-lookup
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn a_leaf_called_from_an_inlined_scope_finds_the_class_wherever_it_comes_from() {
+    for (name, ask) in [
+        ("the receiver's", "^super probe: value"),
+        ("the sender's", "^hidden: value"),
+        ("a block's home's", "^self with: [super probe: value]"),
+        (
+            "past a raw float",
+            "| last | value asFloat * 0.5 to: value * 0.5 do: [:step | last:: super probe: value]. ^last",
+        ),
+    ] {
+        let source = SUPER_LEAF_IN_A_CALLEE
+            .replace("ASK", ask)
+            .replace("HEAVY", &["0"; 60].join(". "));
+        let module = ns_syntax::parse(&source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            source.as_str().into(),
+            SourceOrigin::File("test.ns".into()),
+        )
+        .unwrap_or_else(|_| panic!("the module resolves"));
+        let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        // Each takes the feedback the inlining reads, or the copies.
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress_caches(false);
+            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_stress_zone(false);
+            interpreter.set_stress_suspend(false);
+        }
+        interpreter.set_deopt_stress(false);
+        interpreter.set_invalidate_stress(false);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_jit_stress(true);
+        interpreter.set_optimize_stress(false);
+        let class = interpreter.load_module(&resolved);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let run = |interpreter: &mut Interpreter| {
+            let answer = expect_ok(
+                interpreter.send(&instance, Symbol::intern("run"), &[]),
+                "run",
+            );
+            let answer = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
+            assert_eq!(answer, Some(sum_of_indices(1)), "{name}");
+        };
+        run(&mut interpreter);
+        interpreter.set_optimize_stress(true);
+        run(&mut interpreter);
+        interpreter.enter(|mutator| {
+            mutator.caches.invalidate();
+            mutator.jit.recorder = Some(Recorder::default());
+        });
+        run(&mut interpreter);
+        let recorder = interpreter
+            .enter(|mutator| mutator.jit.recorder.take())
+            .expect("recording");
+        assert!(
+            recorder
+                .leaf_sends
+                .iter()
+                .any(|send| send.inlined && send.selector == Symbol::intern("probe:")),
+            "{name}: a leaf decided the inlined scope's send"
+        );
+    }
+}
+
 /// Optimized code whose inlining nests a scope below its own refuses a
 /// call whose push would leave the depth count within that one scope of
 /// the depth limit word, naming the refusal as its inlining's, which

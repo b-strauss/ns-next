@@ -697,7 +697,7 @@ impl<'gc> Mutator<'gc> {
             check_arity(
                 class,
                 declared_factory_arity(self.heap.class_level(class)),
-                arguments,
+                argument_count,
             )?;
         }
         // The class's own factory body where it takes this many arguments,
@@ -763,7 +763,8 @@ impl<'gc> Mutator<'gc> {
             family_size: registers.family_size,
             call_site: registers.call_site,
         };
-        let decided = self.decide_instance_initializer_cached(class, Value::nil(), arguments, slot);
+        let decided =
+            self.decide_instance_initializer_cached(class, Value::nil(), arguments.len(), slot);
         // Read where the decision left it rather than moved out whole: a
         // move read back in sixteen-byte pieces what the decision had just
         // written in smaller ones, a store-forwarding stall.
@@ -980,16 +981,16 @@ impl<'gc> Mutator<'gc> {
 
     /// `InitializeInstance`'s decision: the initializer of the class object
     /// `receiver`, a factory body's, on `instance` with the factory's
-    /// `arguments`.
+    /// `argument_count` arguments.
     pub(crate) fn initialize_instance(
         &mut self,
         receiver: Value<'gc>,
         instance: Value<'gc>,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let class = self.class_receiver(receiver)?;
-        self.decide_instance_initializer_cached(class, instance, arguments, slot)
+        self.decide_instance_initializer_cached(class, instance, argument_count, slot)
     }
 
     /// `decide_instance_initializer` through the initializer cell `slot`
@@ -1000,7 +1001,7 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         class: ClassReference<'gc>,
         instance: Value<'gc>,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let index = slot.index();
@@ -1009,13 +1010,13 @@ impl<'gc> Mutator<'gc> {
         {
             return Ok(step);
         }
-        let decided = self.decide_instance_initializer(class, instance, arguments);
+        let decided = self.decide_instance_initializer(class, instance, argument_count);
         if let (Some(index), Ok(step)) = (index, &decided) {
             self.record_initializer(
                 index,
                 class,
                 step,
-                placed_count(arguments),
+                placed_count(argument_count),
                 DecisionReads::ToEnteredLevel,
             );
         }
@@ -1030,7 +1031,7 @@ impl<'gc> Mutator<'gc> {
         (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         selector: Symbol,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let Some(index) = slot.index() else {
@@ -1038,7 +1039,7 @@ impl<'gc> Mutator<'gc> {
                 (instance, applying),
                 steps,
                 selector,
-                arguments,
+                argument_count,
             );
         };
         let start = applying.and_then(|applying| self.level_above(applying, steps));
@@ -1047,14 +1048,18 @@ impl<'gc> Mutator<'gc> {
         {
             return Ok(step);
         }
-        let decided =
-            self.decide_superclass_initializer((instance, applying), steps, selector, arguments);
+        let decided = self.decide_superclass_initializer(
+            (instance, applying),
+            steps,
+            selector,
+            argument_count,
+        );
         if let (Some(start), Ok(step)) = (start, &decided) {
             self.record_initializer(
                 index,
                 start,
                 step,
-                placed_count(arguments),
+                placed_count(argument_count),
                 DecisionReads::ToEnteredLevel,
             );
         }
@@ -1068,11 +1073,15 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let Some(index) = slot.index() else {
-            return self.decide_applied_level_initializer((instance, applying), steps, arguments);
+            return self.decide_applied_level_initializer(
+                (instance, applying),
+                steps,
+                argument_count,
+            );
         };
         let start = applying.and_then(|applying| self.level_above(applying, steps));
         if let Some(start) = start
@@ -1080,13 +1089,14 @@ impl<'gc> Mutator<'gc> {
         {
             return Ok(step);
         }
-        let decided = self.decide_applied_level_initializer((instance, applying), steps, arguments);
+        let decided =
+            self.decide_applied_level_initializer((instance, applying), steps, argument_count);
         if let (Some(start), Ok(step)) = (start, &decided) {
             self.record_initializer(
                 index,
                 start,
                 step,
-                placed_count(arguments),
+                placed_count(argument_count),
                 DecisionReads::Start,
             );
         }
@@ -1094,7 +1104,7 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// Steps 2-5 of `docs/design/object-model.md`, "Instantiation", for
-    /// `class` instantiated with `arguments`: the factory's arity checked,
+    /// `class` instantiated with `argument_count` arguments: the arity checked,
     /// then `class`'s own initializer on `instance` (`level_initializer_of`),
     /// which runs the rest. A class whose level runs no code is not entered
     /// (`enter_or_pass`).
@@ -1102,10 +1112,10 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         class: ClassReference<'gc>,
         instance: Value<'gc>,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let level = self.heap.class_level(class);
-        check_arity(class, declared_factory_arity(level), arguments)?;
+        check_arity(class, declared_factory_arity(level), argument_count)?;
         self.enter_or_pass(class, level, instance)
     }
 
@@ -1113,7 +1123,7 @@ impl<'gc> Mutator<'gc> {
     /// initializer, on `instance`, its `self`: the class `steps` above
     /// `applying`, its current class -- the class its superclass clause
     /// names, past the levels its own `<:` clauses added -- initialized on
-    /// `instance` with the clause's evaluated `arguments`, after §6.1's
+    /// `instance` with the clause's `argument_count` arguments, after §6.1's
     /// check that the clause's `selector` is that class's primary factory
     /// and the arity check against it. The applying class is the one whose
     /// clause it is.
@@ -1126,7 +1136,7 @@ impl<'gc> Mutator<'gc> {
         (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         selector: Symbol,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let Some(applying) = applying else {
             return Ok(Step::Value(instance));
@@ -1152,7 +1162,7 @@ impl<'gc> Mutator<'gc> {
             ));
         }
         let level = self.heap.class_level(target);
-        check_arity(target, declared_factory_arity(level), arguments)?;
+        check_arity(target, declared_factory_arity(level), argument_count)?;
         self.enter_or_pass(target, level, instance)
     }
 
@@ -1245,7 +1255,7 @@ impl<'gc> Mutator<'gc> {
     /// `InitializeAppliedLevel`'s decision, step 4 of the running
     /// initializer for one `<:` clause: the own part of the mixin of the
     /// level the clause added, `steps` above `applying`, its current class,
-    /// on `instance`, its `self`, with the clause's evaluated `arguments` --
+    /// on `instance`, its `self`, with the clause's `argument_count` arguments --
     /// its slot clauses and `initExprs`, never its own superclass or `<:`
     /// clauses (§6.2: "m is evaluated to μm", and the named class's
     /// initializer runs "with the arguments of μm"). A mixin with no own code
@@ -1254,7 +1264,7 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
-        arguments: Arguments<'_, 'gc>,
+        argument_count: usize,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let (_, level) = self.applied_level(instance, applying, steps)?;
         // Against the factory of the mixin whose own part runs, not the
@@ -1264,7 +1274,7 @@ impl<'gc> Mutator<'gc> {
             .heap
             .class_level_facts(level)
             .and_then(|facts| facts.factory_arity);
-        check_arity(level, own_part_arity, arguments)?;
+        check_arity(level, own_part_arity, argument_count)?;
         let body = InitializerBody::OwnPart;
         let code = self
             .heap
@@ -1393,11 +1403,7 @@ impl<'gc> Mutator<'gc> {
                 ));
             }
             let superclass_view = self.heap.class_level(superclass);
-            check_arity(
-                superclass,
-                declared_factory_arity(superclass_view),
-                Arguments::NONE,
-            )?;
+            check_arity(superclass, declared_factory_arity(superclass_view), 0)?;
             level = superclass;
             view = superclass_view;
             arguments = StepArguments::Owned(Vec::new());
@@ -1642,8 +1648,8 @@ impl FeedbackSlot {
 
 /// How many arguments an invocation placed for its callee, which a body
 /// machine code calls from an initializer cell must take.
-fn placed_count(arguments: Arguments<'_, '_>) -> u16 {
-    u16::try_from(arguments.len()).unwrap_or(u16::MAX)
+fn placed_count(argument_count: usize) -> u16 {
+    u16::try_from(argument_count).unwrap_or(u16::MAX)
 }
 
 /// The two registers a factory body (`compiler::factory_body`) writes
@@ -1703,8 +1709,9 @@ struct Pass {
     clause_selector: Symbol,
 }
 
-/// `factory_arguments` held to `declared_arity`, the arity of the factory a
-/// body's registers are laid out for; `None` checks nothing.
+/// `argument_count`, the number of factory arguments supplied, held to
+/// `declared_arity`, the arity of the factory a body's registers are laid
+/// out for; `None` checks nothing.
 ///
 /// A slot initializer or initExpr may reference a factory parameter as
 /// `Binding::Local(i)`, resolved against the declared factory pattern --
@@ -1726,16 +1733,12 @@ struct Pass {
 fn check_arity<'gc>(
     class: ClassReference<'gc>,
     declared_arity: Option<usize>,
-    factory_arguments: Arguments<'_, 'gc>,
+    argument_count: usize,
 ) -> Result<(), Signal<'gc>> {
     if let Some(declared_arity) = declared_arity
-        && factory_arguments.len() != declared_arity
+        && argument_count != declared_arity
     {
-        return Err(factory_arity_error(
-            class,
-            declared_arity,
-            factory_arguments.len(),
-        ));
+        return Err(factory_arity_error(class, declared_arity, argument_count));
     }
     Ok(())
 }

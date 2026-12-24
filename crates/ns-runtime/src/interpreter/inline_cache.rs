@@ -3490,15 +3490,28 @@ pub(crate) fn act_at<'gc>(
     arguments: Arguments<'_, 'gc>,
 ) -> Option<Value<'gc>> {
     let decision = decision_at(mutator, facts)?;
-    // `Array new:`'s decline is recorded where the send is decided: by the
-    // interpreter's leaf and by the mirror method leaf the row's stub falls
-    // back to (`r[vm.machine.feedback-decides-layout]`). The interpreter's
-    // leaf records it at the innermost activation, which the sender here is
-    // not. No cell names the leaf stub for a method of the row --
-    // `jit::stub_entry` names the row's stub -- so that only a send of the
-    // row to the mirror comes here, and the interpreter runs it.
-    if allocates_array(&decision.resolved) {
-        return None;
+    // `Array new:`'s row records a decline of its inlined allocation at the
+    // innermost activation's send (`note_declined_interpreted_send`), and
+    // the sender here is none: another send of `new:` would be marked. No
+    // cell names the leaf stub for a method of the row, whose stub
+    // `jit::stub_entry` names, so that only a send of the row to the mirror
+    // comes here, and the interpreter runs it.
+    match &decision.resolved {
+        Resolved::Method { method, chain, .. } => debug_assert!(
+            !matches!(
+                method.fast_path(),
+                Some(crate::mixin::MethodFastPath::Mirror(row)) if allocates_array(row)
+            ) || matches!(
+                chain,
+                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
+            ),
+            "internal: a cell named the leaf stub for a method of `Array new:`'s row"
+        ),
+        Resolved::Primitive {
+            primitive: Primitive::Mirror(row),
+            ..
+        } if allocates_array(*row) => return None,
+        _ => {}
     }
     mutator.act_for_machine_code(
         decision.resolved,
@@ -3508,29 +3521,10 @@ pub(crate) fn act_at<'gc>(
     )
 }
 
-/// Whether `resolved` runs `Array new:`'s row: a method whose fast path
-/// it is, or a send of the row to the mirror, on any chain but a
-/// handler's.
-fn allocates_array(resolved: &Resolved<'_>) -> bool {
-    use crate::builtins::primitive::{CollectionPrimitive, Primitive, mirror_entry};
-    let allocates =
-        |row| mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate);
-    match resolved {
-        Resolved::Method { method, chain, .. } => {
-            !matches!(
-                chain,
-                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
-            ) && matches!(
-                method.fast_path(),
-                Some(crate::mixin::MethodFastPath::Mirror(row)) if allocates(row)
-            )
-        }
-        Resolved::Primitive {
-            primitive: Primitive::Mirror(row),
-            ..
-        } => allocates(*row),
-        _ => false,
-    }
+/// Whether `row` is `Array new:`'s.
+fn allocates_array(row: crate::builtins::primitive::MirrorPrimitive) -> bool {
+    use crate::builtins::primitive::{CollectionPrimitive, mirror_entry};
+    mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate)
 }
 
 /// Records that the send at `program_counter` of `code`, which runs with

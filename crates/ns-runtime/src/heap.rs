@@ -12132,14 +12132,24 @@ impl<'gc> Heap<'gc> {
     }
 
     /// The register count's number among a frame's header words, which a
-    /// debug build's outer-local template reads to check a married
-    /// frame's window as `register_slot` checks it.
+    /// debug build's prologue writes and its outer-local template reads to
+    /// check a married frame's window as `register_slot` checks it.
     #[cfg(all(ns_jit, debug_assertions))]
     pub(crate) fn register_count_register() -> u16 {
         let Ok(register) = u16::try_from(frame_header::REGISTER_COUNT) else {
             unreachable!("internal: the header's words are numbered from 0 to 12");
         };
         register
+    }
+
+    /// The word a frame's header holds as the count `register_count` of its
+    /// registers above it, as machine code stores it.
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn machine_register_count_word(register_count: u16) -> i32 {
+        let Ok(word) = i32::try_from(frames::number_word(u64::from(register_count)).bits()) else {
+            unreachable!("internal: a 16-bit number's word fits 32 bits");
+        };
+        word
     }
 
     /// The flags word's register number past a frame's arguments.

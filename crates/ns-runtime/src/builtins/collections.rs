@@ -497,8 +497,9 @@ pub(crate) fn execute<'gc>(
             // new:`: a case the inlined allocation does not take is
             // recorded at the send. Machine code's mirror method leaf
             // records at its own send and calls `allocate_for_machine_code`.
-            // A mirror send of the row -- `execute_sent`, `send_inlined`,
-            // their twins for machine code, a future seen through -- comes
+            // A mirror send of the row -- `execute_sent`, `send_inlined`
+            // and its twin for machine code, a future seen through, but
+            // never the leaf stub's (`inline_cache::act_at`) -- comes
             // here too with the reported selector `new:`; the only one, in
             // `Array class>>new:`, stands before that method's one cached
             // `new:` send, the `super new:` of its failure block, in
