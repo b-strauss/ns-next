@@ -14299,9 +14299,12 @@ mod evaluation {
     /// far it got.
     const ENDLESS: &str = "holder:: 0. cleanups:: 0. turns:: 0. [[true] whileTrue: [turns:: turns + 1]] ensure: [holder:: #cleaned. cleanups:: cleanups + 1]";
 
-    /// An expression whose loop only reads. No safepoint lies between
-    /// `turns`, set as if two turns were taken, and the loop's head, so
-    /// that an abort that finds it set was taken in the loop.
+    /// An expression whose loop only reads, `turns` set before it as if two
+    /// turns were taken. Under the optimized lowering, which inlines the
+    /// loop, no safepoint lies between the two, so that an abort that finds
+    /// it set was taken in the loop. Under the reference lowering
+    /// `whileTrue:` and its blocks are pushes, each a safepoint, and such an
+    /// abort may have been taken at one of those that enter the loop.
     const ENDLESS_READING: &str = "turns:: 2. [true] whileTrue: [holder + 1]";
 
     /// The turns an evaluation's loop has taken at least, by its `turns`,
