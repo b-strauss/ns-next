@@ -14,11 +14,12 @@ use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::baseline::BodyRole;
 use crate::jit::macro_assembler::{Abi, MacroAssembler, Roles};
 use crate::jit::optimizing::Speculation;
-use crate::jit::optimizing::allocate::{Allocation, allocate};
+use crate::jit::optimizing::allocate::{Allocation, Location, allocate};
 use crate::jit::optimizing::emit::OptimizedBody;
-use crate::jit::optimizing::graph::{Graph, Node};
+use crate::jit::optimizing::graph::{Graph, Node, ScopeId};
 use crate::jit::optimizing::liveness::{Intervals, block_order, intervals_knowing};
 use crate::jit::optimizing::metadata::{Metadata, metadata, verify_allocation};
+use crate::jit::optimizing::plan::EliminatedId;
 use crate::jit::optimizing::snapshot::{RangesLeft, Snapshot, SnapshotInstruction};
 use crate::jit::optimizing::tree::SnapshotTree;
 use crate::jit::optimizing::verify::VerifyError;
@@ -819,6 +820,24 @@ impl Replayed {
         }
     }
 
+    /// What the replay says once the plan names `register` of `scope`,
+    /// before the instruction at `program_counter`, as holding `block`,
+    /// everything the compile writes from that written again.
+    fn verified_naming(
+        &self,
+        (scope, program_counter): (ScopeId, u32),
+        register: u16,
+        block: EliminatedId,
+    ) -> Result<(), VerifyError> {
+        let mut graph = self.graph.clone();
+        graph.scopes[scope.0 as usize].eliminated_before[program_counter as usize]
+            .push((register, block));
+        let lives = intervals_knowing(&graph, &block_order(&graph));
+        let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::host()));
+        let wrong = metadata(&graph, &allocation);
+        verify_allocation(&graph, &allocation, &wrong, &lives)
+    }
+
     /// The number of each description, the entry's last.
     fn numbers(&self) -> std::ops::Range<usize> {
         0..self.right.points.len() + 1
@@ -1106,6 +1125,54 @@ fn the_replay_refuses_a_word_no_way_there_wrote() {
         replayed.verified(0, &|_| {}),
         Err(VerifyError::DescriptionDisagrees { .. })
     ));
+}
+
+/// A register the plan names as a block the compile eliminated, where the
+/// replay knows the value it holds for another, is refused: an exit would
+/// make a block there, in the place of the program's value.
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn the_replay_refuses_a_value_described_as_an_eliminated_block() {
+    const BESIDE: &str = indoc! {"
+        class Beside = () (
+          public apply: block = (
+            ^block value
+          )
+          public run = (
+            | count |
+            count:: 5.
+            ^(self apply: [1]) + count
+          )
+        )
+    "};
+    let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(BESIDE, "run"), false);
+    assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
+    let mut named = BTreeSet::new();
+    for scope in replayed.right.points.iter().flat_map(|point| &point.scopes) {
+        for (register, location) in &scope.locations {
+            let holds_a_block = matches!(location, Location::EliminatedBlock(_));
+            if *register >= HEADER_REGISTERS && !holds_a_block {
+                named.insert((scope.scope.0, scope.program_counter, *register));
+            }
+        }
+    }
+    let refused = named
+        .iter()
+        .filter(|(scope, program_counter, register)| {
+            let said = replayed.verified_naming(
+                (ScopeId(*scope), *program_counter),
+                *register,
+                EliminatedId(0),
+            );
+            match said {
+                Ok(()) => false,
+                Err(VerifyError::DescriptionDisagrees { .. }) => true,
+                Err(other) => panic!("{scope} {program_counter} {register}: {other:?}"),
+            }
+        })
+        .count();
+    assert!(refused > 0, "of {named:?} none is refused");
+    assert_eq!(refused, named.len(), "of {named:?}");
 }
 
 /// Of a graph whose loop keeps `Float64`s in raw slots across its calls,

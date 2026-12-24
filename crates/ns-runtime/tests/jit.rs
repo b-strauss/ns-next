@@ -2093,8 +2093,8 @@ ns_runtime::for_each_lowering! {
 /// all, past that send, where it adds; it loops itself, so that it runs
 /// its budget out whatever becomes of the methods it sends. `named` does
 /// so with a block a local holds, after a send whose answer lies in the
-/// slot: an inlined callee reads the block where the local lies, and the
-/// slot keeps the answer, where a push would copy the block into it.
+/// slot: a callee with a frame has the block copied there, and one
+/// answered without a frame leaves the answer.
 const A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION: &str = indoc! {"
     class Subject = Object new (
       | turns = 3000. |

@@ -2959,13 +2959,20 @@ fn holds(
             .is_some_and(|value| graph.is_float(value) && stopped.raw.get(&raw.0) == Some(&value))
     };
     // Where the replay knows the value the register is bound to, it says
-    // itself whether that is a block no code makes, and which.
-    let bound = stopped.interpreter[index].and_then(|value| match graph.defining_node(value) {
-        Some(Node::EliminatedBlock { block, .. }) => Some(*block),
-        _ => None,
-    });
-    if bound.is_some_and(|bound| Some(bound) != block) {
-        return false;
+    // itself whether that is a block no code makes, and which. It knows
+    // neither a phi's, which may be any of its inputs, nor one read from
+    // the frame, whose word is `nil` where such a block lies.
+    let known = stopped.interpreter[index]
+        .and_then(|value| graph.defining_node(value))
+        .filter(|node| !matches!(node, Node::FrameRead { .. }));
+    if let Some(node) = known {
+        let bound = match node {
+            Node::EliminatedBlock { block, .. } => Some(*block),
+            _ => None,
+        };
+        if bound != block {
+            return false;
+        }
     }
     // Said to be in the place of its double alone, a value whose shadow the
     // frame word may hold would be boxed a second time

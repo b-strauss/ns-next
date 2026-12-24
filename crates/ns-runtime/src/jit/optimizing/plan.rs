@@ -3291,14 +3291,14 @@ mod tests {
     }
 
     /// A send whose argument is a local passes the block without its slot
-    /// holding it for certain: a callee inlined there reads the local, and
-    /// the slot keeps what it held, here the answer of the send before,
-    /// where a push would copy the block into it. So the plan knows the
-    /// block in the local past the send, and no block in the slot.
+    /// holding it for certain: a callee with a frame has it copied there,
+    /// and one answered without a frame leaves what the slot held, here the
+    /// answer of the send before. So the plan knows the block in the local
+    /// past the send, and in the slot no block for certain.
     // spec: vm.machine.eliminated-block-made-once
     // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn a_slot_a_send_left_unwritten_holds_no_block_past_it() {
+    fn a_slot_a_send_may_leave_unwritten_holds_no_block_for_certain() {
         let (mut interpreter, class) = run(ASSIGNED);
         let tree = tree_of(&mut interpreter, &class, "named", &Limits::STANDARD);
         let plan = plan(&tree, Speculation::Traps);
