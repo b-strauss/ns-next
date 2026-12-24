@@ -1142,7 +1142,7 @@ pub(super) fn initialize(
     macro_assembler.call_instruction_leaf(InstructionLeaf {
         leaf: Leaf::Initializer.index(),
         arguments: [
-            LeafArgument::Register(roles.frame),
+            LeafArgument::Unread,
             LeafArgument::Immediate(u64::from(program_counter)),
             LeafArgument::CodeAddress,
         ],

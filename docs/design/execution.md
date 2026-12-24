@@ -18233,8 +18233,9 @@ outer-local site compare theirs with; the rows of the machine entry table
 committed (`MachineEntryRows`), which a closure stub compares a code id with;
 and the closure and its depth count an interpreter's `value` send hands the
 closure call stub (`CalleeClosure`, `CalleeCounted`), read only right after
-they were written. The area keeps room for the later stages' words (80 words,
-75 of them taken, words 75 to 79 the free ones). Eden's top and limit, which
+they were written. The area keeps room past the builtin classes' words
+for the later stages' (`WORD_COUNT`; `MachineWord`'s comment says which words
+are taken). Eden's top and limit, which
 machine code bumps in place, are not among them: they are the object space
 reservation's own cursor, which lies in an allocation of `ns-memory`'s for the
 same reason (`ns_memory::SharedCursor`; [memory.md](memory.md), "The memory

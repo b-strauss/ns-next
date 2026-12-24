@@ -11,19 +11,19 @@
 //! it holds no address and no handle, so that neither a compaction of the
 //! code zone nor a collection changes it.
 //!
-//! The form is a stream of variable-length numbers in which an equal
-//! record -- a scope's with the scopes it is inlined into, a point's
-//! objects, a whole point -- is stored once, and a pool of bitmaps in which
-//! an equal one is. A point lists registers times scopes, and neighbouring
+//! The form is a stream of variable-length numbers in which equal records
+//! -- a scope's with the scopes it is inlined into, a point's objects, a
+//! whole point -- share one place, and a pool of bitmaps in which equal ones
+//! do (`shared_or_added`). A point lists registers times scopes, and neighbouring
 //! points differ in the innermost scope alone, so that what a caller's
 //! registers take is paid once a send, not once a point inside it.
 
 use std::collections::hash_map::Entry;
-use std::hash::{BuildHasher, Hash};
+use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
 use super::metadata::Resumes;
 use crate::bytecode::UnwindMarker;
-use crate::hash::{IdentityBuildHasher, IdentityMap};
+use crate::hash::{IdentityMap, MULTIPLIER};
 use crate::heap::CodeId;
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 
@@ -714,8 +714,8 @@ fn write_objects(into: &mut Vec<u8>, objects: &[VirtualObject]) {
     }
 }
 
-/// Writes a compile's points into one stream and one pool of maps, each
-/// equal record and map once.
+/// Writes a compile's points into one stream and one pool of maps, equal
+/// records and equal maps sharing a place (`shared_or_added`).
 #[derive(Default)]
 pub(crate) struct DescriptionWriter {
     written: PointDescriptions,
@@ -772,8 +772,8 @@ impl DescriptionWriter {
         Described { point, map }
     }
 
-    /// Where the record `write` writes begins in the stream, one equal to
-    /// it written before or this one.
+    /// Where the record `write` writes begins in the stream: an equal one's
+    /// place or its own (`shared_or_added`).
     fn record(&mut self, write: impl FnOnce(&mut Vec<u8>)) -> u32 {
         self.scratch.clear();
         write(&mut self.scratch);
@@ -813,18 +813,52 @@ impl DescriptionWriter {
     }
 }
 
+/// The hash records are found by. Unlike `IdentityHasher`, which it is but
+/// for the shift, it folds each product's high bits into its low ones: a
+/// product carries a difference up alone, so that one in a word's topmost
+/// bit -- a bitmap's slot 63 -- would stay in the hash's topmost bit from
+/// any word to the last, and two bitmaps that differ in which word holds
+/// theirs would share a hash.
+#[derive(Default)]
+struct RecordHasher(u64);
+
+impl Hasher for RecordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            let product = (self.0 ^ u64::from_le_bytes(word)).wrapping_mul(MULTIPLIER);
+            self.0 = product ^ product >> 32;
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Where `record` begins in `written`: an equal one's place, if the last
 /// record added that `starts` has under its hash is one, or its own at the
 /// end. A record read from its beginning says where it ends, so one is equal
-/// to another where the bytes there are, whatever follows them. Records of
-/// one hash that differ, which only a crafted body has, are written as often
-/// as they come.
+/// to another where the bytes there are, whatever follows them.
 fn shared_or_added<T: Copy + Eq + Hash>(
     written: &mut Vec<T>,
     starts: &mut IdentityMap<u64, u32>,
     record: &[T],
 ) -> u32 {
-    let hash = IdentityBuildHasher::default().hash_one(record);
+    let hash = BuildHasherDefault::<RecordHasher>::default().hash_one(record);
+    shared_or_added_under(hash, written, starts, record)
+}
+
+/// `shared_or_added` of a record of `hash`. Of the records of one hash that
+/// differ, `starts` names the last added alone: they are written as often as
+/// they take turns, which costs room and never a wrong place.
+fn shared_or_added_under<T: Copy + Eq>(
+    hash: u64,
+    written: &mut Vec<T>,
+    starts: &mut IdentityMap<u64, u32>,
+    record: &[T],
+) -> u32 {
     let added = u32::try_from(written.len()).expect(STREAM_BOUND);
     match starts.entry(hash) {
         Entry::Occupied(last) if written[*last.get() as usize..].starts_with(record) => {

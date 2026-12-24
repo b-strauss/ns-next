@@ -312,7 +312,8 @@ impl MachineWord {
 }
 
 /// The words the area holds: `MachineWord`'s, and room for the words the
-/// later stages put here, so that adding one moves none.
+/// later stages put here, so that adding one moves none. The builtin
+/// classes lie last, so every word past them is free.
 pub(super) const WORD_COUNT: usize = 80;
 
 const _: () = assert!(MachineWord::NativeStackLimit.index() < LEAF_OPERANDS);
@@ -456,6 +457,9 @@ mod tests {
         for index in 0..LEAF_OPERAND_COUNT {
             offsets.push(MachineWords::offset(MachineWord::LeafOperand(index)));
         }
+        // The numbers `MachineWord`'s comment gives.
+        assert_eq!(LEAF_OPERANDS..BUILTIN_CLASSES, 38..40);
+        assert_eq!(BUILTIN_CLASSES + BuiltinClass::ALL.len(), 78);
         for class in BuiltinClass::ALL {
             offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
         }

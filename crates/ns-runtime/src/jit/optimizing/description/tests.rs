@@ -1558,3 +1558,57 @@ fn a_lean_copy_lists_no_register_a_conditional_s_block_would_keep() {
     assert_eq!(last.scopes[0].registers, Vec::new());
     assert_eq!(last.scopes[0].retained, None);
 }
+
+/// Records of one hash that differ each keep a place of their own, whatever
+/// their order, and one equal to the last written under its hash shares its
+/// place: a record found by its hash alone would describe a point by
+/// another's.
+// spec: vm.machine.exit-writes-every-scope
+#[test]
+fn records_of_one_hash_are_told_apart() {
+    const HASH: u64 = 7;
+    let records: [&[u8]; 4] = [&[1, 2, 3], &[1, 2], &[4], &[1, 2, 3, 4]];
+    let mut random = Random(HASH);
+    let (mut written, mut starts) = (vec![9u8], IdentityMap::default());
+    for step in 0..100 {
+        let record = records[usize::from(random.number()) % records.len()];
+        let length = written.len();
+        let start = shared_or_added_under(HASH, &mut written, &mut starts, record) as usize;
+        assert!(written[start..].starts_with(record), "step {step}");
+        let shared = shared_or_added_under(HASH, &mut written, &mut starts, record) as usize;
+        assert_eq!(shared, start, "step {step}: an equal one follows");
+        assert!(written.len() <= length + record.len(), "step {step}");
+    }
+    // Under hashes of their own each is written once.
+    let (mut written, mut starts) = (Vec::new(), IdentityMap::default());
+    for _ in 0..3 {
+        for record in records {
+            shared_or_added(&mut written, &mut starts, record);
+        }
+    }
+    assert_eq!(written.len(), records.concat().len());
+}
+
+/// Two maps that differ in which word holds its topmost slot, as those of a
+/// frame of many registers do, have hashes of their own: with one between
+/// them, a map that takes turns with the other would be written every time.
+#[test]
+fn maps_that_differ_in_a_topmost_slot_are_each_stored_once() {
+    let (mut written, mut starts) = (Vec::new(), IdentityMap::default());
+    let map_of = |slots: &[u16]| {
+        let mut words = Vec::new();
+        for slot in slots {
+            add_slot(&mut words, FrameSlot(*slot));
+        }
+        words
+    };
+    let maps = [map_of(&[63, 200]), map_of(&[127, 200]), map_of(&[191, 200])];
+    assert!(maps.iter().all(|map| map.len() == maps[0].len()));
+    for _ in 0..3 {
+        for map in &maps {
+            let start = shared_or_added(&mut written, &mut starts, map) as usize;
+            assert!(written[start..].starts_with(map));
+        }
+    }
+    assert_eq!(written.len(), maps.concat().len());
+}

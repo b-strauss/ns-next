@@ -716,6 +716,9 @@ pub(crate) enum LeafArgument {
     /// The address of the body's data word at this index
     /// (`MacroAssembler::take_body_words`).
     BodyWord(usize),
+    /// Nothing: an argument the leaf does not read. Its place keeps what it
+    /// held, which costs no instruction.
+    Unread,
 }
 
 /// Where a value an instruction reads, or the place its result goes to,
@@ -2318,10 +2321,10 @@ impl MacroAssembler {
         }
         for ((argument, place), copy) in assignments {
             match (argument, place) {
+                (LeafArgument::Unread, _) | (LeafArgument::Register(_), Place::Stack(_)) => {}
                 (LeafArgument::Register(_), Place::Register(target)) => {
                     self.assembler.load(Width::Word64, target, stack_slot(copy));
                 }
-                (LeafArgument::Register(_), Place::Stack(_)) => {}
                 (LeafArgument::Block(word), Place::Register(target)) => {
                     let address = self.block_word(word);
                     self.assembler.load(Width::Word64, target, address);

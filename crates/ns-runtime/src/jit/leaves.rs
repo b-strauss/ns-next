@@ -647,7 +647,8 @@ fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// the program counter, of the body `arguments[2]`, an address inside it,
 /// names, as for `step` -- `InitializeInstance`, `InitializeSuperclass` or
 /// `InitializeAppliedLevel` -- through the interpreter's own decision, the
-/// one `vm.rs`'s arm hands `send`, and acts on nothing. The instance and
+/// one `vm.rs`'s arm hands `send`, and acts on nothing. `arguments[0]` is
+/// none (`LeafArgument::Unread`). The instance and
 /// the class object the decision starts from -- the factory's receiver, or
 /// the current class, `nil` where there is none -- are handed over in the
 /// machine words (`MachineWord::LeafOperand`); of the
