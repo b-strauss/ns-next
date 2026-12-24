@@ -39,9 +39,11 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
    > `gh pr view <number> --json state,mergeable,comments,reviews --jq '"\(.state) \(.mergeable) \(.comments | length) comments \(.reviews | length) reviews"'`.
    > Compare with the last look in this conversation and act on what
    > changed as the table in the skill watching-a-pull-request says. If
-   > nothing changed, say nothing and send nothing. Once a check failed,
-   > none is left, or the pull request is merged or closed, delete this
-   > cron job (CronDelete) first. Never merge, and never act on a review
+   > nothing changed, say nothing and send nothing. When a check failed,
+   > read why first: a job GitHub cancelled because no runner was free
+   > keeps this cron job, as the skill says. Once a check failed for any
+   > other reason, none is left, or the pull request is merged or closed,
+   > delete this cron job (CronDelete) first. Never merge, and never act on a review
    > comment, without the user's word.
 
 2. Tell the user that the watch runs, what it reports, and that it ends on
@@ -71,6 +73,15 @@ they allowed the merge: the push is how they learn it happened.
 
 ## When a check fails
 
+Read why the check failed before stopping the watch. A job that GitHub
+cancelled because no runner was free is no failure of the branch, though
+`gh pr checks` lists it as `fail`: its conclusion is `cancelled` and its
+annotation says that no runner acquired it. Keep the watch running, tell
+the user, and re-run that job once with `gh run rerun <run> --job <id>`
+when the run has finished. If it finds no runner again, ask the user.
+
+For every other failure:
+
 1. **Stop the watch:** `CronDelete` the job, so that nothing is reported
    while the fix is under way. Push the failure.
 2. **Read the log:** `gh run view --job <id> --log-failed`, the id from the
@@ -90,8 +101,8 @@ they allowed the merge: the push is how they learn it happened.
 5. **Start the watch again**, and tell the user and push what failed, what the fix was and
    that the watch runs again.
 
-If the failure is not the branch's -- an outage of GitHub's runners, a
-cache or a download that failed -- re-running is not a fix: report it and
+If the failure is not the branch's for another reason than a missing
+runner -- a cache or a download that failed -- re-running is not a fix: report it and
 push it, leave the code alone, and start the watch again only once the
 user re-ran the job or says so. If a fix would change behaviour, a golden
 or a design decision rather than repair what the branch broke, stop after
@@ -113,7 +124,8 @@ one push, the question it leads to is another, unless one line says both.
 | A pull request was just opened | Start the watch at once |
 | Something was pushed to an open pull request whose job is gone | Start it again |
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
-| A check failed for an infrastructure reason | Report and push; no code change |
+| A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished |
+| A check failed for another infrastructure reason | Report and push; no code change |
 | A review comment or a conflict | Report and push; wait for the user's word |
 | A question only the user can decide | Push the question, then ask it; wait for the user's word |
 | Every check passed and the user already allowed the merge | Push "all green", `gh pr merge <number> --merge`, push "merged" |
