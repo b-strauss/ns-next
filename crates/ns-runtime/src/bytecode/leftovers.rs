@@ -57,6 +57,7 @@
 //! every variable (`Heap::keeps_every_variable`), and so do a suspension,
 //! a divorce and the optimizing tier's snapshots.
 
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -145,6 +146,9 @@ pub(crate) fn check(
     analyze(instructions, local_count, register_count, &[], lifetimes).map(|_| ())
 }
 
+/// What `tainted_at` answers.
+type Tainted = (Vec<Vec<Range<u16>>>, bool);
+
 /// The registers that may hold a callee's leftover, or a word the push
 /// left there, just before each instruction of `program_counters`, which
 /// is ascending: sorted disjoint ranges, none for an instruction no path
@@ -177,6 +181,9 @@ pub(crate) fn check(
 /// a debug build refuses, it answers every scratch register, what the
 /// decoder may assume.
 ///
+/// Beside the answers, whether the pass accepted the body, its inlined
+/// lifetimes, which it is not given, apart.
+///
 /// `None` where the answers come to more than `most_ranges` ranges, which
 /// the pass counts as it reads them off, so that none past them is ever
 /// held. The body's sets cannot be cut short instead: a tainted register
@@ -187,7 +194,7 @@ pub(crate) fn tainted_at(
     register_count: u16,
     program_counters: &[u32],
     most_ranges: u64,
-) -> Option<Vec<Vec<Range<u16>>>> {
+) -> Option<Tainted> {
     debug_assert!(
         program_counters
             .iter()
@@ -216,9 +223,9 @@ pub(crate) fn tainted_at(
                     answer.clone_from(&every);
                 }
             }
-            Some(answers)
+            Some((answers, true))
         }
-        Err(_) => Some(vec![every; program_counters.len()]),
+        Err(_) => Some((vec![every; program_counters.len()], false)),
     }
 }
 
@@ -260,6 +267,34 @@ fn joined(ranges: Vec<Range<u16>>) -> Vec<Range<u16>> {
     let SortedRanges(mut joined) = SortedRanges::from_ranges(ranges);
     joined.shrink_to_fit();
     joined
+}
+
+/// Leaves in `into` the registers of `first` and of `second`, each sorted and
+/// disjoint, sorted and disjoint again, overlapping and adjacent ranges
+/// joined: `joined` of both, without the sort, since an answer is made for
+/// every instruction of a body.
+fn join_into(
+    into: &mut Vec<Range<u16>>,
+    first: &[Range<u16>],
+    second: impl Iterator<Item = Range<u16>>,
+) {
+    into.clear();
+    let mut first = first.iter().cloned().peekable();
+    let mut second = second.peekable();
+    loop {
+        let range = match (first.peek(), second.peek()) {
+            (Some(one), Some(other)) if other.start < one.start => second.next(),
+            (Some(_), _) => first.next(),
+            (None, _) => second.next(),
+        };
+        let Some(range) = range else {
+            return;
+        };
+        match into.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => into.push(range),
+        }
+    }
 }
 
 /// Registers as ranges, ascending and apart, which is what finds one of them
@@ -439,9 +474,10 @@ impl RegisterSets {
         }
         #[cfg(test)]
         tests::FILLS.set(tests::FILLS.get() + 1);
+        let instructions = code.instructions();
         if !self.checked.get() {
             if let Err(refusal) = check(
-                &code.instructions(),
+                &instructions,
                 code.local_count,
                 code.register_count,
                 &code.inlined_lifetimes,
@@ -455,6 +491,7 @@ impl RegisterSets {
         }
         let Some((answers, _)) = answer_all(
             code,
+            &instructions,
             asks,
             Ended::Added,
             &self.past_the_bound,
@@ -476,7 +513,8 @@ impl RegisterSets {
         }
     }
 
-    /// The answers to `asks`, ascending, but for the ended temporaries
+    /// The answers to `asks`, ascending, about `code`, whose instructions
+    /// are `instructions`, but for the ended temporaries
     /// (`Ended::LeftOut`), keeping none of them: what a snapshot, which owns
     /// its copy, asks at every instruction. `None` for a body whose tainted
     /// registers alone come to more than `ANSWER_LIMIT` ranges there, or
@@ -485,6 +523,7 @@ impl RegisterSets {
     pub(crate) fn answer(
         &self,
         code: &CompiledCode,
+        instructions: &[Instruction],
         asks: &[(u32, Asked)],
         left: u64,
     ) -> Option<Vec<Vec<Range<u16>>>> {
@@ -495,8 +534,15 @@ impl RegisterSets {
             tainted,
             held: left,
         };
-        answer_all(code, asks, Ended::LeftOut, &self.past_the_bound, most)
-            .map(|(answers, _)| answers)
+        answer_all(
+            code,
+            instructions,
+            asks,
+            Ended::LeftOut,
+            &self.past_the_bound,
+            most,
+        )
+        .map(|(answers, _)| answers)
     }
 }
 
@@ -700,7 +746,8 @@ impl MostRanges {
     };
 }
 
-/// The registers of `code` that hold nothing its body still needs, for each
+/// The registers of `code`, whose instructions are `instructions`, that
+/// hold nothing its body still needs, for each
 /// of `asks`, which are ascending, as sorted disjoint ranges, from one pass
 /// each way.
 ///
@@ -740,21 +787,21 @@ impl MostRanges {
 /// `most.tainted` (`tainted_at`), or the answers to more than `most.held`.
 pub(crate) fn answer_all(
     code: &CompiledCode,
+    instructions: &[Instruction],
     asks: &[(u32, Asked)],
     ended: Ended,
     past_the_bound: &Cell<bool>,
     most: MostRanges,
 ) -> Option<Answers> {
     debug_assert!(asks.windows(2).all(|pair| pair[0] <= pair[1]));
-    let instructions = code.instructions();
     let mut program_counters: Vec<u32> = asks
         .iter()
         .filter(|(_, asked)| *asked != Asked::Returned)
         .map(|(program_counter, _)| *program_counter)
         .collect();
     program_counters.dedup();
-    let forward = tainted_at(
-        &instructions,
+    let (forward, accepted) = tainted_at(
+        instructions,
         code.local_count,
         code.register_count,
         &program_counters,
@@ -764,7 +811,7 @@ pub(crate) fn answer_all(
     let needs = if !wants_needs || past_the_bound.get() {
         None
     } else {
-        let needs = needs(code, &instructions, asks);
+        let needs = needs(code, instructions, asks, accepted);
         past_the_bound.set(needs.is_none());
         needs
     };
@@ -782,36 +829,41 @@ pub(crate) fn answer_all(
     };
     let first_named = first_named(code);
     let mut held: u64 = 0;
+    // Each answer is joined here and copied out at its size.
+    let mut answer: Vec<Range<u16>> = Vec::new();
     let answers = asks
         .iter()
         .zip(unneeded)
         .map(|((program_counter, asked), unneeded)| {
-            let mut dead = unneeded.unwrap_or_default();
+            let dead = unneeded.unwrap_or_default();
             // A kept register among them too: one that holds a leftover
             // holds nothing it could be kept for. An argument never holds
             // one, but a crafted body may count one as scratch.
-            let left = if *asked == Asked::Returned {
+            let left: Cow<'_, [Range<u16>]> = if *asked == Asked::Returned {
                 let scratch = std::iter::once(code.local_count..code.register_count);
                 let inlined = code
                     .inlined_lifetimes
                     .iter()
                     .map(|lifetime| lifetime.registers.clone());
-                scratch.chain(inlined).collect()
+                Cow::Owned(joined(scratch.chain(inlined).collect()))
             } else {
                 let tainted = program_counters
                     .binary_search(program_counter)
-                    .map(|position| forward[position].clone())
-                    .unwrap_or_default();
-                with_ended_temporaries(tainted, lifetimes, *program_counter)
+                    .map_or(&[][..], |position| &forward[position]);
+                if lifetimes.is_empty() {
+                    Cow::Borrowed(tainted)
+                } else {
+                    let tainted = tainted.to_vec();
+                    Cow::Owned(with_ended_temporaries(tainted, lifetimes, *program_counter))
+                }
             };
-            dead.extend(
-                left.into_iter()
-                    .map(|range| range.start.max(first_named)..range.end.min(code.register_count))
-                    .filter(|range| range.start < range.end),
-            );
-            let answer = joined(dead);
+            let left = left
+                .iter()
+                .map(|range| range.start.max(first_named)..range.end.min(code.register_count))
+                .filter(|range| range.start < range.end);
+            join_into(&mut answer, &dead, left);
             held += answer.len() as u64;
-            (held <= most.held).then_some(answer)
+            (held <= most.held).then(|| answer.clone())
         })
         .collect::<Option<_>>()?;
     Some((answers, spent))
@@ -952,21 +1004,28 @@ fn droppable(code: &CompiledCode, named: &NamedByBlocks, retaining: bool) -> Box
 /// would not do: what an inner loop's back edge carries can come from the
 /// outer loop's, so every loop has its own first walk, and an instruction
 /// is walked once and once more for each loop around it.
+///
+/// `accepted` says that the forward pass accepted the body without its
+/// inlined lifetimes, which is all there is to check of one without any.
 fn needs(
     code: &CompiledCode,
     instructions: &[Instruction],
     asks: &[(u32, Asked)],
+    accepted: bool,
 ) -> Option<Needs> {
     let named = &named_by_blocks(code, instructions);
-    let regions = analyze(
-        instructions,
-        code.local_count,
-        code.register_count,
-        &[],
-        &code.inlined_lifetimes,
-    )
-    .and_then(|_| loops(instructions, code.local_count, code.register_count))
-    .ok()?;
+    if !code.inlined_lifetimes.is_empty() {
+        check(
+            instructions,
+            code.local_count,
+            code.register_count,
+            &code.inlined_lifetimes,
+        )
+        .ok()?;
+    } else if !accepted {
+        return None;
+    }
+    let regions = loops(instructions, code.local_count, code.register_count).ok()?;
     let mut pass = Pass::new(code.register_count);
     if answers_past_the_limit(instructions, named, pass.words) {
         return None;

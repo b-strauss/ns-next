@@ -1449,10 +1449,11 @@ fn found_dead_sets(
         .body()
         .created_blocks()
         .any(|block| block.code.outer_reach > 0);
-    let count = code.instruction_count();
+    let instructions = code.instructions();
+    let count = instructions.len();
     let forms: &[bool] = if retaining { &[false, true] } else { &[false] };
     let mut asks = Vec::with_capacity(count * 2 * forms.len());
-    for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
+    for (program_counter, instruction) in (0u32..).zip(&instructions) {
         // While every variable is kept, the tainted registers alone
         // (`Heap::keeps_every_variable`).
         if keeps_every_variable {
@@ -1463,14 +1464,14 @@ fn found_dead_sets(
         asks.extend(before.map(|asked| (program_counter, asked)));
         // A closure's creation, the one instruction without this form,
         // pushes nothing.
-        let pushes = SnapshotInstruction::of_unclosed(&instruction)
+        let pushes = SnapshotInstruction::of_unclosed(instruction)
             .is_some_and(|instruction| instruction.callee() != Callee::None);
         if pushes {
             let in_send = forms.iter().map(|&retaining| Asked::InSend { retaining });
             asks.extend(in_send.map(|asked| (program_counter, asked)));
         }
     }
-    let answers = code.answer_registers_at(&asks, left.0)?;
+    let answers = code.answer_registers_at(&instructions, &asks, left.0)?;
     let form = |wanted: bool| {
         let answers = asks.iter().zip(&answers);
         let of_form = answers.filter(|((_, asked), _)| match asked {

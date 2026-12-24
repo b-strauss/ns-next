@@ -44,6 +44,7 @@ fn tainted_at(
         u64::MAX,
     )
     .expect("no limit was given")
+    .0
 }
 
 /// `super::answer_all` without a limit.
@@ -53,8 +54,16 @@ fn answer_all(
     ended: Ended,
     past_the_bound: &Cell<bool>,
 ) -> Answers {
-    super::answer_all(code, asks, ended, past_the_bound, MostRanges::ANY)
-        .expect("no limit was given")
+    let instructions = code.instructions();
+    super::answer_all(
+        code,
+        &instructions,
+        asks,
+        ended,
+        past_the_bound,
+        MostRanges::ANY,
+    )
+    .expect("no limit was given")
 }
 
 fn send(argument_base: u16, argument_sources: Vec<u16>, destination: u16) -> Instruction {
@@ -2749,7 +2758,8 @@ fn what_a_crafted_body_keeps_of_its_dead_registers_is_bounded() {
             .collect();
         let sets = RegisterSets::default();
         assert!(
-            sets.answer(&code, &every, u64::MAX).is_none(),
+            sets.answer(&code, &code.instructions(), &every, u64::MAX)
+                .is_none(),
             "{moves} moves"
         );
         let within = answer_all(&code, &every[..1], Ended::Added, &Cell::new(false)).1;

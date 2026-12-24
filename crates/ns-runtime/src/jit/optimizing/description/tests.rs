@@ -565,7 +565,11 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             let header = code.argument_count..code.argument_count + HEADER_REGISTERS;
             let kept = |program_counter: u32, asked: Asked| -> Vec<u16> {
                 let answers = code
-                    .answer_registers_at(&[(program_counter, asked)], u64::MAX)
+                    .answer_registers_at(
+                        &code.instructions(),
+                        &[(program_counter, asked)],
+                        u64::MAX,
+                    )
                     .expect("a golden body's answers are few");
                 let dead = leftovers::with_ended_temporaries(
                     answers[0].clone(),

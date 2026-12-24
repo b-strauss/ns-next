@@ -906,15 +906,17 @@ impl CompiledCode {
         self.register_sets.kept(program_counter, asked)
     }
 
-    /// The answers to `asks`, ascending, keeping none; `None` for a crafted
+    /// The answers to `asks`, ascending, keeping none, `instructions` being
+    /// the body's, which the caller has decoded; `None` for a crafted
     /// body whose answers are too many, on their own or for the `left`
     /// ranges (`leftovers::RegisterSets::answer`).
     pub(crate) fn answer_registers_at(
         &self,
+        instructions: &[Instruction],
         asks: &[(u32, leftovers::Asked)],
         left: u64,
     ) -> Option<Vec<Vec<Range<u16>>>> {
-        self.register_sets.answer(self, asks, left)
+        self.register_sets.answer(self, instructions, asks, left)
     }
 
     /// The instruction at `index`, decoded: what was emitted there.

@@ -127,7 +127,7 @@ impl BodyEvidence {
                 asked.into_iter().map(move |asked| (program_counter, asked))
             })
             .collect();
-        let answers = code.answer_registers_at(&asks, ANSWER_LIMIT)?;
+        let answers = code.answer_registers_at(&instructions, &asks, ANSWER_LIMIT)?;
         let mut dead = [Dead::default(), Dead::default()];
         for ((program_counter, asked), registers) in asks.iter().zip(answers) {
             let registers = leftovers::with_ended_temporaries(
