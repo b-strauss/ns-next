@@ -25,6 +25,8 @@
 //! and every call through the table is counted once
 //! (`JitStatistics::leaf_calls`).
 
+use std::mem::ManuallyDrop;
+
 use crate::builtins::collections;
 use crate::builtins::primitive::{CollectionPrimitive, MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CachedSendKind, CompactInstruction, CompiledCode, Instruction};
@@ -888,10 +890,11 @@ fn act(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Some(values) = room.read(&mutator.heap, callee_address, count) else {
         return Word::NO_VALUE_BITS;
     };
-    inline_cache::act_at(mutator, &facts, Arguments::Values(&values))
-        .map_or(Word::NO_VALUE_BITS, |value| {
-            mutator.heap.machine_word_of(value)
-        })
+    let answer = inline_cache::act_at(mutator, &facts, Arguments::Values(&values));
+    room.release();
+    answer.map_or(Word::NO_VALUE_BITS, |value| {
+        mutator.heap.machine_word_of(value)
+    })
 }
 
 /// `act` for a slot accessor the send's site's own cell recorded: the
@@ -986,6 +989,7 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     } else {
         mirror::execute_method_for_machine_code(mutator, row, receiver, site.selector, given)
     };
+    room.release();
     answer.map_or(Word::NO_VALUE_BITS, |value| {
         mutator.heap.machine_word_of(value)
     })
@@ -1004,15 +1008,19 @@ const FEW_ARGUMENTS: usize = 4;
 /// loaded back in pairs, which no store forwards.
 struct PlacedArguments<'gc> {
     few: [Value<'gc>; FEW_ARGUMENTS],
-    /// All of them, where they are more than `few` holds.
-    many: Vec<Value<'gc>>,
+    /// All of them, where they are more than `few` holds. Released by
+    /// `release`, not by a drop: one would give every leaf a frame that
+    /// releases the vector if the target panics, whose words the leaf then
+    /// keeps in memory at every call, for a vector hardly any call has. A
+    /// panic leaks it, and ends the process.
+    many: ManuallyDrop<Vec<Value<'gc>>>,
 }
 
 impl<'gc> PlacedArguments<'gc> {
     fn room() -> PlacedArguments<'gc> {
         PlacedArguments {
             few: [Value::nil(); FEW_ARGUMENTS],
-            many: Vec::new(),
+            many: ManuallyDrop::new(Vec::new()),
         }
     }
 
@@ -1021,7 +1029,7 @@ impl<'gc> PlacedArguments<'gc> {
     #[inline(always)]
     fn read(&mut self, heap: &Heap<'gc>, address: u64, count: u16) -> Option<&[Value<'gc>]> {
         let Some(few) = self.few.get_mut(..usize::from(count)) else {
-            self.many = many_arguments(heap, address, count)?;
+            self.many = ManuallyDrop::new(many_arguments(heap, address, count)?);
             return Some(&self.many);
         };
         for (position, value) in (0..count).zip(&mut *few) {
@@ -1029,6 +1037,21 @@ impl<'gc> PlacedArguments<'gc> {
         }
         Some(few)
     }
+
+    /// Releases what `read` collected, once the target has run.
+    #[inline(always)]
+    fn release(self) {
+        if self.many.capacity() > 0 {
+            release_many(self.many);
+        }
+    }
+}
+
+/// `PlacedArguments::release` of a vector.
+#[cold]
+#[inline(never)]
+fn release_many(many: ManuallyDrop<Vec<Value<'_>>>) {
+    drop(ManuallyDrop::into_inner(many));
 }
 
 /// `PlacedArguments::read` of more arguments than a leaf holds itself.
@@ -1137,7 +1160,9 @@ fn mirror(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         return Word::NO_VALUE_BITS;
     };
     let given = Arguments::Values(&values);
-    match mirror::send_inlined_for_machine_code(mutator, primitive, mirror, subject, given) {
+    let answer = mirror::send_inlined_for_machine_code(mutator, primitive, mirror, subject, given);
+    room.release();
+    match answer {
         MachineMirrorAnswer::Value(value) => mutator.heap.machine_word_of(value),
         MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
         MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
