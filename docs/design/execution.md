@@ -9123,11 +9123,11 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   is stored field by field -- the feedback base, `reifies`, `optimized`
   -- and loaded back as one word, which no store forwards, and `master`,
   where `body_of` is called, has a tenth of `bench_new2`'s samples on
-  the instruction after that load. The compile
-  trigger every initializer invocation passes through
-  (`jit::after_compile_trigger`) tests inline whether a body waits for
-  its budget's pointing, which an out-of-line call with a frame of its
-  own would cost 0.7% of the samples and 1.2% more instructions. Measured by the processor's
+  the instruction after that load. The compile trigger every initializer
+  invocation passes through (`jit::after_compile_trigger`) tests inline
+  whether a body waits for its budget's pointing, which an out-of-line call
+  with a frame of its own would cost 0.7% of the samples and 1.2% more
+  instructions. Measured by the processor's
   counters over runs of two million instantiations, the three builds a
   side: `bench_new2` takes 17,085 to 17,316 million cycles against
   `master`'s 20,004 to 20,945, `bench_new` 10,112 to 10,304 against
@@ -12531,8 +12531,10 @@ Four rules keep the path in registers, and a gate holds them.
   flow, so it counts candidate sites, cold ones among them; what it
   catches is a jump in their number. A stall whose narrow stores lie in
   a callee it cannot see, so a function may also be held to never
-  calling a named callee: the plain leaves call none of the functions
-  that do their work, which would answer through memory.
+  calling a named callee: the plain leaves call neither `leaves::step`,
+  `leaves::forcing`, `leaves::mirror` nor `leaves::make_future`, nor the
+  inline caches' decisions, each kept inline in the one leaf that runs it
+  (`xtask/src/codegen.rs`, `never_calls`).
 
 Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
 three values of the send, push and return path cross by value through
