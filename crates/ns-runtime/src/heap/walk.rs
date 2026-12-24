@@ -20,7 +20,8 @@
 //!   divorce, in `heap.rs`;
 //! - an inlined scope's activation a poll's exit wrote and its frame takes
 //!   back (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`), and
-//!   a leaf's view of its own frame (`Heap::view_machine_frame`);
+//!   the view of the frame machine code's divorce pops
+//!   (`Heap::view_machine_frame`);
 //! - an outer local's access, which goes to the captured frame and walks
 //!   nothing (`interpreter/locals.rs`);
 //! - the running activation, which the run loop holds

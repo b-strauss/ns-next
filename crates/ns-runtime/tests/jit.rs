@@ -2147,6 +2147,182 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Conditionals on a receiver that is no Boolean, `Keeping`, which keeps
+/// the fallback closure: one that reads and writes its frame by reference,
+/// so that the frame retains its registers, and that runs again once the
+/// frame is gone, on what its divorce copied. `short:then:`'s frame moves
+/// into its body's baseline twin at the closure, `long:then:`'s from its
+/// loop on into its copy's optimized twin; each then returns, or is passed
+/// by the `^` of the block it is handed. `longHome:`'s is itself the home
+/// of such a `^`: a frame in an optimized twin is always the one the run
+/// loop entered machine code at, which a cut ends at and never passes, the
+/// interpreter's unwinder passing `long:then:`'s.
+const A_FRAME_THAT_RETAINS_ITS_REGISTERS: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeping = Keeping new.
+      |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      short: start then: block = (
+        | count ::= start. |
+        keeping ifTrue: [
+          count:: count + 1.
+          count
+        ].
+        block value.
+        ^count
+      )
+      shortPassed: start = (
+        self short: start then: [
+          ^start + 1000
+        ].
+        ^0
+      )
+      long: limit then: block = (
+        |
+          count ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          count:: count + index.
+          keeping ifTrue: [
+            count:: count + 1.
+            count
+          ].
+          index:: index + 1.
+        ].
+        block value.
+        ^count
+      )
+      run: block = (
+        ^block value
+      )
+      longHome: limit = (
+        |
+          count ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          count:: count + index.
+          keeping ifTrue: [
+            count:: count + 1.
+            count
+          ].
+          index:: index + 1.
+        ].
+        self run: [
+          ^count + 1000
+        ].
+        ^0
+      )
+      longPassed: limit = (
+        self long: limit then: [
+          ^limit + 1000
+        ].
+        ^0
+      )
+      public shortReturns = (
+        | sum ::= 0. |
+        1 to: 50 do: [:start |
+          sum:: sum + (self short: start then: [0]).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public shortCuts = (
+        | sum ::= 0. |
+        1 to: 50 do: [:start |
+          sum:: sum + (self shortPassed: start).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longReturns = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self long: round * round * 100 then: [0]).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longHomeOfACut = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self longHome: round * round * 100).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longPassed = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self longPassed: round * round * 100).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame that retains its registers is divorced with them copied out
+    /// wherever machine code pops it -- at its return from its body's
+    /// baseline twin and from its copy's optimized twin, where a cut passes
+    /// it in the one and where a cut ends at it in the other -- so that the closure that kept it goes on with
+    /// the variables as the interpreter's does.
+    // spec: vm.machine.cut-pops-as-returns-pop
+    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.reify-only-in-twin
+    fn a_frame_that_retains_its_registers_leaves_them_to_its_closure(lowering) {
+        for (selector, in_the_optimized_twin, cut) in [
+            ("shortReturns", false, false),
+            ("shortCuts", false, true),
+            ("longReturns", true, false),
+            ("longHomeOfACut", true, true),
+            ("longPassed", true, true),
+        ] {
+            let source = A_FRAME_THAT_RETAINS_ITS_REGISTERS;
+            let (mut interpreter, class) = load_with(source, lowering);
+            interpreter.set_jit_enabled(false);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let interpreted = send_unary(&mut interpreter, &subject, selector);
+            let (answers, statistics) = if in_the_optimized_twin {
+                send_optimizing(source, lowering, &[selector])
+            } else {
+                let (mut interpreter, class) = load_with(source, lowering);
+                let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let warmed = send_unary(&mut interpreter, &subject, selector);
+                let before = interpreter.jit_statistics();
+                let answer = send_unary(&mut interpreter, &subject, selector);
+                assert_eq!(warmed, interpreted, "{selector}");
+                (vec![answer], since(interpreter.jit_statistics(), before))
+            };
+            assert_eq!(answers, [interpreted], "{selector}");
+            if pins_the_tiers(lowering) {
+                let twins = statistics.optimized_switches_into_twins;
+                assert_eq!(twins > 0, in_the_optimized_twin, "{selector}: {statistics:?}");
+                assert_eq!(statistics.cuts > 0, cut, "{selector}: {statistics:?}");
+                if !in_the_optimized_twin {
+                    assert_eq!(
+                        statistics.exits, statistics.safepoint_exits,
+                        "{selector}: {statistics:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// `run` keeps a block made before its loop, which reifies its frame, and
 /// sends `step:` every turn, which its copy inlines: at 50,000 the inlined
 /// `step:` makes a block that escapes into a slot, which optimized code

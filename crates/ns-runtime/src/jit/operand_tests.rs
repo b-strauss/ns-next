@@ -110,6 +110,8 @@ struct Start {
     arguments: Vec<Root>,
     /// The registers holding a value, the others dead.
     registers: Vec<(u16, Root)>,
+    /// The closure a block's frame runs, `kind` being `Block`.
+    closure: Option<Root>,
 }
 
 impl Start {
@@ -125,6 +127,8 @@ enum Kind {
     Factory,
     /// A body-less declaration's own code.
     Declaration,
+    /// The body of `Start::closure`.
+    Block,
 }
 
 /// Builds what a case's frame starts with.
@@ -163,6 +167,10 @@ struct Case<'case> {
     /// miss leaf, for a send that is answered, by which the case knows who
     /// decided it.
     misses: Option<u64>,
+    /// The instruction a run of the first goes on at: the next, or, for a
+    /// mirror send whose row's leaf declines, its failure, at which nothing
+    /// is written.
+    goes_on_at: u32,
 }
 
 impl Default for Case<'_> {
@@ -180,6 +188,7 @@ impl Default for Case<'_> {
             on_another_body: false,
             leaf_reads_class: false,
             misses: None,
+            goes_on_at: 1,
         }
     }
 }
@@ -212,6 +221,9 @@ struct Subject {
     only_declines: bool,
     /// How many cases ran.
     checked: usize,
+    /// The frames below the next run's that its closure's home is one of,
+    /// popped once it is done.
+    homes: Vec<ActivationReference>,
 }
 
 impl Subject {
@@ -284,6 +296,30 @@ impl Subject {
               public vector = (
                 ^{{31. 32. 33}}
               )
+              class Keeping = Object new () (
+                public ifTrue: action = (
+                  ^action
+                )
+              )
+              public reader = (
+                | held ::= 41. |
+                ^Keeping new ifTrue: [
+                  held:: held + 1.
+                ]
+              )
+              public nestedReader = (
+                | held ::= 43. |
+                ^(Keeping new ifTrue: [
+                  [
+                    held:: held + 1.
+                  ]
+                ]) value
+              )
+              public seven = (
+                ^[
+                  7
+                ]
+              )
               public text = (
                 ^'text'
               )
@@ -340,6 +376,7 @@ impl Subject {
             module,
             only_declines: false,
             checked: 0,
+            homes: Vec::new(),
         }
     }
 
@@ -376,6 +413,7 @@ impl Subject {
             kind: Kind::Level,
             arguments: Vec::new(),
             registers,
+            closure: None,
         }
     }
 
@@ -470,7 +508,7 @@ impl Subject {
             }
             run_first_in_machine_code(mutator, activation, code, start, case, tier)
         });
-        match ran {
+        let answered = match ran {
             Ran::Returned(value) => value,
             Ran::GoesOn(activation) => {
                 match self
@@ -484,7 +522,14 @@ impl Subject {
                     Err(HostSignal::Return) => panic!("{}: a return left the run", case.name),
                 }
             }
-        }
+        };
+        let homes = std::mem::take(&mut self.homes);
+        self.interpreter.enter(|mutator| {
+            for home in homes.into_iter().rev() {
+                mutator.heap.pop_activation(home);
+            }
+        });
+        answered
     }
 }
 
@@ -510,6 +555,10 @@ fn push<'gc>(
         Kind::Level => ActivationKind::Initializer(class, InitializerBody::OwnPart),
         Kind::Factory => ActivationKind::Factory(class),
         Kind::Declaration => ActivationKind::Initializer(class, InitializerBody::Full),
+        Kind::Block => {
+            let closure = start.closure.as_ref().expect("a block's frame runs one");
+            ActivationKind::Closure(mutator.fetch(closure).as_object().expect("a closure"))
+        }
     };
     let feedback_base = mutator.feedback_base_for(code);
     let header = ActivationHeader {
@@ -613,6 +662,9 @@ fn run_first_in_machine_code(
         words[usize::from(slot_of(index).0)] = word;
         started.push(word);
     }
+    if matches!(start.kind, Kind::Block) {
+        words[usize::from(Heap::operand_register(argument_count))] = no_operand;
+    }
     for argument in &mut words[..usize::from(argument_count)] {
         *argument = no_operand;
     }
@@ -658,6 +710,7 @@ fn run_first_in_machine_code(
         match start.kind {
             Kind::Factory => baseline::BodyRole::Factory,
             Kind::Level | Kind::Declaration => baseline::BodyRole::EnteredOnly,
+            Kind::Block => baseline::BodyRole::Block,
         },
     )
     .unwrap_or_else(|_| panic!("{}: the instruction assembles", case.name));
@@ -697,15 +750,29 @@ fn run_first_in_machine_code(
     };
     assert_eq!(
         program_counter,
-        u32::from(!case.declines),
-        "{} in {tier:?}: declined at 0, done at 1",
+        if case.declines { 0 } else { case.goes_on_at },
+        "{} in {tier:?}: declined at 0, done at another",
         case.name
     );
+    if let Instruction::NonLocalReturn { .. } = case.instructions[0] {
+        let handed = [0, 1].map(|index| {
+            let value = mutator.heap.machine_leaf_operand(index);
+            mutator.heap.machine_word_of(value)
+        });
+        assert_eq!(
+            handed.as_slice(),
+            started,
+            "{} in {tier:?}: the closure and the value, handed to the cut",
+            case.name
+        );
+    }
     // Each operand's place as machine code left it: one read is unchanged,
     // and so is a result's after a decline. The body a call ran keeps no
     // machine register, so that only a refused call leaves one as it was
     // -- no code reads a register after a call returned.
-    let called = !case.declines && case.instructions[0].feedback_site().is_some();
+    let sends = case.instructions[0].feedback_site().is_some()
+        || matches!(case.instructions[0], Instruction::ResolveFuture { .. });
+    let called = !case.declines && sends;
     let left: Vec<u64> = displaced
         .places
         .iter()
@@ -716,7 +783,8 @@ fn run_first_in_machine_code(
             }
         })
         .collect();
-    let written = usize::from(case.result.is_some() && !case.declines);
+    let has_result = case.result.is_some() && !case.declines && case.goes_on_at == 1;
+    let written = usize::from(has_result);
     for (((_, operand), left), started) in displaced
         .places
         .iter()
@@ -748,8 +816,9 @@ fn run_first_in_machine_code(
     }
     // A run starts at its frame's first instruction.
     mutator.heap.pop_activation(activation);
-    let observing = push(mutator, start, &body_of(&case.instructions[1..], start));
-    if let Some(result) = case.result {
+    let observed = &case.instructions[case.goes_on_at as usize..];
+    let observing = push(mutator, start, &body_of(observed, start));
+    if let Some(result) = case.result.filter(|_| has_result) {
         mutator.heap.set_physical_word(observing, result, left[0]);
     }
     Ran::GoesOn(observing)
@@ -757,7 +826,11 @@ fn run_first_in_machine_code(
 
 /// The body of `instructions`, as `start`'s kind of code.
 fn body_of(instructions: &[Instruction], start: &Start) -> Rc<CompiledCode> {
-    let code = body_of_kind(CodeKind::Initializer, instructions, start.argument_count());
+    let kind = match start.kind {
+        Kind::Block => CodeKind::Block,
+        Kind::Level | Kind::Factory | Kind::Declaration => CodeKind::Initializer,
+    };
+    let code = body_of_kind(kind, instructions, start.argument_count());
     if matches!(start.kind, Kind::Declaration) {
         code.mark_declaration_code();
     }
@@ -842,6 +915,12 @@ fn check_every_case(subject: &mut Subject) {
     lexical_sends(subject);
     super_sends(subject);
     initializers(subject);
+    inlined_mirror_sends(subject);
+    outer_locals(subject);
+    non_local_returns(subject);
+    // Last: once a future was made, a row's leaf that declines leaves the
+    // send to the interpreter.
+    futures(subject);
 }
 
 /// A frame of the module's own method whose registers hold small integers.
@@ -1436,6 +1515,346 @@ fn sends_to_the_mirror(subject: &mut Subject) {
     }
 }
 
+/// A `SendMirror` of the row `selector` names, of the registers from `FIRST`
+/// on numbered by `mirror`, `subject` and `arguments`; the second
+/// instruction answers its value, the third its failure's.
+fn mirror_send(selector: &str, mirror: u16, subject: u16, arguments: &[u16]) -> Vec<Instruction> {
+    let send = Instruction::SendMirror {
+        primitive: crate::builtins::primitive::mirror_primitive_named(selector)
+            .expect("a row of the mirror"),
+        mirror_register: FIRST + mirror,
+        subject_register: FIRST + subject,
+        argument_base: PLACED,
+        argument_sources: arguments.iter().map(|index| FIRST + index).collect(),
+        destination: ANSWER,
+        failure: 2,
+    };
+    vec![send, returns(ANSWER), returns(FIRST + 6)]
+}
+
+/// The mirror sends with their failure inline: answered, declined by the
+/// row's leaf, which goes on at the failure, and left to the interpreter,
+/// their arguments where they lie and placed in the send's slots.
+fn inlined_mirror_sends(subject: &mut Subject) {
+    let start = |subject: &mut Subject| {
+        let mut start = below(subject);
+        start.registers[0].1 = subject
+            .interpreter
+            .enter(|mutator| mutator.stash(mutator.vm_mirror()));
+        start.registers[3].1 = subject.interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(crate::types::BuiltinClass::Array);
+            mutator.stash(Value::object(class))
+        });
+        start.registers[4].1 = subject.integer(254);
+        start.registers[5].1 = subject.made("text");
+        start
+    };
+    // The registers hold: 0 the mirror, 1 and 2 themselves, 3 the class
+    // Array, 4 the size 254 and 5 a string.
+    let (floor_divide, copy) = ("integer:floorDivide:ifFail:", "string:copyFrom:to:ifFail:");
+    for (name, selector, [mirror, receiver], arguments, goes_on_at, declines) in [
+        (
+            "no argument",
+            "objectClass:ifFail:",
+            [0, 5],
+            &[][..],
+            1,
+            false,
+        ),
+        ("one argument", floor_divide, [0, 4], &[2], 1, false),
+        ("arguments in order", copy, [0, 5], &[1, 2], 1, false),
+        ("arguments out of order", copy, [0, 5], &[2, 1], 1, false),
+        ("an argument twice", copy, [0, 5], &[2, 2], 1, false),
+        (
+            "an allocation past the inlined one",
+            "arrayClass:new:ifFail:",
+            [0, 3],
+            &[4],
+            1,
+            false,
+        ),
+        ("a row that declines", floor_divide, [0, 5], &[2], 2, false),
+        ("a row that raises", floor_divide, [0, 4], &[5], 1, true),
+        ("no mirror", floor_divide, [1, 4], &[2], 1, true),
+    ] {
+        let mut reads = vec![FIRST + mirror, FIRST + receiver];
+        for argument in arguments {
+            if !reads.contains(&(FIRST + argument)) {
+                reads.push(FIRST + argument);
+            }
+        }
+        subject.check(&Case {
+            name,
+            instructions: mirror_send(selector, mirror, receiver, arguments),
+            reads,
+            result: Some(ANSWER),
+            start: &start,
+            declines,
+            goes_on_at,
+            ..Case::default()
+        });
+    }
+}
+
+/// The frame of a block that runs the closure `closure`, whose registers
+/// hold small integers.
+fn in_the_block(subject: &mut Subject, closure: Root) -> Start {
+    Start {
+        kind: Kind::Block,
+        closure: Some(closure),
+        ..plain(subject)
+    }
+}
+
+/// A closure whose home, still running, is a frame below the case's own.
+fn closure_of_a_running_home(subject: &mut Subject) -> Root {
+    let home = plain(subject);
+    let (home, closure) = subject.interpreter.enter(|mutator| {
+        let activation = push(mutator, &home, &body_of(&[returns(FIRST_LOCAL)], &home));
+        let frame = mutator.heap.reify(activation);
+        let class = mutator.builtin_class(crate::types::BuiltinClass::Closure);
+        let closure = mutator.heap.allocate_closure(
+            class,
+            crate::heap::NewClosure {
+                code: body_of_kind(CodeKind::Block, &[returns(FIRST_LOCAL)], 0),
+                captured_frame: frame,
+                copied: Vec::new(),
+                feedback_base: crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+            },
+        );
+        (activation, mutator.stash(Value::object(closure)))
+    });
+    subject.homes.push(home);
+    closure
+}
+
+/// A variable of the frame a block's closure captured: one that runs, one
+/// that returned, and one two closures out. The home's register is the
+/// instruction's to name; the closure and the frame's own register are the
+/// template's operands.
+fn outer_locals(subject: &mut Subject) {
+    let running = |subject: &mut Subject| {
+        let closure = closure_of_a_running_home(subject);
+        in_the_block(subject, closure)
+    };
+    let returned = |subject: &mut Subject| {
+        let closure = subject.made("reader");
+        in_the_block(subject, closure)
+    };
+    let two_out = |subject: &mut Subject| {
+        let closure = subject.made("nestedReader");
+        in_the_block(subject, closure)
+    };
+    // The register of the home a block of the module's own reads.
+    let mut named = |selector: &str| {
+        let closure = subject.made(selector);
+        subject.interpreter.enter(|mutator| {
+            let closure = mutator.fetch(&closure).as_object().expect("a closure");
+            let code = mutator.heap.closure_code(closure).expect("its body");
+            (0..code.instruction_count())
+                .find_map(|index| match code.instruction(index) {
+                    Instruction::LoadOuterLocal { depth, index, .. } => Some((depth, index)),
+                    _ => None,
+                })
+                .expect("the block reads its home's variable")
+        })
+    };
+    let (of_returned, of_two_out) = (named("reader"), named("nestedReader"));
+    assert_eq!((of_returned.0, of_two_out.0), (1, 2));
+    for (name, start, (depth, index)) in [
+        (
+            "an outer local of a running frame",
+            &running as StartOf<'_>,
+            (1, THIRD_LOCAL),
+        ),
+        ("an outer local of a returned frame", &returned, of_returned),
+        ("an outer local two closures out", &two_out, of_two_out),
+    ] {
+        let load = |destination| Instruction::LoadOuterLocal {
+            destination,
+            depth,
+            index,
+        };
+        let closure = Heap::operand_register(0);
+        subject.check(&Case {
+            name,
+            instructions: vec![load(SECOND_LOCAL), returns(SECOND_LOCAL)],
+            reads: vec![closure],
+            result: Some(SECOND_LOCAL),
+            start,
+            ..Case::default()
+        });
+        subject.check(&Case {
+            name,
+            instructions: vec![
+                Instruction::StoreOuterLocal {
+                    source: FIFTH_LOCAL,
+                    depth,
+                    index,
+                },
+                load(SECOND_LOCAL),
+                returns(SECOND_LOCAL),
+            ],
+            reads: vec![closure, FIFTH_LOCAL],
+            start,
+            ..Case::default()
+        });
+    }
+}
+
+/// A `^` in a block whose frame the run loop entered machine code at, whose
+/// return the interpreter raises: the cut was handed the closure and the
+/// value (`run_first_in_machine_code`), and changed nothing.
+fn non_local_returns(subject: &mut Subject) {
+    let start = |subject: &mut Subject| {
+        let closure = subject.made("reader");
+        in_the_block(subject, closure)
+    };
+    subject.check(&Case {
+        name: "NonLocalReturn",
+        instructions: vec![Instruction::NonLocalReturn {
+            register: SECOND_LOCAL,
+        }],
+        reads: vec![Heap::operand_register(0), SECOND_LOCAL],
+        start: &start,
+        declines: true,
+        ..Case::default()
+    });
+}
+
+/// `MakeFuture`, observed by resolving what it made.
+fn make_future(closure: u16) -> Vec<Instruction> {
+    vec![
+        Instruction::MakeFuture {
+            destination: SECOND_LOCAL,
+            closure,
+        },
+        Instruction::ResolveFuture {
+            destination: THIRD_LOCAL,
+            source: SECOND_LOCAL,
+        },
+        returns(THIRD_LOCAL),
+    ]
+}
+
+/// A frame whose first register holds the closure the module answers to
+/// `seven`.
+fn with_a_closure(subject: &mut Subject) -> Start {
+    let mut start = plain(subject);
+    start.registers[0].1 = subject.made("seven");
+    start
+}
+
+fn futures(subject: &mut Subject) {
+    for (name, closure, declines) in [
+        ("MakeFuture", FIRST_LOCAL, false),
+        ("MakeFuture of no closure", FOURTH_LOCAL, true),
+    ] {
+        subject.check(&Case {
+            name,
+            instructions: make_future(closure),
+            reads: vec![closure],
+            result: Some(SECOND_LOCAL),
+            start: &with_a_closure,
+            declines,
+            ..Case::default()
+        });
+    }
+    let with_a_future = |resolved: bool| {
+        move |subject: &mut Subject| {
+            use crate::interpreter::future::{COMPUTATION_FIELD, RESOLVED, STATE_FIELD};
+            let mut start = plain(subject);
+            let closure = subject.made("seven");
+            let future = subject.interpreter.enter(|mutator| {
+                let closure = mutator.fetch(&closure).as_object().expect("a closure");
+                let future = mutator.new_future(closure);
+                if resolved {
+                    for (field, value) in [(COMPUTATION_FIELD, 7), (STATE_FIELD, RESOLVED)] {
+                        let value = Value::small_integer(value);
+                        assert!(mutator.heap.instance_set_field(future, field, value));
+                    }
+                }
+                mutator.stash(Value::object(future))
+            });
+            start.registers[0].1 = future;
+            start
+        }
+    };
+    let (unresolved, resolved) = (with_a_future(false), with_a_future(true));
+    for (name, start) in [
+        ("ResolveFuture of no future", &plain as StartOf<'_>),
+        ("ResolveFuture of a resolved one", &resolved),
+        ("ResolveFuture that forces one", &unresolved),
+    ] {
+        subject.check(&Case {
+            name,
+            instructions: vec![
+                Instruction::ResolveFuture {
+                    destination: SECOND_LOCAL,
+                    source: FIRST_LOCAL,
+                },
+                returns(SECOND_LOCAL),
+            ],
+            reads: vec![FIRST_LOCAL],
+            result: Some(SECOND_LOCAL),
+            start,
+            interpreted_before: UNTIL_COMPILED,
+            ..Case::default()
+        });
+    }
+    // A decline is seen through by the interpreter from now on.
+    let (mirror_send, start) = (
+        mirror_send("integer:floorDivide:ifFail:", 0, 5, &[2]),
+        |subject: &mut Subject| {
+            subject
+                .interpreter
+                .enter(|mutator| mutator.note_futures_made());
+            let mut start = below(subject);
+            start.registers[0].1 = subject
+                .interpreter
+                .enter(|mutator| mutator.stash(mutator.vm_mirror()));
+            start.registers[5].1 = subject.made("vector");
+            start
+        },
+    );
+    subject.check(&Case {
+        name: "a row that declines once a future was made",
+        instructions: mirror_send,
+        reads: vec![FIRST, FIRST + 5, FIRST + 2],
+        result: Some(ANSWER),
+        start: &start,
+        declines: true,
+        ..Case::default()
+    });
+}
+
+/// The heap's first future is made by the template's leaf, which every
+/// other case of `MakeFuture` that makes one leaves out.
+// spec: vm.machine.leaf-contract
+#[test]
+fn the_first_future_is_the_leafs_and_goes_where_the_template_says() {
+    for tier in [
+        Tier::Baseline,
+        Tier::OptimizedFromSlots,
+        Tier::OptimizedFromRegisters,
+    ] {
+        let mut subject = Subject::new();
+        let case = Case {
+            name: "the first MakeFuture",
+            instructions: make_future(FIRST_LOCAL),
+            reads: vec![FIRST_LOCAL],
+            result: Some(SECOND_LOCAL),
+            start: &with_a_closure,
+            ..Case::default()
+        };
+        let made =
+            |subject: &mut Subject| subject.interpreter.enter(|mutator| mutator.futures_made);
+        assert!(!made(&mut subject), "the inline bump takes no first future");
+        assert_eq!(subject.run_twice(&case, tier), ["7", "7"], "in {tier:?}");
+        assert!(made(&mut subject), "in {tier:?}");
+    }
+}
+
 fn lexical_sends(subject: &mut Subject) {
     let send = |selector: &str, depth: u16| Instruction::SendLexical {
         depth,
@@ -1896,11 +2315,17 @@ fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
     };
     run(&mut interpreter);
     run(&mut interpreter);
-    let before = interpreter.jit_statistics();
+    // The exits but the polls', every one of which the exit stress mode
+    // takes.
+    let exits = |interpreter: &Interpreter| {
+        let statistics = interpreter.jit_statistics();
+        statistics.exits - statistics.safepoint_exits
+    };
+    let before = exits(&interpreter);
     run(&mut interpreter);
-    let after = interpreter.jit_statistics();
     assert_eq!(
-        after.exits, before.exits,
+        exits(&interpreter),
+        before,
         "every access found its register in the frame's window"
     );
 }

@@ -9117,15 +9117,13 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   of `55b4124c` that optimizes nothing (a budget of 2^50) runs DeltaBlue
   at 226 ms like `55b4124c`'s build a, against `master`'s 240, and
   Havlak at 1,152 ms against 1,134 and 1,176 -- about half of Havlak's
-  gain. Every leaf that works in the frame machine code called it from
-  asks `materialize::leaf_frame` for the frame, which finds its body as
-  `JitState::body_of` does. `body_of` and `upgraded` are inline
+  gain. A leaf that needs the body machine code called it from finds it
+  through `JitState::body_of`. `body_of` and `upgraded` are inline
   into every caller: answered through memory, their `Option<Installed>`
   is stored field by field -- the feedback base, `reifies`, `optimized`
   -- and loaded back as one word, which no store forwards, and `master`,
   where `body_of` is called, has a tenth of `bench_new2`'s samples on
-  the instruction after that load. The codegen gate holds `leaf_frame`
-  to calling neither ("Keeping the hot path in registers"). The compile
+  the instruction after that load. The compile
   trigger every initializer invocation passes through
   (`jit::after_compile_trigger`) tests inline whether a body waits for
   its budget's pointing, which an out-of-line call with a frame of its
@@ -9389,8 +9387,7 @@ builds apart. What each difference is:
   about +2.5% to about +1% over these steps, and the final measurement has it
   +0.8%, its builds overlapping; the samples still above `master`'s are spread
   over the exit and cell-refresh paths CD's churn runs
-  (`refresh_cells_entering_any`, `leaf_frame`, `resume_caller`), none above
-  0.2%.
+  (`refresh_cells_entering_any`, `resume_caller`), none above 0.2%.
 - **`bench_recursion`'s `fib:` is a quarter faster.** Stage 1's
   optimized `fib:` ran 0.9% slower than its baseline code, the depth
   count's chain its critical path ("What the optimizing tier's
@@ -12523,8 +12520,7 @@ Four rules keep the path in registers, and a gate holds them.
   `push_initializer_placed`, `Heap::pop_activation`, `vm::finish`,
   `vm::resume_caller`, `Mutator::resume`, `vm::place_arguments`,
   `vm::unwind`, `Step`'s drop glue and `builtins::execute`, and of the
-  leaves machine code calls, `materialize::leaf_frame`,
-  `materialize::inlined_leaf_frame` and the twenty plain leaves of
+  leaves machine code calls, the twenty-two plain ones of
   `jit::leaves::table`, held together under their one name -- to a
   budget of instructions and one of sixteen- or 32-byte stack loads over
   earlier narrower stores, each the count at the time with a headroom of
@@ -12535,12 +12531,8 @@ Four rules keep the path in registers, and a gate holds them.
   flow, so it counts candidate sites, cold ones among them; what it
   catches is a jump in their number. A stall whose narrow stores lie in
   a callee it cannot see, so a function may also be held to never
-  calling a named callee: `materialize::leaf_frame`, which every leaf
-  that works in its compiled frame passes through, calls neither
-  `JitState::body_of` nor `upgraded`, both `#[inline(always)]`, since
-  through memory their `Option<Installed>` -- written field by field,
-  read back as one word -- stalled a tenth of `bench_new2`'s samples
-  ("What the optimizing tier's foundation moved").
+  calling a named callee: the plain leaves call none of the functions
+  that do their work, which would answer through memory.
 
 Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
 three values of the send, push and return path cross by value through
@@ -13141,10 +13133,15 @@ sees.
   frame tests it, and every other return tests nothing. The continuation
   word and the reified word are read only on the loop's path, as
   `vm::finish` reads them today.
-- **Compiled code creates no fallback closure**
-  (`r[vm.machine.no-fallback-closure]`), as Cog converts its frame at
-  `mustBeBoolean` (`cointerp.c:22380-22400`) for an inlined conditional
-  whose receiver is not a Boolean.
+- **A fallback closure is made as the interpreter makes it**
+  (`r[vm.machine.no-fallback-closure]`): an inlined conditional whose
+  receiver is not a Boolean traps out of optimized code where its
+  fallback path never ran, as Cog converts its frame at `mustBeBoolean`
+  (`cointerp.c:22380-22400`). Where it ran, the closure is made in
+  machine code, over the frame it reads by reference: lean code and a
+  copy transfer the frame into the body's twin, and the copy's optimized
+  twin makes the closure itself. The frame is marked to retain its
+  registers, which its divorce copies out.
 
 ### Safepoints and the depth limit
 
@@ -13331,9 +13328,9 @@ sees.
   an exit**, which writes it as an activation, and its frame goes on in
   baseline code -- the debugger, a stack trace, an activation mirror;
   every write to an activation, a restart and a forced return likewise.
-  A leaf that runs in its own frame inside an inlined scope reads the
-  scope's activation as the interpreter's (`jit/materialize.rs`,
-  `inlined_leaf_frame`). Reading one through its metadata without leaving the
+  A leaf is handed the values it works on and reads no activation
+  (`r[vm.machine.leaf-contract]`), inside an inlined scope or outside.
+  Reading an inlined activation through its metadata without leaving the
   code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
   stays open to the debugger.
 
@@ -14175,7 +14172,8 @@ new:` -- the interpreter's send (the row's leaf, `collections::execute`,
 reading the send at the top activation) and the row stub's fallback to
 the mirror method leaf (`jit::leaves`'s `mirror_method`, which finds its
 site from the call's return address and the sending scope's frame and
-allocates through `collections::allocate_for_machine_code`) -- sets the
+allocates through `collections::allocate_for_machine_code`, as the
+mirror leaf does, which records nothing) -- sets the
 site's declined bit for every case the node would trap on, a class other
 than the kernel's `Array` or a size that is no `SmallInteger` from 0 to
 253 (`collections::allocation_declines_inline`,
@@ -14636,12 +14634,11 @@ copy's exit budget, and a trap there against the copy, setting the
 trapped bit of the inlined callee's own site, at its own feedback base,
 which every compile inlining that callee then reads. A leaf that decides
 or runs a call of an inlined scope takes the scope's code and feedback
-base from the copy's metadata by the address (`JitState::running_at`).
-One that runs in the frame -- a `MakeFuture`'s, a future's forcing, a
-mirror send's -- reads that scope's activation as the interpreter's
-(`materialize::inlined_leaf_frame`, its header written out of line by
-`Heap::write_inlined_scope_frame`). Either looks it up only for a body whose
-copy keeps metadata (`Installed::described`), and the cut takes the
+base from the copy's metadata by the address (`JitState::running_at`),
+looked up only for a body whose copy keeps metadata
+(`Installed::described`). Every other leaf -- a `MakeFuture`'s, a
+future's forcing, a mirror send's among them -- is handed its operands
+and knows of no scope. The cut takes the
 exit wherever it would pop or return into an inlined scope.
 
 ### Blocks with their home
@@ -17811,9 +17808,12 @@ sends and the inline caches in machine code.
   refused call re-executes the caller's send; a frame below it, returned
   to with its compiled bit set, resumes in machine code at the
   instruction after its send (`jit::resumed`) when its body is entered
-  there, or goes on interpreted. A leaf that runs in a frame machine code
-  pushed and has not materialized writes that frame's header and views it
-  as the innermost for the leaf's length (`materialize::leaf_frame`).
+  there, or goes on interpreted. Only one leaf and the cut read a frame
+  machine code pushed and has not materialized as an activation: the
+  divorce of a reified frame that retains its registers, or that a
+  non-local return passes, writes the frame's header and views it as the
+  innermost while it copies the frame out
+  (`materialize::divorce_machine_frame`).
   `Interpreter::stack_trace` after an error in a compiled callee answers
   the interpreter's own trace.
 - **A switch is a safepoint** (`r[vm.machine.switch-is-safepoint]`): a
@@ -17826,9 +17826,12 @@ sends and the inline caches in machine code.
   exits for every other row. A row is leaf-safe
   (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`); each row says so,
   the default is the exit, and every row marked leaf-safe is listed with the reason in
-  `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf places arguments that
-  are not consecutive registers into the send's argument slots before the
-  row's leaf runs, as the interpreter's `vm::argument_window` does, so a row
+  `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf is handed the
+  mirror and the subject, through the machine words, and the address the
+  arguments start at: where they lie, when they lie in consecutive words
+  of the frame in their order, and otherwise the send's argument slots,
+  into which the template places them (`sends::send_mirror`), as the
+  interpreter's `vm::argument_window` does, so a row
   that declines or is refused may have written those slots -- which nothing
   reads after the send but the send itself, re-executed -- and nothing else.
 

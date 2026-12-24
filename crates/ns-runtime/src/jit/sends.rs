@@ -28,11 +28,13 @@ use crate::interpreter::inline_cache::{CacheRule, RULE_TAG_BITS, rule_tag, site_
 use crate::mixin::DispatchId;
 use crate::trace_events::Annotation;
 
-use super::baseline::{BodyAssembler, BodyRole, Lowering};
+use super::baseline::{BodyAssembler, BodyRole, Lowering, TemplateRegisters, leaf_arguments};
 use super::leaves::Leaf;
 use super::macro_assembler::{
-    HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, Operand,
+    HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
+    Operand, ROW_DECLINED_IMMEDIATE,
 };
+use super::optimizing::description::FrameSlot;
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
@@ -802,6 +804,114 @@ impl Placement {
         let impossible = in_slots > body.macro_assembler.roles().placement.len() && overlaps;
         Placement { moves, impossible }
     }
+}
+
+/// `SendMirror` of a leaf-safe row: the mirror leaf's call, which runs the
+/// row's leaf as `vm::send_mirror` does (`leaves::mirror`), then the leaf's
+/// value into the result and on at the next instruction; on at `failure`,
+/// nothing written, when the row's leaf declined; and an exit that
+/// re-executes the send, nothing written but its argument slots, for
+/// anything else. The mirror and the subject, `operands`, are handed over in
+/// the machine words, before the placement may write a register they are
+/// loaded into; of the arguments, the leaf is handed the address they start
+/// at: where they lie, if that is in order in consecutive words of the
+/// frame, as one argument in a slot always does, and otherwise the send's
+/// argument slots, into which they are placed as any send's are.
+pub(super) fn send_mirror(
+    body: &mut BodyAssembler,
+    operands: [u16; 2],
+    (argument_base, argument_sources): (u16, &[u16]),
+    destination: u16,
+    failure: u32,
+) -> Lowering {
+    let sources: Vec<Operand> = argument_sources
+        .iter()
+        .map(|source| body.operand(*source))
+        .collect();
+    let (start, placement) = match consecutive_slots(&sources) {
+        Some(first) => (first, None),
+        None => (
+            body.macro_assembler.frame_operand_slot(argument_base),
+            Some(Placement::of_arguments(
+                body,
+                argument_base,
+                argument_sources,
+            )),
+        ),
+    };
+    if placement
+        .as_ref()
+        .is_some_and(|placement| placement.impossible)
+    {
+        return Lowering::Exit;
+    }
+    let program_counter = body.program_counter;
+    let [mirror, subject] = operands.map(|operand| body.operand(operand));
+    let destination = body.result_operand(destination);
+    let TemplateRegisters { first, second, .. } = body.registers();
+    let macro_assembler = &mut body.macro_assembler;
+    let handed = [
+        macro_assembler.operand_in_register(mirror, first),
+        macro_assembler.operand_in_register(subject, second),
+    ];
+    macro_assembler.hand_leaf_operands(handed);
+    if let Some(placement) = &placement {
+        place(macro_assembler, placement);
+    }
+    let arguments = if sources.is_empty() {
+        LeafArgument::Immediate(0)
+    } else {
+        macro_assembler.load_slot_address(first, start);
+        LeafArgument::Register(first)
+    };
+    macro_assembler.call_leaf(
+        Leaf::Mirror.index(),
+        leaf_arguments(arguments, program_counter),
+    );
+    let answer = macro_assembler.roles().leaf_result;
+    // The program counter, which the interpreter stores before the
+    // row's leaf decides, is stored on both paths that go on, after the
+    // exit: no leaf-safe row reads it.
+    let assembler = macro_assembler.assembler();
+    assembler.compare_immediate(answer, ROW_DECLINED_IMMEDIATE);
+    let declined = if body.reifies {
+        let assembler = body.macro_assembler.assembler();
+        let declined = assembler.label();
+        assembler.jump_if(Condition::Equal, declined);
+        Some(declined)
+    } else {
+        body.jump_to_if(Condition::Equal, failure);
+        None
+    };
+    let macro_assembler = &mut body.macro_assembler;
+    macro_assembler
+        .assembler()
+        .compare_immediate(answer, NO_VALUE_IMMEDIATE);
+    macro_assembler.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
+    store_program_counter(body);
+    body.macro_assembler.store_operand(destination, answer);
+    if let Some(declined) = declined {
+        let assembler = body.macro_assembler.assembler();
+        let ran = assembler.label();
+        assembler.jump(ran);
+        assembler.bind(declined);
+        store_program_counter(body);
+        body.jump_to(failure);
+        body.macro_assembler.assembler().bind(ran);
+    }
+    Lowering::Transfer
+}
+
+/// The first of `operands` when each lies in the frame's word after the
+/// one before it; any, when there is none.
+fn consecutive_slots(operands: &[Operand]) -> Option<FrameSlot> {
+    let Some(Operand::Slot(first)) = operands.first() else {
+        return operands.is_empty().then_some(FrameSlot(0));
+    };
+    (first.0..)
+        .zip(operands)
+        .all(|(slot, operand)| *operand == Operand::Slot(FrameSlot(slot)))
+        .then_some(*first)
 }
 
 /// Whom a send through its site's cell sends to, which decides how its

@@ -19,13 +19,11 @@
 //! writes the frames the interpreter would have there, boxes and makes what
 //! no object was yet, and drops every register no place names.
 //!
-//! A leaf that runs in a frame machine code pushed reads that frame
-//! alone (`leaf_frame`): the frame's header is written as the walk writes
-//! it, and the stack lets it read as the innermost for the leaf's length.
-//! Inside an inlined scope it reads that scope alone. Most leaves run in
-//! none and are handed their values; the one fact a leaf that decides a
-//! send still finds in the sender's frame is its current class
-//! (`current_class_at`).
+//! A leaf is handed its operands and reads no frame for them. Two facts it
+//! still finds in one: a leaf that decides a send the sender's current class
+//! (`current_class_at`), and the divorce of a frame that retains its
+//! registers, at its return and in the cut, the registers it copies
+//! (`divorce_machine_frame`).
 //!
 //! Every word written here is derived: a return address names its body and
 //! send (`JitState::return_site`), the send its callee's place on its
@@ -40,7 +38,7 @@ use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS};
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, Immediate, KeptForBlock, MachineFrame,
-    MachineKind, NewClosure, StackExtent, Word,
+    MachineKind, NewClosure, Word,
 };
 use crate::interpreter::Mutator;
 use crate::mixin::MixinMethod;
@@ -49,7 +47,7 @@ use crate::types::BuiltinClass;
 use super::optimizing::description::{DescribedPlace, FrameSlot, Point, ResultKind, VirtualObject};
 use super::optimizing::graph::{ClassRecipe, ClassStart};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
-use super::{InlinedAt, InlinedScope, Installed, OptimizedMetadata, Resumption, RunningCode};
+use super::{InlinedScope, Installed, OptimizedMetadata, Resumption, RunningCode};
 
 /// Where the exit's walk stands: where the last frame's send placed its
 /// callee, in which the next return address lies. Rust's alone; machine
@@ -648,19 +646,16 @@ fn write_headers(
         let class = scope_class(mutator, classed, inlined.class, &classes);
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
-        let header = MachineFrame {
-            // The description says which word notes it, read before any was
-            // written.
-            notes_retained: false,
-            ..scope_frame(
-                &mut mutator.heap,
-                frame,
-                inlined,
-                scope.program_counter,
-                Some(caller),
-            )
-        };
+        let header = scope_frame(
+            &mut mutator.heap,
+            frame,
+            inlined,
+            scope.program_counter,
+            caller,
+        );
         let activation = write_and_adopt(mutator, &header);
+        // The description says which word notes it, read before any was
+        // written.
         if scope.retains {
             mutator.heap.retain_registers(activation);
         }
@@ -1155,7 +1150,7 @@ fn scope_frame(
     frame: PhysicalFrame,
     scope: &InlinedScope,
     program_counter: u32,
-    caller: Option<PhysicalFrame>,
+    caller: PhysicalFrame,
 ) -> MachineFrame {
     let kind = match &scope.method {
         Some(method) => MachineKind::method(method.selector),
@@ -1172,8 +1167,8 @@ fn scope_frame(
         addresses_own_slots: scope.code.addresses_own_slots,
         reifies: false,
         inlined: true,
-        notes_retained: scope.notes_retained,
-        caller: pushed_by(heap, caller),
+        notes_retained: false,
+        caller: pushed_by(heap, Some(caller)),
     }
 }
 
@@ -1583,130 +1578,35 @@ pub(super) fn return_address_of(word: u64) -> usize {
     address
 }
 
-/// The frame a leaf runs in, and how the stack is to be put back after it.
-pub(crate) struct LeafFrame {
-    pub(crate) activation: ActivationReference,
-    /// The stack's top and innermost frame while machine code ran, when the
-    /// frame is one machine code pushed, which reads as the innermost only
-    /// for the leaf's length.
-    restore: Option<StackExtent>,
-    /// Whether the frame is one machine code pushed that runs its body's
-    /// lean code, which no leaf may reify (`release_leaf_frame`).
-    #[cfg(debug_assertions)]
-    unreified: bool,
-}
-
-/// The frame whose register 0 machine code holds at `frame_address`,
-/// running the body `code_address` lies in -- an address a leaf call's
-/// `LeafArgument::CodeAddress` handed over (`JitState::body_at_code_address`)
-/// -- stopped at `program_counter`, as a leaf it calls reads it: the
-/// stretch's entry frame as it is, a frame machine code pushed with its
-/// header written as the walk writes it, its caller left out, which no
-/// leaf reads -- a callee an interpreter's send called among them, whose
-/// sender, the innermost frame of the stack, runs no machine code.
-/// `release_leaf_frame` puts the stack back.
-pub(crate) fn leaf_frame(
-    mutator: &mut Mutator<'_>,
-    frame_address: u64,
-    code_address: u64,
+/// The divorce of the frame a compiled call pushed at `frame`, running
+/// `installed`, code that reifies its frame, when the frame is reified, as
+/// the pop of an interpreted one divorces it: at the return of one that
+/// retains its registers (`leaves::divorce`), whose header names the program
+/// counter of the last instruction that stored it, and where the cut pops
+/// one, `stopped` at `program_counter` before it stored any (`jit::cut`).
+/// The header is written as the walk writes it, its caller left out, which
+/// no divorce reads, and the frame is read as the innermost meanwhile, since
+/// a frame's words are read below the stack's top alone.
+pub(crate) fn divorce_machine_frame(
+    heap: &mut Heap<'_>,
+    frame: PhysicalFrame,
+    installed: &Installed,
     program_counter: u32,
-) -> LeafFrame {
-    let Some(entry) = mutator.heap.top_activation() else {
-        unreachable!("internal: machine code runs above its entry's frame");
-    };
-    let entry_base = Heap::register_base_position(mutator.heap.activation_register_base(entry));
-    let Some(register_base) = mutator.heap.position_of_machine_address(frame_address) else {
-        unreachable!("internal: a frame's registers lie in the activation stack");
-    };
-    if register_base == entry_base {
-        return LeafFrame {
-            activation: entry,
-            restore: None,
-            #[cfg(debug_assertions)]
-            unreified: false,
-        };
-    }
-    let Some(installed) = mutator
-        .jit
-        .body_at_code_address(return_address_of(code_address))
-    else {
-        unreachable!("internal: a leaf is called from an installed body");
-    };
-    // Inside an inlined scope the frame register stands at the scope's
-    // register 0: the leaf runs in the scope's frame.
-    let inlined = if installed.described {
-        inlined_leaf_frame(
-            mutator,
-            installed.index,
-            code_address,
-            register_base,
-            program_counter,
-        )
-    } else {
-        None
-    };
-    let frame = match inlined {
-        Some(frame) => frame,
-        None => machine_frame(
-            &mut mutator.heap,
-            register_base.header(installed.code.argument_count),
-            &installed,
-            program_counter,
-            None,
-        ),
-    };
-    let activation = mutator.heap.write_machine_frame(&frame);
-    let restore = Some(mutator.heap.stack_extent());
-    mutator.heap.view_machine_frame(activation);
-    LeafFrame {
-        activation,
-        restore,
-        #[cfg(debug_assertions)]
-        unreified: !frame.reifies,
-    }
-}
-
-/// The header of the frame of the innermost scope of optimized code the
-/// address `code_address` lies in, whose register 0 is at
-/// `register_base`, as a leaf called there reads it, looked up in the
-/// metadata of the installed body at `body`; `None` for an
-/// address in the body's own scope. Out of line: only optimized code
-/// calls it.
-#[inline(never)]
-fn inlined_leaf_frame(
-    mutator: &mut Mutator<'_>,
-    body: u32,
-    code_address: u64,
-    register_base: StackPosition,
-    program_counter: u32,
-) -> Option<MachineFrame> {
-    let inlined = mutator
-        .jit
-        .inlined_in(body, return_address_of(code_address))
-        .filter(InlinedAt::inlines)?;
-    let scope = inlined.scope();
-    Some(scope_frame(
-        &mut mutator.heap,
-        register_base.header(scope.code.argument_count),
-        scope,
-        program_counter,
-        None,
-    ))
-}
-
-/// Puts the stack back after a leaf ran in `frame`. A debug build first
-/// holds the leaf to having reified no frame machine code pushed that runs
-/// its body's lean code: a lean body's frame is never reified, since its
-/// code keeps no reified word and its return divorces nothing
-/// (`MachineFrame::reifies`), so its frame object would stay married to an
-/// offset popped under it.
-pub(crate) fn release_leaf_frame(mutator: &mut Mutator<'_>, frame: LeafFrame) {
-    #[cfg(debug_assertions)]
-    assert!(
-        !frame.unreified || mutator.heap.activation_reified(frame.activation).is_none(),
-        "internal: a leaf reified a frame running lean code"
+    stopped: bool,
+) {
+    debug_assert!(
+        installed.reifies,
+        "internal: only code that reifies its frame has one to divorce"
     );
-    if let Some(extent) = frame.restore {
-        mutator.heap.restore_stack_extent(extent);
+    let written = machine_frame(heap, frame, installed, program_counter, None);
+    let activation = heap.write_machine_frame(&written);
+    let extent = heap.stack_extent();
+    heap.view_machine_frame(activation);
+    if heap.activation_reified(activation).is_some() {
+        if stopped {
+            heap.mark_stopped_in_machine_code(activation, program_counter);
+        }
+        heap.divorce_at_machine_return(activation);
     }
+    heap.restore_stack_extent(extent);
 }

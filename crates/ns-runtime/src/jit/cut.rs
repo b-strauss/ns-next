@@ -23,13 +23,13 @@
 //! routine that reads and pops activations other than the one it runs in,
 //! which no leaf may.
 
-use crate::bytecode::{CodeKind, Instruction};
+use crate::bytecode::CodeKind;
 use crate::heap::Heap;
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::interpreter::Mutator;
 
 use super::Installed;
-use super::materialize::machine_frame;
+use super::materialize::divorce_machine_frame;
 use super::sends::call_slots;
 use super::stubs::BlockWord;
 
@@ -96,8 +96,9 @@ impl CutWalk {
 /// `Leaf::Cut`: the start of the cut of the `NonLocalReturn` at
 /// `arguments[1]`, the program counter, of the block whose register 0
 /// machine code holds at `arguments[0]` and whose body `arguments[2]`, an
-/// address inside it, names. Takes the home as `raise_return` does, from
-/// the closure the block's frame holds as its operand: `EXIT` for a body
+/// address inside it, names. The closure the block runs and the value it
+/// returns are handed over in the machine words. Takes the home as
+/// `raise_return` does, from the closure: `EXIT` for a body
 /// that is no block's -- an initializer's or a clause's `^` from an
 /// inlined block, which the interpreter returns from the activation
 /// itself -- for a block that is the stretch's entry frame, whose home
@@ -129,10 +130,6 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         "internal: the cut is called from no inlined scope"
     );
     let code = &installed.code;
-    let Instruction::NonLocalReturn { register } = code.instruction(program_counter as usize)
-    else {
-        unreachable!("internal: the cut is called at a NonLocalReturn");
-    };
     if code.kind != CodeKind::Block {
         return u64::from(EXIT);
     }
@@ -154,12 +151,10 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     if register_base == entry_base {
         return u64::from(EXIT);
     }
-    let register_address = |register: u16| frame_address + u64::from(register) * register_bytes();
-    let closure = heap
-        .machine_frame_value(register_address(Heap::operand_register(
-            code.argument_count,
-        )))
-        .and_then(|operand| operand.as_object())
+    let closure = mutator
+        .heap
+        .machine_leaf_operand(0)
+        .as_object()
         .filter(|object| heap.is_closure(*object));
     let Some(home) = closure.and_then(|closure| heap.closure_home(closure)) else {
         return u64::from(EXIT);
@@ -173,10 +168,7 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     if entry.is_above(home) {
         return u64::from(EXIT);
     }
-    let Some(value) = heap.machine_frame_value(register_address(register)) else {
-        unreachable!("internal: a NonLocalReturn's register lies in its frame");
-    };
-    let value = heap.machine_word_of(value);
+    let value = heap.machine_word_of(heap.machine_leaf_operand(1));
     let header = register_base.header(code.argument_count);
     let walk = &mut mutator.jit.cut;
     walk.home = home;
@@ -334,7 +326,15 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer: CutAnswer) -> u64 {
     let passed = std::mem::take(&mut mutator.jit.cut.passed);
     for frame in passed.iter().chain(home.iter()) {
-        divorce(&mut mutator.heap, frame);
+        if frame.installed.reifies {
+            divorce_machine_frame(
+                &mut mutator.heap,
+                frame.header,
+                &frame.installed,
+                frame.program_counter,
+                true,
+            );
+        }
     }
     if home.is_none() {
         let Some(entry) = mutator.heap.top_activation() else {
@@ -361,34 +361,6 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
     block.set(BlockWord::CutValue.index(), value);
     mutator.jit.statistics.cuts += 1;
     answer.resume_address
-}
-
-/// The divorce of `frame`, a frame machine code pushed, as its return
-/// divorces it, when its code reifies it and it is reified: its header
-/// written as a leaf's view writes it, its program counter the one it
-/// stopped at.
-fn divorce(heap: &mut Heap<'_>, frame: &PassedFrame) {
-    if !frame.installed.reifies {
-        return;
-    }
-    let written = machine_frame(
-        heap,
-        frame.header,
-        &frame.installed,
-        frame.program_counter,
-        None,
-    );
-    let activation = heap.write_machine_frame(&written);
-    // Read as the innermost for the divorce's length, as a leaf's view
-    // reads it (`materialize::leaf_frame`): a frame's words are read
-    // below the stack's top alone.
-    let extent = heap.stack_extent();
-    heap.view_machine_frame(activation);
-    if heap.activation_reified(activation).is_some() {
-        heap.mark_stopped_in_machine_code(activation, frame.program_counter);
-        heap.divorce_at_machine_return(activation);
-    }
-    heap.restore_stack_extent(extent);
 }
 
 /// The bytes of a frame register (`sends::REGISTER_BYTES`), as an

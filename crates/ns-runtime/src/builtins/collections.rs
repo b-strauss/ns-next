@@ -386,17 +386,18 @@ pub(crate) fn allocation_declines_inline<'gc>(
     !(array && inline_size)
 }
 
-/// `allocate`'s value for machine code's mirror method leaf, which has
-/// recorded a decline at its own send already: `None` for a decline or
-/// an error, which the interpreter runs again.
-#[cfg(ns_jit)]
+/// The row's leaf for machine code's leaves, which records nothing: the
+/// activation `execute` records at is the interpreter's own, while
+/// machine code's frame lies above the top activation. The mirror method
+/// leaf has recorded a decline at its own send already, and the mirror
+/// leaf's send has no declined bit.
 pub(crate) fn allocate_for_machine_code<'gc>(
     mutator: &mut Mutator<'gc>,
     receiver: Value<'gc>,
     selector: Symbol,
     arguments: Arguments<'_, 'gc>,
-) -> Option<Value<'gc>> {
-    allocate(mutator, receiver, selector, arguments)?.ok()
+) -> Option<Result<Value<'gc>, NewspeakError<'gc>>> {
+    allocate(mutator, receiver, selector, arguments)
 }
 
 /// `Array new: size`: an array of `size` `nil`s. Its subject is the class
@@ -495,10 +496,10 @@ pub(crate) fn execute<'gc>(
         CollectionPrimitive::Allocate => {
             // The interpreter's send is a cold path that decides an `Array
             // new:`: a case the inlined allocation does not take is
-            // recorded at the send. Machine code's mirror method leaf
-            // records at its own send and calls `allocate_for_machine_code`.
-            // A mirror send of the row -- `execute_sent`, `send_inlined`
-            // and its twin for machine code, a future seen through, but
+            // recorded at the send. Machine code's leaves call
+            // `allocate_for_machine_code`, the mirror method leaf having
+            // recorded at its own send. A mirror send of the row --
+            // `execute_sent`, `send_inlined`, a future seen through, but
             // never the leaf stub's (`inline_cache::act_at`) -- comes
             // here too with the reported selector `new:`; the only one, in
             // `Array class>>new:`, stands before that method's one cached

@@ -10,7 +10,9 @@
 //! methods").
 
 use super::Arguments;
-use crate::builtins::primitive::{MIRROR, MirrorEntry, MirrorPrimitive, mirror_entry};
+use crate::builtins::primitive::{
+    CollectionPrimitive, MIRROR, MirrorEntry, MirrorPrimitive, Primitive, mirror_entry,
+};
 use crate::heap::Heap;
 use crate::interpreter::{Signal, Step, StepArguments};
 use crate::types::*;
@@ -203,6 +205,22 @@ pub(crate) fn send_inlined_for_machine_code<'gc>(
 ) -> MachineMirrorAnswer<'gc> {
     if !mutator.is_vm_mirror(mirror) {
         return MachineMirrorAnswer::Exit;
+    }
+    if mirror_entry(primitive).primitive == Primitive::Collection(CollectionPrimitive::Allocate) {
+        // `run_leaf`'s would record a decline at the top activation's send,
+        // which is not this one's frame.
+        let selector = reported_selector(primitive);
+        let allocated = crate::builtins::collections::allocate_for_machine_code(
+            mutator,
+            subject,
+            selector,
+            leaf_arguments,
+        );
+        return match allocated {
+            Some(Ok(array)) => MachineMirrorAnswer::Value(array),
+            None if !mutator.futures_made => MachineMirrorAnswer::Failed,
+            _ => MachineMirrorAnswer::Exit,
+        };
     }
     match run_leaf(mutator, primitive, subject, leaf_arguments) {
         Some(Ok(Step::Value(value))) => MachineMirrorAnswer::Value(value),

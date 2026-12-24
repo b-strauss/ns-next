@@ -834,6 +834,16 @@ pub(crate) const NO_VALUE_IMMEDIATE: i32 = crate::heap::Word::NO_VALUE_BITS as i
 
 const _: () = assert!(crate::heap::Word::NO_VALUE_BITS < 8);
 
+/// The mirror leaf's answer for a row that declined
+/// (`Word::ROW_DECLINED_BITS`), as an immediate operand.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the word is a tag over a payload of 2, asserted below"
+)]
+pub(crate) const ROW_DECLINED_IMMEDIATE: i32 = crate::heap::Word::ROW_DECLINED_BITS as i32;
+
+const _: () = assert!(crate::heap::Word::ROW_DECLINED_BITS < 32);
+
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
 #[derive(Clone, Copy, Debug)]
@@ -1253,6 +1263,31 @@ impl MacroAssembler {
                 self.assembler.move_register(register, source);
             }
         }
+    }
+
+    /// `operand :=` `nil`, as `store_operand` stores a register's word.
+    pub(crate) fn store_nil(&mut self, operand: Operand) {
+        match operand {
+            Operand::Slot(slot) => {
+                let slot = self.physical_slot(slot.0);
+                self.assembler
+                    .store_immediate32(slot, crate::heap::Heap::machine_layout().nil_word);
+            }
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler
+                    .move_immediate(register, crate::heap::Immediate::NIL.bits());
+            }
+        }
+    }
+
+    /// `target :=` the address of the physical frame's word `slot`, wherever
+    /// the frame register stands: what a leaf that reads consecutive operands
+    /// is handed. Clobbers the flags.
+    pub(crate) fn load_slot_address(&mut self, target: Register, slot: FrameSlot) {
+        let slot = self.physical_slot(slot.0);
+        self.assembler.move_register(target, slot.base);
+        self.assembler.add_immediate(target, slot.displacement);
     }
 
     fn check_operand_register(&self, register: Register) {
@@ -2575,6 +2610,26 @@ impl MacroAssembler {
             Self::machine_word(machine_words, MachineWord::LeafOperand(index)),
             source,
         );
+    }
+
+    /// Hands a leaf called next the words `operands` hold as its further
+    /// operands, as `hand_leaf_operand` hands one: for a template that places
+    /// something else between them and the call. Clobbers the idiom scratch
+    /// register.
+    pub(crate) fn hand_leaf_operands(&mut self, operands: [Register; LEAF_OPERAND_COUNT]) {
+        let machine_words = self.roles.idiom_scratch;
+        self.load_machine_words(machine_words);
+        for (index, source) in operands.into_iter().enumerate() {
+            debug_assert_ne!(
+                source, machine_words,
+                "internal: an operand handed over is not in the idioms' scratch register"
+            );
+            self.assembler.store(
+                Width::Word64,
+                Self::machine_word(machine_words, MachineWord::LeafOperand(index)),
+                source,
+            );
+        }
     }
 
     /// `call_leaf` of an instruction's leaf, its further operands handed

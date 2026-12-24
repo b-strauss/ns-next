@@ -3128,13 +3128,13 @@ ns-runtime heap::tests::a_dead_old_frame_s_register_and_a_divorce_into_an_old_fr
 ns-runtime heap::tests::a_debug_read_of_a_dead_register_panics
 ns-runtime heap::tests::a_delivering_activation_takes_no_row
 ns-runtime heap::tests::a_divorced_frame_is_untouched_by_the_next_activation_at_its_depth
+ns-runtime heap::tests::a_divorced_frame_keeps_the_call_shift_and_a_materialized_one_drops_it
 ns-runtime heap::tests::a_fast_closure_is_the_cold_closure
 ns-runtime heap::tests::a_fast_frame_is_the_cold_frame
 ns-runtime heap::tests::a_frame_divorced_after_a_collection_holds_its_registers_only_when_retained
 ns-runtime heap::tests::a_frame_handle_survives_the_space_growing_under_it
 ns-runtime heap::tests::a_frame_of_a_body_whose_arguments_fill_the_ceiling_holds_its_arguments_alone
 ns-runtime heap::tests::a_freed_row_is_never_answered_from_the_cache
-ns-runtime heap::tests::a_leaf_s_view_keeps_the_call_shift_and_a_materialized_frame_drops_it
 ns-runtime heap::tests::a_married_frame_is_copied_and_its_entry_follows_it
 ns-runtime heap::tests::a_married_frame_reads_and_writes_the_live_registers
 ns-runtime heap::tests::a_married_frame_survives_a_collection_and_reads_its_live_registers

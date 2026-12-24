@@ -3857,29 +3857,34 @@ fn make_future<'gc>(
     }
 }
 
-/// `MakeFuture`'s effect, shared with machine code's generic leaf
-/// (`jit::leaves`), which makes a future the inline bump does not: the
-/// future of the closure in `closure` into `destination`, or the error of
-/// an operand that is no closure, before anything is written.
-pub(crate) fn make_future_into<'gc>(
+/// `MakeFuture`'s effect: the future of the closure in `closure` into
+/// `destination`, or the error of an operand that is no closure, before
+/// anything is written.
+fn make_future_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     destination: u16,
     closure: u16,
 ) -> Result<(), Signal<'gc>> {
     let operand = read_local(&mutator.heap, activation, closure);
-    let closure = match operand.as_object() {
-        Some(object) if mutator.heap.is_closure(object) => object,
-        _ => return Err(not_a_closure(operand)),
-    };
-    let future = mutator.new_future(closure);
-    write_local(
-        &mut mutator.heap,
-        activation,
-        destination,
-        Value::object(future),
-    );
+    let future = future_of(mutator, operand)?;
+    write_local(&mut mutator.heap, activation, destination, future);
     Ok(())
+}
+
+/// The future `MakeFuture` makes of its operand, or the error of one that
+/// is no closure: shared with machine code's generic leaf (`jit::leaves`),
+/// which makes a future the inline bump does not.
+pub(crate) fn future_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    operand: Value<'gc>,
+) -> Result<Value<'gc>, Signal<'gc>> {
+    match operand.as_object() {
+        Some(object) if mutator.heap.is_closure(object) => {
+            Ok(Value::object(mutator.new_future(object)))
+        }
+        _ => Err(not_a_closure(operand)),
+    }
 }
 
 /// `ResolveFuture`: the value `source` holds, seen through a future:

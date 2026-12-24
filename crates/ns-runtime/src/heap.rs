@@ -1268,7 +1268,8 @@ pub(crate) struct MachineFrame {
     /// `retains_registers` is then the code's, and kept.
     pub(crate) notes_retained: bool,
     /// The caller and the top the frame was pushed at; `None`
-    /// for a leaf's view of its own frame, whose caller nothing reads.
+    /// for a frame that is divorced alone (`jit::materialize`'s
+    /// `divorce_machine_frame`), whose caller nothing reads.
     pub(crate) caller: Option<(PhysicalFrame, StackPosition)>,
 }
 
@@ -12211,7 +12212,8 @@ impl<'gc> Heap<'gc> {
 
     /// The header machine code's frame `frame` describes, written but for
     /// its receiver and current class, which the compiled call wrote: the
-    /// frame an exit materializes (`jit::materialize`) or a leaf runs in.
+    /// frame an exit materializes, or one machine code pops and divorces
+    /// (`jit::materialize`).
     /// Its flags say a counted activation of the frame's kind stopped in
     /// machine code, with a debug build's generation and, for a kind its
     /// code does not say, the tag from the flags word the frame's prologue
@@ -12220,16 +12222,13 @@ impl<'gc> Heap<'gc> {
     /// entered level its prologue wrote and its own-slot instructions
     /// recorded since; any other records none, as the push does. A body's
     /// twin, which reifies its frame (`MachineFrame::reifies`), keeps the reified
-    /// word, the counted bit and `retains_registers` it wrote, and in a
-    /// leaf's view the program counter too; any other is written unreified,
+    /// word, the counted bit, `retains_registers` and the program counter
+    /// it wrote; any other is written unreified,
     /// counted and without retained registers, as the push writes a method's
     /// frame. Answers the frame's handle.
     #[cfg(ns_jit)]
     pub(crate) fn write_machine_frame(&mut self, frame: &MachineFrame) -> ActivationReference {
-        // Every leaf call writes its frame's view here, nearly always one
-        // a prologue wrote: an inlined scope's, which no prologue wrote,
-        // is written out of line, so that the leaves' way stays as short
-        // as it is without inlining.
+        // An inlined scope's, which no prologue wrote, is written whole.
         if frame.inlined {
             return self.write_inlined_scope_frame(frame);
         }
@@ -12266,9 +12265,10 @@ impl<'gc> Heap<'gc> {
         };
         #[cfg(debug_assertions)]
         let flags = flags.with_generation(written.generation);
-        // A leaf's view keeps how far the frame's call shifted it, which
-        // its machine code's return reads (`frames::CALL_SHIFT_BITS`); a
-        // frame the walk materializes returns through the interpreter.
+        // A frame that is divorced alone keeps how far its call shifted
+        // it, which its machine code's return, after the divorce, reads
+        // (`frames::CALL_SHIFT_BITS`); a frame the walk materializes
+        // returns through the interpreter.
         let flags_word = match frame.caller {
             Some(_) => flags.word(),
             None => Word::from_bits(
@@ -12280,8 +12280,8 @@ impl<'gc> Heap<'gc> {
         // The program counter a frame that reifies holds is the one the
         // interpreter would hold there -- its push's 0, or the last one it
         // stored, at a send, which its templates store too -- and its
-        // divorce records it in the frame object, so it is left be: a
-        // leaf is handed its own, the exit's walk stops each frame below
+        // divorce records it in the frame object, so it is left be: the
+        // exit's walk stops each frame below
         // the innermost at a send whose program counter the frame holds
         // already, and the run loop goes on at the innermost frame's from
         // the exit itself, as the interpreter goes on at an instruction
@@ -12295,7 +12295,7 @@ impl<'gc> Heap<'gc> {
         // Code that addresses its own slots had its prologue write its
         // guard and entered level (`jit::sends::prologue`), and its own-slot
         // instructions record the guard their cold check verified there
-        // since, which a rewrite here would throw away at every leaf call.
+        // since, which a rewrite here would throw away.
         // Every other frame records none, as the push does.
         if !frame.addresses_own_slots {
             self.write_machine_guard_words(
@@ -12313,13 +12313,13 @@ impl<'gc> Heap<'gc> {
     /// and every other header word is written as the interpreter's push
     /// writes it -- unreified and counted, a block's among them, since
     /// only the reference lowering's control flow pushes an uncounted one,
-    /// which no copy inlines; its flags word whole, shifted by no call,
-    /// with a generation of its own in a debug build wherever a stale
-    /// handle could name it; and its guard and
-    /// entered level as the push records them, from its receiver, which
-    /// its code wrote back, and its current class, which its code wrote
-    /// back at a leaf's frame node and the exit's walk wrote before this
-    /// write (`jit::materialize`).
+    /// which no copy inlines; its flags word whole, shifted by no call and
+    /// retaining no registers, which the exit's walk marks after this
+    /// write, with a generation of its own in a debug build, as a push
+    /// takes one, since the run loop may have kept a handle of an earlier
+    /// activation at the offset; and its guard and entered level as the
+    /// push records them, from its receiver and its current class, both of
+    /// which the walk wrote before this write (`jit::materialize`).
     #[cfg(ns_jit)]
     #[inline(never)]
     fn write_inlined_scope_frame(&mut self, frame: &MachineFrame) -> ActivationReference {
@@ -12334,50 +12334,13 @@ impl<'gc> Heap<'gc> {
         };
         let flags = FrameFlags {
             compiled: true,
-            ..FrameFlags::new(
-                tag,
-                frame.argument_count,
-                true,
-                frame.notes_retained
-                    && FrameFlags::of_word(header_word(self, frame_header::FLAGS))
-                        .retains_registers,
-            )
+            ..FrameFlags::new(tag, frame.argument_count, true, false)
         };
-        // A generation of its own only where a stale handle could name the
-        // offset, as a push takes one and a leaf's view of a prologue's
-        // frame keeps it: a header at this offset that a compiled prologue
-        // or an earlier scope write left for a frame of the same code -- nil
-        // caller and reified word, the same code, the same flags but for
-        // the generation, which may be another activation of that code --
-        // keeps that generation, since no handle a leaf's view mints should
-        // outlive its leaf (`jit::materialize::release_leaf_frame`); what
-        // the check gives up is a leaf's handle wrongly kept past that
-        // release, which a later activation at the offset no longer
-        // catches. Any other header, a
-        // frame an exit materialized or the interpreter pushed among them,
-        // whose handles the run loop may have kept past their pop, and
-        // every write by the exit's walk, which makes the scope an
-        // activation the interpreter holds, take a fresh one.
         #[cfg(debug_assertions)]
         let flags = {
-            let code = frames::number_word(frame.code.index() as u64);
-            let kept = if frame.caller.is_none()
-                && header_word(self, frame_header::CALLER).bits() == Word::NIL.bits()
-                && header_word(self, frame_header::REIFIED).bits() == Word::NIL.bits()
-                && header_word(self, frame_header::CODE).bits() == code.bits()
-            {
-                flags.generation_if_same(header_word(self, frame_header::FLAGS))
-            } else {
-                None
-            };
-            match kept {
-                Some(generation) => flags.with_generation(generation),
-                None => {
-                    let generation = self.stack.peek_next_generation();
-                    self.stack.advance_generation();
-                    flags.with_generation(generation)
-                }
-            }
+            let generation = self.stack.peek_next_generation();
+            self.stack.advance_generation();
+            flags.with_generation(generation)
         };
         let program_counter = frames::number_word(u64::from(frame.program_counter));
         self.write_machine_header_words(frame, Word::NIL, flags.word(), program_counter);
@@ -12849,8 +12812,8 @@ impl<'gc> Heap<'gc> {
                 <= end
     }
 
-    /// The stack's top and innermost frame, which a leaf's view of its own
-    /// machine frame changes for the leaf's while (`view_machine_frame`).
+    /// The stack's top and innermost frame, which the divorce of a frame
+    /// machine code pops changes for its while (`view_machine_frame`).
     #[cfg(ns_jit)]
     pub(crate) fn stack_extent(&self) -> StackExtent {
         StackExtent {
@@ -12860,7 +12823,7 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Lets the frame `activation`, written by `write_machine_frame`, read
-    /// as the innermost for the length of a leaf: the top raised to its
+    /// as the innermost for the length of its divorce: the top raised to its
     /// window's end. `restore_stack_extent` with what `stack_extent`
     /// answered before puts the stack back; the frame stays as machine
     /// code left it.
@@ -17977,14 +17940,14 @@ mod tests {
         assert!(heap.frame_activation(frame).is_none());
     }
 
-    /// A leaf's view of a frame (no caller) keeps the call shift its
+    /// A frame that is divorced alone (no caller) keeps the call shift its
     /// prologue recorded, which its machine code's return reads after the
-    /// leaf; a frame the exit's walk materializes (a caller) returns
+    /// divorce; a frame the exit's walk materializes (a caller) returns
     /// through the interpreter, whose pop knows no shift, and drops it
     /// (`frames::CALL_SHIFT_BITS`).
     #[cfg(ns_jit)]
     #[test]
-    fn a_leaf_s_view_keeps_the_call_shift_and_a_materialized_frame_drops_it() {
+    fn a_divorced_frame_keeps_the_call_shift_and_a_materialized_one_drops_it() {
         let mut heap = frame_heap();
         let class = named_class(&mut heap, "Shifted");
         let activation = heap
@@ -18127,7 +18090,7 @@ mod tests {
             heap.activation_home(activation)
                 .is_some_and(|found| found.same(home))
         );
-        // A leaf's view leaves out the caller, which the pop reads.
+        // The write left out the caller, which the pop reads.
         heap.stack
             .set_header_word(activation.offset, frame_header::CALLER, caller);
         heap.pop_activation(activation);

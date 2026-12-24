@@ -115,6 +115,13 @@ impl Word {
     #[cfg(ns_jit)]
     pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
 
+    /// What the mirror leaf answers machine code for a row whose leaf
+    /// declined (`jit::leaves::mirror`), beside a value and
+    /// `NO_VALUE_BITS`: a word no `Value` is in any build, the never-made tag
+    /// `0b110` over a payload of 2.
+    #[cfg(ns_jit)]
+    pub(crate) const ROW_DECLINED_BITS: u64 = (2 << TAG_BITS) | 0b110;
+
     /// What the collector's pre-pass writes into a register its frame needs
     /// no more (`Heap::trace_stack`), and a suspension and a divorce into
     /// such a register's field, so that a debugger attached later can say

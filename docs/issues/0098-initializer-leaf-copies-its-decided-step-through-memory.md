@@ -16,7 +16,7 @@ through a stack slot it writes field by field, which the initializer leaf
 (`jit::leaves`) copies out with 16-byte loads, a load no store forwards: the
 instruction after the first of them holds about 4% of `bench_new2`'s samples.
 Inline, or an answer in two scalars, would remove it, as inlining
-`JitState::body_of` removed the same stall from `materialize::leaf_frame`. Since
+`JitState::body_of` removed the same stall from the leaves that call it. Since
 the initializer cell (2026-12-05; [dispatch.md](../design/dispatch.md), "The
 initializer cell") machine code calls the leaf only where the cell misses, so
 how much of the 4% is left is unmeasured.
@@ -31,4 +31,3 @@ moved".
 - `Mutator::decide_superclass_initializer`
 - `jit::leaves`
 - `JitState::body_of`
-- `materialize::leaf_frame`

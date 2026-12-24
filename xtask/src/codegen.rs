@@ -210,46 +210,23 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
         functions: 1,
     },
-    // The leaves that still read a frame machine code pushed find it here:
-    // the mirror, forcing and divorce leaves, and the one that makes a
-    // future. Measured 303 and 0, with `body_of` inline:
-    // called, its `Option<Installed>`, written field by field, was read
-    // back as one word, a tenth of `bench_new2`'s samples
-    // (`docs/design/execution.md`, "What the optimizing tier's foundation
-    // moved").
-    Budget {
-        function: "ns_runtime::jit::materialize::leaf_frame",
-        instructions: 390,
-        wide_loads: 2,
-        never_calls: &["body_of", "upgraded"],
-        functions: 1,
-    },
-    // A leaf in an inlined scope finds its scope here: `inlined_in`, a
-    // call once the profile's counting leaves called it too, stays inline
-    // (`docs/design/developer-tool.md`, "The profile"). Measured 246 and 0.
-    Budget {
-        function: "ns_runtime::jit::materialize::inlined_leaf_frame",
-        instructions: 280,
-        wide_loads: 2,
-        never_calls: &["inlined_at", "inlined_in"],
-        functions: 1,
-    },
     // The plain leaves machine code calls while the profile is off, the
     // twenty-two wrappers of `jit::leaves::table` held together. Each is the
     // one caller of what it runs, which the compiler therefore keeps
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
     // (`docs/design/developer-tool.md`, "The profile"). Measured
-    // 7,976 and 20, the exit walk's leaf (`walk_exit`) and the exit's
+    // 7,409 and 21, the exit walk's leaf (`walk_exit`) and the exit's
     // writes of raw `Float64`s among them.
     Budget {
         function: "ns_runtime::jit::leaves::table::counted",
         instructions: 8_780,
         wide_loads: 22,
         never_calls: &[
-            "step_in",
-            "forcing_in",
-            "mirror_in",
+            "leaves::step",
+            "leaves::forcing",
+            "leaves::mirror",
+            "leaves::make_future",
             "decide_at",
             "decided_at",
             "act_at",
@@ -686,7 +663,7 @@ mod tests {
             Some("<ns_runtime::jit::JitState>::body_of")
         );
         assert_eq!(called("\tmov rax, qword ptr [rbp - 80]"), None);
-        assert_eq!(called("ns_runtime::jit::materialize::leaf_frame:"), None);
+        assert_eq!(called("ns_runtime::jit::cut::cut:"), None);
     }
 
     /// The header of stage 2's push: built on the stack by a qword, a byte

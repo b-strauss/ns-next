@@ -318,11 +318,11 @@ impl ScopeFacts {
 
 /// The scratch registers a template uses, by role.
 #[derive(Clone, Copy)]
-struct TemplateRegisters {
+pub(super) struct TemplateRegisters {
     dividend: Register,
     remainder: Register,
-    first: Register,
-    second: Register,
+    pub(super) first: Register,
+    pub(super) second: Register,
     third: Register,
 }
 
@@ -502,7 +502,7 @@ impl BodyAssembler {
     /// the safepoint, so that a loop that makes no send still reaches one;
     /// its poll exits at `target`, where the interpreter takes the
     /// safepoint (`vm::run_stretch`'s `jump_to!`).
-    fn jump_to(&mut self, target: u32) {
+    pub(super) fn jump_to(&mut self, target: u32) {
         if target <= self.program_counter {
             self.macro_assembler.count_back_edge();
             self.spend_budget(self.back_jump_distance(target), target, Spend::BackJump);
@@ -517,7 +517,7 @@ impl BodyAssembler {
     /// when it does not hold. A backward jump's poll lies after the last
     /// instruction (`emit_backward_branches`), so that the branch not
     /// taken costs what a forward one's does.
-    fn jump_to_if(&mut self, condition: Condition, target: u32) {
+    pub(super) fn jump_to_if(&mut self, condition: Condition, target: u32) {
         let mut branches = Branches {
             starts: &self.starts,
             backward_branches: &mut self.backward_branches,
@@ -547,7 +547,7 @@ impl BodyAssembler {
 
     /// The scratch registers a template takes: the two a division fixes,
     /// then three others in the roles' order.
-    fn registers(&self) -> TemplateRegisters {
+    pub(super) fn registers(&self) -> TemplateRegisters {
         let [dividend, remainder, first, second, third] =
             self.macro_assembler.roles().template_registers();
         TemplateRegisters {
@@ -594,6 +594,11 @@ impl BodyAssembler {
     /// The receiver of the code being lowered: its frame's header word.
     pub(super) fn receiver_operand(&self) -> Operand {
         self.operand(crate::heap::Heap::receiver_register(self.argument_count))
+    }
+
+    /// The closure the block being lowered runs: its frame's header word.
+    pub(super) fn closure_operand(&self) -> Operand {
+        self.operand(crate::heap::Heap::operand_register(self.argument_count))
     }
 
     /// The current class of the code being lowered: its frame's header
@@ -1169,23 +1174,31 @@ impl BodyAssembler {
     /// (`stubs::assemble_cut_stub`), handed the program counter, which
     /// returns only when the cut cannot carry the return out, having
     /// changed nothing, and then an exit that re-executes the instruction,
-    /// so that the interpreter's unwinder carries it. A debug build reads
-    /// the value's register first, which refuses a dead one as the
-    /// interpreter's read does; the cut reads the value itself. Nothing is
-    /// stored into the frame: the cut records the program counter of a
+    /// so that the interpreter's unwinder carries it. In a block the
+    /// operands are the closure the frame runs and the value returned, both
+    /// handed over in the machine words, so that the cut reads neither from
+    /// the frame. Nothing is stored into the frame: the cut records the
+    /// program counter of a
     /// frame it divorces. The call's return address is recorded nowhere:
     /// the stub hands its leaves this frame in a register and they walk
     /// from its caller's return address outwards, no leaf of it runs
     /// Newspeak code or can collect, and it returns here only for the exit,
     /// which hands over an address of its own.
-    fn non_local_return(&mut self, register: u16) -> Lowering {
+    fn non_local_return(&mut self, operands: Operands<'_>) -> Lowering {
         let program_counter = self.program_counter;
+        let TemplateRegisters { first, second, .. } = self.registers();
         let macro_assembler = &mut self.macro_assembler;
         let roles = macro_assembler.roles();
-        #[cfg(debug_assertions)]
-        macro_assembler.load_frame_register(roles.leaf_result, register);
-        #[cfg(not(debug_assertions))]
-        let _ = register;
+        // The operand of any other body's frame is no closure and may never
+        // have been written; the cut answers its exit by the body alone.
+        if self.role == BodyRole::Block {
+            let [closure, value] = operands.read();
+            let handed = [
+                macro_assembler.operand_in_register(closure, first),
+                macro_assembler.operand_in_register(value, second),
+            ];
+            macro_assembler.hand_leaf_operands(handed);
+        }
         let stub = macro_assembler.block_word(super::stubs::BlockWord::CutStub);
         let assembler = macro_assembler.assembler();
         assembler.move_immediate(roles.leaf_result, u64::from(program_counter));
@@ -1218,55 +1231,6 @@ impl BodyAssembler {
         self.call_returns
             .push((return_address, self.program_counter));
         self.macro_assembler.adjust_depth_count(-depth);
-    }
-
-    /// `SendMirror` of a leaf-safe row: the mirror leaf's call, which runs
-    /// the send as `vm::send_mirror` does and writes its destination itself
-    /// (`leaves::mirror`), then on at the next instruction when it ran the
-    /// send, at `failure` when the row's leaf declined, and an exit that
-    /// re-executes the send, nothing written, for anything else.
-    fn send_mirror(&mut self, failure: u32) {
-        let program_counter = self.program_counter;
-        let frame = self.macro_assembler.roles().frame;
-        self.macro_assembler.call_leaf(
-            Leaf::Mirror.index(),
-            [
-                LeafArgument::Register(frame),
-                LeafArgument::Immediate(u64::from(program_counter)),
-                LeafArgument::CodeAddress,
-            ],
-        );
-        let answer = self.macro_assembler.roles().leaf_result;
-        // The program counter, which the interpreter stores before the
-        // row's leaf decides, is stored on both paths that go on, after the
-        // exit: no leaf-safe row reads it.
-        self.macro_assembler
-            .assembler()
-            .compare_immediate(answer, MIRROR_FAILED);
-        let declined = if self.reifies {
-            let declined = self.macro_assembler.assembler().label();
-            self.macro_assembler
-                .assembler()
-                .jump_if(Condition::Equal, declined);
-            Some(declined)
-        } else {
-            self.jump_to_if(Condition::Equal, failure);
-            None
-        };
-        self.macro_assembler
-            .assembler()
-            .compare_immediate(answer, 0);
-        self.macro_assembler
-            .exit_if(Condition::NotEqual, ExitKind::Reexecute, program_counter);
-        if let Some(declined) = declined {
-            sends::store_program_counter(self);
-            let ran = self.macro_assembler.assembler().label();
-            self.macro_assembler.assembler().jump(ran);
-            self.macro_assembler.assembler().bind(declined);
-            sends::store_program_counter(self);
-            self.jump_to(failure);
-            self.macro_assembler.assembler().bind(ran);
-        }
     }
 
     /// What every lowering of the instruction being lowered ends with, as
@@ -1339,7 +1303,11 @@ impl BodyAssembler {
 
 /// The call of the instruction at `program_counter`'s own leaf `leaf` with
 /// the operand `operand` holds and no further one.
-fn instruction_leaf(leaf: Leaf, operand: Register, program_counter: u32) -> InstructionLeaf {
+pub(super) fn instruction_leaf(
+    leaf: Leaf,
+    operand: Register,
+    program_counter: u32,
+) -> InstructionLeaf {
     InstructionLeaf {
         leaf: leaf.index(),
         arguments: leaf_arguments(LeafArgument::Register(operand), program_counter),
@@ -1351,21 +1319,13 @@ fn instruction_leaf(leaf: Leaf, operand: Register, program_counter: u32) -> Inst
 /// and the program counter and an address in the code, which name the
 /// instruction and its body to the leaf and to the profile
 /// (`leaves::counting`).
-fn leaf_arguments(operand: LeafArgument, program_counter: u32) -> [LeafArgument; 3] {
+pub(super) fn leaf_arguments(operand: LeafArgument, program_counter: u32) -> [LeafArgument; 3] {
     [
         operand,
         LeafArgument::Immediate(u64::from(program_counter)),
         LeafArgument::CodeAddress,
     ]
 }
-
-/// The mirror leaf's answer for a row's decline (`leaves::FAILED`), as an
-/// immediate operand.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the answer is a small constant"
-)]
-const MIRROR_FAILED: i32 = super::leaves::FAILED as i32;
 
 /// The displacement of an `Array`'s element `index` from its offset.
 fn element_displacement(index: u16) -> i32 {
@@ -1550,8 +1510,8 @@ pub(crate) fn compile(
 /// The machine code of `code`'s first instruction alone, its operands where
 /// `displaced` has them, in an inlined scope of optimized code whose
 /// register 0 lies `shift` words up, or, at 0, as baseline code; then the
-/// exit at the next program counter, at which every other instruction's code
-/// starts too. `role` is the body's. Entered at its first instruction, in a
+/// code of every other instruction, an exit at its program counter. `role`
+/// is the body's. Entered at its first instruction, in a
 /// frame whose slots hold the operands: those `displaced` has in machine
 /// registers are loaded first.
 #[cfg(test)]
@@ -1588,20 +1548,27 @@ pub(super) fn compile_displaced(
     let lowering = lower(&code.instruction(0), &mut body);
     body.finish_lowering(lowering);
     body.macro_assembler.shift_frame(-i32::from(shift));
-    for next in body.starts.clone().into_iter().skip(1) {
+    for (next, program_counter) in body.starts.clone().into_iter().zip(0..).skip(1) {
         body.macro_assembler.assembler().bind(next);
+        body.macro_assembler
+            .exit(ExitKind::Reexecute, program_counter);
     }
-    body.macro_assembler.exit(ExitKind::Reexecute, 1);
+    let words = body.macro_assembler.body_words_label();
+    let word_bytes =
+        u32::try_from(body.macro_assembler.body_word_count() * 8).map_err(|_| Refusal::ZoneFull)?;
     let finished = body
         .macro_assembler
         .finish_annotated()
         .map_err(|error| Refusal::Unassembled(Some(error)))?;
+    let words = words
+        .and_then(|label| finished.assembled.label_offsets[label.index()])
+        .map(|start| start..start + word_bytes);
     Ok(BaselineBody {
         map: program_counter_map(&finished.assembled, &body.starts, &body.call_returns),
         code: finished.assembled,
         exits_at_once: false,
         reifies: false,
-        words: None,
+        words,
         instructions_end: finished.instructions_end,
         twin_transfers: Vec::new(),
         budget_word: None,
@@ -1900,12 +1867,21 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         // serves only a method whose fast path it is; every other row's
         // send the interpreter's.
         Instruction::SendMirror {
-            primitive, failure, ..
+            primitive,
+            mirror_register,
+            subject_register,
+            argument_base,
+            argument_sources,
+            destination,
+            failure,
         } => match mirror_entry(*primitive).machine_call {
-            MachineCall::Leaf | MachineCall::Stub(_) => {
-                body.send_mirror(*failure);
-                Lowering::Transfer
-            }
+            MachineCall::Leaf | MachineCall::Stub(_) => sends::send_mirror(
+                body,
+                [*mirror_register, *subject_register],
+                (*argument_base, argument_sources),
+                *destination,
+                *failure,
+            ),
             MachineCall::Exit => Lowering::Exit,
         },
         // The initializers' invocations, each a compiled call of the body
@@ -1998,7 +1974,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             *depth,
             *index,
             closures::OuterAccess::Load {
-                destination: *destination,
+                destination: body.result_operand(*destination),
             },
         ),
         Instruction::StoreOuterLocal {
@@ -2009,11 +1985,23 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             body,
             *depth,
             *index,
-            closures::OuterAccess::Store { source: *source },
+            closures::OuterAccess::Store {
+                source: body.operand(*source),
+            },
         ),
         // Non-local return, cut by machine code where it can be
         // (`jit::cut`).
-        Instruction::NonLocalReturn { register } => body.non_local_return(*register),
+        Instruction::NonLocalReturn { register } => {
+            let reads = [body.closure_operand(), body.operand(*register)];
+            body.non_local_return(Operands {
+                reads: if body.role == BodyRole::Block {
+                    &reads
+                } else {
+                    &[]
+                },
+                result: None,
+            })
+        }
         // The own-slot instructions, each through the recorded guard
         // (`BodyAssembler::own_slot`).
         Instruction::InitializeSlot { source, own_index }
@@ -2055,11 +2043,23 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         Instruction::MakeFuture {
             destination,
             closure,
-        } => closures::make_future(body, *destination, *closure),
+        } => closures::make_future(
+            body,
+            Operands {
+                reads: &[body.operand(*closure)],
+                result: Some(body.result_operand(*destination)),
+            },
+        ),
         Instruction::ResolveFuture {
             destination,
             source,
-        } => closures::resolve_future(body, *destination, *source),
+        } => closures::resolve_future(
+            body,
+            Operands {
+                reads: &[body.operand(*source)],
+                result: Some(body.result_operand(*destination)),
+            },
+        ),
         // An error, which the interpreter raises: an exit in every stage.
         Instruction::SignalNonBoolean { .. } => Lowering::Exit,
     }

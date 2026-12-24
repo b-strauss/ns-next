@@ -28,7 +28,7 @@
 use crate::builtins::collections;
 use crate::builtins::primitive::{CollectionPrimitive, MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CachedSendKind, CompactInstruction, CompiledCode, Instruction};
-use crate::heap::{ActivationReference, ArgumentSlots, Heap, Word, register_number};
+use crate::heap::{Heap, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer, SendFacts};
 use crate::interpreter::instantiate::{FeedbackSlot, initialize_checked_slot};
 use crate::interpreter::literals::loaded_literal_object;
@@ -41,7 +41,7 @@ use crate::mixin::DispatchId;
 use crate::trace_events::ProfileKind;
 use crate::trace_events::profile::Noted;
 use crate::types::Value;
-use crate::vm::{argument_window, make_future_into};
+use crate::vm::future_of;
 
 use super::cut::{cut, cut_frame};
 use super::macro_assembler::{LeafIndex, Spend};
@@ -322,7 +322,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
             // A leaf is called from an installed body, so this always
             // finds one.
             let (code, program_counter) = site()?;
-            let primitive = send_mirror_primitive(&code, program_counter);
+            let (primitive, _) = mirror_send(&code, program_counter);
             (
                 ProfileKind::Mirror(primitive),
                 Some((code, program_counter)),
@@ -388,16 +388,28 @@ fn count_after(
 }
 
 /// The row of the `SendMirror` at `program_counter` of `code`, which the
-/// mirror leaf runs.
-fn send_mirror_primitive(code: &CompiledCode, program_counter: usize) -> MirrorPrimitive {
-    match code.slot(program_counter) {
-        CompactInstruction::SendMirror { primitive, .. } => primitive,
-        CompactInstruction::Wide { index } => match code.body().wide(index as usize) {
-            Instruction::SendMirror { primitive, .. } => *primitive,
+/// mirror leaf runs, and how many arguments the send gives it.
+#[inline(always)]
+fn mirror_send(code: &CompiledCode, program_counter: usize) -> (MirrorPrimitive, u16) {
+    let body = code.body();
+    let (primitive, count) = match code.slot(program_counter) {
+        CompactInstruction::SendMirror {
+            primitive, site, ..
+        } => {
+            let site = body.mirror_site(usize::from(site));
+            (primitive, site.arguments().len())
+        }
+        CompactInstruction::Wide { index } => match body.wide(index as usize) {
+            Instruction::SendMirror {
+                primitive,
+                argument_sources,
+                ..
+            } => (*primitive, argument_sources.len()),
             other => unreachable!("internal: the mirror leaf is handed {other:?}"),
         },
         other => unreachable!("internal: the mirror leaf is handed {other:?}"),
-    }
+    };
+    (primitive, register_number(count))
 }
 
 /// The dispatch id of the receiver a send's stub handed over in the
@@ -461,10 +473,6 @@ const DONE: u64 = 0;
 /// itself. One that answers a word refuses with `Word::NO_VALUE_BITS`,
 /// which is no value's.
 const REFUSED: u64 = 1;
-/// What `mirror` answers when the row's leaf declined, so that the send
-/// goes on at its failure block.
-pub(super) const FAILED: u64 = 2;
-
 /// The generic leaf: does the work of the straight-line instruction at
 /// `arguments[1]`, a program counter, of the body `arguments[2]`, an
 /// address inside it, names, on the operands its template hands over, and
@@ -493,8 +501,8 @@ pub(super) const FAILED: u64 = 2;
 ///
 /// A `MakeFuture` the inline bump does not make -- the heap's first future,
 /// which sets the flag every check for a future reads, one past eden's
-/// limit, and one of an operand that is no closure -- runs in its frame
-/// instead, whose register 0 is at `arguments[0]` (`future_in_its_frame`).
+/// limit, and one of an operand that is no closure -- answers its future's
+/// word, or refuses as the rest do (`make_future`).
 ///
 /// # Panics
 ///
@@ -521,15 +529,7 @@ fn step(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         CompactInstruction::LoadEnclosingObject { depth, .. } => {
             load_enclosing_object(mutator, operand, depth)
         }
-        CompactInstruction::MakeFuture {
-            destination,
-            closure,
-        } => future_in_its_frame(
-            mutator,
-            (operand, program_counter, code_address),
-            u16::from(destination),
-            u16::from(closure),
-        ),
+        CompactInstruction::MakeFuture { .. } => make_future(mutator, operand),
         CompactInstruction::Wide { index: wide } => match code.body().wide(wide as usize) {
             Instruction::LoadLiteral { .. } => loaded_literal(mutator, &code, index),
             Instruction::InitializeSlot { own_index, .. } => {
@@ -542,15 +542,7 @@ fn step(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             Instruction::LoadEnclosingObject { depth, .. } => {
                 load_enclosing_object(mutator, operand, *depth)
             }
-            Instruction::MakeFuture {
-                destination,
-                closure,
-            } => future_in_its_frame(
-                mutator,
-                (operand, program_counter, code_address),
-                *destination,
-                *closure,
-            ),
+            Instruction::MakeFuture { .. } => make_future(mutator, operand),
             other => unreachable!("internal: the generic leaf is handed {other:?}"),
         },
         other => unreachable!("internal: the generic leaf is handed {other:?}"),
@@ -616,21 +608,13 @@ fn load_enclosing_object(mutator: &mut Mutator<'_>, receiver: u64, depth: u16) -
     mutator.heap.machine_word_of(enclosing)
 }
 
-/// `step`'s `MakeFuture`, run by the interpreter's own effect function in
-/// the frame whose register 0, program counter and code address `frame`
-/// is (`materialize::leaf_frame`), whose registers it reads and writes.
-/// Answers `DONE`, or `REFUSED` where the interpreter raises an error.
-fn future_in_its_frame(
-    mutator: &mut Mutator<'_>,
-    (frame_address, program_counter, code_address): (u64, u32, u64),
-    destination: u16,
-    closure: u16,
-) -> u64 {
-    let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    let made = make_future_into(mutator, frame.activation, destination, closure);
-    let answer = if made.is_ok() { DONE } else { REFUSED };
-    materialize::release_leaf_frame(mutator, frame);
-    answer
+/// `step`'s `MakeFuture` of the operand whose word is `operand`.
+#[inline(always)]
+fn make_future(mutator: &mut Mutator<'_>, operand: u64) -> u64 {
+    let operand = mutator.heap.machine_value(operand);
+    future_of(mutator, operand).map_or(Word::NO_VALUE_BITS, |future| {
+        mutator.heap.machine_word_of(future)
+    })
 }
 
 /// `Leaf::OwnSlots`: the cold half of `check_own_slots`
@@ -798,10 +782,11 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 
 /// The forcing leaf, which `ResolveFuture`'s template calls for a future
 /// it does not see through inline (`jit::closures::resolve_future`):
-/// decides the instruction at `arguments[1]`, the program counter, of the
-/// frame `arguments[0]` and `arguments[2]` name, as for `step`, as the
+/// decides the instruction whose operand is `arguments[0]` as the
 /// interpreter's `vm::resolve_future` does (`Mutator::forcing`), and acts
-/// on nothing. For the future's `resolve`, it counts the callee's entry as
+/// on nothing; the program counter and the address in the code after it
+/// name the instruction to the profile alone (`counting`). For the
+/// future's `resolve`, it counts the callee's entry as
 /// the miss leaf does, compiling and installing it at its second
 /// (`jit::note_entry_by_call`), and answers its machine entry, the future
 /// and its class handed over in the machine words as the callee's
@@ -811,28 +796,8 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// `resolve` without machine code, so that the exit after the call
 /// re-executes the instruction and the interpreter pushes it.
 fn forcing(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
-    let Ok(program_counter) = u32::try_from(program_counter) else {
-        unreachable!("internal: a program counter fits 32 bits");
-    };
-    let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    let answer = forcing_in(mutator, frame.activation, program_counter as usize);
-    materialize::release_leaf_frame(mutator, frame);
-    answer
-}
-
-/// `forcing`, in `activation`.
-fn forcing_in(
-    mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    program_counter: usize,
-) -> u64 {
-    let register_base = mutator.heap.activation_register_base(activation);
-    let code = mutator.heap.activation_code(activation);
-    let Instruction::ResolveFuture { source, .. } = code.instruction(program_counter) else {
-        unreachable!("internal: the forcing leaf is handed a ResolveFuture");
-    };
-    let value = mutator.heap.register(register_base, source);
+    let [operand, ..] = arguments;
+    let value = mutator.heap.machine_value(operand);
     let decided = match mutator.as_future(value) {
         Some(future) => mutator.forcing(future),
         None => Step::Value(value),
@@ -919,10 +884,10 @@ fn act(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     }
     let facts = sending(mutator, callee_address, return_address);
     let count = register_number(facts.send.argument_count);
-    let Some(values) = PlacedArguments::read(&mutator.heap, callee_address, count) else {
+    let mut room = PlacedArguments::room();
+    let Some(values) = room.read(&mutator.heap, callee_address, count) else {
         return Word::NO_VALUE_BITS;
     };
-    let values = values.as_slice();
     inline_cache::act_at(mutator, &facts, Arguments::Values(&values))
         .map_or(Word::NO_VALUE_BITS, |value| {
             mutator.heap.machine_word_of(value)
@@ -997,11 +962,10 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     };
     let row = MirrorPrimitive::from_index(row);
     let receiver = mutator.heap.machine_callee_receiver();
-    let Some(values) = PlacedArguments::read(&mutator.heap, callee_address, site.argument_count)
-    else {
+    let mut room = PlacedArguments::room();
+    let Some(values) = room.read(&mutator.heap, callee_address, site.argument_count) else {
         return Word::NO_VALUE_BITS;
     };
-    let values = values.as_slice();
     let given = Arguments::Values(&values);
     let answer = if mirror_entry(row).primitive
         == Primitive::Collection(CollectionPrimitive::Allocate)
@@ -1013,15 +977,12 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         // records at the top activation's send.
         if collections::allocation_declines_inline(&mutator.heap, receiver, values.first().copied())
         {
-            let (_, running) = running_at_return(mutator, return_address);
-            inline_cache::note_declined_send(
-                mutator,
-                &running.code,
-                running.feedback_base,
-                site.program_counter as usize,
-            );
+            note_declined_at_return(mutator, return_address, site.program_counter as usize);
         }
-        collections::allocate_for_machine_code(mutator, receiver, site.selector, given)
+        match collections::allocate_for_machine_code(mutator, receiver, site.selector, given) {
+            Some(Ok(value)) => Some(value),
+            _ => None,
+        }
     } else {
         mirror::execute_method_for_machine_code(mutator, row, receiver, site.selector, given)
     };
@@ -1034,50 +995,70 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// own frame's words; more are collected in a vector.
 const FEW_ARGUMENTS: usize = 4;
 
-/// The arguments of a call machine code makes, read off its callee's slots,
-/// where the call placed them: what a leaf runs a target on, without a
-/// frame of the sender. No leaf collects, so
-/// that they stay what the slots hold.
+/// The arguments of a call machine code makes, read off the words they lie
+/// in -- its callee's slots, where the call placed them, or, for a mirror
+/// send, wherever its template says: what a leaf runs a target on, without
+/// a frame of the sender. No leaf collects, so that they stay what the words
+/// hold. The leaf keeps the room for them and they are read into it
+/// (`read`), never answered by value: moved, each word just stored would be
+/// loaded back in pairs, which no store forwards.
 struct PlacedArguments<'gc> {
     few: [Value<'gc>; FEW_ARGUMENTS],
-    count: usize,
     /// All of them, where they are more than `few` holds.
     many: Vec<Value<'gc>>,
 }
 
 impl<'gc> PlacedArguments<'gc> {
-    /// The `count` arguments from the callee's register 0 at
-    /// `callee_address` on, or `None` where they do not lie in the
-    /// activation stack.
-    fn read(heap: &Heap<'gc>, callee_address: u64, count: u16) -> Option<PlacedArguments<'gc>> {
-        let argument =
-            |position: u16| heap.machine_frame_value(callee_address + u64::from(position) * 8);
-        let mut placed = PlacedArguments {
+    fn room() -> PlacedArguments<'gc> {
+        PlacedArguments {
             few: [Value::nil(); FEW_ARGUMENTS],
-            count: usize::from(count),
             many: Vec::new(),
-        };
-        if placed.count > FEW_ARGUMENTS {
-            placed.many = (0..count).map(argument).collect::<Option<_>>()?;
-        } else {
-            for (position, value) in (0..count).zip(&mut placed.few) {
-                *value = argument(position)?;
-            }
         }
-        Some(placed)
     }
 
-    fn as_slice(&self) -> &[Value<'gc>] {
-        if self.count > FEW_ARGUMENTS {
-            &self.many
-        } else {
-            &self.few[..self.count]
+    /// The `count` arguments from the word at `address` on, or `None` where
+    /// they do not lie in the activation stack.
+    #[inline(always)]
+    fn read(&mut self, heap: &Heap<'gc>, address: u64, count: u16) -> Option<&[Value<'gc>]> {
+        let Some(few) = self.few.get_mut(..usize::from(count)) else {
+            self.many = many_arguments(heap, address, count)?;
+            return Some(&self.many);
+        };
+        for (position, value) in (0..count).zip(&mut *few) {
+            *value = heap.machine_frame_value(address + u64::from(position) * 8)?;
         }
+        Some(few)
     }
+}
+
+/// `PlacedArguments::read` of more arguments than a leaf holds itself.
+#[cold]
+#[inline(never)]
+fn many_arguments<'gc>(heap: &Heap<'gc>, address: u64, count: u16) -> Option<Vec<Value<'gc>>> {
+    (0..count)
+        .map(|position| heap.machine_frame_value(address + u64::from(position) * 8))
+        .collect()
+}
+
+/// Records that the inlined allocation declined at the send at
+/// `program_counter` of the code the call that returns to `return_address`
+/// is in. Out of line, so that the leaf that found it so pays nothing for
+/// finding that code on every other call.
+#[cold]
+#[inline(never)]
+fn note_declined_at_return(mutator: &mut Mutator<'_>, return_address: u64, program_counter: usize) {
+    let (_, running) = running_at_return(mutator, return_address);
+    inline_cache::note_declined_send(
+        mutator,
+        &running.code,
+        running.feedback_base,
+        program_counter,
+    );
 }
 
 /// The code the call that returns to `return_address` is in, and the body
 /// it is installed with.
+#[inline(always)]
 fn running_at_return(mutator: &Mutator<'_>, return_address: u64) -> (Installed, RunningCode) {
     let address = materialize::return_address_of(return_address);
     let Some(installed) = mutator.jit.body_of(address) else {
@@ -1094,6 +1075,7 @@ fn running_at_return(mutator: &Mutator<'_>, return_address: u64) -> (Installed, 
 /// `super` send the current class of that code
 /// (`materialize::current_class_at`), which only a send no cell or stub
 /// decided needs in Rust. Reads no operand of the send and writes nothing.
+#[inline(always)]
 fn sending<'gc>(
     mutator: &mut Mutator<'gc>,
     callee_address: u64,
@@ -1129,95 +1111,36 @@ fn sending<'gc>(
 }
 
 /// The leaf of a `SendMirror` of a leaf-safe row: the instruction at
-/// `arguments[1]`, the program counter, of the frame `arguments[0]` and
-/// `arguments[2]` name, as for `step`, run as the interpreter's
-/// `vm::send_mirror` runs it -- its arguments placed by `argument_window`,
-/// the leaf run by `mirror::send_inlined_for_machine_code` -- answering
-/// `DONE` with the leaf's value in the instruction's destination,
-/// `FAILED` with nothing written when the leaf declined, so that the code
-/// goes on at the failure block, and `REFUSED` for anything else, the
-/// destination unwritten, so that the exit after the call re-executes the
-/// instruction and the interpreter runs it. Arguments that are not
-/// consecutive registers are placed into the send's argument slots
-/// before the row's leaf runs, as the interpreter places them, so a
-/// decline or a refusal may leave those slots written: nothing reads a
-/// send's slots after it but the send itself, which the interpreter
-/// re-executes, so the refusal still changed nothing the program sees.
+/// `arguments[1]`, the program counter, of the body `arguments[2]`, an
+/// address inside it, names, as for `step`, run as the interpreter's
+/// `vm::send_mirror` runs it (`mirror::send_inlined_for_machine_code`): on
+/// the mirror and the subject, handed over in the machine words, and the
+/// arguments, which lie one after another from the address `arguments[0]`
+/// on. Answers the leaf's value, `Word::ROW_DECLINED_BITS` when the leaf
+/// declined, so that the code goes on at the failure block, and
+/// `Word::NO_VALUE_BITS` for anything else, so that the exit after the call
+/// re-executes the instruction and the interpreter runs it. Writes no word
+/// of a frame.
 fn mirror(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [frame_address, program_counter, code_address] = arguments;
-    let Ok(program_counter) = u32::try_from(program_counter) else {
+    let [arguments_address, program_counter, code_address] = arguments;
+    let Ok(program_counter) = usize::try_from(program_counter) else {
         unreachable!("internal: a program counter fits 32 bits");
     };
-    let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    let answer = mirror_in(mutator, frame.activation, program_counter as usize);
-    materialize::release_leaf_frame(mutator, frame);
-    answer
-}
-
-/// `mirror`, in `activation`.
-fn mirror_in(
-    mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    program_counter: usize,
-) -> u64 {
-    let register_base = mutator.heap.activation_register_base(activation);
-    let code = mutator.heap.activation_code(activation);
-    let body = code.body();
-    let (primitive, mirror, subject, argument_base, sources, destination) =
-        match code.slot(program_counter) {
-            CompactInstruction::SendMirror {
-                destination,
-                mirror,
-                subject,
-                primitive,
-                site,
-            } => {
-                let site = body.mirror_site(usize::from(site));
-                (
-                    primitive,
-                    u16::from(mirror),
-                    u16::from(subject),
-                    site.argument_base(),
-                    site.arguments(),
-                    u16::from(destination),
-                )
-            }
-            CompactInstruction::Wide { index } => match body.wide(index as usize) {
-                Instruction::SendMirror {
-                    primitive,
-                    mirror_register,
-                    subject_register,
-                    argument_base,
-                    argument_sources,
-                    destination,
-                    ..
-                } => (
-                    *primitive,
-                    *mirror_register,
-                    *subject_register,
-                    *argument_base,
-                    argument_sources.as_slice(),
-                    *destination,
-                ),
-                other => unreachable!("internal: the mirror leaf is handed {other:?}"),
-            },
-            other => unreachable!("internal: the mirror leaf is handed {other:?}"),
-        };
-    let mirror = mutator.heap.register(register_base, mirror);
-    let subject = mutator.heap.register(register_base, subject);
-    let window = argument_window(mutator, register_base, argument_base, sources);
-    let arguments = Arguments::Slots(ArgumentSlots::new(
-        register_base,
-        window,
-        register_number(sources.len()),
-    ));
-    match mirror::send_inlined_for_machine_code(mutator, primitive, mirror, subject, arguments) {
-        MachineMirrorAnswer::Value(value) => {
-            mutator.heap.set_register(register_base, destination, value);
-            DONE
-        }
-        MachineMirrorAnswer::Failed => FAILED,
-        MachineMirrorAnswer::Exit => REFUSED,
+    let Some(code) = mutator.jit.code_at_address(code_address) else {
+        unreachable!("internal: a leaf is called from an installed body");
+    };
+    let (primitive, count) = mirror_send(&code, program_counter);
+    let mirror = mutator.heap.machine_leaf_operand(0);
+    let subject = mutator.heap.machine_leaf_operand(1);
+    let mut room = PlacedArguments::room();
+    let Some(values) = room.read(&mutator.heap, arguments_address, count) else {
+        return Word::NO_VALUE_BITS;
+    };
+    let given = Arguments::Values(&values);
+    match mirror::send_inlined_for_machine_code(mutator, primitive, mirror, subject, given) {
+        MachineMirrorAnswer::Value(value) => mutator.heap.machine_word_of(value),
+        MachineMirrorAnswer::Failed => Word::ROW_DECLINED_BITS,
+        MachineMirrorAnswer::Exit => Word::NO_VALUE_BITS,
     }
 }
 
@@ -1347,18 +1270,37 @@ fn spent(mutator: &mut Mutator<'_>, arguments: [u64; 3], spend: Spend) -> u64 {
 /// calls (`jit::sends::return_from`) for a reified frame whose flags say
 /// it retains its registers: the frame whose register 0 machine code
 /// holds at `arguments[0]`, returning at `arguments[1]`, the program
-/// counter, of the body `arguments[2]` names, as for `step`, divorced as
-/// its pop divorces it -- its registers copied into its frame object,
-/// which is remembered when it is old and now holds a young value
-/// (`Heap::divorce_at_machine_return`). It cannot fail: answers 0.
+/// counter, of the body `arguments[2]`, an address inside it, names,
+/// divorced as its pop divorces it -- its registers copied into its frame
+/// object, which is remembered when it is old and now holds a young value
+/// (`Heap::divorce_at_machine_return`). Beside the cut the one leaf that
+/// takes a frame rather than operands: every register is one. It cannot
+/// fail: answers 0.
 fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, program_counter, code_address] = arguments;
     let Ok(program_counter) = u32::try_from(program_counter) else {
         unreachable!("internal: a program counter fits 32 bits");
     };
-    let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    mutator.heap.divorce_at_machine_return(frame.activation);
-    materialize::release_leaf_frame(mutator, frame);
+    let Some(installed) = mutator
+        .jit
+        .body_at_code_address(materialize::return_address_of(code_address))
+    else {
+        unreachable!("internal: a leaf is called from an installed body");
+    };
+    let heap = &mut mutator.heap;
+    let (Some(entry), Some(register_base)) = (
+        heap.top_activation(),
+        heap.position_of_machine_address(frame_address),
+    ) else {
+        unreachable!("internal: a frame's registers lie in the stack, above the entry's");
+    };
+    // The frame the run loop entered machine code at has its header.
+    if Heap::register_base_position(heap.activation_register_base(entry)) == register_base {
+        heap.divorce_at_machine_return(entry);
+        return DONE;
+    }
+    let header = register_base.header(installed.code.argument_count);
+    materialize::divorce_machine_frame(heap, header, &installed, program_counter, false);
     DONE
 }
 

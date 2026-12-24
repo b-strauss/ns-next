@@ -46,9 +46,11 @@ use crate::heap::Heap;
 use crate::heap::machine_words::MachineWord;
 use crate::interpreter::Mutator;
 
-use super::baseline::{BodyAssembler, BodyRole, Lowering, TwinTransfer};
+use super::baseline::{BodyAssembler, BodyRole, Lowering, TwinTransfer, instruction_leaf};
 use super::leaves::Leaf;
-use super::macro_assembler::{LeafArgument, MacroAssembler, ObjectSize};
+use super::macro_assembler::{
+    LeafAnswer, LeafArgument, MacroAssembler, ObjectSize, Operand, Operands,
+};
 use super::sends::{frame_slot, store_program_counter};
 use super::stubs::BlockWord;
 use crate::trace_events::Annotation;
@@ -240,8 +242,8 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
     let frame = roles.frame;
     let nil = Heap::machine_layout().nil_word;
     // A debug build, whose lean prologue writes the reified word nil,
-    // holds the lean frame to being unreified, which no leaf may break
-    // (`materialize::release_leaf_frame`): the store below would otherwise
+    // holds the lean frame to being unreified, which no leaf can break,
+    // since none has a handle of the frame: the store below would otherwise
     // lose the frame object a closure already keeps, and leave it married
     // to an offset its return pops.
     #[cfg(debug_assertions)]
@@ -733,8 +735,8 @@ fn future_field(field: usize) -> i32 {
         + layout.fields_displacement
 }
 
-/// `MakeFuture`: `vm::make_future_into`'s work, with no exit -- the
-/// destination `:=` a new future of the closure in `closure`, as
+/// `MakeFuture`: `vm::future_of`'s work, with no exit -- the
+/// result a new future of the closure the operand is, as
 /// `Mutator::new_future` makes it: bump-allocated under the
 /// `FutureImplementation` header and class word
 /// (`MachineWord::FutureHeader`, `FutureClass`), its computation the
@@ -743,11 +745,12 @@ fn future_field(field: usize) -> i32 {
 /// while the header word is 0, which says no future was made yet, a flag
 /// only Rust sets -- one past eden's limit and an operand that is no
 /// closure are the generic leaf's, which runs the interpreter's own
-/// effect and, for the error, exits with nothing written, so that the
+/// effect and answers the future, or refuses for the error, so that the
 /// interpreter raises it. A closure is told by its format alone, as the
 /// closure stubs tell it: every object of that format carries a
 /// closure's fixed fields, which is all `Heap::is_closure` adds.
-pub(super) fn make_future(body: &mut BodyAssembler, destination: u16, closure: u16) -> Lowering {
+pub(super) fn make_future(body: &mut BodyAssembler, operands: Operands<'_>) -> Lowering {
+    let [closure] = operands.read();
     let layout = Heap::machine_layout();
     let word_count = 1 + crate::interpreter::future::FIELD_COUNT;
     let unresolved = Heap::machine_count_word(
@@ -764,13 +767,12 @@ pub(super) fn make_future(body: &mut BodyAssembler, destination: u16, closure: u
     } = ClosureRegisters::of_assembler(&body.macro_assembler);
     let program_counter = body.program_counter;
     let macro_assembler = &mut body.macro_assembler;
-    let frame = macro_assembler.roles().frame;
     let object_space = macro_assembler.roles().object_space;
-    let (slow, done) = (
+    let (slow, made) = (
         macro_assembler.assembler().label(),
         macro_assembler.assembler().label(),
     );
-    macro_assembler.load_frame_register(value, closure);
+    let value = macro_assembler.operand_in_register(closure, value);
     macro_assembler.jump_unless_object_of_format(value, layout.closure_format, spare, slow);
     macro_assembler.load_machine_words(spare);
     let assembler = macro_assembler.assembler();
@@ -811,31 +813,27 @@ pub(super) fn make_future(body: &mut BodyAssembler, destination: u16, closure: u
         },
         small(unresolved),
     );
-    macro_assembler.store_frame_register(destination, object);
-    macro_assembler.assembler().bind(done);
-    macro_assembler.call_leaf_out_of_line_or_exit(
+    macro_assembler.assembler().bind(made);
+    macro_assembler.store_operand(operands.destination(), object);
+    macro_assembler.call_instruction_leaf_out_of_line(
         slow,
-        Leaf::Step.index(),
-        [
-            LeafArgument::Register(frame),
-            LeafArgument::Immediate(u64::from(program_counter)),
-            LeafArgument::CodeAddress,
-        ],
+        instruction_leaf(Leaf::Step, value, program_counter),
+        LeafAnswer::Register(object),
         program_counter,
-        done,
+        made,
     );
     Lowering::Template
 }
 
-/// `ResolveFuture`: the destination `:=` the value in `source`, seen
+/// `ResolveFuture`: the result the value the operand is, seen
 /// through a future, as `vm::resolve_future` sees it: a value that is no
 /// future -- an immediate, or an object whose class word is not
 /// `FutureImplementation`'s (`MachineWord::FutureClass`), which no program
 /// can subclass -- moved; a resolved future's value loaded, inline. Every
 /// other future -- unresolved, being computed, or with fields no forcing
 /// wrote -- is forced by a compiled call of its `resolve`, above the
-/// frame's window, which the forcing leaf decides (`Leaf::Forcing`) and
-/// whose value is stored into the destination as a send's is
+/// frame's window, which the forcing leaf, handed the operand, decides
+/// (`Leaf::Forcing`) and whose value is stored as a send's is
 /// (`sends::call_decided`): the method computes the future, or signals
 /// its error. A future made by the runtime has its two fields -- the
 /// decoder refuses a record with any other count -- so the template reads
@@ -844,7 +842,8 @@ pub(super) fn make_future(body: &mut BodyAssembler, destination: u16, closure: u
 /// pinned to `FIELD_COUNT` by `a_futures_fields_lie_inside_its_layout`.
 /// A `Transfer`, as an initializer invocation's is: it may make a compiled
 /// call, which pays for entering the body.
-pub(super) fn resolve_future(body: &mut BodyAssembler, destination: u16, source: u16) -> Lowering {
+pub(super) fn resolve_future(body: &mut BodyAssembler, operands: Operands<'_>) -> Lowering {
+    let [source] = operands.read();
     let layout = Heap::machine_layout();
     let resolved = Heap::machine_count_word(
         usize::try_from(crate::interpreter::future::RESOLVED)
@@ -879,7 +878,7 @@ pub(super) fn resolve_future(body: &mut BodyAssembler, destination: u16, source:
             },
         );
     };
-    macro_assembler.load_frame_register(value, source);
+    macro_assembler.load_operand(value, source);
     macro_assembler.load_machine_words(spare);
     macro_assembler.jump_unless_object(value, moved);
     class_word_of(macro_assembler, value);
@@ -919,24 +918,18 @@ pub(super) fn resolve_future(body: &mut BodyAssembler, destination: u16, source:
     );
     assembler.jump_if(Condition::Equal, forced);
     assembler.bind(moved);
-    macro_assembler.store_frame_register(destination, value);
-    let frame = macro_assembler.roles().frame;
+    macro_assembler.store_operand(operands.destination(), value);
     let assembler = macro_assembler.assembler();
     assembler.jump(done);
     assembler.bind(forced);
-    macro_assembler.call_leaf(
-        Leaf::Forcing.index(),
-        [
-            LeafArgument::Register(frame),
-            LeafArgument::Immediate(u64::from(program_counter)),
-            LeafArgument::CodeAddress,
-        ],
-    );
+    // The value seen through the operand may have replaced it by now.
+    let forced = macro_assembler.operand_in_register(source, value);
+    macro_assembler.call_instruction_leaf(instruction_leaf(Leaf::Forcing, forced, program_counter));
     super::sends::call_decided(
         body,
         window_end,
         0,
-        body.result_operand(destination),
+        operands.destination(),
         super::sends::FORCING_CALLEE,
         None,
     );
@@ -980,10 +973,10 @@ pub(crate) fn refill_outer_site(
 /// What an outer-local instruction does with the register it reaches.
 #[derive(Clone, Copy)]
 pub(super) enum OuterAccess {
-    /// `LoadOuterLocal`: the register into the frame's `destination`.
-    Load { destination: u16 },
-    /// `StoreOuterLocal`: the frame's `source` into the register.
-    Store { source: u16 },
+    /// `LoadOuterLocal`: the register into `destination`.
+    Load { destination: Operand },
+    /// `StoreOuterLocal`: `source` into the register.
+    Store { source: Operand },
 }
 
 /// The scratch registers the outer-local template takes, by role.
@@ -1054,7 +1047,7 @@ pub(super) fn outer_local(
     if depth == 0 || body.role != BodyRole::Block {
         let value = OuterRegisters::of_assembler(&body.macro_assembler).value;
         if let OuterAccess::Store { source } = access {
-            body.macro_assembler.load_frame_register(value, source);
+            body.macro_assembler.load_operand(value, source);
         }
         own_local(&mut body.macro_assembler, index, access, value);
         return Lowering::Template;
@@ -1062,7 +1055,7 @@ pub(super) fn outer_local(
     let site = body.macro_assembler.take_body_words(OUTER_SITE_WORDS);
     let registers = OuterRegisters::of_assembler(&body.macro_assembler);
     let layout = Heap::machine_layout();
-    let argument_count = body.argument_count;
+    let closure = body.closure_operand();
     let program_counter = body.program_counter;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -1084,15 +1077,11 @@ pub(super) fn outer_local(
     );
     assembler.bind(start);
     if let OuterAccess::Store { source } = access {
-        macro_assembler.load_frame_register(value, source);
+        macro_assembler.load_operand(value, source);
     }
     // The first hop: the frame the running closure captured.
+    macro_assembler.load_operand(frame, closure);
     let assembler = macro_assembler.assembler();
-    assembler.load(
-        Width::Word64,
-        frame,
-        frame_slot(roles.frame, Heap::operand_register(argument_count)),
-    );
     assembler.add(frame, roles.object_space);
     assembler.load(
         Width::Word64,
@@ -1160,7 +1149,7 @@ fn own_local(
     match access {
         OuterAccess::Load { destination } => {
             macro_assembler.load_frame_register(value, index);
-            macro_assembler.store_frame_register(destination, value);
+            macro_assembler.store_operand(destination, value);
         }
         OuterAccess::Store { .. } => macro_assembler.store_frame_register(index, value),
     }
@@ -1284,7 +1273,7 @@ fn married_local(
                 assembler.jump_if(Condition::Equal, dead);
                 macro_assembler.exit_at(dead, ExitKind::Reexecute, program_counter);
             }
-            macro_assembler.store_frame_register(destination, value);
+            macro_assembler.store_operand(destination, value);
         }
         OuterAccess::Store { .. } => assembler.store(Width::Word64, slot, value),
     }
@@ -1423,10 +1412,7 @@ fn divorced_local(
     assembler.jump(done);
     assembler.bind(none);
     if let OuterAccess::Load { destination } = access {
-        let frame_register = macro_assembler.roles().frame;
-        macro_assembler
-            .assembler()
-            .store_immediate32(frame_slot(frame_register, destination), layout.nil_word);
+        macro_assembler.store_nil(destination);
     }
     macro_assembler.assembler().jump(done);
     macro_assembler.call_leaf_out_of_line(
@@ -1473,7 +1459,7 @@ fn divorced_field(
                     displacement,
                 },
             );
-            macro_assembler.store_frame_register(destination, value);
+            macro_assembler.store_operand(destination, value);
         }
         OuterAccess::Store { .. } => {
             macro_assembler.store_with_barrier(frame, displacement, value, spare);
