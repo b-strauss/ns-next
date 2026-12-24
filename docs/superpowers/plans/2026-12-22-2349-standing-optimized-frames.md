@@ -205,7 +205,7 @@ Three tasks of one form, each a commit with its own review:
 |---|---|---|
 | 9 | `LoadLiteral`, `MakeVector`, `MakeArray`, `LoadVector`, `StoreVector`, `LoadEnclosingObject`, `InitializeSlot`, `InitializeSlotProvisionally`, `LoadOwnSlot`, `ReturnSlotIfFilled`, `AllocateInstance`, `CompleteInstance`, `CheckAppliedClause` | `step`, `own_slots`, `allocate` |
 | 10 | every send, `InitializeInstance`, `InitializeSuperclass`, `InitializeAppliedLevel`, `Return`, `ImplicitReturn` | `initializer`, `decide_miss`, `act` |
-| 11 | `SendMirror`, `NonLocalReturn`, `MakeFuture`, `ResolveFuture`, `LoadOuterLocal`, `StoreOuterLocal`; a `MakeClosure` that retains registers is an exit in optimized code | `mirror`, `mirror_method`, `forcing`, `divorce` |
+| 11 | `SendMirror`, `NonLocalReturn`, `MakeFuture`, `ResolveFuture`, `LoadOuterLocal`, `StoreOuterLocal` | `mirror`, `mirror_method`, `forcing`, `divorce` |
 
 **Files:**
 - Modify: `jit/baseline.rs`, `jit/sends.rs`, `jit/closures.rs`, `jit/cut.rs`, `jit/leaves.rs`, `jit/materialize.rs` (`leaf_frame`, `sender_leaf_frame`), `jit/optimizing/emit.rs`
@@ -310,6 +310,8 @@ The mechanism:
 ---
 
 # Part C: Frames stand
+
+**Before Task 18, a decision of the user's:** what becomes of a block that reads its method's registers by reference. Task 11 was to make its `MakeClosure` an exit in optimized code, on the premise that only the reference lowering makes such blocks. That is false: `test ifTrue: [count:: count + 1]`, where `test` is no Boolean and its class defines `ifTrue:`, makes one in optimized-lowered code, and the exit with the refusals it needs made such a loop 5.7 times slower (0.075 s to 0.43 s, 2026-12-24). Until then such blocks stay as they are; Task 21 (closures made by optimized code) and Task 24 (registers without numbers) need the answer.
 
 ### Task 18: Code that is left and code that is gone
 
