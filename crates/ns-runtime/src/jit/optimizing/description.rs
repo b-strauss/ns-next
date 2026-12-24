@@ -18,10 +18,12 @@
 //! points differ in the innermost scope alone, so that what a caller's
 //! registers take is paid once a send, not once a point inside it.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{BuildHasher, Hash};
 
 use super::metadata::Resumes;
 use crate::bytecode::UnwindMarker;
+use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::CodeId;
 use crate::heap::walk::{PhysicalFrame, StackPosition};
 
@@ -166,40 +168,49 @@ pub(crate) struct Point {
     pub(crate) objects: Vec<VirtualObject>,
 }
 
-/// The tagged words `places` name, those of each block they name among
-/// `objects` and of the blocks it copied with them.
-fn tagged_words_of(
+/// Adds to `map` the tagged words `places` name, those of each block they
+/// name among `objects` and of the blocks it copied with them.
+fn add_tagged_words(
+    map: &mut Vec<u64>,
     places: impl Iterator<Item = DescribedPlace>,
     objects: &[VirtualObject],
-) -> Vec<FrameSlot> {
-    let mut slots = Vec::new();
+) {
     let mut followed = vec![false; objects.len()];
-    let mut pending: Vec<DescribedPlace> = places.collect();
-    while let Some(place) = pending.pop() {
-        match place {
-            DescribedPlace::Tagged(slot)
-            | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
-            | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => slots.push(slot),
-            DescribedPlace::Virtual(number) => {
-                let number = usize::from(number);
-                if !std::mem::replace(&mut followed[number], true) {
-                    let VirtualObject::Block { copied, .. } = &objects[number];
-                    pending.extend(copied.iter().map(|(_, place)| *place));
-                }
+    // The blocks named and not followed yet.
+    let mut pending: Vec<u16> = Vec::new();
+    for place in places {
+        add_tagged_word(map, &mut pending, place);
+    }
+    while let Some(number) = pending.pop() {
+        let number = usize::from(number);
+        if !std::mem::replace(&mut followed[number], true) {
+            let VirtualObject::Block { copied, .. } = &objects[number];
+            for (_, place) in copied {
+                add_tagged_word(map, &mut pending, *place);
             }
-            DescribedPlace::Raw(_)
-            | DescribedPlace::Constant(_)
-            | DescribedPlace::Register(_)
-            | DescribedPlace::FloatRegister(_) => {}
         }
     }
-    slots
+}
+
+/// Adds the tagged word `place` names to `map`, or the block it names to
+/// `pending`.
+fn add_tagged_word(map: &mut Vec<u64>, pending: &mut Vec<u16>, place: DescribedPlace) {
+    match place {
+        DescribedPlace::Tagged(slot)
+        | DescribedPlace::ShadowOrRaw { tagged: slot, .. }
+        | DescribedPlace::ShadowOrFloatRegister { tagged: slot, .. } => add_slot(map, slot),
+        DescribedPlace::Virtual(number) => pending.push(number),
+        DescribedPlace::Raw(_)
+        | DescribedPlace::Constant(_)
+        | DescribedPlace::Register(_)
+        | DescribedPlace::FloatRegister(_) => {}
+    }
 }
 
 impl Point {
-    /// Every tagged word of the frame a place of the point names, but for
-    /// those only a retaining scope needs.
-    fn tagged_slots(&self) -> Vec<FrameSlot> {
+    /// The map of every tagged word of the frame a place of the point
+    /// names, but for those only a retaining scope needs.
+    fn tagged_words(&self) -> Vec<u64> {
         let places = self.scopes.iter().flat_map(|scope| {
             std::iter::once(scope.receiver)
                 .chain(scope.runs)
@@ -211,18 +222,22 @@ impl Point {
                         .map(|(_, slot)| DescribedPlace::Tagged(*slot))
                 }))
         });
-        tagged_words_of(places, &self.objects)
+        let mut map = Vec::new();
+        add_tagged_words(&mut map, places, &self.objects);
+        map
     }
 
     /// For each scope whose run decides whether it retains its registers,
-    /// the word that says so and the tagged words it then needs.
-    fn retained_slots(&self) -> impl Iterator<Item = (NotedWord, Vec<FrameSlot>)> + '_ {
+    /// the word that says so and the map of the tagged words it then needs.
+    fn retained_words(&self) -> impl Iterator<Item = (NotedWord, Vec<u64>)> + '_ {
         self.scopes
             .iter()
             .filter_map(|scope| scope.retained.as_ref())
             .map(|retained| {
                 let places = retained.registers.iter().map(|(_, place)| *place);
-                (retained.noted, tagged_words_of(places, &self.objects))
+                let mut map = Vec::new();
+                add_tagged_words(&mut map, places, &self.objects);
+                (retained.noted, map)
             })
     }
 }
@@ -237,12 +252,6 @@ pub(crate) struct SlotMap<'descriptions> {
 }
 
 impl<'descriptions> SlotMap<'descriptions> {
-    fn holds(self, slot: FrameSlot) -> bool {
-        self.words
-            .get(usize::from(slot.0 / SLOTS_A_WORD))
-            .is_some_and(|word| word >> (slot.0 % SLOTS_A_WORD) & 1 == 1)
-    }
-
     /// The slots, ascending.
     pub(crate) fn slots(self) -> impl Iterator<Item = FrameSlot> + 'descriptions {
         (0_u16..).zip(self.words).flat_map(|(index, word)| {
@@ -710,10 +719,12 @@ fn write_objects(into: &mut Vec<u8>, objects: &[VirtualObject]) {
 #[derive(Default)]
 pub(crate) struct DescriptionWriter {
     written: PointDescriptions,
-    /// Where each record of the stream begins, by its bytes.
-    records: HashMap<Box<[u8]>, u32>,
-    /// Where the maps of an address begin in the pool, by their words.
-    maps: HashMap<Box<[u64]>, u32>,
+    /// Where a record of the stream begins, by the hash of its bytes: the
+    /// last one written of those that have it.
+    records: IdentityMap<u64, u32>,
+    /// Where the maps of an address begin in the pool, by the hash of their
+    /// words, as `records` has it.
+    maps: IdentityMap<u64, u32>,
     /// The record being written.
     scratch: Vec<u8>,
 }
@@ -766,13 +777,7 @@ impl DescriptionWriter {
     fn record(&mut self, write: impl FnOnce(&mut Vec<u8>)) -> u32 {
         self.scratch.clear();
         write(&mut self.scratch);
-        if let Some(start) = self.records.get(self.scratch.as_slice()) {
-            return *start;
-        }
-        let start = u32::try_from(self.written.stream.len()).expect(STREAM_BOUND);
-        self.written.stream.extend_from_slice(&self.scratch);
-        self.records.insert(self.scratch.as_slice().into(), start);
-        start
+        shared_or_added(&mut self.written.stream, &mut self.records, &self.scratch)
     }
 
     /// Where the maps of `point` begin in the pool: that of the words the
@@ -780,19 +785,20 @@ impl DescriptionWriter {
     /// run decides whether it retains its registers that of the words it
     /// then holds beside those, left out where there is none.
     fn maps(&mut self, point: &Point, header: &[FrameSlot]) -> u32 {
-        let always = map_of(
-            point
-                .tagged_slots()
-                .into_iter()
-                .chain(header.iter().copied()),
-        );
+        let mut always = point.tagged_words();
+        for slot in header {
+            add_slot(&mut always, *slot);
+        }
         let retained: Vec<(NotedWord, Vec<u64>)> = point
-            .retained_slots()
-            .map(|(noted, slots)| {
-                let beside = slots
-                    .into_iter()
-                    .filter(|slot| !(SlotMap { words: &always }).holds(*slot));
-                (noted, map_of(beside))
+            .retained_words()
+            .map(|(noted, mut beside)| {
+                for (word, known) in beside.iter_mut().zip(&always) {
+                    *word &= !known;
+                }
+                // A map ends with its last word that is not 0.
+                let end = beside.iter().rposition(|word| *word != 0);
+                beside.truncate(end.map_or(0, |last| last + 1));
+                (noted, beside)
             })
             .filter(|(_, words)| !words.is_empty())
             .collect();
@@ -803,27 +809,46 @@ impl DescriptionWriter {
             words.push(map_head(map.len(), noted));
             words.extend(map);
         }
-        if let Some(start) = self.maps.get(words.as_slice()) {
-            return *start;
-        }
-        let start = u32::try_from(self.written.maps.len()).expect(STREAM_BOUND);
-        self.written.maps.extend_from_slice(&words);
-        self.maps.insert(words.into(), start);
-        start
+        shared_or_added(&mut self.written.maps, &mut self.maps, &words)
     }
 }
 
-/// The map of `slots`: its words up to the last that is not 0.
-fn map_of(slots: impl Iterator<Item = FrameSlot>) -> Vec<u64> {
-    let mut words: Vec<u64> = Vec::new();
-    for slot in slots {
-        let index = usize::from(slot.0 / SLOTS_A_WORD);
-        if index >= words.len() {
-            words.resize(index + 1, 0);
+/// Where `record` begins in `written`: an equal one's place, if the last
+/// record added that `starts` has under its hash is one, or its own at the
+/// end. A record read from its beginning says where it ends, so one is equal
+/// to another where the bytes there are, whatever follows them. Records of
+/// one hash that differ, which only a crafted body has, are written as often
+/// as they come.
+fn shared_or_added<T: Copy + Eq + Hash>(
+    written: &mut Vec<T>,
+    starts: &mut IdentityMap<u64, u32>,
+    record: &[T],
+) -> u32 {
+    let hash = IdentityBuildHasher::default().hash_one(record);
+    let added = u32::try_from(written.len()).expect(STREAM_BOUND);
+    match starts.entry(hash) {
+        Entry::Occupied(last) if written[*last.get() as usize..].starts_with(record) => {
+            return *last.get();
         }
-        words[index] |= 1 << (slot.0 % SLOTS_A_WORD);
+        Entry::Occupied(mut last) => {
+            last.insert(added);
+        }
+        Entry::Vacant(none) => {
+            none.insert(added);
+        }
     }
-    words
+    written.extend_from_slice(record);
+    added
+}
+
+/// Adds `slot` to the map `words`, which ends with its last word that is
+/// not 0.
+fn add_slot(words: &mut Vec<u64>, slot: FrameSlot) {
+    let index = usize::from(slot.0 / SLOTS_A_WORD);
+    if index >= words.len() {
+        words.resize(index + 1, 0);
+    }
+    words[index] |= 1 << (slot.0 % SLOTS_A_WORD);
 }
 
 /// The word before a map of `length` words in the pool, which holds the

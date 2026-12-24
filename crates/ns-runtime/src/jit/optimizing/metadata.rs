@@ -259,7 +259,7 @@ fn chain_at(
     graph: &Graph,
     (scope, program_counter, resumes): (ScopeId, u32, Resumes),
     callee_from: Option<u16>,
-    elsewhere: &HashMap<u16, Location>,
+    elsewhere: &[(u16, Location)],
 ) -> Vec<ScopeAtPoint> {
     let dead_here = graph.dead_at(scope, program_counter);
     let mut chain = Vec::new();
@@ -277,16 +277,18 @@ fn chain_at(
             program_counter,
             resumes,
             offset: owner.offset,
-            locations: (owner.offset..end)
-                .filter(|register| !dead_here.contains(*register))
+            locations: dead_here
+                .outside(owner.offset..end)
                 .map(|register| {
                     let own = register - owner.offset;
                     // A block the exit makes is that whatever holds its
                     // `nil`.
                     let location = match location_of(owner, program_counter, own, callee_from) {
                         Location::FrameWord => {
-                            let other = elsewhere.get(&register).copied();
-                            other.unwrap_or(Location::FrameWord)
+                            let other = elsewhere
+                                .binary_search_by_key(&register, |(other, _)| *other)
+                                .ok();
+                            other.map_or(Location::FrameWord, |index| elsewhere[index].1)
                         }
                         block => block,
                     };
@@ -304,13 +306,14 @@ fn chain_at(
 }
 
 /// Each physical register whose value `point` finds in another place than
-/// its frame word, and the place: the machine register a trap leaves it in
+/// its frame word, ascending, and the place: the machine register a trap leaves it in
 /// (`DirtyPoint::left_in_registers`), or the place of its double
 /// (`DirtyPoint::raw_registers`).
-fn elsewhere(point: &DirtyPoint) -> HashMap<u16, Location> {
+fn elsewhere(point: &DirtyPoint) -> Vec<(u16, Location)> {
     let left = point.left_in_registers().iter();
     let doubles = point.raw_registers.iter();
-    left.map(|(register, _, location)| (*register, *location))
+    let places = left
+        .map(|(register, _, location)| (*register, *location))
         .chain(doubles.map(|(register, _, double, shadow_or_mark)| {
             let location = match (*double, *shadow_or_mark) {
                 (DoubleAt::Slot(slot), false) => Location::RawSlot(slot),
@@ -319,8 +322,14 @@ fn elsewhere(point: &DirtyPoint) -> HashMap<u16, Location> {
                 (DoubleAt::Register(held), true) => Location::ShadowOrFloatRegister(held),
             };
             (*register, location)
-        }))
-        .collect()
+        }));
+    let mut places: Vec<(u16, Location)> = places.collect();
+    places.sort_unstable_by_key(|(register, _)| *register);
+    debug_assert!(
+        places.is_sorted_by(|(last, _), (next, _)| last < next),
+        "internal: a point names one place a register"
+    );
+    places
 }
 
 /// Where the value of the call the point `kind` of `block` makes goes;
@@ -619,7 +628,7 @@ fn entry_point(graph: &Graph) -> InterruptPoint {
             graph,
             (ScopeId::ROOT, program_counter, Resumes::Reexecute),
             None,
-            &HashMap::new(),
+            &[],
         ),
     }
 }
@@ -2382,7 +2391,7 @@ fn interrupt(
     let (scope, program_counter, resumes) = stopped_at(graph, block, kind)?;
     if usize::try_from(program_counter)
         .ok()
-        .is_none_or(|index| index >= graph.scope(scope).dead.before.len())
+        .is_none_or(|index| index >= graph.scope(scope).dead.instruction_count())
     {
         return Err(VerifyError::Unaligned);
     }

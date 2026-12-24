@@ -776,6 +776,11 @@ pub(crate) struct JitSlot {
     /// `optimized` (`docs/design/execution.md`, "Speculation", "The key and
     /// the copies").
     copies: RefCell<Vec<CustomizedCopy>>,
+    /// The body's dead registers at each instruction, which every optimizing
+    /// compile that looks at the body reads, and whether they were found
+    /// while every variable is kept (`optimizing::snapshot::dead_sets_of`):
+    /// a function of the body's instructions and of that alone.
+    dead_sets: RefCell<Option<(bool, optimizing::snapshot::DeadForms)>>,
 }
 
 /// What `JitSlot::optimized` and a copy's row hold for a body without
@@ -903,7 +908,32 @@ impl Default for JitSlot {
             entries_trapped: RefCell::new(Vec::new()),
             optimized_refused: Cell::new(false),
             copies: RefCell::new(Vec::new()),
+            dead_sets: RefCell::new(None),
         }
+    }
+}
+
+impl JitSlot {
+    /// The dead registers the body keeps for the optimizing compiles, found
+    /// under `keeps_every_variable`.
+    pub(crate) fn kept_dead_sets(
+        &self,
+        keeps_every_variable: bool,
+    ) -> Option<optimizing::snapshot::DeadForms> {
+        let kept = self.dead_sets.borrow();
+        kept.as_ref()
+            .filter(|(found_under, _)| *found_under == keeps_every_variable)
+            .map(|(_, forms)| forms.clone())
+    }
+
+    /// Keeps `forms`, found under `keeps_every_variable`, in place of those
+    /// kept before.
+    pub(crate) fn keep_dead_sets(
+        &self,
+        keeps_every_variable: bool,
+        forms: &optimizing::snapshot::DeadForms,
+    ) {
+        *self.dead_sets.borrow_mut() = Some((keeps_every_variable, forms.clone()));
     }
 }
 

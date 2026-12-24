@@ -878,7 +878,7 @@ pub(crate) fn test_tree(
         blocks: std::collections::HashMap::new(),
         callees: callees
             .into_iter()
-            .map(|callee| (callee.code_id, callee))
+            .map(|callee| (callee.code_id, std::sync::Arc::new(callee)))
             .collect(),
         budgets: std::collections::HashMap::new(),
         root_receiver: None,
@@ -1093,7 +1093,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                         facts.push((
                             test_receiver(raw(*callee) * 4 + turn, 0, 2),
                             CalleeFacts::Method {
-                                snapshot: Box::new(fed_callee),
+                                snapshot: std::sync::Arc::new(fed_callee),
                                 level: 0,
                             },
                         ));
@@ -1114,7 +1114,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                         Some((0, false)) => vec![
                             slot(AccessorKind::Getter),
                             CalleeFacts::Method {
-                                snapshot: Box::new(lazy_getter.clone()),
+                                snapshot: std::sync::Arc::new(lazy_getter.clone()),
                                 level: 0,
                             },
                         ],

@@ -4616,7 +4616,7 @@ mod tests {
     #[test]
     fn a_register_dead_at_a_loop_head_keeps_its_phi() {
         let mut snapshot = snapshot_of(a_loop_that_writes_a_register_only_by_a_send());
-        std::sync::Arc::make_mut(&mut snapshot.dead).before[2] = std::iter::once(3..4).collect();
+        std::sync::Arc::make_mut(&mut snapshot.dead).set_before(2, std::iter::once(3..4).collect());
         let graph = build(&snapshot);
         assert_eq!(verify(&graph), Ok(()));
         let head = graph.loop_heads().next().expect("the body loops");
@@ -5769,7 +5769,7 @@ pub(crate) mod inlining_tests {
                 vec![(
                     test_receiver(1, 1, own_slot_base),
                     CalleeFacts::Method {
-                        snapshot: Box::new(callee.clone()),
+                        snapshot: std::sync::Arc::new(callee.clone()),
                         level: 0,
                     },
                 )],

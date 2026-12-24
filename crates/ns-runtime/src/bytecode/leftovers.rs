@@ -286,6 +286,23 @@ impl SortedRanges {
     pub(crate) fn contains(&self, register: u16) -> bool {
         holds(&self.0, register)
     }
+
+    /// The registers of `within` in none of the ranges, ascending.
+    pub(crate) fn outside(&self, within: Range<u16>) -> impl Iterator<Item = u16> + '_ {
+        let first = self.0.partition_point(|range| range.end <= within.start);
+        let ranges = self.0[first..].iter().cloned();
+        let ends = std::iter::once(u16::MAX..u16::MAX);
+        let mut next = within.start;
+        ranges
+            .chain(ends)
+            .map_while(move |range| {
+                let gap = next..range.start.min(within.end);
+                let more = next < within.end;
+                next = next.max(range.end);
+                more.then_some(gap)
+            })
+            .flatten()
+    }
 }
 
 impl std::ops::Deref for SortedRanges {

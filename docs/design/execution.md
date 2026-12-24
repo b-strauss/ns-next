@@ -13534,6 +13534,15 @@ each `IntegerBinary` whether its fallback send's site has cached `Float`
 receivers and no other (`fallback_taken`). The snapshot holds no handle
 (`r[vm.machine.snapshot-holds-no-handle]`) and is `Send`.
 
+A compile snapshots every body it may inline, and the next compile the same
+ones again, so a body keeps its dead registers once a snapshot found them
+(`JitSlot::kept_dead_sets`, `snapshot::dead_sets_of`): they follow from its
+instructions and from whether every variable is kept, which is kept with
+them. A body keeps them only up to `KEPT_RANGES_AN_INSTRUCTION` ranges an
+instruction, so that what a crafted image's bodies keep is linear in their
+instructions, and a compile counts them against what it may hold
+(`RangesLeft`) whether they were kept or found.
+
 **Here the feedback is read as layout**
 (`r[vm.machine.feedback-decides-layout]`), and as each site's executed
 and trapped bits in optimized code's guards ("Speculation", "Guards

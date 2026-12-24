@@ -2912,7 +2912,7 @@ mod tests {
         for candidates in tree.sites.values_mut() {
             for (_, callee) in &mut candidates.arms {
                 if let CalleeFacts::Method { snapshot, .. } = callee {
-                    snapshot.facts.unwind_marker = true;
+                    std::sync::Arc::make_mut(snapshot).facts.unwind_marker = true;
                 }
             }
         }

@@ -369,7 +369,9 @@ fn a_dead_register_where_two_arms_meet() -> Snapshot {
 fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
     let snapshot = a_dead_register_where_two_arms_meet();
     assert!(
-        snapshot.dead.before[5]
+        snapshot
+            .dead
+            .before(5)
             .iter()
             .any(|range| range.contains(&20))
     );
@@ -1102,13 +1104,13 @@ fn a_send_result_kept_in_a_dead_register() -> Snapshot {
     // and nothing in it writes `r20`.
     unrun_site(&mut snapshot, 5, 1);
     unrun_site(&mut snapshot, 10, 2);
-    for dead in std::sync::Arc::make_mut(&mut snapshot.dead)
-        .before
-        .iter_mut()
-        .skip(4)
-    {
+    let count = u32::try_from(snapshot.instructions.len()).expect("a short body");
+    let sets = std::sync::Arc::make_mut(&mut snapshot.dead);
+    for program_counter in 4..count {
+        let mut dead = sets.before(program_counter).to_vec();
         if !dead.iter().any(|range| range.contains(&20)) {
             dead.push(20..21);
+            sets.set_before(program_counter, dead);
         }
     }
     snapshot

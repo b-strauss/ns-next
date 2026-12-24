@@ -2915,9 +2915,10 @@ pub(crate) fn a_method_making(blocks: Vec<Rc<CompiledCode>>) -> CompiledCode {
 // spec: image.untrusted
 #[test]
 fn every_body_there_is_fits_one_compile() {
-    use crate::jit::optimizing::snapshot::{RangesLeft, dead_sets_of};
+    use crate::jit::optimizing::snapshot::{KEPT_RANGES_AN_INSTRUCTION, RangesLeft, dead_sets_of};
     let mut left = RangesLeft::of_a_compile();
-    let (mut bodies, mut held, mut most_tainted) = (0usize, 0usize, 0u64);
+    let (mut bodies, mut held, mut most_tainted) = (0usize, 0u64, 0u64);
+    let mut most_an_instruction = 0u64;
     for_each_body_below(
         &["goldens", "benchmarks", "corpus/modules"],
         |label, code| {
@@ -2926,10 +2927,54 @@ fn every_body_there_is_fits_one_compile() {
             let Some((dead, nilled)) = dead_sets_of(code, false, &mut left) else {
                 panic!("{label} is refused after {bodies} bodies");
             };
-            held += dead.room() + nilled.map_or(0, |nilled| nilled.room());
+            let ranges = dead.range_count() + nilled.map_or(0, |nilled| nilled.range_count());
+            held += ranges;
+            let count = code.instruction_count() as u64;
+            most_an_instruction = most_an_instruction.max(ranges.div_ceil(count.max(1)));
+            assert!(
+                code.jit.kept_dead_sets(false).is_some(),
+                "{label} keeps no sets"
+            );
         },
     );
-    eprintln!("{bodies} bodies hold {held} ranges, at most {most_tainted} tainted in one");
-    assert!(held as u64 <= ANSWER_LIMIT / 2);
+    eprintln!(
+        "{bodies} bodies hold {held} ranges, at most {most_tainted} tainted in one, \
+         {most_an_instruction} an instruction"
+    );
+    assert!(most_an_instruction <= KEPT_RANGES_AN_INSTRUCTION);
+    assert!(held <= ANSWER_LIMIT / 2);
     assert!(bodies > 20_000, "only {bodies} bodies");
+}
+
+/// A body keeps its dead registers for the next compile, and never answers
+/// one that keeps every variable with those of one that does not: that
+/// compile's code would read a register the pre-pass has nilled. A kept
+/// answer is taken off what the compile may hold as a found one is, or a
+/// body met before would pass its bound.
+#[cfg(ns_jit)]
+// spec: image.untrusted
+// spec: vm.activation.debugger-reads-no-dead-register
+#[test]
+fn a_body_keeps_its_dead_registers_apart_by_what_is_kept() {
+    use crate::jit::optimizing::snapshot::{RangesLeft, dead_sets_of};
+    let code = retaining_in_stripes(40);
+    let found = |code: &CompiledCode, keeps_every_variable| {
+        dead_sets_of(code, keeps_every_variable, &mut RangesLeft::of_a_compile())
+            .expect("a small body")
+    };
+    let needed = found(&code.clone(), false);
+    let every = found(&code.clone(), true);
+    assert_ne!(needed, every, "the body has registers it needs no more");
+    for keeps_every_variable in [false, true, true, false, false] {
+        let wanted = if keeps_every_variable {
+            &every
+        } else {
+            &needed
+        };
+        assert_eq!(&found(&code, keeps_every_variable), wanted);
+    }
+    let held = needed.0.range_count() + needed.1.map_or(0, |nilled| nilled.range_count());
+    assert!(code.jit.kept_dead_sets(false).is_some());
+    assert!(dead_sets_of(&code, false, &mut RangesLeft::with(held)).is_some());
+    assert!(dead_sets_of(&code, false, &mut RangesLeft::with(held - 1)).is_none());
 }

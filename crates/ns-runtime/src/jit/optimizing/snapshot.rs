@@ -1259,18 +1259,20 @@ fn super_sends_read_as_never_run() -> bool {
 }
 
 /// For each instruction of a body, the registers a frame needs no more
-/// before it, and in its send (`leftovers::Asked`), from one pass and
-/// without keeping them on the body: a snapshot owns its copy. Not the
+/// before it, and in its send (`leftovers::Asked`), from one pass: what the
+/// snapshots of a body share (`dead_sets_of`). Not the
 /// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
 /// check holds every edge to the dead set at its successor's top, which a
 /// stretch does not follow; the collector's pre-pass nils those registers
 /// in the frame all the same (`graph::nilled_at`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeadSets {
-    pub(crate) before: Vec<Vec<Range<u16>>>,
-    /// Empty for an instruction that pushes no callee, and where nothing is
-    /// dead.
-    in_send: Vec<Vec<Range<u16>>>,
+    /// Every set's ranges, one set after another: for each instruction the
+    /// one before it and then the one in its send, which is empty for an
+    /// instruction that pushes no callee, and where nothing is dead.
+    ranges: Box<[Range<u16>]>,
+    /// Where each of them ends in `ranges`, two an instruction.
+    ends: Box<[u32]>,
 }
 
 /// How many ranges of dead registers one optimizing compile may still take:
@@ -1300,139 +1302,193 @@ impl RangesLeft {
         self.0 = left.unwrap_or(self.0);
         left.is_some()
     }
-
-    /// Takes what `sets` hold.
-    fn charge(&mut self, sets: &DeadSets) {
-        assert!(
-            self.take(sets.range_count()),
-            "internal: a body's sets were held to the ranges left"
-        );
-    }
 }
 
 impl DeadSets {
-    /// The sets of `code`, whose instructions push a callee where `pushes`
-    /// says: as an activation that `retaining` says made a block naming its
-    /// registers by reference needs them, or, for `None`, the tainted
-    /// registers alone, while every variable is kept
-    /// (`Heap::keeps_every_variable`). `None` for a body whose sets are too
-    /// many to hold at once, or too many for what is `left`
-    /// (`leftovers::RegisterSets::answer`).
-    fn of_code(
-        code: &CompiledCode,
-        pushes: &[bool],
-        retaining: Option<bool>,
-        left: &RangesLeft,
-    ) -> Option<DeadSets> {
-        let mut asks = Vec::with_capacity(code.instruction_count() * 2);
-        for (program_counter, pushes) in (0u32..).zip(pushes) {
-            let Some(retaining) = retaining else {
-                asks.push((program_counter, Asked::Tainted));
-                continue;
-            };
-            asks.push((program_counter, Asked::Before { retaining }));
-            if *pushes {
-                asks.push((program_counter, Asked::InSend { retaining }));
-            }
-        }
-        let answers = code.answer_registers_at(&asks, left.0)?;
-        let mut sets = DeadSets {
-            before: vec![Vec::new(); code.instruction_count()],
-            in_send: vec![Vec::new(); code.instruction_count()],
+    /// The sets of a body of `instruction_count` instructions, from the
+    /// answers found for each, ascending by program counter and, for one,
+    /// by what was asked.
+    fn of_answers<'answers>(
+        instruction_count: usize,
+        answers: impl Iterator<Item = (u32, Asked, &'answers [Range<u16>])>,
+    ) -> DeadSets {
+        let mut ranges: Vec<Range<u16>> = Vec::new();
+        let mut ends: Vec<u32> = Vec::with_capacity(instruction_count * 2);
+        let end_of = |ranges: &Vec<Range<u16>>| {
+            u32::try_from(ranges.len()).expect("internal: ANSWER_LIMIT is below 4 Gi")
         };
-        for ((program_counter, asked), registers) in asks.iter().zip(answers) {
-            let found = match asked {
-                Asked::InSend { .. } => &mut sets.in_send,
-                _ => &mut sets.before,
-            };
-            found[*program_counter as usize] = registers;
+        for (program_counter, asked, registers) in answers {
+            let set =
+                program_counter as usize * 2 + usize::from(matches!(asked, Asked::InSend { .. }));
+            // The sets nothing was asked for since the last are empty.
+            ends.resize(set, end_of(&ranges));
+            ranges.extend_from_slice(registers);
+            ends.push(end_of(&ranges));
         }
-        Some(sets)
+        ends.resize(instruction_count * 2, end_of(&ranges));
+        DeadSets {
+            ranges: ranges.into(),
+            ends: ends.into(),
+        }
     }
 
-    /// `registers` before the one instruction of a body, for a test.
+    /// `registers` before each instruction of a body, for a test.
     #[cfg(test)]
-    pub(crate) fn of_one(registers: Vec<Range<u16>>) -> DeadSets {
-        DeadSets {
-            before: vec![registers],
-            in_send: vec![Vec::new()],
+    pub(crate) fn of_each(registers: &[Vec<Range<u16>>]) -> DeadSets {
+        let answers = (0u32..).zip(registers).map(|(program_counter, registers)| {
+            let asked = Asked::Before { retaining: false };
+            (program_counter, asked, registers.as_slice())
+        });
+        DeadSets::of_answers(registers.len(), answers)
+    }
+
+    /// `registers` before the instruction at `program_counter` in place of
+    /// what the sets say, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_before(&mut self, program_counter: u32, registers: Vec<Range<u16>>) {
+        let set = program_counter as usize * 2;
+        let end = self.ends[set] as usize;
+        let start = set
+            .checked_sub(1)
+            .map_or(0, |before| self.ends[before] as usize);
+        let (more, fewer) = (registers.len(), end - start);
+        let mut ranges = std::mem::take(&mut self.ranges).into_vec();
+        ranges.splice(start..end, registers);
+        self.ranges = ranges.into();
+        for end in &mut self.ends[set..] {
+            *end = u32::try_from(*end as usize + more - fewer).expect("a test's ranges are few");
         }
+    }
+
+    /// How many instructions the sets name.
+    pub(crate) fn instruction_count(&self) -> usize {
+        self.ends.len() / 2
     }
 
     /// How many ranges the sets hold together.
     pub(crate) fn range_count(&self) -> u64 {
-        self.before
-            .iter()
-            .chain(&self.in_send)
-            .map(|ranges| ranges.len() as u64)
-            .sum()
+        self.ranges.len() as u64
     }
 
-    /// How many ranges the sets have memory for.
-    #[cfg(test)]
-    pub(crate) fn room(&self) -> usize {
-        self.before
-            .iter()
-            .chain(&self.in_send)
-            .map(Vec::capacity)
-            .sum()
+    /// The set at `index` of `ends`; none for one a test's sets do not have.
+    fn set(&self, index: usize) -> &[Range<u16>] {
+        let Some(end) = self.ends.get(index) else {
+            return &[];
+        };
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.ranges[start as usize..*end as usize]
     }
 
     /// The registers needed no more before the instruction at
     /// `program_counter`; none for one a test's sets do not name.
     pub(crate) fn before(&self, program_counter: u32) -> &[Range<u16>] {
-        self.before
-            .get(program_counter as usize)
-            .map_or(&[], Vec::as_slice)
+        self.set(program_counter as usize * 2)
     }
 
     /// Those needed no more once the callee of the instruction at
     /// `program_counter` runs, never fewer than before it.
     pub(crate) fn in_send(&self, program_counter: u32) -> &[Range<u16>] {
-        match self.in_send.get(program_counter as usize) {
-            Some(registers) if !registers.is_empty() => registers,
-            _ => self.before(program_counter),
+        match self.set(program_counter as usize * 2 + 1) {
+            [] => self.before(program_counter),
+            registers => registers,
         }
     }
 }
+
+/// `Snapshot::dead` and `Snapshot::nilled` of a body.
+pub(crate) type DeadForms = (Arc<DeadSets>, Option<Arc<DeadSets>>);
+
+/// How many ranges an instruction a body's dead registers may come to, both
+/// forms together, for the body to keep them (`JitSlot::keep_dead_sets`), so
+/// that what the bodies of a crafted image keep is linear in their
+/// instructions. Every compiled body the tests know stays below it
+/// (`every_body_there_is_fits_one_compile`).
+pub(crate) const KEPT_RANGES_AN_INSTRUCTION: u64 = 64;
 
 /// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
 /// as the heap says, whose every change frees all optimized code
 /// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
 /// follows the other rule. What they hold, both forms, is taken off `left`;
-/// `None`, and nothing taken, as `DeadSets::of_code` says.
+/// `None`, and nothing taken, for a body whose sets are too many to hold at
+/// once, or too many for what is `left` (`leftovers::RegisterSets::answer`).
+///
+/// The body keeps them for the next compile that looks at it: a compile
+/// takes a snapshot of every body it may inline, the same ones again and
+/// again, and finding their sets afresh took a sixth of the optimizer's
+/// time.
 pub(crate) fn dead_sets_of(
     code: &CompiledCode,
     keeps_every_variable: bool,
     left: &mut RangesLeft,
-) -> Option<(Arc<DeadSets>, Option<Arc<DeadSets>>)> {
+) -> Option<DeadForms> {
+    let ranges_of = |(dead, nilled): &DeadForms| {
+        dead.range_count() + nilled.as_ref().map_or(0, |nilled| nilled.range_count())
+    };
+    let forms = match code.jit.kept_dead_sets(keeps_every_variable) {
+        Some(forms) => forms,
+        None => {
+            let forms = found_dead_sets(code, keeps_every_variable, left)?;
+            let most = code.instruction_count() as u64 * KEPT_RANGES_AN_INSTRUCTION;
+            if ranges_of(&forms) <= most {
+                code.jit.keep_dead_sets(keeps_every_variable, &forms);
+            }
+            forms
+        }
+    };
+    left.take(ranges_of(&forms)).then_some(forms)
+}
+
+/// `dead_sets_of`, from a pass over the body each way, taking nothing off
+/// `left`.
+fn found_dead_sets(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+    left: &RangesLeft,
+) -> Option<DeadForms> {
     let retaining = code
         .body()
         .created_blocks()
         .any(|block| block.code.outer_reach > 0);
-    let form = (!keeps_every_variable).then_some(retaining);
-    // A closure's creation, the one instruction without this form, pushes
-    // nothing.
-    let pushes: Vec<bool> = code
-        .instructions()
-        .iter()
-        .map(|instruction| {
-            SnapshotInstruction::of_unclosed(instruction)
-                .is_some_and(|instruction| instruction.callee() != Callee::None)
-        })
-        .collect();
-    let mut after = RangesLeft(left.0);
-    let dead = DeadSets::of_code(code, &pushes, form, &after)?;
-    after.charge(&dead);
-    let nilled = if form == Some(true) {
-        let nilled = DeadSets::of_code(code, &pushes, Some(false), &after)?;
-        after.charge(&nilled);
-        Some(Arc::new(nilled))
-    } else {
-        None
+    let count = code.instruction_count();
+    let forms: &[bool] = if retaining { &[false, true] } else { &[false] };
+    let mut asks = Vec::with_capacity(count * 2 * forms.len());
+    for (program_counter, instruction) in (0u32..).zip(code.instructions()) {
+        // While every variable is kept, the tainted registers alone
+        // (`Heap::keeps_every_variable`).
+        if keeps_every_variable {
+            asks.push((program_counter, Asked::Tainted));
+            continue;
+        }
+        let before = forms.iter().map(|&retaining| Asked::Before { retaining });
+        asks.extend(before.map(|asked| (program_counter, asked)));
+        // A closure's creation, the one instruction without this form,
+        // pushes nothing.
+        let pushes = SnapshotInstruction::of_unclosed(&instruction)
+            .is_some_and(|instruction| instruction.callee() != Callee::None);
+        if pushes {
+            let in_send = forms.iter().map(|&retaining| Asked::InSend { retaining });
+            asks.extend(in_send.map(|asked| (program_counter, asked)));
+        }
+    }
+    let answers = code.answer_registers_at(&asks, left.0)?;
+    let form = |wanted: bool| {
+        let answers = asks.iter().zip(&answers);
+        let of_form = answers.filter(|((_, asked), _)| match asked {
+            Asked::Before { retaining } | Asked::InSend { retaining } => *retaining == wanted,
+            _ => true,
+        });
+        Arc::new(DeadSets::of_answers(
+            count,
+            of_form.map(|((program_counter, asked), registers)| {
+                (*program_counter, *asked, registers.as_slice())
+            }),
+        ))
     };
-    *left = after;
-    Some((Arc::new(dead), nilled))
+    Some(if retaining && !keeps_every_variable {
+        (form(true), Some(form(false)))
+    } else {
+        (form(false), None)
+    })
 }
 
 /// `Snapshot::evidence` of `code`, taken in a unit test in every build,

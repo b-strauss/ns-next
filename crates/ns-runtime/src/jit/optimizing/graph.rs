@@ -13,6 +13,7 @@
 //! arithmetic that runs no Newspeak code: none emits a call but a store's
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -227,7 +228,7 @@ impl GraphScope {
             argument_count: 0,
             register_count,
             addresses_own_slots: false,
-            dead: Arc::new(DeadSets::of_one(Vec::new())),
+            dead: Arc::new(DeadSets::default()),
             nilled: None,
             inlined_lifetimes: Box::default(),
             entries_trapped: Vec::new(),
@@ -1855,9 +1856,9 @@ fn registers_at(
     // each may hold another in a register it copied.
     let mut live: Vec<EliminatedId> = Vec::new();
     loop {
-        let found = chain_registers_at(scopes, &chain, asked, &live);
+        let mut found = chain_registers_at(scopes, &chain, asked, &live);
         let known = live.len();
-        for ((id, program_counter, _), dead) in chain.iter().zip(&found) {
+        for ((id, program_counter, _), dead) in chain.iter().zip(found.each()) {
             let owner = &scopes[id.0 as usize];
             let held = owner
                 .eliminated_before
@@ -1879,24 +1880,50 @@ fn registers_at(
             continue;
         }
         // Each scope's below the slots the next one in lies on.
-        let mut registers = Vec::new();
         let mut limit = u16::MAX;
-        for ((id, _, _), dead) in chain.iter().zip(found) {
-            let owner = &scopes[id.0 as usize];
-            registers.extend(
-                dead.into_iter()
-                    .map(|range| range.start..range.end.min(limit)),
-            );
-            limit = owner.offset;
+        for (index, (id, _, _)) in chain.iter().enumerate() {
+            for range in found.of_mut(index) {
+                range.end = range.end.min(limit);
+            }
+            limit = scopes[id.0 as usize].offset;
         }
-        let innermost = &scopes[scope.0 as usize];
-        registers.push(innermost.top()..u16::MAX);
+        let mut registers = found.ranges;
+        registers.push(scopes[scope.0 as usize].top()..u16::MAX);
         registers.extend(
             chain
                 .iter()
                 .map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
         );
         return SortedRanges::from_ranges(registers);
+    }
+}
+
+/// What `chain_registers_at` found, in one allocation, since a compile asks
+/// at every step and every point.
+struct ChainRegisters {
+    /// Each scope's registers, the outermost's first.
+    ranges: Vec<Range<u16>>,
+    /// Where each scope's begin, the outermost's first.
+    starts: Vec<usize>,
+}
+
+impl ChainRegisters {
+    /// Where those of the scope at `index` of the chain, innermost first,
+    /// lie.
+    fn span(&self, index: usize) -> Range<usize> {
+        let position = self.starts.len() - 1 - index;
+        let end = self.starts.get(position + 1);
+        self.starts[position]..end.copied().unwrap_or(self.ranges.len())
+    }
+
+    /// Each scope's, in the chain's order.
+    fn each(&self) -> impl Iterator<Item = &[Range<u16>]> {
+        (0..self.starts.len()).map(|index| &self.ranges[self.span(index)])
+    }
+
+    fn of_mut(&mut self, index: usize) -> &mut [Range<u16>] {
+        let span = self.span(index);
+        &mut self.ranges[span]
     }
 }
 
@@ -1909,10 +1936,13 @@ fn chain_registers_at(
     chain: &[(ScopeId, u32, Standing)],
     asked: Asked,
     live: &[EliminatedId],
-) -> Vec<Vec<Range<u16>>> {
-    let mut found: Vec<Vec<Range<u16>>> = Vec::with_capacity(chain.len());
+) -> ChainRegisters {
+    let mut found = ChainRegisters {
+        ranges: Vec::new(),
+        starts: Vec::with_capacity(chain.len()),
+    };
     // From the outermost in, whose arguments no scope shares.
-    for (position, (id, program_counter, standing)) in chain.iter().enumerate().rev() {
+    for (id, program_counter, standing) in chain.iter().rev() {
         let owner = &scopes[id.0 as usize];
         let made = owner.makes.iter().filter(|made| live.contains(&made.block));
         let retains = made.clone().any(|made| made.retains);
@@ -1921,46 +1951,55 @@ fn chain_registers_at(
             (Asked::Unneeded { retaining }, Some(nilled)) if retaining != Some(*id) => nilled,
             _ => &owner.dead,
         };
-        let own = match standing {
+        let mut own = Cow::Borrowed(match standing {
             Standing::Before => sets.before(*program_counter),
             Standing::InSend => sets.in_send(*program_counter),
-        };
-        let mut own = own.to_vec();
-        if asked != Asked::Dead {
-            own =
-                leftovers::with_ended_temporaries(own, &owner.inlined_lifetimes, *program_counter);
+        });
+        if asked != Asked::Dead && !owner.inlined_lifetimes.is_empty() {
+            own = Cow::Owned(leftovers::with_ended_temporaries(
+                own.into_owned(),
+                &owner.inlined_lifetimes,
+                *program_counter,
+            ));
         }
         let mut kept: Vec<u16> = made.flat_map(|made| made.copied.iter().copied()).collect();
-        kept.sort_unstable();
-        let own = leftovers::ranges_without(&own, &kept)
-            .into_iter()
-            .map(|range| {
-                range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
-            });
+        if !kept.is_empty() {
+            kept.sort_unstable();
+            own = Cow::Owned(leftovers::ranges_without(&own, &kept));
+        }
+        let own = own.iter().map(|range| {
+            range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
+        });
         let shared_end = owner.offset.saturating_add(owner.argument_count);
-        let mut dead = Vec::new();
-        match found.last().filter(|_| position + 1 < chain.len()) {
-            None => dead.extend(own),
+        let start = found.ranges.len();
+        match found.starts.last().map(|sender| *sender..start) {
+            None => found.ranges.extend(own),
             Some(sender) => {
                 for range in own {
                     let shared = range.start..range.end.min(shared_end);
                     // The sender's that meet it alone, both ascending and
                     // disjoint: a crafted sender has thousands beside them.
-                    let from = sender.partition_point(|other| other.end <= shared.start);
-                    dead.extend(
-                        sender[from..]
-                            .iter()
-                            .take_while(|other| other.start < shared.end)
-                            .map(|other| shared.start.max(other.start)..shared.end.min(other.end)),
-                    );
-                    dead.push(range.start.max(shared_end)..range.end);
+                    let from = found.ranges[sender.clone()]
+                        .partition_point(|other| other.end <= shared.start);
+                    for position in sender.start + from..sender.end {
+                        let other = found.ranges[position].clone();
+                        if other.start >= shared.end {
+                            break;
+                        }
+                        let both = shared.start.max(other.start)..shared.end.min(other.end);
+                        if !both.is_empty() {
+                            found.ranges.push(both);
+                        }
+                    }
+                    let unshared = range.start.max(shared_end)..range.end;
+                    if !unshared.is_empty() {
+                        found.ranges.push(unshared);
+                    }
                 }
-                dead.retain(|range| range.start < range.end);
             }
         }
-        found.push(dead);
+        found.starts.push(start);
     }
-    found.reverse();
     found
 }
 
@@ -1985,7 +2024,7 @@ mod tests {
             parent,
             offset,
             argument_count,
-            dead: Arc::new(DeadSets::of_one(dead)),
+            dead: Arc::new(DeadSets::of_each(&[dead])),
             ..GraphScope::alone(REGISTERS)
         };
         let half = REGISTERS / 2;
@@ -2010,11 +2049,13 @@ mod tests {
         let shared: Vec<_> = striped(REGISTERS)
             .filter(|range| range.start >= half)
             .collect();
-        assert_eq!(found[0], shared, "both have them dead");
+        let of_callee = found.each().next().expect("the callee's");
+        assert_eq!(of_callee, shared, "both have them dead");
+        // The sender's lie beside them, and a `Vec` doubles its room.
         assert!(
-            found[0].capacity() <= usize::from(2 * REGISTERS),
+            found.ranges.capacity() <= usize::from(4 * REGISTERS),
             "room for {} ranges",
-            found[0].capacity()
+            found.ranges.capacity()
         );
     }
 

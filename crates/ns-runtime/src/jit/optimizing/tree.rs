@@ -29,6 +29,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::builtins::primitive::Primitive;
 use crate::bytecode::{CallSite, CompiledCode, HEADER_REGISTERS, Instruction};
@@ -76,7 +77,7 @@ pub(crate) struct ReceiverFacts {
 pub(crate) enum CalleeFacts {
     /// A method with an activation, found `level` superclass steps up
     /// from the chain's start, snapshotted against its family's range.
-    Method { snapshot: Box<Snapshot>, level: u16 },
+    Method { snapshot: Arc<Snapshot>, level: u16 },
     /// A slot accessor of the application `level`, `field` the absolute
     /// index of its slot.
     Slot {
@@ -128,7 +129,7 @@ pub(crate) struct SnapshotTree {
     pub(crate) root: Snapshot,
     pub(crate) sites: HashMap<(CodeId, u32), SiteCandidates>,
     pub(crate) blocks: HashMap<CodeId, Snapshot>,
-    pub(crate) callees: HashMap<CodeId, Snapshot>,
+    pub(crate) callees: HashMap<CodeId, Arc<Snapshot>>,
     pub(crate) budgets: HashMap<CodeId, f64>,
     pub(crate) root_receiver: Option<ReceiverFacts>,
     pub(crate) root_entered: Option<ReceiverFacts>,
@@ -174,6 +175,7 @@ impl SnapshotTree {
         }
         self.callees
             .get(&code_id)
+            .map(Arc::as_ref)
             .or_else(|| self.blocks.get(&code_id))
     }
 }
@@ -493,7 +495,7 @@ impl Walk<'_> {
         if let Some(mut snapshot) = met.waiting.take()
             && snapshot.take_dead_sets(code, heap, &mut self.tree.left)
         {
-            self.tree.callees.insert(code_id, *snapshot);
+            self.tree.callees.insert(code_id, Arc::from(snapshot));
         }
         let Some(snapshot) = self.tree.callees.get(&code_id).cloned() else {
             return CalleeFacts::Other;
@@ -501,10 +503,7 @@ impl Walk<'_> {
         if self.walked.insert(code_id) {
             self.queue(Rc::clone(code), base, chain_weight, send_site.offset);
         }
-        CalleeFacts::Method {
-            snapshot: Box::new(snapshot),
-            level,
-        }
+        CalleeFacts::Method { snapshot, level }
     }
 
     /// Records what is left of `code`'s optimization budget, if its row
@@ -748,14 +747,13 @@ mod tests {
         })
     }
 
-    /// How many ranges of dead registers the snapshots of `tree` have
-    /// memory for.
-    fn room_held(tree: &SnapshotTree) -> usize {
+    /// How many ranges of dead registers the snapshots of `tree` hold.
+    fn ranges_held(tree: &SnapshotTree) -> u64 {
         std::iter::once(&tree.root)
             .chain(tree.blocks.values())
-            .chain(tree.callees.values())
+            .chain(tree.callees.values().map(std::sync::Arc::as_ref))
             .flat_map(|snapshot| std::iter::once(&snapshot.dead).chain(&snapshot.nilled))
-            .map(|sets| sets.room())
+            .map(|sets| sets.range_count())
             .sum()
     }
 
@@ -787,7 +785,7 @@ mod tests {
                     &Limits::STANDARD,
                 )
                 .expect("the root's own registers are few");
-                (tree.blocks.len(), room_held(&tree))
+                (tree.blocks.len(), ranges_held(&tree))
             })
         };
         let (blocks, held) = taken((0..8).map(|_| a_block_tainted_in_stripes(59)).collect());
@@ -799,9 +797,8 @@ mod tests {
         assert_eq!(blocks, 1);
         assert!(one > 1_000_000, "one block holds {one} ranges");
         let (blocks, held) = taken((0..6).map(|_| wide()).collect());
-        assert!(held as u64 <= ANSWER_LIMIT, "{blocks} blocks hold {held}");
-        let fit = usize::try_from(ANSWER_LIMIT).expect("a small limit") / one;
-        assert_eq!(blocks, fit, "as many as fit");
+        assert!(held <= ANSWER_LIMIT, "{blocks} blocks hold {held}");
+        assert_eq!(blocks as u64, ANSWER_LIMIT / one, "as many as fit");
     }
 
     /// What a compile's bodies hold counts both forms of a body that makes a
@@ -840,8 +837,8 @@ mod tests {
             }
             assert!(wide > 0, "a wide block fits");
             assert!(nilled > 500_000, "the second form holds {nilled} ranges");
-            let held = room_held(&tree);
-            assert!(held as u64 <= ANSWER_LIMIT, "{wide} blocks hold {held}");
+            let held = ranges_held(&tree);
+            assert!(held <= ANSWER_LIMIT, "{wide} blocks hold {held}");
         });
     }
 
@@ -860,7 +857,7 @@ mod tests {
                     .map_or(0, |nilled| nilled.range_count())
         };
         let root = ranges(&whole.root);
-        let callee: u64 = whole.callees.values().map(ranges).sum();
+        let callee: u64 = whole.callees.values().map(|callee| ranges(callee)).sum();
         assert!(callee > 0, "the callee has dead registers");
         for (left, fits) in [(root + callee, true), (root + callee - 1, false)] {
             let left = super::RangesLeft::with(left);
