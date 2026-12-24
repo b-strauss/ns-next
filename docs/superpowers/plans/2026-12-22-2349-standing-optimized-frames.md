@@ -257,10 +257,10 @@ Register *n* lies at `F - 8n`. Positions stay words from the outermost end, so o
 
 ### Task 14: The exit and the cut walk by frames
 
-**Files:** Modify `jit/{materialize,cut,macro_assembler,closures}.rs`.
+**Files:** Modify `jit/{materialize,cut,macro_assembler,closures,mod,stubs}.rs`.
 
 **Interfaces:**
-- Produces: `materialize::caller_of(mutator, frame: PhysicalFrame, return_address: CodeOffset) -> PhysicalFrame`, by the site's placement; `walk_exit` and `cut_frame` both use it. The return addresses are still read where they lie. `branch_on_stretch_entry` compares frames.
+- Produces: `materialize::caller_of(callee: StackPosition, past_slots: bool, call: &ReturnCall) -> StackPosition`, both positions a frame's register 0, `past_slots` whether the callee is a block a closure stub laid past the send's slots, and `ReturnCall` carrying what the site's placement needs, so that a frame costs one lookup (a callee's header does not say which of a method, a block and a passed level's initializer it is, and a refused call has none: found in Task 14); `walk_exit` and `cut_frame` both use it. The return addresses are still read where they lie. `branch_on_stretch_entry` compares frames.
 
 - [ ] Test: `the_walk_finds_every_frame_of_a_stretch`, with a block's shift, an initializer of a passed level and an inlined scope among them. FAIL, implement, PASS; stress EXIT, DEOPT. **Commit:** `refactor(jit): the exit and the cut walk by frames`.
 
