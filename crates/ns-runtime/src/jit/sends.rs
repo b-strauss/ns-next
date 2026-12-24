@@ -30,7 +30,9 @@ use crate::trace_events::Annotation;
 
 use super::baseline::{BodyAssembler, BodyRole, Lowering};
 use super::leaves::Leaf;
-use super::macro_assembler::{KnownLevel, LeafArgument, MacroAssembler};
+use super::macro_assembler::{
+    HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, Operand,
+};
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
@@ -561,7 +563,7 @@ pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
     }
 }
 
-/// `Return` and `ImplicitReturn`: the frame's `register` into the value
+/// `Return` and `ImplicitReturn`: the value in `operand` into the value
 /// register, the count taken back, and `ret` to the caller's send, which
 /// stores the value -- or to the entry stub, for the frame the run loop
 /// entered, whose pop the run loop makes (`stubs::assemble_entry_stub`),
@@ -574,13 +576,12 @@ pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
 /// in the twin (`jit::resumed`) -- so only the twin tests the reified
 /// word, and divorces a reified frame first, as the pop does
 /// (`divorce_if_reified`).
-pub(super) fn return_from(body: &mut BodyAssembler, register: u16) -> Lowering {
+pub(super) fn return_from(body: &mut BodyAssembler, operand: Operand) -> Lowering {
     if body.reifies {
         divorce_if_reified(body);
     }
     let leaf_result = body.macro_assembler.roles().leaf_result;
-    body.macro_assembler
-        .load_frame_register(leaf_result, register);
+    body.macro_assembler.load_operand(leaf_result, operand);
     return_loaded(body);
     Lowering::Transfer
 }
@@ -761,33 +762,35 @@ pub(super) fn return_value(macro_assembler: &mut MacroAssembler) {
 /// The argument placement of a send whose sources are not all its slots:
 /// each source moved into its slot.
 struct Placement {
-    moves: Vec<(u16, u16)>,
+    /// Each source with the slot it goes into, a register of the frame.
+    moves: Vec<(Operand, u16)>,
+    /// Whether more sources lie in slots than the placement has registers
+    /// to hold and a move writes one another move reads, so that the moves
+    /// can be made neither at once nor one after another.
+    impossible: bool,
 }
 
 impl Placement {
-    /// The moves of `sources` into the slots from `argument_base`.
-    fn of_arguments(argument_base: u16, sources: &[u16]) -> Placement {
-        let moves = (argument_base..)
+    /// The moves of the registers `sources` of the code `body` lowers from
+    /// where their values lie into the slots from `argument_base`. A source
+    /// that is its slot needs none: the slot holds the argument, since a
+    /// frame's words hold what its code reads there at every call.
+    fn of_arguments(body: &BodyAssembler, argument_base: u16, sources: &[u16]) -> Placement {
+        let moves: Vec<(Operand, u16)> = (argument_base..)
             .zip(sources)
             .filter(|(slot, source)| *slot != **source)
-            .map(|(slot, source)| (*source, slot))
+            .map(|(slot, source)| (body.operand(*source), slot))
             .collect();
-        Placement { moves }
-    }
-
-    /// Whether a slot a move writes is a source another move reads, so
-    /// that the moves cannot be made one after another.
-    fn overlaps(&self) -> bool {
-        self.moves.iter().any(|(_, slot)| {
-            self.moves
+        let slots = |(source, _): &&(Operand, u16)| matches!(source, Operand::Slot(_));
+        let in_slots = moves.iter().filter(slots).count();
+        let overlaps = moves.iter().any(|(_, slot)| {
+            let written = Operand::Slot(body.macro_assembler.frame_operand_slot(*slot));
+            moves
                 .iter()
-                .any(|(source, other_slot)| source == slot && other_slot != slot)
-        })
-    }
-
-    /// Whether a move writes `register`.
-    fn writes(&self, register: u16) -> bool {
-        self.moves.iter().any(|(_, slot)| *slot == register)
+                .any(|(source, other_slot)| *source == written && other_slot != slot)
+        });
+        let impossible = in_slots > body.macro_assembler.roles().placement.len() && overlaps;
+        Placement { moves, impossible }
     }
 }
 
@@ -795,15 +798,23 @@ impl Placement {
 /// receiver is found and what its guard compares.
 #[derive(Clone, Copy)]
 enum Receiver {
-    /// `SendPublic`'s, in a frame register: its guard compared.
-    Register(u16),
+    /// `SendPublic`'s, an operand: its guard compared.
+    Operand(Operand),
     /// `SendLexical`'s, the enclosing object at the lexical depth: its
     /// guard compared at a site its cell says is not private, N's
-    /// application word at a private one (`ChainStart::LexicalClass`).
-    Lexical(u16),
-    /// `SendSuper`'s, `self`: S's application word compared, S the
-    /// superclass of the frame's current class.
-    Super,
+    /// application word at a private one (`ChainStart::LexicalClass`). It
+    /// is found from the receiver and the current class of the code.
+    Lexical {
+        depth: u16,
+        receiver: Operand,
+        current_class: Operand,
+    },
+    /// `SendSuper`'s, the code's own `receiver`: S's application word
+    /// compared, S the superclass of its current class.
+    Super {
+        receiver: Operand,
+        current_class: Operand,
+    },
 }
 
 /// `SendPublic` through its site's cell
@@ -817,10 +828,12 @@ enum Receiver {
 /// frame register moves to the callee's register 0 on the send's slots
 /// for the call and back after it, the receiver and the current class
 /// travelling in the roles' `callee_receiver` and `callee_class`, and the
-/// value the callee returns is stored into `destination`. A send whose
-/// site is uncached -- the reference lowering's, or past its family's
-/// range -- exits, and so does one whose arguments cannot be placed
-/// without a register to spare.
+/// value the callee returns is stored into the place of `destination`. A
+/// send whose site is uncached -- the reference lowering's, or past its
+/// family's range -- exits, and so does one whose arguments cannot be
+/// placed without a register to spare, and one a placement of whose
+/// arguments writes the receiver's register, which the interpreter reads
+/// again after a refused call.
 pub(super) fn send_public(
     body: &mut BodyAssembler,
     selector: Symbol,
@@ -830,10 +843,17 @@ pub(super) fn send_public(
     destination: u16,
     call_site: CallSite,
 ) -> Lowering {
+    let writes_the_receiver = (argument_base..)
+        .zip(argument_sources)
+        .any(|(slot, source)| slot == receiver_register && *source != slot);
+    if writes_the_receiver {
+        return Lowering::Exit;
+    }
+    let receiver = Receiver::Operand(body.operand(receiver_register));
     send_through_cell(
         body,
         selector,
-        Receiver::Register(receiver_register),
+        receiver,
         argument_base,
         argument_sources,
         destination,
@@ -865,10 +885,15 @@ pub(super) fn send_lexical(
     if body.declaration_code {
         return Lowering::Exit;
     }
+    let receiver = Receiver::Lexical {
+        depth,
+        receiver: body.receiver_operand(),
+        current_class: body.current_class_operand(),
+    };
     send_through_cell(
         body,
         selector,
-        Receiver::Lexical(depth),
+        receiver,
         argument_base,
         argument_sources,
         destination,
@@ -892,10 +917,14 @@ pub(super) fn send_super(
     destination: u16,
     call_site: CallSite,
 ) -> Lowering {
+    let receiver = Receiver::Super {
+        receiver: body.receiver_operand(),
+        current_class: body.current_class_operand(),
+    };
     send_through_cell(
         body,
         selector,
-        Receiver::Super,
+        receiver,
         argument_base,
         argument_sources,
         destination,
@@ -907,18 +936,22 @@ pub(super) fn send_super(
 /// or `InitializeAppliedLevel` -- as a compiled call of the body it
 /// decides (`docs/design/execution.md`, "Sends in machine code"): its
 /// arguments placed where its callee lies -- `slots`, the argument slots
-/// and their sources, or, for `InitializeInstance`, `None`, the factory's
-/// own arguments copied above its window, where `Mutator::push_above`
-/// pushes the initializer, once the stack is found to have room for them
-/// -- then the initializer leaf (`Leaf::Initializer`), which decides the
-/// invocation as `vm.rs`'s arm does and answers the callee's machine entry,
-/// compiling it at its second entry, with its receiver, its level and its
-/// kind handed over in the machine words; or, for a decision that runs no
-/// code, the stub answering its receiver, the instance; or 0, at which the
-/// invocation exits, nothing written but the argument slots, so that the
-/// interpreter decides it again and raises its error or pushes the body.
-/// The callee is called as a send's is, and its value stored into
+/// and the registers their sources are, or, for `InitializeInstance`,
+/// `None`, the factory's own arguments copied above its window, where
+/// `Mutator::push_above` pushes the initializer, once the stack is found to
+/// have room for them -- then the initializer leaf (`Leaf::Initializer`),
+/// which decides the invocation as `vm.rs`'s arm does and answers the callee's
+/// machine entry, compiling it at its second entry, with its receiver, its
+/// level and its kind handed over in the machine words; or, for a decision
+/// that runs no code, the stub answering its receiver, the instance; or 0, at
+/// which the invocation exits, nothing written but the argument slots, so that
+/// the interpreter decides it again and raises its error or pushes the body.
+/// The callee is called as a send's is, and its value stored into the place of
 /// `destination`. A placement that needs a register to spare exits.
+///
+/// The leaf is handed over the instance and the class object the decision
+/// starts from (`InitializerStart::operands`) on its own path alone: a hit
+/// needs neither in the machine words.
 ///
 /// Before the leaf, an invocation whose start `start` names reads its
 /// initializer cell (`docs/design/dispatch.md`, "The initializer cell"):
@@ -947,9 +980,8 @@ pub(super) fn initialize(
             let Ok(count) = u16::try_from(sources.len()) else {
                 return Lowering::Exit;
             };
-            let placement = Placement::of_arguments(argument_base, sources);
-            let placement_registers = body.macro_assembler.roles().placement.len();
-            if placement.moves.len() > placement_registers && placement.overlaps() {
+            let placement = Placement::of_arguments(body, argument_base, sources);
+            if placement.impossible {
                 return Lowering::Exit;
             }
             place(&mut body.macro_assembler, &placement);
@@ -967,6 +999,8 @@ pub(super) fn initialize(
     let cell = site_index(body.feedback_base, body.family_size, call_site)
         .and_then(|index| index.checked_mul(CELL_BYTES))
         .and_then(|bytes| i32::try_from(bytes).ok());
+    let destination = body.result_operand(destination);
+    let handed = start.operands();
     let start = match (start, body.role) {
         // Only a factory's body runs on a class object for certain: a
         // crafted image's `InitializeInstance` elsewhere calls the leaf.
@@ -979,14 +1013,21 @@ pub(super) fn initialize(
     let labels = start.map(|(start, cell)| initializer_hit(body, start, cell));
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
-    macro_assembler.call_leaf(
-        Leaf::Initializer.index(),
-        [
+    let (first, second) = (roles.callee_receiver(), roles.callee_class());
+    let [receiver, class] = handed;
+    let handed = [
+        macro_assembler.operand_in_register(receiver, first),
+        macro_assembler.operand_in_register(class, second),
+    ];
+    macro_assembler.call_instruction_leaf(InstructionLeaf {
+        leaf: Leaf::Initializer.index(),
+        arguments: [
             LeafArgument::Register(roles.frame),
             LeafArgument::Immediate(u64::from(program_counter)),
             LeafArgument::CodeAddress,
         ],
-    );
+        handed: handed.map(|register| Some(HandedOperand::Register(register))),
+    });
     call_decided(
         body,
         argument_base,
@@ -1002,7 +1043,7 @@ pub(super) fn initialize(
         let done = assembler.label();
         assembler.jump(done);
         assembler.bind(passes);
-        macro_assembler.store_frame_register(destination, roles.callee_receiver());
+        macro_assembler.store_operand(destination, roles.callee_receiver());
         macro_assembler.assembler().bind(done);
     }
     Lowering::Transfer
@@ -1013,15 +1054,43 @@ pub(super) fn initialize(
 /// where machine code can find it.
 #[derive(Clone, Copy)]
 pub(super) enum InitializerStart {
-    /// `InitializeInstance`'s: the factory's receiver; `instance` the
-    /// register of the instance it initializes.
-    Receiver { instance: u16 },
-    /// `InitializeSuperclass`'s: `steps` above the frame's current class;
-    /// its instance is the frame's receiver.
-    Superclass { steps: u16 },
+    /// `InitializeInstance`'s: `class`, the factory's receiver;
+    /// `instance` the instance it initializes.
+    Receiver { instance: Operand, class: Operand },
+    /// `InitializeSuperclass`'s: `steps` above `current_class`, the
+    /// code's; `instance` its receiver.
+    Superclass {
+        steps: u16,
+        instance: Operand,
+        current_class: Operand,
+    },
     /// `InitializeAppliedLevel`'s, a level a `<:` clause added: `steps`
-    /// above the frame's current class, as `Superclass`'s.
-    AppliedLevel { steps: u16 },
+    /// above `current_class`, as `Superclass`'s.
+    AppliedLevel {
+        steps: u16,
+        instance: Operand,
+        current_class: Operand,
+    },
+}
+
+impl InitializerStart {
+    /// What the initializer leaf is handed over: the instance to
+    /// initialize, and the class object the decision starts from.
+    fn operands(self) -> [Operand; 2] {
+        match self {
+            InitializerStart::Receiver { instance, class } => [instance, class],
+            InitializerStart::Superclass {
+                instance,
+                current_class,
+                ..
+            }
+            | InitializerStart::AppliedLevel {
+                instance,
+                current_class,
+                ..
+            } => [instance, current_class],
+        }
+    }
 }
 
 /// The initializer cell's hit, laid out before the leaf's call: the
@@ -1032,7 +1101,6 @@ pub(super) enum InitializerStart {
 /// sets them and a jump to the call; every miss falls through to the
 /// leaf. Answers the label of the call and that of a pass's store.
 fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> (Label, Label) {
-    let argument_count = body.argument_count;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
@@ -1051,21 +1119,31 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     let assembler = macro_assembler.assembler();
     let (call, passes, missed) = (assembler.label(), assembler.label(), assembler.label());
     match start {
-        InitializerStart::Receiver { instance } => {
-            macro_assembler.load_receiver(class, argument_count);
-            macro_assembler.load_frame_register(receiver, instance);
+        InitializerStart::Receiver {
+            instance,
+            class: factory_s,
+        } => {
+            macro_assembler.load_operand(class, factory_s);
+            macro_assembler.load_operand(receiver, instance);
         }
-        InitializerStart::Superclass { steps } | InitializerStart::AppliedLevel { steps } => {
+        InitializerStart::Superclass {
+            steps,
+            instance,
+            current_class,
+        }
+        | InitializerStart::AppliedLevel {
+            steps,
+            instance,
+            current_class,
+        } => {
             let layout = Heap::machine_layout();
-            let current_class =
-                frame_slot(roles.frame, Heap::current_class_register(argument_count));
+            macro_assembler.load_operand(class, current_class);
             let assembler = macro_assembler.assembler();
-            assembler.load(Width::Word64, class, current_class);
             assembler.test_immediate(class, layout.tag_mask);
             assembler.jump_if(Condition::NotEqual, missed);
             assembler.move_immediate(level, u64::from(steps));
             macro_assembler.walk_superclasses(class, level, missed);
-            macro_assembler.load_receiver(receiver, argument_count);
+            macro_assembler.load_operand(receiver, instance);
         }
     }
     let assembler = macro_assembler.assembler();
@@ -1114,7 +1192,7 @@ pub(super) fn call_decided(
     body: &mut BodyAssembler,
     argument_base: u16,
     count: u16,
-    destination: u16,
+    destination: Operand,
     callee: &'static str,
     hit: Option<Label>,
 ) {
@@ -1163,19 +1241,22 @@ pub(super) fn call_decided(
     #[cfg(not(debug_assertions))]
     let _ = count;
     body.macro_assembler
-        .store_frame_register(destination, roles.leaf_result);
+        .store_operand(destination, roles.leaf_result);
 }
 
-/// `InitializeInstance`'s placement: the factory's own arguments, registers
-/// `0 .. argument_count`, copied into the registers from `argument_base`,
-/// its window's end, once the activation stack's ordinary room is found to
-/// reach past them -- the room the callee's prologue checks for its whole
-/// frame only after they are written -- and an exit that re-executes the
-/// instruction otherwise, nothing written, so that the interpreter's push
-/// grows the stack or raises.
+/// `InitializeInstance`'s placement: the factory's own arguments, its
+/// `argument_count` first registers, copied from where they lie into the
+/// registers from `argument_base`, its window's end, once the activation
+/// stack's ordinary room is found to reach past them -- the room the callee's
+/// prologue checks for its whole frame only after they are written -- and an
+/// exit that re-executes the instruction otherwise, nothing written, so that
+/// the interpreter's push grows the stack or raises.
 fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
+    let arguments: Vec<Operand> = (0..argument_count)
+        .map(|argument| body.operand(argument))
+        .collect();
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (extent, end) = (roles.frame_extent, roles.stack_end);
@@ -1200,7 +1281,8 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
     // Past the ordinary end the growth leaf makes the room; only where the
     // ordinary room cannot hold the arguments does the instruction go to
     // the interpreter, nothing written. No register lives across the call
-    // but the pinned ones: the copy below reads the frame afresh.
+    // but the pinned ones and an operand's, which a leaf call keeps
+    // (`Roles::takes_operand`).
     let grow = macro_assembler.assembler().label();
     let rejoin = macro_assembler.assembler().label();
     macro_assembler.assembler().jump_if(Condition::Above, grow);
@@ -1217,9 +1299,9 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
         rejoin,
     );
     let value = roles.placement[0];
-    for argument in 0..argument_count {
-        macro_assembler.load_frame_register(value, argument);
-        macro_assembler.store_frame_register(argument_base + argument, value);
+    for (slot, argument) in (argument_base..).zip(arguments) {
+        let value = macro_assembler.operand_in_register(argument, value);
+        macro_assembler.store_frame_register(slot, value);
     }
 }
 
@@ -1241,7 +1323,11 @@ enum MissBlock {
     /// which the global cache's `Lexical` rule carries and which only the
     /// miss needs, so that a hit never computes it; `nil` where N does
     /// not exist.
-    Lexical { depth: u16, key: u64 },
+    Lexical {
+        depth: u16,
+        current_class: Operand,
+        key: u64,
+    },
     /// A private lexical site whose N does not exist: `nil` for the guard,
     /// which no cell holds, and for N, and the key.
     NoLexicalClass(u64),
@@ -1279,15 +1365,12 @@ fn send_through_cell(
     let Ok(count) = u16::try_from(argument_sources.len()) else {
         return Lowering::Exit;
     };
-    let placement = Placement::of_arguments(argument_base, argument_sources);
-    let writes_receiver =
-        matches!(receiver, Receiver::Register(register) if placement.writes(register));
-    let placement_registers = body.macro_assembler.roles().placement.len();
-    if writes_receiver || (placement.moves.len() > placement_registers && placement.overlaps()) {
+    let placement = Placement::of_arguments(body, argument_base, argument_sources);
+    if placement.impossible {
         return Lowering::Exit;
     }
-    let (argument_count, program_counter) = (body.argument_count, body.program_counter);
-    let (self_operand, class_operand) = (body.receiver_operand(), body.current_class_operand());
+    let program_counter = body.program_counter;
+    let destination = body.result_operand(destination);
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (value, class) = (roles.callee_receiver(), roles.callee_class());
@@ -1300,13 +1383,18 @@ fn send_through_cell(
     );
     let key_of = |rule: CacheRule| ((selector.index() as u64) << RULE_TAG_BITS) | rule_tag(rule);
     match receiver {
-        Receiver::Register(register) => macro_assembler.load_frame_register(value, register),
-        Receiver::Lexical(depth) => {
-            macro_assembler.load_enclosing_object(value, self_operand, class_operand, depth);
-        }
-        Receiver::Super => {
-            macro_assembler.load_superclass(class, argument_count, program_counter);
-            macro_assembler.load_receiver(value, argument_count);
+        Receiver::Operand(operand) => macro_assembler.load_operand(value, operand),
+        Receiver::Lexical {
+            depth,
+            receiver,
+            current_class,
+        } => macro_assembler.load_enclosing_object(value, receiver, current_class, depth),
+        Receiver::Super {
+            receiver,
+            current_class,
+        } => {
+            macro_assembler.load_superclass(class, current_class, program_counter);
+            macro_assembler.load_operand(value, receiver);
         }
     }
     place(macro_assembler, &placement);
@@ -1322,13 +1410,17 @@ fn send_through_cell(
     // The miss blocks, laid out after the hit.
     let mut misses: Vec<(Label, MissBlock)> = Vec::new();
     match receiver {
-        Receiver::Register(_) => {
+        Receiver::Operand(_) => {
             let public = macro_assembler.assembler().label();
             misses.push((public, MissBlock::Key(key_of(CacheRule::Public))));
             macro_assembler.compare_receiver_guard(guard, value, cell_word(CELL_GUARD), public);
             macro_assembler.load_class(class, value);
         }
-        Receiver::Lexical(depth) => {
+        Receiver::Lexical {
+            depth,
+            current_class,
+            ..
+        } => {
             let assembler = macro_assembler.assembler();
             let (private, lexical, private_missed, no_lexical_class) = (
                 assembler.label(),
@@ -1340,6 +1432,7 @@ fn send_through_cell(
                 lexical,
                 MissBlock::Lexical {
                     depth,
+                    current_class,
                     key: key_of(CacheRule::Lexical(DispatchId::NONE)),
                 },
             ));
@@ -1361,7 +1454,7 @@ fn send_through_cell(
             let assembler = macro_assembler.assembler();
             assembler.jump(hit);
             assembler.bind(private);
-            macro_assembler.load_lexical_class(class, argument_count, depth, no_lexical_class);
+            macro_assembler.load_lexical_class(class, current_class, depth, no_lexical_class);
             macro_assembler.compare_application_word(
                 guard,
                 class,
@@ -1369,7 +1462,7 @@ fn send_through_cell(
                 private_missed,
             );
         }
-        Receiver::Super => {
+        Receiver::Super { .. } => {
             let superclass = macro_assembler.assembler().label();
             misses.push((superclass, MissBlock::Key(key_of(CacheRule::Super))));
             macro_assembler.compare_application_word(
@@ -1397,12 +1490,16 @@ fn send_through_cell(
         macro_assembler.assembler().bind(label);
         match block {
             MissBlock::Key(word) => macro_assembler.assembler().move_immediate(key, word),
-            MissBlock::Lexical { depth, key: word } => {
+            MissBlock::Lexical {
+                depth,
+                current_class,
+                key: word,
+            } => {
                 let (absent, found) = {
                     let assembler = macro_assembler.assembler();
                     (assembler.label(), assembler.label())
                 };
-                macro_assembler.load_lexical_class(class, argument_count, depth, absent);
+                macro_assembler.load_lexical_class(class, current_class, depth, absent);
                 let assembler = macro_assembler.assembler();
                 assembler.jump(found);
                 assembler.bind(absent);
@@ -1454,7 +1551,7 @@ fn send_through_cell(
     #[cfg(not(debug_assertions))]
     let _ = count;
     let macro_assembler = &mut body.macro_assembler;
-    macro_assembler.store_frame_register(destination, roles.leaf_result);
+    macro_assembler.store_operand(destination, roles.leaf_result);
     Lowering::Transfer
 }
 
@@ -1480,23 +1577,40 @@ fn give_back_dead_registers(body: &mut BodyAssembler, callee_header: u16) {
     }
 }
 
-/// Moves each source of `placement` into its slot: every source loaded
-/// before any slot is stored when the moves fit the placement registers,
-/// one after another otherwise, which `send_public` allows only where no
-/// slot written is a source still to be read.
+/// Moves each source of `placement` into its slot: every source that lies
+/// in a slot loaded before any slot is stored when they fit the placement
+/// registers, one after another otherwise, which a send does only where no
+/// slot written is a source still to be read (`Placement::impossible`). A
+/// source in a machine register is stored from there, and no store writes
+/// it.
 fn place(macro_assembler: &mut MacroAssembler, placement: &Placement) {
-    let registers = macro_assembler.roles().placement;
-    if placement.moves.len() <= registers.len() {
-        for ((source, _), register) in placement.moves.iter().zip(registers) {
-            macro_assembler.load_frame_register(register, *source);
+    let mut free = macro_assembler.roles().placement.into_iter();
+    let in_slots = placement
+        .moves
+        .iter()
+        .filter(|(source, _)| matches!(source, Operand::Slot(_)))
+        .count();
+    if in_slots <= free.len() {
+        let mut held = Vec::with_capacity(placement.moves.len());
+        for (source, slot) in &placement.moves {
+            let register = match source {
+                Operand::Slot(_) => {
+                    let through = free
+                        .next()
+                        .expect("internal: the sources in slots fit the placement registers");
+                    macro_assembler.operand_in_register(*source, through)
+                }
+                Operand::Register(register) => *register,
+            };
+            held.push((register, *slot));
         }
-        for ((_, slot), register) in placement.moves.iter().zip(registers) {
-            macro_assembler.store_frame_register(*slot, register);
+        for (register, slot) in held {
+            macro_assembler.store_frame_register(slot, register);
         }
     } else {
-        let [register, ..] = registers;
+        let [through, ..] = macro_assembler.roles().placement;
         for (source, slot) in &placement.moves {
-            macro_assembler.load_frame_register(register, *source);
+            let register = macro_assembler.operand_in_register(*source, through);
             macro_assembler.store_frame_register(*slot, register);
         }
     }

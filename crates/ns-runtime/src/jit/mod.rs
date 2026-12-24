@@ -1510,7 +1510,6 @@ struct ReturnSite {
 #[derive(Clone, Copy)]
 pub(crate) struct CallSiteOperands {
     pub(crate) program_counter: u32,
-    pub(crate) argument_base: u16,
     pub(crate) argument_count: u16,
     pub(crate) selector: crate::Symbol,
 }
@@ -1951,8 +1950,8 @@ pub(crate) struct JitState {
     /// internal failure makes (`optimizing::internal_failures`).
     #[cfg(all(test, ns_jit))]
     pub(crate) fail_optimizing_compiles: bool,
-    /// What a test records of every exit's stack and every leaf's frame,
-    /// once it asks (`inlining_tests`).
+    /// What a test records of every exit's stack and every send a leaf
+    /// decides, once it asks (`inlining_tests`).
     #[cfg(all(test, ns_jit))]
     pub(crate) recorder: Option<inlining_tests::Recorder>,
     /// Whether the miss leaf refused the last call for a callee that has
@@ -3144,7 +3143,7 @@ impl JitState {
     ) -> Option<crate::trace_events::profile::ProfileSite> {
         let address = usize::try_from(return_address).ok()?;
         let site = self.call_return(address)?;
-        let code = self.code_running_at(self.body_of(address)?, address);
+        let code = self.running_at(&self.body_of(address)?, address).code;
         Some((code, site.program_counter as usize))
     }
 
@@ -3153,21 +3152,33 @@ impl JitState {
     #[cfg(ns_jit)]
     pub(crate) fn code_at_address(&self, code_address: u64) -> Option<Rc<CompiledCode>> {
         let address = usize::try_from(code_address).ok()?;
-        Some(self.code_running_at(self.body_at_code_address(address)?, address))
+        let installed = self.body_at_code_address(address)?;
+        Some(self.running_at(&installed, address).code)
     }
 
-    /// `installed`'s code, or the innermost inlined scope's `address` lies
-    /// in.
+    /// The code machine code runs at `address` of the body `installed`: its
+    /// own, or the innermost inlined scope's `address` lies in.
     #[cfg(ns_jit)]
-    fn code_running_at(&self, installed: Installed, address: usize) -> Rc<CompiledCode> {
+    pub(crate) fn running_at(&self, installed: &Installed, address: usize) -> RunningCode {
         match installed
             .described
             .then(|| self.inlined_in(installed.index, address))
             .flatten()
             .filter(InlinedAt::inlines)
         {
-            Some(inlined) => Rc::clone(&inlined.scope().code),
-            None => installed.code,
+            Some(inlined) => {
+                let scope = inlined.scope();
+                RunningCode {
+                    code: Rc::clone(&scope.code),
+                    feedback_base: scope.feedback_base,
+                    inlined: Some(inlined),
+                }
+            }
+            None => RunningCode {
+                code: Rc::clone(&installed.code),
+                feedback_base: installed.feedback_base,
+                inlined: None,
+            },
         }
     }
 
@@ -3254,7 +3265,6 @@ impl JitState {
         let site = self.call_return(usize::try_from(return_address).ok()?)?;
         Some(CallSiteOperands {
             program_counter: site.program_counter,
-            argument_base: site.argument_base,
             argument_count: site.argument_count,
             selector: site.selector,
         })
@@ -3277,8 +3287,8 @@ impl JitState {
     /// Inline into every caller, `upgraded` with it: answered through
     /// memory, the answer's narrow fields -- the feedback base, `reifies`,
     /// `optimized` -- are stored one by one and read back as one word, a
-    /// load no store forwards, which stalled `materialize::leaf_frame` on
-    /// every leaf's way into a frame machine code pushed.
+    /// load no store forwards, which would stall every leaf on its way to
+    /// the body it is called for.
     #[inline(always)]
     pub(crate) fn body_of(&self, address: usize) -> Option<Installed> {
         // A call's return address, which every leaf a callee calls hands
@@ -3824,6 +3834,19 @@ pub(crate) struct Installed {
     pub(crate) raw_words: u16,
     /// `InstalledBody::notes_retained`.
     pub(crate) notes_retained: bool,
+}
+
+/// The code machine code runs at an address inside it
+/// (`JitState::running_at`), as the interpreter's activation of it would
+/// name it: a leaf finds the instruction it is called for in it, without a
+/// frame.
+#[cfg(ns_jit)]
+pub(crate) struct RunningCode {
+    pub(crate) code: Rc<CompiledCode>,
+    pub(crate) feedback_base: FeedbackBase,
+    /// The scope whose code it is, where optimized code inlines it; `None`
+    /// for a frame's own.
+    pub(crate) inlined: Option<InlinedAt>,
 }
 
 /// An address of an installed copy of optimized code that

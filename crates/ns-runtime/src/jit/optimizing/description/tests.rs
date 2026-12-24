@@ -741,6 +741,13 @@ fn an_installed_copy_carries_its_descriptions() {
     let resolved = crate::resolve(module, CALLS.into(), SourceOrigin::File("calls.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // A body the breakpoint or step stress mode patched is not optimized.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(true);
     interpreter.set_optimize_stress(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));

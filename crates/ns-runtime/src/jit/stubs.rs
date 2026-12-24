@@ -781,13 +781,21 @@ pub(crate) fn assemble_miss_stub(abi: Abi) -> Assembled {
 /// The miss: code entered as the callee is, the frame register at the
 /// callee's register 0 and the send's return address on top of the
 /// native stack, which names the send. The miss leaf decides it
-/// (`Leaf::Miss`) and answers the callee's machine entry, which the code
-/// jumps to as though the send had called it, the callee's receiver and
-/// current class the leaf handed over in the roles' `callee_receiver` and
-/// `callee_class`, or 0, at which it refuses the call so that the caller
-/// re-executes the send.
+/// (`Leaf::Miss`), its receiver, in the role `callee_receiver` until then,
+/// handed over in the machine words, and answers the callee's machine
+/// entry, which the code jumps to as though the send had called it, the
+/// callee's receiver and current class the leaf handed over in the roles'
+/// `callee_receiver` and `callee_class`, or 0, at which it refuses the
+/// call so that the caller re-executes the send.
 pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
     let roles = macro_assembler.roles();
+    let machine_words = roles.idiom_scratch;
+    macro_assembler.load_machine_words(machine_words);
+    let receiver = MacroAssembler::machine_word(machine_words, MachineWord::CalleeReceiver);
+    // First: the return address takes the receiver's register.
+    macro_assembler
+        .assembler()
+        .store(Width::Word64, receiver, roles.callee_receiver());
     macro_assembler.assembler().load(
         Width::Word64,
         roles.return_address,
@@ -813,9 +821,7 @@ pub(super) fn emit_miss(macro_assembler: &mut MacroAssembler) {
     macro_assembler
         .assembler()
         .move_immediate(roles.send_cells, 0);
-    let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
-    let receiver = MacroAssembler::machine_word(machine_words, MachineWord::CalleeReceiver);
     let class = MacroAssembler::machine_word(machine_words, MachineWord::CalleeClass);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, roles.callee_receiver(), receiver);

@@ -10,19 +10,21 @@ use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::inline_cache::MethodSide;
+use crate::jit::RunningCode;
 use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
 /// The object a frame word named when the frame left its optimized code
 /// at a poll and when it went back in, by their offsets.
 pub(crate) type ObjectsAcross = (Option<u64>, Option<u64>);
 
-/// What a test records of every exit's stack and every leaf's frame
+/// What a test records of every exit's stack and every send a leaf decides
 /// (`JitState::recorder`).
 #[derive(Default)]
 pub(crate) struct Recorder {
     exits: Vec<RecordedExit>,
-    /// Each leaf's frame, and whether it is an inlined scope's.
-    leaves: Vec<(RecordedFrame, bool)>,
+    /// Each send a leaf decided or ran (`leaves::sending`): the body it is
+    /// in, its program counter and whether that body is an inlined scope's.
+    leaf_sends: Vec<LeafSend>,
     /// Each frame that went on in its body's baseline code -- returned to
     /// (`jit::resumed`), or switched into it at a backward jump
     /// (`jit::back_edge_ready`): how many exits were recorded before it, its body,
@@ -47,6 +49,16 @@ pub(crate) struct Recorder {
     /// the body of the copy's frame and how many activations between them
     /// the copy inlined.
     optimized_switches: Vec<(CodeId, CodeId, u16)>,
+}
+
+/// A send a leaf decided or ran.
+struct LeafSend {
+    code: Option<CodeId>,
+    program_counter: usize,
+    selector: Symbol,
+    inlined: bool,
+    /// Whether the leaf fills the sites of the code the send is in.
+    fills_its_own_sites: bool,
 }
 
 /// What an exit made of one block optimized code eliminated, as the
@@ -271,19 +283,24 @@ pub(crate) fn record_optimized_switch(
     }
 }
 
-/// Records the frame a leaf runs in, written for it (`leaf_frame`);
-/// `inlined` when it is an inlined scope's.
-pub(crate) fn record_leaf(
+/// Records the send of `selector` at `program_counter` of the code
+/// `running` a leaf decides or runs.
+pub(crate) fn record_leaf_send(
     mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    inlined: bool,
+    running: &RunningCode,
+    program_counter: u32,
+    selector: Symbol,
 ) {
-    if mutator.jit.recorder.is_none() {
-        return;
-    }
-    let frame = describe(&mutator.heap, activation);
+    let code = mutator.heap.minted_code_id(&running.code);
+    let own_base = mutator.caches.known_base(&running.code);
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
-        recorder.leaves.push((frame, inlined));
+        recorder.leaf_sends.push(LeafSend {
+            code,
+            program_counter: program_counter as usize,
+            selector,
+            inlined: running.inlined.is_some(),
+            fills_its_own_sites: own_base == Some(running.feedback_base),
+        });
     }
 }
 
@@ -328,8 +345,8 @@ const NESTED: &str = indoc! {"
 
 /// `middle:` sends `three` to receivers of more classes than a site's
 /// entries hold, inside its scope inlined into `outer:`: with a global cache
-/// of two entries the send keeps missing, and its miss leaf reads the
-/// sending frame (`materialize::sender_leaf_frame`).
+/// of two entries the send keeps missing, and its miss leaf decides it as
+/// `middle:`'s.
 const LEAF_IN_A_CALLEE: &str = indoc! {"
     class Subject = Object new (
       |
@@ -379,6 +396,96 @@ const LEAF_IN_A_CALLEE: &str = indoc! {"
         |
         [index < 3000] whileTrue: [
           sum:: sum + (self outer: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// `ask:`, inlined into `outer:`, sends `probe:` to its enclosing object,
+/// an `Outer` over one of more superclasses than a site's entries hold:
+/// with a global cache of two entries the send keeps missing, and its miss
+/// leaf looks `probe:` up from the class `ask:` runs at. From the class
+/// `outer:` runs at it would find the module's `probe:`.
+const LEXICAL_LEAF_IN_A_CALLEE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        public inners = {
+          First new inner.
+          Second new inner.
+          Third new inner.
+          Fourth new inner.
+          Fifth new inner.
+          Sixth new inner
+        }.
+      |
+    ) (
+      class One = Object new () (
+        public share = (
+          ^1
+        )
+      )
+      class Two = Object new () (
+        public share = (
+          ^2
+        )
+      )
+      class Three = Object new () (
+        public share = (
+          ^3
+        )
+      )
+      class Four = Object new () (
+        public share = (
+          ^4
+        )
+      )
+      class Five = Object new () (
+        public share = (
+          ^5
+        )
+      )
+      class Six = Object new () (
+        public share = (
+          ^6
+        )
+      )
+      class Outer = Object new () (
+        class Inner = Object new () (
+          public ask: value = (
+            ^probe: value
+          )
+        )
+        public inner = (
+          ^Inner new
+        )
+        private probe: value = (
+          ^value + self share
+        )
+      )
+      class First = One new <: Outer new () ()
+      class Second = Two new <: Outer new () ()
+      class Third = Three new <: Outer new () ()
+      class Fourth = Four new <: Outer new () ()
+      class Fifth = Five new <: Outer new () ()
+      class Sixth = Six new <: Outer new () ()
+      class Caller = Object new () (
+        public outer: value = (
+          ^(inners at: value \\\\ 6 + 1) ask: value
+        )
+      )
+      private probe: value = (
+        ^value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          caller = Caller new.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (caller outer: index).
           index:: index + 1.
         ].
         ^sum
@@ -751,13 +858,13 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
     assert!(checked > 0, "an exit inside the inlined scope");
 }
 
-/// A leaf called inside an inlined scope runs in that scope's frame, its
-/// header written as the walk writes it: the miss leaf of `middle:`'s send of
-/// `three` reads `middle:`'s body at that send, never `outer:`'s, and the
-/// answer is the interpreter's.
-// spec: vm.machine.inlined-callee-ends-sender-bindings
+/// A leaf that decides a send inside an inlined scope decides that scope's
+/// send, found by the call's return address, without a frame of it: the
+/// miss leaf of `middle:`'s send of `three` reads `middle:`'s body at that
+/// send, never `outer:`'s, and the answer is the interpreter's.
+// spec: vm.dispatch.cache-records-lookup
 #[test]
-fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
+fn a_leaf_called_from_an_inlined_scope_decides_that_scopes_send() {
     let Recording {
         answer,
         recorder,
@@ -773,18 +880,48 @@ fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
     let [(middle, three)] = sends[..] else {
         panic!("one send");
     };
-    let in_middle: Vec<&RecordedFrame> = recorder
-        .leaves
+    let mut inlined = recorder
+        .leaf_sends
         .iter()
-        .filter(|(_, inlined)| *inlined)
-        .map(|(frame, _)| frame)
-        .collect();
-    assert!(!in_middle.is_empty(), "a leaf ran in an inlined scope");
-    for frame in in_middle {
-        assert_eq!(frame.selector, Some(Symbol::intern("middle:")));
-        assert_eq!(frame.code, middle);
-        assert_eq!(frame.program_counter, three, "at the send that missed");
+        .filter(|send| send.inlined)
+        .peekable();
+    assert!(
+        inlined.peek().is_some(),
+        "a leaf decided an inlined scope's send"
+    );
+    for send in inlined {
+        assert_eq!(send.selector, Symbol::intern("three"));
+        assert_eq!(send.code, Some(middle));
+        assert_eq!(send.program_counter, three, "at the send that missed");
+        assert!(send.fills_its_own_sites, "and in `middle:`'s sites");
     }
+}
+
+/// The miss leaf of a lexical send inside an inlined scope starts its
+/// lookup at that scope's current class, found from its receiver, never at
+/// the class of the frame whose code inlined it: a lookup from there finds
+/// another method.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn a_leaf_called_from_an_inlined_scope_looks_up_from_that_scopes_class() {
+    let Recording {
+        answer, recorder, ..
+    } = run_recording_configured(
+        LEXICAL_LEAF_IN_A_CALLEE,
+        (true, false),
+        &[],
+        |interpreter| {
+            interpreter.set_global_cache_size(2);
+        },
+    );
+    assert_eq!(answer, sum_of_indices(0) + 500 * (1 + 2 + 3 + 4 + 5 + 6));
+    assert!(
+        recorder
+            .leaf_sends
+            .iter()
+            .any(|send| send.inlined && send.selector == Symbol::intern("probe:")),
+        "a leaf decided the inlined scope's send"
+    );
 }
 
 /// Optimized code whose inlining nests a scope below its own refuses a
@@ -2347,6 +2484,85 @@ fn a_site_that_declined_the_inline_allocation_sends_new() {
             "jit {jit}: the plan declines the row where it is sent"
         );
     }
+}
+
+/// `make:`, inlined into `outer:`, sends `new:` to more classes than a
+/// site's entries hold, `Array` among them, so that no compile expresses
+/// the allocation and the send goes through its cell to the row's stub.
+/// `run` asks every `Array` of a size machine code allocates inline, and
+/// `large` one past them.
+const ARRAY_NEW_IN_A_CALLEE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        makers = {First. Second. Third. Fourth. Fifth. Sixth. Array}.
+        size ::= 1.
+      |
+    ) (
+      class First new: count = Object new () ()
+      class Second new: count = Object new () ()
+      class Third new: count = Object new () ()
+      class Fourth new: count = Object new () ()
+      class Fifth new: count = Object new () ()
+      class Sixth new: count = Object new () ()
+      make: maker = (
+        ^maker new: size
+      )
+      outer: index = (
+        ^self make: (makers at: index)
+      )
+      public run = (
+        | index ::= 0. |
+        [index < 3000] whileTrue: [
+          self outer: index \\\\ 7 + 1.
+          index:: index + 1.
+        ].
+        ^(self outer: 7) size
+      )
+      public large = (
+        size:: 300.
+        ^(self outer: 7) size
+      )
+    )
+"};
+
+/// An `Array new:` inside an inlined scope whose size machine code does not
+/// allocate inline is recorded at that scope's own site, whose code and
+/// feedback base the mirror method leaf finds by the call's return
+/// address.
+// spec: vm.machine.feedback-decides-layout
+#[test]
+fn a_declined_allocation_of_an_inlined_scope_is_recorded_at_its_site() {
+    let (mut interpreter, class, instance) = subject_of(ARRAY_NEW_IN_A_CALLEE, true);
+    let declined = |interpreter: &mut Interpreter| {
+        interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern("make:"),
+            )
+            .expect("the method");
+            let site = code
+                .instructions()
+                .iter()
+                .enumerate()
+                .filter_map(|(program_counter, _)| code.cached_send(program_counter))
+                .find(|send| send.selector == Symbol::intern("new:"))
+                .expect("the send")
+                .call_site;
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            mutator.caches.site_declined(base, site.number)
+        })
+    };
+    // No body is optimized before `new:`'s site holds more classes than a
+    // type-case would take.
+    interpreter.set_optimize_stress(false);
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
+    interpreter.set_optimize_stress(true);
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
+    assert!(!declined(&mut interpreter), "every size was a small one");
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "large"), 300);
+    assert!(declined(&mut interpreter), "at the inlined scope's send");
 }
 
 /// `store:` stores a young `Array` into the `item` slot of `holder`

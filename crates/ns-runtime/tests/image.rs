@@ -2223,6 +2223,18 @@ fn loaded_over_a_base(
         snapshot_one(mutator, false, "t.ns", class, &[]).expect("snapshot")
     });
     let mut loaded = image::load(&bytes).expect("load");
+    // What is inlined follows from the caches' feedback, which the cache
+    // stress mode would vacate; a body the breakpoint or step stress mode
+    // patched is neither optimized nor inlined; the zone stress mode frees
+    // the copies, and a frame the suspension one reified leaves them.
+    #[cfg(debug_assertions)]
+    {
+        loaded.interpreter.set_stress_caches(false);
+        loaded.interpreter.set_stress_breakpoints(false);
+        loaded.interpreter.set_stress_step(false);
+        loaded.interpreter.set_stress_zone(false);
+        loaded.interpreter.set_stress_suspend(false);
+    }
     loaded.interpreter.set_jit_enabled(optimized);
     if optimized {
         loaded.interpreter.set_jit_stress(true);

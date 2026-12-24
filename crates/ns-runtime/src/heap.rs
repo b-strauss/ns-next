@@ -13030,8 +13030,9 @@ impl<'gc> Heap<'gc> {
     }
 
     /// The receiver machine code handed a leaf in the machine words
-    /// (`MachineWord::CalleeReceiver`), which the mirror method stub
-    /// stores before its leaf call (`jit::targets`).
+    /// (`MachineWord::CalleeReceiver`), which the miss stub, the leaf stub
+    /// and the mirror method stub store before their leaf calls
+    /// (`jit::stubs`, `jit::targets`).
     #[cfg(ns_jit)]
     pub(crate) fn machine_callee_receiver(&self) -> Value<'gc> {
         self.load(Word::from_bits(

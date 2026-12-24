@@ -9118,8 +9118,8 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   at 226 ms like `55b4124c`'s build a, against `master`'s 240, and
   Havlak at 1,152 ms against 1,134 and 1,176 -- about half of Havlak's
   gain. Every leaf that works in the frame machine code called it from
-  asks `materialize::leaf_frame` for the frame, which asks
-  `JitState::body_of` for its body. `body_of` and `upgraded` are inline
+  asks `materialize::leaf_frame` for the frame, which finds its body as
+  `JitState::body_of` does. `body_of` and `upgraded` are inline
   into every caller: answered through memory, their `Option<Installed>`
   is stored field by field -- the feedback base, `reifies`, `optimized`
   -- and loaded back as one word, which no store forwards, and `master`,
@@ -13331,7 +13331,7 @@ sees.
   an exit**, which writes it as an activation, and its frame goes on in
   baseline code -- the debugger, a stack trace, an activation mirror;
   every write to an activation, a restart and a forced return likewise.
-  A leaf that reads its own frame inside an inlined scope reads the
+  A leaf that runs in its own frame inside an inlined scope reads the
   scope's activation as the interpreter's (`jit/materialize.rs`,
   `inlined_leaf_frame`). Reading one through its metadata without leaving the
   code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
@@ -14634,10 +14634,13 @@ such a copy only where both fit (`Heap::machine_frame_fits`).
 **An exit inside an inlined scope** counts against the physical
 copy's exit budget, and a trap there against the copy, setting the
 trapped bit of the inlined callee's own site, at its own feedback base,
-which every compile inlining that callee then reads. A leaf called in
-an inlined scope reads that scope's activation as the interpreter's
+which every compile inlining that callee then reads. A leaf that decides
+or runs a call of an inlined scope takes the scope's code and feedback
+base from the copy's metadata by the address (`JitState::running_at`).
+One that runs in the frame -- a `MakeFuture`'s, a future's forcing, a
+mirror send's -- reads that scope's activation as the interpreter's
 (`materialize::inlined_leaf_frame`, its header written out of line by
-`Heap::write_inlined_scope_frame`), looked up only for a body whose
+`Heap::write_inlined_scope_frame`). Either looks it up only for a body whose
 copy keeps metadata (`Installed::described`), and the cut takes the
 exit wherever it would pop or return into an inlined scope.
 
@@ -16996,26 +16999,31 @@ the baseline JIT's foundation moved" that of the first two.
   - **A template's operands** (`macro_assembler::Operands`). A template of
     `LoadLiteral` of a literal made once, `MakeVector`, `MakeArray`,
     `LoadVector`, `StoreVector`, `LoadEnclosingObject`, the own-slot
-    instructions, `AllocateInstance`, `CompleteInstance` and
-    `CheckAppliedClause` names no register of the frame by its number: it
-    takes the place of each value it reads and of its result, an `Operand`,
-    a word of the physical frame (`Slot`) or a machine register
-    (`Register`), the receiver and the current class among them. Baseline
-    code hands it the frame's registers and the header's words
-    (`BodyAssembler::operand`, `receiver_operand`,
-    `current_class_operand`). Optimized code hands it the same words, which
-    hold every value at a frame node, but a value a machine register holds
-    there as well from that register, if it is one an operand may lie in
-    (`Roles::takes_operand`): one a leaf call keeps and no template computes
-    in. A template never writes an operand it reads and writes its result's
-    place only after its last decline or exit
-    (`r[vm.machine.decline-before-write]`), so that an exit's description
-    finds each value where it says. The recorded guard and the entered level
-    are no values of the program: every own-slot template finds them through
-    `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs each of
-    these templates alone with its operands displaced from the registers its
-    instruction names. A send, a mirror send, a block's and a future's
-    instructions read and write the frame's registers by their numbers.
+    instructions, `AllocateInstance`, `CompleteInstance`,
+    `CheckAppliedClause`, a public, lexical or `super` send, an initializer
+    invocation, `Return` and `ImplicitReturn` names no register of the frame by
+    its number: it takes the place of each value it reads and of its result, an
+    `Operand`, a word of the physical frame (`Slot`) or a machine register
+    (`Register`), the receiver and the current class among them. Baseline code
+    hands it the frame's registers and the header's words
+    (`BodyAssembler::operand`, `receiver_operand`, `current_class_operand`).
+    Optimized code hands it the same words, which hold every value at a frame
+    node, but a value a machine register holds there as well from that
+    register, if it is one an operand may lie in (`Roles::takes_operand`): one
+    a leaf call keeps and no template computes in. A template never writes an
+    operand it reads and writes its result's place only after its last decline
+    or exit (`r[vm.machine.decline-before-write]`), so that an exit's
+    description finds each value where it says. The recorded guard and the
+    entered level are no values of the program: every own-slot template finds
+    them through `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs
+    each of these templates alone with its operands displaced from the
+    registers its instruction names. The slots a call places its arguments in
+    are no operands: they are its callee's window, from the instruction's
+    `argument_base` on (`r[bytecode.register.argument-window]`), and
+    `sends::place` moves the arguments there from wherever they lie, reading
+    each before it writes a slot it lies in. A mirror send, a non-local return,
+    a block's and a future's instructions read and write the frame's registers
+    by their numbers.
   - **The literal's row** (`r[bytecode.instruction.load-literal]`,
     `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
     a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address
@@ -17686,9 +17694,18 @@ sends and the inline caches in machine code.
   within the rounds' spread on all three builds.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
-  (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
+  (`public_key`, `lexical_site`, `lexical_key`,
   `super_site`, `super_key`), filling the site's entry and cell and the global
-  cache as the interpreter's miss fills them, but acts on nothing: for a
+  cache as the interpreter's miss fills them. What it decides by
+  (`inline_cache::SendFacts`) it finds without a frame of the sender
+  (`leaves::sending`): the return address names the code the send is in,
+  its feedback base and the send (`JitState::running_at`), the miss stub
+  hands the receiver over in `CalleeReceiver`, and the current class, which
+  a lexical and a `super` send alone need, comes from the header of the
+  frame whose code it is or, for an inlined scope's, from the receivers the
+  address's description names (`materialize::current_class_at`), as an
+  exit finds it. So nothing is added to the send's own code for a miss.
+  The leaf acts on nothing: for a
   method machine code runs as an activation, and for a factory's body, it
   counts the callee's entry, compiling and installing it at its second -- one
   of the three leaves that may compile a callee, with the initializer leaf and
@@ -17748,7 +17765,8 @@ sends and the inline caches in machine code.
   word machine code can compare, or one the cells' initializer region had
   no room left for -- no cell of the start's application, a megamorphic
   site, or a cell whose entry is none calls the initializer leaf
-  (`Leaf::Initializer`), which takes the invocation
+  (`Leaf::Initializer`), handed the instance and the class object the
+  decision starts from in `LeafOperand`, which takes the invocation
   from its cell in Rust where the cell stands for it, or decides it
   through the interpreter's
   own decision and records it there, counts and compiles the callee as the
@@ -17793,7 +17811,7 @@ sends and the inline caches in machine code.
   refused call re-executes the caller's send; a frame below it, returned
   to with its compiled bit set, resumes in machine code at the
   instruction after its send (`jit::resumed`) when its body is entered
-  there, or goes on interpreted. A leaf called from a frame machine code
+  there, or goes on interpreted. A leaf that runs in a frame machine code
   pushed and has not materialized writes that frame's header and views it
   as the innermost for the leaf's length (`materialize::leaf_frame`).
   `Interpreter::stack_trace` after an error in a compiled callee answers
@@ -18069,65 +18087,63 @@ frame took (`NextGeneration`), which the heap's push and a compiled prologue
 share; the receiver and the current class handed between machine code and a
 leaf (`CalleeReceiver`, `CalleeClass`: the miss leaf writes the callee's for
 the miss stub to hand the callee's machine entry, an interpreter's send the
-callee's for the call stub, the leaf stub and the mirror method stub the
-send's receiver for their leaves, each read only right after it was written);
-the operands an instruction's leaf takes past the one its call carries
-(`LeafOperand(index)`, two, read only right after they were written);
+callee's for the call stub, the miss stub, the leaf stub and the mirror
+method stub the send's receiver for their leaves, each read only right after it
+was written); the operands an instruction's leaf takes past the one its call
+carries (`LeafOperand(index)`, two, read only right after they were written);
 and the application id table's address and the number of its rows recorded
 (`ApplicationIds`, `ApplicationIdRows`; [memory.md](memory.md), "The
-application id table"); the objects machine code's inline bump placed since
-the heap last counted them (`MachineAllocations`: one add per allocation,
-which the heap folds into its own counts before a scavenge or a compaction
-recounts them and adds when it reports them, so that its counts stay the
-interpreter's); the header of an `Array` of no words (`ArrayHeader`,
-rewritten with the immediates' classes), what `MakeVector`'s allocation
-writes beside the `Array` class's word; the headers of a byte and of a
-wide `String` of no words (`ByteStringHeader`, `WideStringHeader`,
-rewritten with them), what a `,` in a row stub writes beside the
-`String` class's word; and the kind tag
-of the initializer the initializer leaf decided (`CalleeKind`), which the
-callee's prologue adds to its flags word, read only right after it was
-written; the class words and the headers of an empty closure, frame object and
-future (`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`,
-`FutureClass`, `FutureHeader`), what `MakeClosure`, its reification of the
-frame and `MakeFuture` write, the future's header 0 until the heap has made a
-future, which only Rust records; the whole header of a boxed `Float`
-(`FloatHeader`, rewritten with the immediates' classes), what machine code's
-box of a result outside the `SmallFloat64` range writes beside the `Float`
-class's word; every builtin class as a stored word (`BuiltinClassWord(class)`,
-one a class in `BuiltinClass::ALL`'s order, written by
-`Heap::set_builtin_classes` and rewritten with the immediates' classes), what
-a builtin class's accessor answers in machine code -- its stub's load and
-optimized code's `Node::BuiltinClass` -- and the class words an `Array`'s and
-a boxed `Float`'s allocation writes, while the closure's, the frame object's
-and the future's class words stay apart, since what their setters record
-decides more than the class; the code table's epoch
-(`CodeTableEpoch`), which a closure site and an outer-local site compare
-theirs with; the rows of the machine entry table committed
-(`MachineEntryRows`), which a closure stub compares a code id with; and the
-closure and its depth count an interpreter's `value` send hands the closure
-call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
-written. The area keeps room for the later stages' words (80 words, 75 of them
-taken, words 75 to 79 the free ones). Eden's top and limit, which machine code bumps in place, are not among
-them: they are the object space reservation's own cursor, which lies in an
-allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
-[memory.md](memory.md), "The memory layer"), and which machine code reaches
-through block word `EdenCursor` (22), a lasting word, fixed for the heap's
-life. The object space and the activation stack, whose words are the object
-fields and frame registers machine code reads and writes, are `ns-memory`
-reservations outside the mutator likewise, and their addresses come from
-`Reservation::base_address`: the reservation's own pointer, obtained from the
-mapping, never a slice of it. Every slice Rust borrows of the reservation
-between two leaf calls is derived afresh from that same pointer, so a write
-through one is a child's access, which leaves the address machine code holds
-valid, and none of those slices is alive while machine code runs. An address
-taken from a slice instead would be a child of that `&mut` retag, invalidated
-by the next sibling's write. The argument is written where `CodeZone::enter`
-is documented, at `Reservation::base_address` and at the area's definition,
-since no tool checks it. The entry block lies in place the same way
-(`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a handle to),
-outside the mutator, its lasting words written only when what they name
-changes ("The entry at a send" above).
+application id table"); the objects machine code's inline bump placed since the
+heap last counted them (`MachineAllocations`: one add per allocation, which the
+heap folds into its own counts before a scavenge or a compaction recounts them
+and adds when it reports them, so that its counts stay the interpreter's); the
+header of an `Array` of no words (`ArrayHeader`, rewritten with the immediates'
+classes), what `MakeVector`'s allocation writes beside the `Array` class's
+word; the headers of a byte and of a wide `String` of no words
+(`ByteStringHeader`, `WideStringHeader`, rewritten with them), what a `,` in a
+row stub writes beside the `String` class's word; and the kind tag of the
+initializer the initializer leaf decided (`CalleeKind`), which the callee's
+prologue adds to its flags word, read only right after it was written; the
+class words and the headers of an empty closure, frame object and future
+(`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`, `FutureClass`,
+`FutureHeader`), what `MakeClosure`, its reification of the frame and
+`MakeFuture` write, the future's header 0 until the heap has made a future,
+which only Rust records; the whole header of a boxed `Float` (`FloatHeader`,
+rewritten with the immediates' classes), what machine code's box of a result
+outside the `SmallFloat64` range writes beside the `Float` class's word; every
+builtin class as a stored word (`BuiltinClassWord(class)`, one a class in
+`BuiltinClass::ALL`'s order, written by `Heap::set_builtin_classes` and
+rewritten with the immediates' classes), what a builtin class's accessor
+answers in machine code -- its stub's load and optimized code's
+`Node::BuiltinClass` -- and the class words an `Array`'s and a boxed `Float`'s
+allocation writes, while the closure's, the frame object's and the future's
+class words stay apart, since what their setters record decides more than the
+class; the code table's epoch (`CodeTableEpoch`), which a closure site and an
+outer-local site compare theirs with; the rows of the machine entry table
+committed (`MachineEntryRows`), which a closure stub compares a code id with;
+and the closure and its depth count an interpreter's `value` send hands the
+closure call stub (`CalleeClosure`, `CalleeCounted`), read only right after
+they were written. The area keeps room for the later stages' words (80 words,
+75 of them taken, words 75 to 79 the free ones). Eden's top and limit, which
+machine code bumps in place, are not among them: they are the object space
+reservation's own cursor, which lies in an allocation of `ns-memory`'s for the
+same reason (`ns_memory::SharedCursor`; [memory.md](memory.md), "The memory
+layer"), and which machine code reaches through block word `EdenCursor` (22), a
+lasting word, fixed for the heap's life. The object space and the activation
+stack, whose words are the object fields and frame registers machine code reads
+and writes, are `ns-memory` reservations outside the mutator likewise, and
+their addresses come from `Reservation::base_address`: the reservation's own
+pointer, obtained from the mapping, never a slice of it. Every slice Rust
+borrows of the reservation between two leaf calls is derived afresh from that
+same pointer, so a write through one is a child's access, which leaves the
+address machine code holds valid, and none of those slices is alive while
+machine code runs. An address taken from a slice instead would be a child of
+that `&mut` retag, invalidated by the next sibling's write. The argument is
+written where `CodeZone::enter` is documented, at `Reservation::base_address`
+and at the area's definition, since no tool checks it. The entry block lies in
+place the same way (`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a
+handle to), outside the mutator, its lasting words written only when what they
+name changes ("The entry at a send" above).
 
 Reading the flag through the area costs the interpreter's poll one load
 more -- the area's address, then the word -- at every backward jump and

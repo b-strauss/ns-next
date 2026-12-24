@@ -243,7 +243,9 @@ pub(crate) struct Roles {
     /// in, every source loaded before any slot is stored; the first is
     /// also the one a placement made move after move goes through. None
     /// is `callee_receiver` or `callee_class`, which hold the send's
-    /// receiver, and a `super` send's S, across the placement.
+    /// receiver, and a `super` send's S, across the placement, nor one an
+    /// operand may lie in (`takes_operand`), which a refused call leaves as
+    /// it was.
     pub(crate) placement: [Register; 6],
     /// A send's cells' address (`BlockWord::Cells`), from its load before
     /// the guard's compare to the load of the cell's entry, across
@@ -286,8 +288,11 @@ pub(crate) struct Roles {
     /// An initializer invocation's walk of its cell
     /// (`compare_initializer_walk`): the level read again, the walk's
     /// address, and a word read off a class object. Free there: the
-    /// invocation placed its arguments before, and a hit's callee, its
-    /// receiver and class are in registers no other role takes.
+    /// invocation placed its arguments before, a hit's callee, its
+    /// receiver and class are in registers no other role takes, and the
+    /// last, `send_cells`, is read no more once the walk's address is
+    /// computed from it. None is one an operand may lie in, which the leaf
+    /// a miss calls reads after.
     pub(crate) initializer_walk: [Register; 3],
     /// In the getter stub, the field its entry names, from the entry to
     /// the field's load: entered after the send, whose level and key it
@@ -412,7 +417,7 @@ impl Roles {
                 dividend: DIVIDEND,
                 remainder: REMAINDER,
                 shift_count: SHIFT_COUNT,
-                placement: [RAX, RDX, R8, R9, R10, R12],
+                placement: [RAX, RDX, R8, R9, R10, RCX],
                 send_cells: R8,
                 send_guard: R9,
                 send_level: R10,
@@ -421,7 +426,7 @@ impl Roles {
                 lookup_rule: RDX,
                 lookup_hash: RAX,
                 accessor_field: R10,
-                initializer_walk: [RAX, RDX, R12],
+                initializer_walk: [RAX, RDX, R8],
                 depth_count: RCX,
                 frame_extent: RAX,
                 stack_end: RDX,
@@ -463,7 +468,7 @@ impl Roles {
                 dividend: X0,
                 remainder: X2,
                 shift_count: X1,
-                placement: [X0, X2, X5, X6, X7, X8],
+                placement: [X0, X2, X5, X6, X7, X1],
                 send_cells: X5,
                 send_guard: X6,
                 send_level: X7,
@@ -472,7 +477,7 @@ impl Roles {
                 lookup_rule: X2,
                 lookup_hash: X0,
                 accessor_field: X7,
-                initializer_walk: [X0, X2, X8],
+                initializer_walk: [X0, X2, X5],
                 depth_count: X1,
                 frame_extent: X0,
                 stack_end: X2,
@@ -4780,27 +4785,26 @@ impl MacroAssembler {
         assembler.bind(done);
     }
 
-    /// `target :=` §5.9's N at lexical `depth` of the frame whose code
-    /// takes `argument_count` arguments, as `dispatch::kth_lexical_class`
-    /// finds it from `LexicalOrigin::Class`, instruction for instruction:
-    /// the current class, header place 1, then `depth` steps out along the
+    /// `target :=` §5.9's N at lexical `depth` of code that runs with
+    /// `current_class` as its current class, as
+    /// `dispatch::kth_lexical_class` finds it from `LexicalOrigin::Class`,
+    /// instruction for instruction: the class, then `depth` steps out along the
     /// declaring-class fields; a jump to `missing` where the chain is
     /// shorter, where the Rust answers `None`, with `target` then holding
     /// no class -- the word that ended the walk -- which the code at
-    /// `missing` must not read. Clobbers the flags.
+    /// `missing` must not read. Clobbers the flags and, for a class in a
+    /// slot, the idiom scratch register.
     pub(crate) fn load_lexical_class(
         &mut self,
         target: Register,
-        argument_count: u16,
+        current_class: Operand,
         depth: u16,
         missing: Label,
     ) {
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
+        self.load_operand(target, current_class);
         let layout = crate::heap::Heap::machine_layout();
         let object_space = self.roles.object_space;
         let assembler = &mut self.assembler;
-        assembler.load(Width::Word64, target, current_class);
         for _ in 0..depth {
             assembler.test_immediate(target, layout.tag_mask);
             assembler.jump_if(Condition::NotEqual, missing);
@@ -4818,23 +4822,21 @@ impl MacroAssembler {
         assembler.jump_if(Condition::NotEqual, missing);
     }
 
-    /// `target :=` S, the superclass of the current class of the frame
-    /// whose code takes `argument_count` arguments, as
-    /// `interpreter::sends::super_start` finds it, exiting at the send,
-    /// `program_counter`, where there is no current class or no
-    /// superclass, so that the interpreter raises the error the uncached
-    /// `super` send raises. Clobbers the flags.
+    /// `target :=` S, the superclass of `current_class`, the current class
+    /// of the code the send is in, as `interpreter::sends::super_start`
+    /// finds it, exiting at the send, `program_counter`, where there is no
+    /// current class or no superclass, so that the interpreter raises the
+    /// error the uncached `super` send raises. Clobbers the flags and, for
+    /// a class in a slot, the idiom scratch register.
     pub(crate) fn load_superclass(
         &mut self,
         target: Register,
-        argument_count: u16,
+        current_class: Operand,
         program_counter: u32,
     ) {
         let layout = crate::heap::Heap::machine_layout();
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
         let object_space = self.roles.object_space;
-        self.assembler.load(Width::Word64, target, current_class);
+        self.load_operand(target, current_class);
         self.assembler.test_immediate(target, layout.tag_mask);
         self.exit_if(Condition::NotEqual, ExitKind::Reexecute, program_counter);
         self.assembler.add(target, object_space);
@@ -6847,6 +6849,14 @@ mod tests {
         assert_eq!(enclosing_object(&mut frame, 2), NIL, "no declaring class");
     }
 
+    /// The current class of a frame that takes no arguments, where its
+    /// header holds it.
+    fn current_class_of_no_arguments() -> super::Operand {
+        super::Operand::Slot(super::FrameSlot(crate::heap::Heap::current_class_register(
+            0,
+        )))
+    }
+
     /// `load_lexical_class` jumps to its `missing` label where
     /// `dispatch::kth_lexical_class` answers `None` -- no current class,
     /// a declaring chain shorter than the depth -- and answers N otherwise.
@@ -6861,7 +6871,12 @@ mod tests {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
                 let missing = macro_assembler.assembler().label();
-                macro_assembler.load_lexical_class(first, 0, depth, missing);
+                macro_assembler.load_lexical_class(
+                    first,
+                    current_class_of_no_arguments(),
+                    depth,
+                    missing,
+                );
                 macro_assembler.store_frame_register(15, first);
                 macro_assembler.exit(ExitKind::Reexecute, 1);
                 macro_assembler.assembler().bind(missing);
@@ -6902,7 +6917,7 @@ mod tests {
         let load = |frame: &mut [u64; 16]| {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
-                macro_assembler.load_superclass(first, 0, 7);
+                macro_assembler.load_superclass(first, current_class_of_no_arguments(), 7);
                 macro_assembler.store_frame_register(15, first);
                 macro_assembler.exit(ExitKind::Reexecute, 99);
             });

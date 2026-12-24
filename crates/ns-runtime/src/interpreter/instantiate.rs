@@ -979,16 +979,15 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// `InitializeInstance`'s decision: the initializer of the class object
-    /// `activation` runs on, a factory body's receiver, on `instance` with
-    /// the factory's `arguments`.
+    /// `receiver`, a factory body's, on `instance` with the factory's
+    /// `arguments`.
     pub(crate) fn initialize_instance(
         &mut self,
-        activation: ActivationReference,
+        receiver: Value<'gc>,
         instance: Value<'gc>,
         arguments: Arguments<'_, 'gc>,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        let receiver = self.heap.activation_receiver(activation);
         let class = self.class_receiver(receiver)?;
         self.decide_instance_initializer_cached(class, instance, arguments, slot)
     }
@@ -1024,27 +1023,32 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// `decide_superclass_initializer` through the initializer cell
-    /// `slot` names, keyed by the class `steps` above the activation's,
-    /// as `decide_instance_initializer_cached` is by its class.
+    /// `slot` names, keyed by the class `steps` above `applying`, as
+    /// `decide_instance_initializer_cached` is by its class.
     pub(crate) fn decide_superclass_initializer_cached(
         &mut self,
-        activation: ActivationReference,
+        (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let Some(index) = slot.index() else {
-            return self.decide_superclass_initializer(activation, steps, selector, arguments);
+            return self.decide_superclass_initializer(
+                (instance, applying),
+                steps,
+                selector,
+                arguments,
+            );
         };
-        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
         let start = applying.and_then(|applying| self.level_above(applying, steps));
         if let Some(start) = start
             && let Some(step) = self.initializer_hit(index, start, instance)
         {
             return Ok(step);
         }
-        let decided = self.decide_superclass_initializer(activation, steps, selector, arguments);
+        let decided =
+            self.decide_superclass_initializer((instance, applying), steps, selector, arguments);
         if let (Some(start), Ok(step)) = (start, &decided) {
             self.record_initializer(
                 index,
@@ -1058,26 +1062,25 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// `decide_applied_level_initializer` through the initializer cell
-    /// `slot` names, keyed by the level `steps` above the activation's
-    /// class, as `decide_instance_initializer_cached` is by its class.
+    /// `slot` names, keyed by the level `steps` above `applying`, as
+    /// `decide_instance_initializer_cached` is by its class.
     pub(crate) fn decide_applied_level_initializer_cached(
         &mut self,
-        activation: ActivationReference,
+        (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         arguments: Arguments<'_, 'gc>,
         slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let Some(index) = slot.index() else {
-            return self.decide_applied_level_initializer(activation, steps, arguments);
+            return self.decide_applied_level_initializer((instance, applying), steps, arguments);
         };
-        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
         let start = applying.and_then(|applying| self.level_above(applying, steps));
         if let Some(start) = start
             && let Some(step) = self.initializer_hit(index, start, instance)
         {
             return Ok(step);
         }
-        let decided = self.decide_applied_level_initializer(activation, steps, arguments);
+        let decided = self.decide_applied_level_initializer((instance, applying), steps, arguments);
         if let (Some(start), Ok(step)) = (start, &decided) {
             self.record_initializer(
                 index,
@@ -1107,24 +1110,24 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// `InitializeSuperclass`'s decision, step 3 of the running
-    /// initializer: the class `steps` above the activation's class -- the
-    /// class its superclass clause names, past the levels its own `<:`
-    /// clauses added -- initialized on `self` with the clause's evaluated
-    /// `arguments`, after §6.1's check that the clause's `selector` is that
-    /// class's primary factory and the arity check against it. The applying
-    /// class, whose clause it is, is the activation's class.
+    /// initializer, on `instance`, its `self`: the class `steps` above
+    /// `applying`, its current class -- the class its superclass clause
+    /// names, past the levels its own `<:` clauses added -- initialized on
+    /// `instance` with the clause's evaluated `arguments`, after §6.1's
+    /// check that the clause's `selector` is that class's primary factory
+    /// and the arity check against it. The applying class is the one whose
+    /// clause it is.
     ///
     /// A chain that ends before `steps` levels -- `Object`'s top, or a class
     /// object a host built without a superclass -- has nothing above to
     /// initialize, and answers the instance.
-    pub(crate) fn decide_superclass_initializer(
+    fn decide_superclass_initializer(
         &mut self,
-        activation: ActivationReference,
+        (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
         let Some(applying) = applying else {
             return Ok(Step::Value(instance));
         };
@@ -1241,18 +1244,18 @@ impl<'gc> Mutator<'gc> {
 
     /// `InitializeAppliedLevel`'s decision, step 4 of the running
     /// initializer for one `<:` clause: the own part of the mixin of the
-    /// level the clause added, `steps` above the activation's class, on
-    /// `self` with the clause's evaluated `arguments` -- its slot clauses
-    /// and `initExprs`, never its own superclass or `<:` clauses (§6.2: "m
-    /// is evaluated to μm", and the named class's initializer runs "with
-    /// the arguments of μm"). A mixin with no own code is not entered.
-    pub(crate) fn decide_applied_level_initializer(
+    /// level the clause added, `steps` above `applying`, its current class,
+    /// on `instance`, its `self`, with the clause's evaluated `arguments` --
+    /// its slot clauses and `initExprs`, never its own superclass or `<:`
+    /// clauses (§6.2: "m is evaluated to μm", and the named class's
+    /// initializer runs "with the arguments of μm"). A mixin with no own code
+    /// is not entered.
+    fn decide_applied_level_initializer(
         &mut self,
-        activation: ActivationReference,
+        (instance, applying): (Value<'gc>, Option<ClassReference<'gc>>),
         steps: u16,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
         let (_, level) = self.applied_level(instance, applying, steps)?;
         // Against the factory of the mixin whose own part runs, not the
         // named class's: the body's registers are laid out for it, and the
@@ -1616,8 +1619,8 @@ pub(crate) struct FeedbackSlot {
 
 impl FeedbackSlot {
     /// The slot of the invocation at `call_site` of the code `activation`
-    /// runs, read off the activation: what the run loop and the
-    /// initializer leaf hand the decision, out of the run loop's arms.
+    /// runs, read off the activation: what the run loop hands the decision,
+    /// out of its arms.
     pub(crate) fn of_activation(
         heap: &crate::heap::Heap<'_>,
         activation: ActivationReference,

@@ -79,6 +79,9 @@ const SCOPE: u16 = DISPLACED + NAMED + 3;
 /// The registers of a case's frame: the scope's header and the registers it
 /// names among them, so that a read of one is a read of the frame.
 const REGISTERS: u16 = SCOPE + FIRST + NAMED;
+/// The first argument slot of a case that calls something, past every word
+/// the harness compares: the callee's frame lies there.
+const PLACED: u16 = REGISTERS;
 
 /// The slot the place of this index starts in.
 fn slot_of(index: u16) -> FrameSlot {
@@ -103,8 +106,16 @@ struct Start {
     receiver: Root,
     current_class: Root,
     kind: Kind,
+    /// The frame's own arguments, its first registers.
+    arguments: Vec<Root>,
     /// The registers holding a value, the others dead.
     registers: Vec<(u16, Root)>,
+}
+
+impl Start {
+    fn argument_count(&self) -> u16 {
+        crate::heap::register_number(self.arguments.len())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -137,6 +148,21 @@ struct Case<'case> {
     drops_guard: bool,
     /// Whether the literal table has no range for the body.
     without_literal_rows: bool,
+    /// How often the interpreter runs the body first, which fills its
+    /// sites, so that machine code finds its callee there.
+    interpreted_before: usize,
+    /// Whether it does so on another body of the same instructions, which
+    /// compiles the callee but leaves the case's site vacant, so that the
+    /// leaf decides.
+    on_another_body: bool,
+    /// Whether the frame's own header holds its current class: the leaf
+    /// that decides a send looked up at it finds it there, and no template
+    /// may.
+    leaf_reads_class: bool,
+    /// How often the first run of the instruction in machine code calls the
+    /// miss leaf, for a send that is answered, by which the case knows who
+    /// decided it.
+    misses: Option<u64>,
 }
 
 impl Default for Case<'_> {
@@ -150,6 +176,10 @@ impl Default for Case<'_> {
             declines: false,
             drops_guard: false,
             without_literal_rows: false,
+            interpreted_before: 0,
+            on_another_body: false,
+            leaf_reads_class: false,
+            misses: None,
         }
     }
 }
@@ -186,7 +216,9 @@ struct Subject {
 
 impl Subject {
     fn new() -> Subject {
-        let slots: String = (0..300).map(|index| format!("slot{index} ")).collect();
+        let slots: String = (0..300)
+            .map(|index| format!("public slot{index} "))
+            .collect();
         let source = formatdoc! {"
             class Subject = Value new () (
               public class Plain = Object new (
@@ -214,6 +246,41 @@ impl Subject {
               marker = (
                 ^Library new Marker
               )
+              public class Derived from: anObject = Constant of: anObject () ()
+              public class Marked by: anObject = Object new (
+                |
+                  public mark = anObject.
+                |
+              ) ()
+              public class Marking = Object new <: Marked by: 'mark' () ()
+              public class Above = Object new () (
+                public none = (
+                  ^{{1. 2}}
+                )
+                public one: first two: second = (
+                  ^{{first. second}}
+                )
+                public a: a b: b c: c d: d e: e f: f = (
+                  ^{{a. b. c. d. e. f}}
+                )
+                public a: a b: b c: c d: d e: e f: f g: g = (
+                  ^{{a. b. c. d. e. f. g}}
+                )
+              )
+              public class Below = Above new () (
+                public one: first two: second = (
+                  ^{{second. first. 0}}
+                )
+                private hidden: first = (
+                  ^{{first. 4}}
+                )
+              )
+              public outward: first = (
+                ^{{first. 5}}
+              )
+              private inward: first = (
+                ^{{first. 6}}
+              )
               public vector = (
                 ^{{31. 32. 33}}
               )
@@ -239,15 +306,25 @@ impl Subject {
         interpreter.set_jit_enabled(true);
         // A case's body reads registers its frame starts with, which no
         // compiled body does, so the analysis every trace of the stack asks
-        // (`bytecode::leftovers`) refuses it: no stress mode traces at a
-        // case's safepoints.
+        // (`bytecode::leftovers`) refuses it: no stress mode traces or
+        // stops at a case's safepoints. Nor does one compile it, a body
+        // the optimizer refuses for the same reason, patch it, or have the
+        // callee of a send leave its machine code: a case runs in the code
+        // it assembles and ends in it.
         #[cfg(debug_assertions)]
         {
             interpreter.set_stress_moves(false);
             interpreter.set_stress_collect(false);
             interpreter.set_stress_scavenge(false);
             interpreter.set_stress_suspend(false);
+            interpreter.set_stress_pause(false);
+            interpreter.set_stress_step(false);
+            interpreter.set_stress_breakpoints(false);
         }
+        interpreter.set_deopt_stress(false);
+        interpreter.set_invalidate_stress(false);
+        interpreter.set_switch_stress(false);
+        interpreter.set_optimize_stress(false);
         // The zone, which the first compile makes; nothing the cases run
         // interpreted compiles after it.
         interpreter.set_jit_stress(true);
@@ -297,6 +374,7 @@ impl Subject {
             receiver,
             current_class,
             kind: Kind::Level,
+            arguments: Vec::new(),
             registers,
         }
     }
@@ -330,7 +408,30 @@ impl Subject {
         let code = body_of(&case.instructions, &start);
         self.interpreter
             .set_literal_rows_refused(case.without_literal_rows);
+        let before = if case.on_another_body {
+            body_of(&case.instructions, &start)
+        } else {
+            Rc::clone(&code)
+        };
+        for _ in 0..case.interpreted_before {
+            let start = (case.start)(self);
+            self.run(case, Tier::Interpreter, &start, &before);
+        }
+        let missed = |subject: &mut Subject| {
+            subject
+                .interpreter
+                .enter(|mutator| mutator.jit.statistics.miss_leaf_calls)
+        };
+        let missed_before = missed(self);
         let first = self.run(case, tier, &start, &code);
+        if let (Some(misses), true) = (case.misses, tier != Tier::Interpreter) {
+            assert_eq!(
+                missed(self) - missed_before,
+                misses,
+                "{} in {tier:?}: who decided the send",
+                case.name
+            );
+        }
         if !case.without_literal_rows && code.body().literal_row(0).is_some() {
             self.interpreter.enter(|mutator| {
                 let row = mutator.heap.literal_base(&code).expect("the body's rows");
@@ -421,10 +522,15 @@ fn push<'gc>(
         then: Continuation::Deliver,
         counted: true,
     };
+    let arguments: Vec<Value<'_>> = start
+        .arguments
+        .iter()
+        .map(|argument| mutator.fetch(argument))
+        .collect();
     let Ok(activation) = mutator.heap.push_activation(
         header,
-        Arguments::Values(&[].as_slice()),
-        usize::from(REGISTERS - HEADER_REGISTERS),
+        Arguments::Values(&arguments.as_slice()),
+        code.registers_above_header(),
     ) else {
         panic!("the stack has room for one frame");
     };
@@ -490,7 +596,8 @@ fn run_first_in_machine_code(
         .map(|index| mutator.heap.physical_word(activation, index))
         .collect();
     let mut words = vec![Word::DEAD_REGISTER_BITS; usize::from(REGISTERS)];
-    let header = usize::from(FIRST);
+    let argument_count = start.argument_count();
+    let header = usize::from(FIRST + argument_count);
     words[..header].copy_from_slice(&physical[..header]);
     let no_operand = mutator
         .heap
@@ -506,15 +613,19 @@ fn run_first_in_machine_code(
         words[usize::from(slot_of(index).0)] = word;
         started.push(word);
     }
-    for register in [receiver(), current_class()] {
-        words[usize::from(register)] = no_operand;
+    for argument in &mut words[..usize::from(argument_count)] {
+        *argument = no_operand;
+    }
+    words[usize::from(Heap::receiver_register(argument_count))] = no_operand;
+    if !case.leaf_reads_class {
+        words[usize::from(Heap::current_class_register(argument_count))] = no_operand;
     }
     if shift > 0 {
         let scope = usize::from(shift);
         let (own, inlined) = words.split_at_mut(scope);
         inlined[..header].copy_from_slice(&own[..header]);
         // The physical frame's own guard and level are another body's.
-        let (guard, level) = Heap::own_slot_registers(0);
+        let (guard, level) = Heap::own_slot_registers(argument_count);
         for register in [guard, level] {
             own[usize::from(register)] = no_operand;
         }
@@ -544,6 +655,10 @@ fn run_first_in_machine_code(
         literal_base,
         &displaced,
         shift,
+        match start.kind {
+            Kind::Factory => baseline::BodyRole::Factory,
+            Kind::Level | Kind::Declaration => baseline::BodyRole::EnteredOnly,
+        },
     )
     .unwrap_or_else(|_| panic!("{}: the instruction assembles", case.name));
     let offset = body.map.starts()[0];
@@ -587,7 +702,10 @@ fn run_first_in_machine_code(
         case.name
     );
     // Each operand's place as machine code left it: one read is unchanged,
-    // and so is a result's after a decline.
+    // and so is a result's after a decline. The body a call ran keeps no
+    // machine register, so that only a refused call leaves one as it was
+    // -- no code reads a register after a call returned.
+    let called = !case.declines && case.instructions[0].feedback_site().is_some();
     let left: Vec<u64> = displaced
         .places
         .iter()
@@ -599,15 +717,22 @@ fn run_first_in_machine_code(
         })
         .collect();
     let written = usize::from(case.result.is_some() && !case.declines);
-    assert_eq!(
-        left[written..],
-        started[written..],
-        "{} in {tier:?}: every operand read is as it was",
-        case.name
-    );
+    for (((_, operand), left), started) in displaced
+        .places
+        .iter()
+        .zip(&left)
+        .zip(&started)
+        .skip(written)
+    {
+        assert!(
+            left == started || (called && matches!(operand, Operand::Register(_))),
+            "{} in {tier:?}: {operand:?}, which it reads, is as it was",
+            case.name
+        );
+    }
     for (word, index) in words.iter().zip(0u16..).skip(header) {
         // The scope's own header holds the guard an own-slot access records.
-        let in_a_header = (SCOPE..SCOPE + FIRST).contains(&index);
+        let in_a_header = (SCOPE..SCOPE + FIRST + argument_count).contains(&index);
         let is_a_place = (DISPLACED..SCOPE).contains(&index);
         assert!(
             in_a_header || is_a_place || mutator.heap.physical_word(activation, index) == *word,
@@ -632,7 +757,7 @@ fn run_first_in_machine_code(
 
 /// The body of `instructions`, as `start`'s kind of code.
 fn body_of(instructions: &[Instruction], start: &Start) -> Rc<CompiledCode> {
-    let code = body_of_kind(CodeKind::Initializer, instructions, 0);
+    let code = body_of_kind(CodeKind::Initializer, instructions, start.argument_count());
     if matches!(start.kind, Kind::Declaration) {
         code.mark_declaration_code();
     }
@@ -649,7 +774,7 @@ fn body_of_kind(
         kind,
         instructions.to_vec(),
         argument_count,
-        REGISTERS,
+        PLACED + NAMED,
         0,
         Vec::new(),
         ns_syntax::Span::new(0, 0),
@@ -711,6 +836,11 @@ fn check_every_case(subject: &mut Subject) {
     own_slots(subject);
     instances(subject);
     clauses(subject);
+    returns_of_a_value(subject);
+    public_sends(subject);
+    lexical_sends(subject);
+    super_sends(subject);
+    initializers(subject);
 }
 
 /// A frame of the module's own method whose registers hold small integers.
@@ -1101,6 +1231,338 @@ fn clauses(subject: &mut Subject) {
     }
 }
 
+fn returns_of_a_value(subject: &mut Subject) {
+    for (name, instruction) in [
+        ("Return", returns(FIRST_LOCAL)),
+        (
+            "ImplicitReturn",
+            Instruction::ImplicitReturn {
+                register: FIRST_LOCAL,
+            },
+        ),
+    ] {
+        subject.check(&Case {
+            name,
+            instructions: vec![instruction],
+            reads: vec![FIRST_LOCAL],
+            start: &plain,
+            ..Case::default()
+        });
+    }
+}
+
+/// The register a case's call answers into.
+const ANSWER: u16 = FIRST + 7;
+/// How often the interpreter runs a body whose callee is to have machine
+/// code: its second entry compiles it.
+const UNTIL_COMPILED: usize = 3;
+
+/// A frame of `Below`'s own code for an instance of it, which its first
+/// register holds too; the six after it hold small integers.
+fn below(subject: &mut Subject) -> Start {
+    let class = subject.made("Below");
+    let receiver = subject.send(&class, "new", &[]);
+    let mut registers = vec![(FIRST, subject.send(&class, "new", &[]))];
+    for register in 1..7 {
+        registers.push((FIRST + register, subject.integer(i64::from(register))));
+    }
+    Subject::in_level(receiver, class, registers)
+}
+
+/// Checks the send `instruction`, which reads `reads`, twice: its callee
+/// found through the site's cell, with no word of the frame's header the
+/// send's to read, and decided by the miss leaf, which finds the current
+/// class there.
+fn check_send(subject: &mut Subject, name: &'static str, instruction: &Instruction, reads: &[u16]) {
+    for on_another_body in [false, true] {
+        subject.check(&Case {
+            name,
+            instructions: vec![instruction.clone(), returns(ANSWER)],
+            reads: reads.to_vec(),
+            result: Some(ANSWER),
+            start: &below,
+            interpreted_before: UNTIL_COMPILED,
+            on_another_body,
+            leaf_reads_class: on_another_body,
+            misses: Some(u64::from(on_another_body)),
+            ..Case::default()
+        });
+    }
+}
+
+/// Checks a send that nothing understands: the call is refused, and the
+/// interpreter raises the error.
+fn check_refused(
+    subject: &mut Subject,
+    name: &'static str,
+    instruction: &Instruction,
+    reads: &[u16],
+) {
+    subject.check(&Case {
+        name,
+        instructions: vec![instruction.clone(), returns(ANSWER)],
+        reads: reads.to_vec(),
+        result: Some(ANSWER),
+        start: &below,
+        declines: true,
+        leaf_reads_class: true,
+        ..Case::default()
+    });
+}
+
+fn public_sends(subject: &mut Subject) {
+    let send = |selector: &str, arguments: &[u16]| Instruction::SendPublic {
+        selector: Symbol::intern(selector),
+        receiver_register: FIRST,
+        argument_base: PLACED,
+        argument_sources: arguments.iter().map(|index| FIRST + index).collect(),
+        destination: ANSWER,
+        call_site: crate::bytecode::CallSite { number: 0 },
+    };
+    let every: Vec<u16> = (FIRST..ANSWER).collect();
+    for (selector, arguments) in [
+        ("none", &[][..]),
+        ("one:two:", &[2, 1]),
+        ("a:b:c:d:e:f:", &[1, 2, 3, 4, 5, 6]),
+        // More than the placement registers hold.
+        ("a:b:c:d:e:f:g:", &[1, 2, 3, 4, 5, 6, 1]),
+    ] {
+        let reads = &every[..=arguments.len().min(6)];
+        check_send(subject, "SendPublic", &send(selector, arguments), reads);
+    }
+    for (selector, arguments) in [
+        ("nobody", &[][..]),
+        ("nobody:", &[1]),
+        ("v:w:x:y:z:q:", &[1, 2, 3, 4, 5, 6]),
+        ("u:v:w:x:y:z:q:", &[1, 2, 3, 4, 5, 6, 1]),
+    ] {
+        let reads = &every[..=arguments.len().min(6)];
+        check_refused(
+            subject,
+            "SendPublic of what nobody understands",
+            &send(selector, arguments),
+            reads,
+        );
+    }
+    // A row's stub, whose leaf takes what the inlined allocation does not.
+    let of_an_array_class = |subject: &mut Subject| {
+        let mut start = below(subject);
+        start.registers[0].1 = subject.interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(crate::types::BuiltinClass::Array);
+            mutator.stash(Value::object(class))
+        });
+        start.registers[1].1 = subject.integer(254);
+        start
+    };
+    subject.check(&Case {
+        name: "SendPublic of a row",
+        instructions: vec![send("new:", &[1]), returns(ANSWER)],
+        reads: vec![FIRST, FIRST + 1],
+        result: Some(ANSWER),
+        start: &of_an_array_class,
+        interpreted_before: UNTIL_COMPILED,
+        misses: Some(0),
+        ..Case::default()
+    });
+    // A setter past the fields that have a stub: the leaf stub's leaf runs
+    // it from the site's own cell or, after a miss, decides the send again.
+    let of_a_wide = |subject: &mut Subject| {
+        let mut start = below(subject);
+        let class = subject.made("Wide");
+        start.registers[0].1 = subject.send(&class, "new", &[]);
+        start
+    };
+    for on_another_body in [false, true] {
+        subject.check(&Case {
+            name: "SendPublic of an accessor past the stubs",
+            instructions: vec![send("slot299:", &[1]), returns(ANSWER)],
+            reads: vec![FIRST, FIRST + 1],
+            result: Some(ANSWER),
+            start: &of_a_wide,
+            interpreted_before: UNTIL_COMPILED,
+            on_another_body,
+            misses: Some(u64::from(on_another_body)),
+            ..Case::default()
+        });
+    }
+}
+
+fn lexical_sends(subject: &mut Subject) {
+    let send = |selector: &str, depth: u16| Instruction::SendLexical {
+        depth,
+        selector: Symbol::intern(selector),
+        argument_base: PLACED,
+        argument_sources: vec![FIRST + 1],
+        destination: ANSWER,
+        call_site: crate::bytecode::CallSite { number: 0 },
+    };
+    let reads = [receiver(), current_class(), FIRST + 1];
+    for (selector, depth) in [("hidden:", 0), ("inward:", 1), ("outward:", 1)] {
+        check_send(subject, "SendLexical", &send(selector, depth), &reads);
+    }
+    for depth in 0..3 {
+        check_refused(
+            subject,
+            "SendLexical of what nobody understands",
+            &send("nobody:", depth),
+            &reads,
+        );
+    }
+}
+
+fn super_sends(subject: &mut Subject) {
+    let send = |selector: &str| Instruction::SendSuper {
+        selector: Symbol::intern(selector),
+        argument_base: PLACED,
+        argument_sources: vec![FIRST + 1, FIRST + 2],
+        destination: ANSWER,
+        call_site: crate::bytecode::CallSite { number: 0 },
+    };
+    let reads = [receiver(), current_class(), FIRST + 1, FIRST + 2];
+    check_send(subject, "SendSuper", &send("one:two:"), &reads);
+    check_refused(
+        subject,
+        "SendSuper of what nobody understands",
+        &send("one:nobody:"),
+        &reads,
+    );
+}
+
+/// An instance of the class the module answers to `class`, its initializer
+/// not run.
+fn uninitialized(subject: &mut Subject, class: &str) -> (Root, Root) {
+    let class = subject.made(class);
+    let instance = subject.interpreter.enter(|mutator| {
+        let receiver = mutator.fetch(&class);
+        let Ok(instance) = mutator.allocate_instance(receiver) else {
+            panic!("the class is instantiated");
+        };
+        mutator.stash(instance)
+    });
+    (class, instance)
+}
+
+fn initializers(subject: &mut Subject) {
+    let site = |number| crate::bytecode::CallSite { number };
+    // What the slot `selector` of the instance the call answered holds.
+    let slot = |selector: &str| Instruction::SendPublic {
+        selector: Symbol::intern(selector),
+        receiver_register: ANSWER,
+        argument_base: PLACED,
+        argument_sources: Vec::new(),
+        destination: FIRST + 6,
+        call_site: site(1),
+    };
+    // The factory's own argument is copied above its window.
+    let of_a_factory = |subject: &mut Subject| {
+        let (class, instance) = uninitialized(subject, "Constant");
+        Start {
+            kind: Kind::Factory,
+            arguments: vec![subject.made("text")],
+            ..Subject::in_level(class, subject.made("Constant"), vec![(FIRST + 1, instance)])
+        }
+    };
+    let of_no_class = |subject: &mut Subject| Start {
+        receiver: subject.integer(4),
+        ..of_a_factory(subject)
+    };
+    let level_of = |class: &'static str| {
+        move |subject: &mut Subject| {
+            let (class, instance) = uninitialized(subject, class);
+            let text = subject.made("text");
+            Subject::in_level(instance, class, vec![(FIRST + 1, text)])
+        }
+    };
+    let (derived, marking) = (level_of("Derived"), level_of("Marking"));
+    let initialize_instance = Instruction::InitializeInstance {
+        instance: FIRST + 1,
+        destination: ANSWER,
+        call_site: site(0),
+    };
+    let initialize_superclass = |selector: &str| Instruction::InitializeSuperclass {
+        steps: 1,
+        selector: Symbol::intern(selector),
+        argument_base: PLACED,
+        argument_sources: vec![FIRST + 1],
+        destination: ANSWER,
+        call_site: site(0),
+    };
+    let initialize_applied_level = |steps| Instruction::InitializeAppliedLevel {
+        steps,
+        argument_base: PLACED,
+        argument_sources: vec![FIRST + 1],
+        destination: ANSWER,
+        call_site: site(0),
+    };
+    let of_the_factory = vec![Heap::receiver_register(1), 0, FIRST + 1];
+    let of_a_level = vec![receiver(), current_class(), FIRST + 1];
+    let cases: [(_, _, StartOf<'_>, _, _, bool); 6] = [
+        (
+            "InitializeInstance",
+            initialize_instance.clone(),
+            &of_a_factory,
+            &of_the_factory,
+            "held",
+            false,
+        ),
+        (
+            "InitializeInstance of no class",
+            initialize_instance,
+            &of_no_class,
+            &of_the_factory,
+            "held",
+            true,
+        ),
+        (
+            "InitializeSuperclass",
+            initialize_superclass("of:"),
+            &derived,
+            &of_a_level,
+            "held",
+            false,
+        ),
+        (
+            "InitializeSuperclass by another factory's name",
+            initialize_superclass("by:"),
+            &derived,
+            &of_a_level,
+            "held",
+            true,
+        ),
+        (
+            "InitializeAppliedLevel",
+            initialize_applied_level(1),
+            &marking,
+            &of_a_level,
+            "mark",
+            false,
+        ),
+        (
+            "InitializeAppliedLevel of a level no clause added",
+            initialize_applied_level(2),
+            &marking,
+            &of_a_level,
+            "mark",
+            true,
+        ),
+    ];
+    for (name, instruction, start, reads, selector, declines) in cases {
+        for on_another_body in [false, true] {
+            subject.check(&Case {
+                name,
+                instructions: vec![instruction.clone(), slot(selector), returns(FIRST + 6)],
+                reads: reads.clone(),
+                result: Some(ANSWER),
+                start,
+                declines,
+                interpreted_before: UNTIL_COMPILED,
+                on_another_body,
+                ..Case::default()
+            });
+        }
+    }
+}
+
 /// Every template takes its operands from the places it is handed, in
 /// baseline and in optimized code, and answers the interpreter's result.
 // spec: vm.machine.leaf-contract
@@ -1129,6 +1591,18 @@ fn loaded(source: &str) -> (Interpreter, Root) {
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // What is inlined follows from the caches' feedback, which the cache
+    // stress mode would vacate; a body the breakpoint or step stress mode
+    // patched is neither optimized nor inlined; the zone stress mode frees
+    // the copies, and a frame the suspension one reified leaves them.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_suspend(false);
+    }
     interpreter.set_jit_enabled(true);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)

@@ -122,8 +122,8 @@ pub(crate) enum MachineWord {
     /// A compiled call's receiver, as a stored word, handed between
     /// machine code and a leaf: the miss leaf writes the receiver it
     /// decided, which the miss stub hands the callee's machine entry
-    /// (`Roles::callee_receiver`), and the leaf stub and the mirror method
-    /// stub write the send's, which their leaves read
+    /// (`Roles::callee_receiver`), and the miss stub, the leaf stub and the
+    /// mirror method stub write the send's, which their leaves read
     /// (`Heap::machine_callee_receiver`). Read only right after it was
     /// written.
     CalleeReceiver,

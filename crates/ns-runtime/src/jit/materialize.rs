@@ -19,10 +19,13 @@
 //! writes the frames the interpreter would have there, boxes and makes what
 //! no object was yet, and drops every register no place names.
 //!
-//! A leaf that machine code calls from a frame it pushed reads that frame
+//! A leaf that runs in a frame machine code pushed reads that frame
 //! alone (`leaf_frame`): the frame's header is written as the walk writes
 //! it, and the stack lets it read as the innermost for the leaf's length.
-//! A leaf called inside an inlined scope reads that scope alone.
+//! Inside an inlined scope it reads that scope alone. Most leaves run in
+//! none and are handed their values; the one fact a leaf that decides a
+//! send still finds in the sender's frame is its current class
+//! (`current_class_at`).
 //!
 //! Every word written here is derived: a return address names its body and
 //! send (`JitState::return_site`), the send its callee's place on its
@@ -46,7 +49,7 @@ use crate::types::BuiltinClass;
 use super::optimizing::description::{DescribedPlace, FrameSlot, Point, ResultKind, VirtualObject};
 use super::optimizing::graph::{ClassRecipe, ClassStart};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
-use super::{InlinedAt, InlinedScope, Installed, JitState, OptimizedMetadata, Resumption};
+use super::{InlinedAt, InlinedScope, Installed, OptimizedMetadata, Resumption, RunningCode};
 
 /// Where the exit's walk stands: where the last frame's send placed its
 /// callee, in which the next return address lies. Rust's alone; machine
@@ -638,7 +641,11 @@ fn write_headers(
         // The class first: the header's guard and entered level, which the
         // frame's write records for a scope addressing its own slots, are
         // the current class's.
-        let class = scope_class(mutator, found(scope.receiver), inlined.class, &classes);
+        let classed = match found(scope.receiver) {
+            Found::Word(bits) => ClassedReceiver::Word(bits),
+            Found::Block(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
+        };
+        let class = scope_class(mutator, classed, inlined.class, &classes);
         classes.push((scope.number, class));
         mutator.heap.set_walked_current_class(frame, class);
         let header = MachineFrame {
@@ -1170,28 +1177,112 @@ fn scope_frame(
     }
 }
 
+/// An inlined scope's receiver as its current class is found from it.
+#[derive(Clone, Copy)]
+enum ClassedReceiver {
+    /// Its word.
+    Word(u64),
+    /// No object yet: an instance of this class.
+    Instance(BuiltinClass),
+}
+
+/// The current class of the code `running` of the body `installed`, which
+/// machine code runs at `return_address`, the return address of a call it
+/// is making, its register 0 at `register_zero`: what the decision of a
+/// lexical or a `super` send starts from. A frame's own code finds it in
+/// its header, where its call or the run loop's push wrote it. An inlined
+/// scope's is found as the exit finds it (`scope_class`), from the
+/// receivers the address's description names, outermost scope first, and
+/// not from the scope's header, which holds a class only where the
+/// scope's code wrote it for an instruction that reads it there. Makes no
+/// object and writes nothing.
+#[cold]
+pub(crate) fn current_class_at<'gc>(
+    mutator: &Mutator<'gc>,
+    (installed, running): (&Installed, &RunningCode),
+    return_address: u64,
+    register_zero: u64,
+) -> Option<ClassReference<'gc>> {
+    let Some(register_zero) = mutator.heap.position_of_machine_address(register_zero) else {
+        unreachable!("internal: a frame's registers lie in the activation stack");
+    };
+    let Some(inlined) = &running.inlined else {
+        let header = register_zero.header(running.code.argument_count);
+        return mutator.heap.walked_current_class(header);
+    };
+    let offset = u32::from(inlined.scope().offset);
+    let Some(register_base) = register_zero.base_of_register(offset) else {
+        unreachable!("internal: a scope's registers lie in its physical frame");
+    };
+    let (copy, point) =
+        description_at(mutator, installed, return_address_of(return_address), false);
+    let mut classes: Vec<(u16, ClassReference<'_>)> = Vec::with_capacity(point.scopes.len());
+    for scope in point.scopes.iter().rev() {
+        let class = match copy.inlined_scope(scope.scope) {
+            None => mutator
+                .heap
+                .walked_current_class(register_base.header(installed.code.argument_count)),
+            Some(inlined) => {
+                let receiver = classed_receiver(mutator, register_base, scope.receiver);
+                Some(scope_class(mutator, receiver, inlined.class, &classes))
+            }
+        };
+        if let Some(class) = class {
+            classes.push((scope.scope, class));
+        }
+    }
+    let innermost = point.scopes[0].scope;
+    classes
+        .iter()
+        .find(|(scope, _)| *scope == innermost)
+        .map(|(_, class)| *class)
+}
+
+/// The receiver at `place` of a frame waiting for a call, whose registers
+/// start at `register_base`, as its scope's class is found from it: a
+/// `Float64` is a `Float` whatever holds it, so that none is boxed.
+fn classed_receiver(
+    mutator: &Mutator<'_>,
+    register_base: StackPosition,
+    place: DescribedPlace,
+) -> ClassedReceiver {
+    match place {
+        DescribedPlace::Tagged(slot) => {
+            let slot = register_base.register(u32::from(slot.0));
+            ClassedReceiver::Word(mutator.heap.walked_word(slot))
+        }
+        DescribedPlace::Constant(bits) => ClassedReceiver::Word(bits),
+        DescribedPlace::Virtual(_) => ClassedReceiver::Instance(BuiltinClass::Closure),
+        DescribedPlace::Raw(_)
+        | DescribedPlace::FloatRegister(_)
+        | DescribedPlace::ShadowOrRaw { .. }
+        | DescribedPlace::ShadowOrFloatRegister { .. } => {
+            ClassedReceiver::Instance(BuiltinClass::Float)
+        }
+        DescribedPlace::Register(_) => {
+            unreachable!("internal: no value waits for a call in a machine register")
+        }
+    }
+}
+
 /// The current class of an inlined scope whose receiver is `receiver`, as
 /// `recipe` finds it -- as optimized code computes it before the scope's
 /// frame nodes -- from its receiver or from the current class of a scope
 /// further out, which `classes` holds by its number, found already.
 fn scope_class<'gc>(
     mutator: &Mutator<'gc>,
-    receiver: Found,
+    receiver: ClassedReceiver,
     recipe: ClassRecipe,
     classes: &[(u16, ClassReference<'gc>)],
 ) -> ClassReference<'gc> {
     let start = match (recipe.from, receiver) {
-        (None, Found::Word(bits)) => mutator.heap.machine_value(bits),
-        (None, Found::Block(_)) => {
+        (None, ClassedReceiver::Word(bits)) => mutator.heap.machine_value(bits),
+        (None, ClassedReceiver::Instance(class)) => {
             debug_assert!(
                 recipe.start == ClassStart::ClassOf,
-                "internal: a block is no class"
+                "internal: a block and a float are no class"
             );
-            return superclass_after(
-                mutator,
-                mutator.builtin_class(BuiltinClass::Closure),
-                recipe.steps,
-            );
+            return superclass_after(mutator, mutator.builtin_class(class), recipe.steps);
         }
         (Some(source), _) => {
             let found = classes
@@ -1485,7 +1576,7 @@ fn defers_the_poll_s_blocks(mutator: &Mutator<'_>, kind: u64, address: usize) ->
 }
 
 /// A word machine code handed over as an address.
-fn return_address_of(word: u64) -> usize {
+pub(super) fn return_address_of(word: u64) -> usize {
     let Ok(address) = usize::try_from(word) else {
         unreachable!("internal: machine code's addresses fit the pointer width");
     };
@@ -1520,38 +1611,6 @@ pub(crate) fn leaf_frame(
     code_address: u64,
     program_counter: u32,
 ) -> LeafFrame {
-    leaf_frame_found(
-        mutator,
-        (frame_address, code_address, program_counter),
-        JitState::body_at_code_address,
-    )
-}
-
-/// `leaf_frame` for the sending frame of the call that returns to
-/// `return_address`, whose register 0 is at `sender_address`, stopped at
-/// the send at `program_counter`: what a leaf a send's stub calls reads.
-pub(crate) fn sender_leaf_frame(
-    mutator: &mut Mutator<'_>,
-    sender_address: u64,
-    return_address: u64,
-    program_counter: u32,
-) -> LeafFrame {
-    leaf_frame_found(
-        mutator,
-        (sender_address, return_address, program_counter),
-        JitState::body_of,
-    )
-}
-
-/// `leaf_frame` with the body the address lies in found by `body_of`.
-/// Inline into both, so that each finds its body its own way without a
-/// call through a pointer.
-#[inline(always)]
-fn leaf_frame_found(
-    mutator: &mut Mutator<'_>,
-    (frame_address, code_address, program_counter): (u64, u64, u32),
-    body_of: fn(&JitState, usize) -> Option<Installed>,
-) -> LeafFrame {
     let Some(entry) = mutator.heap.top_activation() else {
         unreachable!("internal: machine code runs above its entry's frame");
     };
@@ -1567,7 +1626,10 @@ fn leaf_frame_found(
             unreified: false,
         };
     }
-    let Some(installed) = body_of(&mutator.jit, return_address_of(code_address)) else {
+    let Some(installed) = mutator
+        .jit
+        .body_at_code_address(return_address_of(code_address))
+    else {
         unreachable!("internal: a leaf is called from an installed body");
     };
     // Inside an inlined scope the frame register stands at the scope's
@@ -1583,8 +1645,6 @@ fn leaf_frame_found(
     } else {
         None
     };
-    #[cfg(test)]
-    let in_a_scope = inlined.is_some();
     let frame = match inlined {
         Some(frame) => frame,
         None => machine_frame(
@@ -1598,8 +1658,6 @@ fn leaf_frame_found(
     let activation = mutator.heap.write_machine_frame(&frame);
     let restore = Some(mutator.heap.stack_extent());
     mutator.heap.view_machine_frame(activation);
-    #[cfg(test)]
-    super::inlining_tests::record_leaf(mutator, activation, in_a_scope);
     LeafFrame {
         activation,
         restore,

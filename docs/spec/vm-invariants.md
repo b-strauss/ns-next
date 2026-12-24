@@ -2998,8 +2998,12 @@ forcing and twin leaves compile and install code, and a leaf answers
 "run again" only before it changed anything but a send's argument slots,
 so a mirror row that ends the run or whose effect must not repeat stays
 an exit. The leaf of an instruction whose template takes operands is handed
-their values and answers the result: it reads and writes no word of the
-frame, so that the instruction's operands may lie anywhere.
+their values and answers the result, so that the instruction's operands may
+lie anywhere: it writes no word of the frame, and reads none but the
+arguments a call has placed in its callee's slots and, for a lexical or a
+`super` send no cell decided, what the current class of the sending code is
+found from -- the header of the frame whose code it is, or the receiver of
+a scope optimized code inlined.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),

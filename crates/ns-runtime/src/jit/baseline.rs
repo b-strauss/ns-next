@@ -1551,8 +1551,9 @@ pub(crate) fn compile(
 /// `displaced` has them, in an inlined scope of optimized code whose
 /// register 0 lies `shift` words up, or, at 0, as baseline code; then the
 /// exit at the next program counter, at which every other instruction's code
-/// starts too. Entered at its first instruction, in a frame whose slots hold
-/// the operands: those `displaced` has in machine registers are loaded first.
+/// starts too. `role` is the body's. Entered at its first instruction, in a
+/// frame whose slots hold the operands: those `displaced` has in machine
+/// registers are loaded first.
 #[cfg(test)]
 pub(super) fn compile_displaced(
     code: &CompiledCode,
@@ -1561,12 +1562,13 @@ pub(super) fn compile_displaced(
     literal_base: Option<u32>,
     displaced: &super::operand_tests::Displaced,
     shift: u16,
+    role: BodyRole,
 ) -> Result<BaselineBody, Refusal> {
     let mut body = BodyAssembler::for_optimized(
         macro_assembler,
         &BodyFacts::of_code(code),
         feedback_base,
-        BodyRole::EnteredOnly,
+        role,
         false,
         BodyCopy::Lean,
     )?;
@@ -1595,7 +1597,7 @@ pub(super) fn compile_displaced(
         .finish_annotated()
         .map_err(|error| Refusal::Unassembled(Some(error)))?;
     Ok(BaselineBody {
-        map: program_counter_map(&finished.assembled, &body.starts, &[]),
+        map: program_counter_map(&finished.assembled, &body.starts, &body.call_returns),
         code: finished.assembled,
         exits_at_once: false,
         reifies: false,
@@ -1860,7 +1862,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         // so that the oracle stays interpreted at its sends.
         Instruction::SendInlinable { .. } => Lowering::Exit,
         Instruction::Return { register } | Instruction::ImplicitReturn { register } => {
-            sends::return_from(body, *register)
+            sends::return_from(body, body.operand(*register))
         }
         Instruction::SendLexical {
             selector,
@@ -1916,7 +1918,8 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         } => sends::initialize(
             body,
             sends::InitializerStart::Receiver {
-                instance: *instance,
+                instance: body.operand(*instance),
+                class: body.receiver_operand(),
             },
             None,
             *destination,
@@ -1931,7 +1934,11 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             ..
         } => sends::initialize(
             body,
-            sends::InitializerStart::Superclass { steps: *steps },
+            sends::InitializerStart::Superclass {
+                steps: *steps,
+                instance: body.receiver_operand(),
+                current_class: body.current_class_operand(),
+            },
             Some((*argument_base, argument_sources)),
             *destination,
             *call_site,
@@ -1944,7 +1951,11 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             call_site,
         } => sends::initialize(
             body,
-            sends::InitializerStart::AppliedLevel { steps: *steps },
+            sends::InitializerStart::AppliedLevel {
+                steps: *steps,
+                instance: body.receiver_operand(),
+                current_class: body.current_class_operand(),
+            },
             Some((*argument_base, argument_sources)),
             *destination,
             *call_site,

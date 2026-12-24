@@ -936,7 +936,7 @@ pub(super) fn resolve_future(body: &mut BodyAssembler, destination: u16, source:
         body,
         window_end,
         0,
-        destination,
+        body.result_operand(destination),
         super::sends::FORCING_CALLEE,
         None,
     );
