@@ -1719,11 +1719,21 @@ struct LastSet<'code> {
     /// The first dead register above the header, `None` if there is none
     /// (`FrameWindow::untouched`).
     first_dead: Option<u16>,
-    /// Where the slots of the send at the program counter end, relative
-    /// to a frame's start, `None` if the instruction there sends nothing;
-    /// decoded the first time a callee on the slots asks.
+    /// The slots of the send at the program counter, relative to a frame's
+    /// start, `None` if the instruction there sends nothing; decoded the
+    /// first time a callee on the slots asks.
     #[cfg(debug_assertions)]
-    slot_end: Option<Option<usize>>,
+    slots: Option<Option<Range<usize>>>,
+}
+
+/// What `LastSet::check_callee` reads of a frame about its place on its
+/// sender's slots.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy)]
+struct CalleeOnSlots {
+    start: usize,
+    header: usize,
+    kind_tag: u8,
 }
 
 /// The body of code row `code_index`, which a running frame names.
@@ -1770,48 +1780,52 @@ impl<'code> LastSet<'code> {
             dead,
             first_dead,
             #[cfg(debug_assertions)]
-            slot_end: None,
+            slots: None,
         })
     }
 
-    /// Checks that a callee lies on the frame's slots, where `callee`, its
-    /// first word, its header and whether it runs a block, says one does,
-    /// only while the frame stands at the send whose slots end at that header -- or, for a
-    /// block a compiled send's closure stub placed past the slots, whose
-    /// first word is where they end (`jit::targets::ClosureStub`) --
-    /// decoding the instruction once per body and program counter, never
-    /// once per frame. Inline, so that a frame whose answer is decoded
-    /// costs a comparison.
+    /// Checks that a callee lies on the frame's slots, where `callee` says
+    /// one does, only while the frame stands at the send whose slots end at
+    /// that callee's header -- or, for a block a compiled send's closure
+    /// stub placed past the slots, at its first word
+    /// (`jit::targets::ClosureStub`), or, for an initializer that takes no
+    /// arguments, as a passed level's takes none of the invocation's,
+    /// begin at its header (`jit::leaves`' initializer leaf) -- decoding the
+    /// instruction once per body and program counter, never once per frame.
+    /// Inline, so that a frame whose answer is decoded costs a comparison.
     #[cfg(debug_assertions)]
     #[inline(always)]
-    fn check_callee(&mut self, start: usize, callee: Option<(usize, usize, bool)>) {
-        let Some((callee_start, callee_header, block)) = callee else {
+    fn check_callee(&mut self, start: usize, callee: Option<CalleeOnSlots>) {
+        let Some(callee) = callee else {
             return;
         };
-        let slot_end = match self.slot_end {
-            Some(slot_end) => slot_end,
-            None => self.decode_slot_end(),
+        let slots = match &self.slots {
+            Some(slots) => slots.clone(),
+            None => self.decode_slots(),
         };
         debug_assert!(
-            slot_end.is_some_and(|slot_end| start + slot_end == callee_header
-                || (block && start + slot_end == callee_start)),
+            slots.is_some_and(|slots| start + slots.end == callee.header
+                || (callee.kind_tag == kind_tag::CLOSURE && start + slots.end == callee.start)
+                || (kind_tag::is_initializer(callee.kind_tag)
+                    && callee.start == callee.header
+                    && start + slots.start == callee.header)),
             "internal: a callee lies on its sender's slots only while the sender stands at \
              the send"
         );
     }
 
-    /// Decodes where the slots of the send at the program counter end,
-    /// for `check_callee`, and keeps the answer.
+    /// Decodes the slots of the send at the program counter, for
+    /// `check_callee`, and keeps the answer.
     #[cfg(debug_assertions)]
     #[inline(never)]
-    fn decode_slot_end(&mut self) -> Option<usize> {
-        let slot_end = self
+    fn decode_slots(&mut self) -> Option<Range<usize>> {
+        let slots = self
             .code
             .instruction(self.program_counter as usize)
             .argument_slots()
-            .map(|(base, sources)| usize::from(base) + sources.len());
-        self.slot_end = Some(slot_end);
-        slot_end
+            .map(|(base, sources)| usize::from(base)..usize::from(base) + sources.len());
+        self.slots = Some(slots.clone());
+        slots
     }
 }
 
@@ -13405,10 +13419,10 @@ impl<'gc> Heap<'gc> {
         // callee of the frame walked now.
         let mut callee: Option<(usize, usize)> = None;
         let mut callee_delivers = false;
-        // Whether that callee runs a block, which a closure stub may lay
-        // past its sender's slots.
+        // What that callee runs, which says where on its sender's slots it
+        // may lie.
         #[cfg(debug_assertions)]
-        let mut callee_is_block = false;
+        let mut callee_kind = kind_tag::METHOD;
         let mut last: Option<LastSet<'_>> = None;
         let mut offset = stack.innermost;
         loop {
@@ -13451,9 +13465,13 @@ impl<'gc> Heap<'gc> {
             #[cfg(debug_assertions)]
             set.check_callee(
                 start,
-                callee.filter(|(callee_start, _)| *callee_start < end).map(
-                    |(callee_start, callee_header)| (callee_start, callee_header, callee_is_block),
-                ),
+                callee
+                    .filter(|(callee_start, _)| *callee_start < end)
+                    .map(|(start, header)| CalleeOnSlots {
+                        start,
+                        header,
+                        kind_tag: callee_kind,
+                    }),
             );
             arguments.settle(
                 end,
@@ -13483,7 +13501,7 @@ impl<'gc> Heap<'gc> {
             callee_delivers = stack.continuation(offset).is_none();
             #[cfg(debug_assertions)]
             {
-                callee_is_block = stack.flags(offset).kind_tag == frames::kind_tag::CLOSURE;
+                callee_kind = stack.flags(offset).kind_tag;
             }
             match caller {
                 Some(caller) => offset = caller,

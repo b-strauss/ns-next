@@ -8490,21 +8490,9 @@ const EVERY_CALL: &str = indoc! {"
 
 /// `EVERY_CALL`'s run, recorded as `run_recording_after` does.
 fn every_call_recorded(warmed_and_deopt: (bool, bool)) -> Recorder {
-    let configure = |_interpreter: &mut Interpreter| {
-        // A debug build's trace takes an initializer of a passed level that
-        // machine code laid on slots it does not take for a frame that lies
-        // on no send's slots (`Heap::trace_stack`'s check of a callee), and
-        // these modes collect while one stands.
-        #[cfg(debug_assertions)]
-        {
-            _interpreter.set_stress_moves(false);
-            _interpreter.set_stress_collect(false);
-            _interpreter.set_stress_scavenge(false);
-        }
-    };
     let Recording {
         answer, recorder, ..
-    } = run_recording_configured(EVERY_CALL, warmed_and_deopt, &[], configure);
+    } = run_recording_configured(EVERY_CALL, warmed_and_deopt, &[], |_| {});
     assert_eq!(answer, 3000 * 5);
     recorder
 }
@@ -8823,5 +8811,101 @@ fn a_cut_through_optimized_callers_asks_the_return_table_once_a_frame() {
     assert!(optimized >= Some(30), "{optimized:?}");
     for cut in &recorder.cuts {
         assert_eq!(cut.lookups, cut.passed as u64, "one lookup for each frame");
+    }
+}
+
+/// `Middle` runs no initializer of its own, so that `Bottom`'s calls
+/// `Base`'s, which takes none of the arguments the invocation placed. Every
+/// seventh one meets an `ensure:`, for which machine code leaves while
+/// `Base`'s initializer lies on the slots.
+const A_PASSED_LEVEL: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | count ::= 0. |
+    ) (
+      class Base = Object new (
+        | public kept = leave: 3. |
+      ) ()
+      class Middle taking: ignored = Base new () ()
+      class Bottom taking: number = Middle taking: number (
+        | public own = number. |
+      ) ()
+      leave: value = (
+        count:: count + 1.
+        count \\\\ 7 = 0 ifTrue: [^[value] ensure: [nil]].
+        ^value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 210] whileTrue: [
+          | bottom |
+          bottom:: Bottom taking: index.
+          sum:: sum + bottom kept + bottom own.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// As `A_PASSED_LEVEL`, with three arguments placed, objects of eden among
+/// them, which the sender reads again after the call, and locals of the
+/// passed level's initializer live across what leaves machine code.
+const A_PASSED_LEVEL_OF_THREE_ARGUMENTS: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | count ::= 0. |
+    ) (
+      class Base = Object new (
+        |
+          public kept = [
+            | first second |
+            first:: {leave: 3}.
+            second:: {leave: 4}.
+            (first at: 1) + (second at: 1)
+          ] value.
+        |
+      ) ()
+      class Middle first: first second: second third: third = Base new () ()
+      class Bottom first: first second: second third: third = Middle first: {first} second: {second} third: {third} (
+        | public own = (first at: 1) + (second at: 1) + (third at: 1). |
+      ) ()
+      leave: value = (
+        count:: count + 1.
+        count \\\\ 7 = 0 ifTrue: [^[value] ensure: [nil]].
+        ^value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 210] whileTrue: [
+          | bottom |
+          bottom:: Bottom first: {index} second: {1} third: {2}.
+          sum:: sum + bottom kept + bottom own.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// A collection while machine code's call of a passed level's initializer
+/// stands takes that frame, which lies where its sender's slots begin, for
+/// the sender's callee, and what the sender still reads stays right.
+// spec: vm.activation.only-senders-callee-on-slots
+#[test]
+fn a_collection_accepts_a_passed_level_s_initializer_on_slots_it_takes_nothing_of() {
+    for (source, each) in [(A_PASSED_LEVEL, 3), (A_PASSED_LEVEL_OF_THREE_ARGUMENTS, 10)] {
+        for optimize in [false, true] {
+            let (mut interpreter, _, instance) = subject_of(source, true);
+            interpreter.set_optimize_stress(optimize);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_collect(true);
+            let answer = send_for_integer(&mut interpreter, &instance, "run");
+            assert_eq!(answer, 210 * each + 209 * 210 / 2, "optimized: {optimize}");
+        }
     }
 }

@@ -166,6 +166,15 @@ pub(super) mod kind_tag {
     /// `ActivationKind::Factory`; the operand holds the class.
     pub const FACTORY: u8 = 7;
 
+    /// Whether a frame of the kind `tag` runs an initializer's body.
+    #[cfg(debug_assertions)]
+    pub const fn is_initializer(tag: u8) -> bool {
+        matches!(
+            tag,
+            INITIALIZER_FULL | INITIALIZER_OWN_PART | INITIALIZER_STANDALONE
+        )
+    }
+
     /// Whether the operand of a frame of the kind `tag` is the class it
     /// runs for, which every push hands it as its current class too, and
     /// which nothing changes in the one word alone: whoever asks reads the

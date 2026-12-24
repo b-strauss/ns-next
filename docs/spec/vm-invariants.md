@@ -1076,7 +1076,10 @@ Protects:
 
 r[vm.activation.only-senders-callee-on-slots]
 Only an activation that takes the sending instruction's own arguments is
-laid on the sender's argument slots; every other push -- a
+laid on the sender's argument slots, and, by machine code's call alone, the
+initializer of the level an invocation reaches past ones that run nothing,
+which takes none of them and whose header lies where the slots begin,
+since nothing reads the slots after the invocation; every other push -- a
 does-not-understand handler, a reified message's send, a forcing, an
 unwind block, a host's entry, a resumed frame, an initializer a factory
 enters, a leaf's push -- copies its arguments above the sender's whole
