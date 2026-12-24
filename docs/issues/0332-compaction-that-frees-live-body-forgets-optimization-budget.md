@@ -26,6 +26,10 @@ are exempt under `NS_NEXT_STRESS_ZONE` for it, and the exemption's comment names
 this item, so that it is removed, and the tests hold under the zone stress mode
 again, with the fix.
 
+`a_block_an_assignment_through_a_setter_answers_is_the_block`, in the same file,
+leaves out under that mode only its check that a body was optimized, for the
+same reason, and names this issue too.
+
 ### Where
 
 `Heap::forget_optimization_budget`, `jit/zone.rs`,
