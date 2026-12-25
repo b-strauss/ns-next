@@ -3219,6 +3219,20 @@ page, a fixed place relative to every region, T9 ran slow in none of
 150 processes, D40 and D20 unchanged (medians 261 and 103 ms, 80
 processes each). The native stack is the one place machine code
 writes that the cage does not fix; no measurement has pointed at it.
+
+**T9 has two speeds**, the slow one 16 to 20% slower, a process keeping
+the one it starts with; D40 and D20 have one. With the return addresses
+in the frames 52 of 160 processes ran slow, before the one stack 11 of
+160. The cage's base does not decide it: at each of five forced bases,
+28 processes each, 7 to 10 were slow. The frame's position does: with
+sixteen locals more at a time in the method below, at fifteen positions
+and sixteen processes each, only the first two were ever slow, 7 of 240
+processes, and before the one stack the first and the ninth, 5 of 240.
+So the one stack moved the frames onto such a position; it did not make
+them more frequent. What a slow process meets there is not known; the
+core it runs on, the heap's and the native stack's addresses and the
+counts of compiles, exits and collections do not tell the two apart.
+
 The hash's width beyond bit 46 was not measured; another processor's
 predictor may fold other bits, which a layout fixed once is still the
 right shape for: its offsets are one table to change.

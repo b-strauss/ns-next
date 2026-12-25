@@ -10218,3 +10218,18 @@ which stays open.
   out of line for each scope; a leaf that decides a send copied what it
   had just written, 5 ns each; and a weak map kept its key by a mirror
   send where a comparison with nil does.
+- **The one stack** (the plan's second part, 2026-12-25): the activation
+  stack grows downwards, every compiled frame keeps its return address in
+  its header, and on x64 the stack pointer stands in the activation stack
+  (execution.md, "The return addresses lie in the frames").
+- **Measured** against the groundwork (execution.md, "What is measured, and
+  what is not"): the benchmark programs 0.4% faster in the mean, a
+  non-local return past ten frames 9% faster, deep calls 3%. Interpreted
+  code is 0.6 to 2.4% slower, since a register's place is subtracted and
+  no longer added; baseline code is 4% larger.
+- **What measuring found and fixed**: a returned frame's words carried
+  through the run loop, 4.5 ns a call from the interpreter; two
+  operations a call and return could do in one; a block's flags computed
+  at every call; and an argument slot that gathered every block passed
+  through it, by which the optimizer took minutes for a method handing on
+  800 blocks and takes under a second now.

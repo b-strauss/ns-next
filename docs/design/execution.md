@@ -16850,6 +16850,103 @@ otherwise:
 | 300,000 instances of eight classes in turn through one site | 6.18 ms | 6.34 ms | +2.6%; +1.4% warm and over twelve placements, 0.3 ns each: an initializer's templates hand the leaves their operands, 16 instructions more a body |
 | Start to end of a program that prints one line | 6.76 to 6.90 ms | 6.84 to 6.90 ms | not separated |
 
+**The one stack, measured 2026-12-25**: step 3 below, the frames growing
+downwards and the return addresses in them, the branch
+`feature/standing-frames` at `bb3d6811` against `af651fb8`, the end of the
+groundwork. By the same protocol: three pinned release builds a side, the
+shipped code current in every one, twelve rounds in one sitting,
+`--iterations 3` for the same five programs and 8 for the rest.
+
+| Program | groundwork (ms) | builds | one stack (ms) | builds | vs groundwork | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.079 | 0.079–0.079 | 0.080 | 0.079–0.081 | +1.2% | -1.3 to +3.4% | no |
+| `CD` | 230.396 | 229.874–231.313 | 230.217 | 229.738–230.823 | -0.1% | -0.3 to +0.1% | no |
+| `DeltaBlue` | 36.418 | 36.259–36.531 | 36.551 | 36.420–36.757 | +0.4% | -0.5 to +1.3% | no |
+| `DeltaBlueTon80` | 1.174 | 1.162–1.192 | 1.188 | 1.183–1.192 | +1.2% | -0.3 to +3.1% | no |
+| `Havlak` | 263.298 | 262.721–263.963 | 263.909 | 263.564–264.333 | +0.2% | -0.1 to +0.8% | no |
+| `Json` | 1.092 | 1.089–1.098 | 1.086 | 1.079–1.095 | -0.5% | -2.5 to +1.4% | no |
+| `List` | 0.059 | 0.059–0.059 | 0.059 | 0.058–0.059 | +0.3% | -1.6 to +2.3% | no |
+| `Mandelbrot` | 108.878 | 108.691–109.043 | 108.954 | 108.623–109.388 | +0.1% | -0.3 to +0.3% | no |
+| `NBody` | 124.460 | 123.940–125.072 | 122.160 | 121.486–122.785 | -1.8% | -2.1 to -1.6% | faster |
+| `Permute` | 0.068 | 0.067–0.068 | 0.068 | 0.067–0.068 | +0.5% | -2.1 to +3.1% | no |
+| `Queens` | 0.071 | 0.070–0.072 | 0.072 | 0.071–0.074 | +1.7% | -0.2 to +4.6% | no |
+| `Richards` | 3.048 | 3.021–3.083 | 2.995 | 2.978–3.004 | -1.8% | -2.9 to -0.4% | faster |
+| `RichardsTon80` | 0.440 | 0.431–0.445 | 0.444 | 0.439–0.448 | +1.0% | -1.0 to +2.9% | no |
+| `Sieve` | 0.096 | 0.095–0.097 | 0.094 | 0.093–0.095 | -2.0% | -4.4 to -0.1% | faster |
+| `Storage` | 0.147 | 0.145–0.150 | 0.143 | 0.143–0.144 | -2.4% | -6.6 to +1.9% | faster |
+| `Towers` | 0.094 | 0.094–0.095 | 0.093 | 0.093–0.094 | -0.9% | -3.1 to +0.8% | faster |
+| `bench_block` | 0.279 | 0.279–0.280 | 0.286 | 0.285–0.287 | +2.4% | +1.7 to +3.0% | slower |
+| `bench_block_loop` | 1.487 | 1.487–1.488 | 1.517 | 1.506–1.530 | +2.0% | +0.5 to +3.9% | slower |
+| `bench_loop` | 0.079 | 0.079–0.080 | 0.079 | 0.078–0.081 | +0.3% | -1.9 to +2.0% | no |
+| `bench_megamorphic` | 0.254 | 0.253–0.256 | 0.251 | 0.248–0.256 | -1.2% | -1.7 to -0.8% | no |
+| `bench_recursion` | 0.496 | 0.472–0.509 | 0.511 | 0.507–0.513 | +2.9% | -5.8 to +6.1% | no |
+| `bench_running_maximum` | 4.050 | 4.027–4.086 | 3.710 | 3.675–3.760 | -8.4% | -9.5 to -7.0% | faster |
+| `bench_send` | 0.079 | 0.078–0.080 | 0.080 | 0.079–0.081 | +1.6% | -0.6 to +4.4% | no |
+| `bench_signal` | 17.669 | 17.638–17.688 | 17.867 | 17.841–17.904 | +1.1% | +0.8 to +1.6% | slower |
+| `bench_while` | 3.237 | 3.040–3.341 | 3.001 | 2.968–3.019 | -7.3% | -8.2 to -6.3% | faster |
+
+The geometric mean of the 25 ratios is -0.4%. Three are separated as
+slower:
+
+- **`bench_block` and `bench_block_loop`** are placement. Over 128
+  placements a side, sixteen of the code by no-ops after the prologue of
+  every optimized body and eight of the frame by unused locals, they are
+  0.1% slower and 0.4% faster.
+- **`bench_signal`** is the interpreter's. A register's place is its
+  frame's less its number, and x86 subtracts no index in an address, so
+  each access of the interpreter takes a move and a subtraction where one
+  addition did. Without the JIT the microbenchmarks take 0.6 to 2.4% more
+  time. The slowdown follows the operations: about 1.3% as it is, 2.9%
+  with one operation more an access and 5.2% with about three more.
+  Machine code pays nothing, its displacements being constants.
+
+What the parts cost and save, 24 programs written for it, seven rounds by
+the same protocol, their geometric mean -0.1%:
+
+| What | groundwork | one stack | difference |
+|---|---|---|---|
+| Recursion 20,000 deep, 200 times | 8.69 ms | 8.44 ms | -2.9% |
+| Two million sends to eight classes in turn, of one argument and of three | 9.68 and 10.03 ms | 9.59 and 10.00 ms | -1.0%, separated; -0.3%, not |
+| Two million `value:` of eight blocks in turn | 10.04 ms | 10.19 ms | not separated; level over sixteen placements |
+| Calls of a small compiled method from interpreted code | 60.0 ms | 58.6 ms | -2.3% |
+| A caught signal 100 deep, 10,000 times, and the returns after it | 56.9 ms | 57.6 ms | +1.1%, the interpreter's |
+| 200,000 non-local returns past ten frames each | 95.6 ms | 87.0 ms | -9.0% |
+| 4,000 signals out of 30 activations, and 80,000 calls that signal nothing | 81.5 ms | 83.5 ms | +2.4%, the interpreter's |
+| Recursion to the depth limit, 20 times | 178.8 ms | 177.4 ms | not separated |
+| Two million calls with two raw floats held across each | 10.45 ms | 10.41 ms | not separated |
+| A million instances of a class of three levels through one site | 16.4 ms | 15.9 ms | -2.9% |
+| Instances of classes of 9, 20 and 40 mixin levels | 77.3, 18.7 and 50.1 ms | 82.1, 19.8 and 51.5 ms | +6.3, +6.2 and +2.9%, which is placement: over sixteen of the code -5.3, -2.4 and -8.6%, one build a side; the chain of 9 also has two speeds ([memory.md](memory.md), "The words page") |
+| Optimizer, all 25 programs, one build | 93.9 ms | 94.6 ms | +0.8% |
+| Baseline compiler, all 25 programs, one build | 24.9 ms | 25.4 ms | +2.1% |
+| Optimized code, the goldens / the benchmark programs | 447,758 / 1,055,038 bytes | 459,240 / 1,063,021 bytes | +2.6% / +0.8% |
+| Baseline code, the goldens, every body compiled at its first entry | 6,416,768 bytes | 6,691,648 bytes | +4.3% |
+| Scavenges and full collections, all 25 programs; words kept and promoted, CD, DeltaBlue and Havlak | | | the same |
+| 300,000 lists of ten instances | 36.4 ms | 37.2 ms | +2.1%, which is placement: -0.6% over sixteen of the code, one build a side |
+| Start to end of a program that prints one line | 6.75 to 6.91 ms | 6.80 to 6.84 ms | not separated |
+
+Four costs measuring found are gone from these figures: a returned
+frame's words, carried in the run loop's result, 4.5 ns a call from the
+interpreter ("The return addresses lie in the frames"); two operations
+where one does at a call's check of its frame's end and at its return,
+without which the stack pointer's moves made CD 1.3% slower; two more at a
+block's call and return, 2.6% of the loop of block calls above; and the
+plan's slots that gathered every block passed through them ("Blocks
+with their home").
+
+**A long body is optimized in time quadratic in its length**, on `master` as
+here. A body of 1,000, 2,000, 4,000 and 8,000 statements `sum:: sum + (value
+max: 1).`, each with a constant of its own, takes the optimizer 7, 16, 36
+and 102 ms, of which the live values at each block's top
+(`liveness::live_in_to_fixed_point`) take 0.4, 1.7, 13 and 46: three sets a
+block with a bit for every value of the graph, 120 MB for the 8,001 blocks
+and 40,001 values of the longest. A method that hands on 200, 400 and 800
+blocks takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding
+which blocks escape (`Planner::decide_blocks`), which asks the whole body
+about each. `COMPILE_LIMIT` bounds neither: it is asked only when a callee
+would be added to the compile, never of the body the compile is for.
+
+Not measured: AArch64, any other processor, Linux and macOS.
+
 ### The order of building it
 
 Steps 1 and 2 had a plan of their own, since the trial could overturn
@@ -16860,11 +16957,11 @@ step is measured before the next.
    small step on today's frames. Built: "On-stack replacement into
    optimized code".
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
-3. The one stack, and calls into callees without machine code that leave
-   the caller standing. The one stack is built: every compiled frame keeps
-   its return address in its header's first word, and on x64 the stack
-   pointer stands in the activation stack ("The return addresses lie in
-   the frames"). Such a call is still a full exit.
+3. The one stack, and calls into callees without machine code that leave the
+   caller standing. The one stack is built and measured: every compiled
+   frame keeps its return address in its header's first word, and on x64 the
+   stack pointer stands in the activation stack ("The return addresses lie
+   in the frames"). Such a call is still a full exit.
 4. How long a variable keeps its object, in every tier. Built and
    measured, before step 3, since it needs nothing of it and decides what
    a description lists.
