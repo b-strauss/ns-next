@@ -18523,23 +18523,24 @@ frames" says, decision 3.
   compares the stack pointer with the extent (`jit::verify_stands_at_extent`).
 - **Nothing reads a frame after its return**
   (`r[vm.machine.returned-frame-never-read]`). From the moment the stack
-  pointer goes to the returning frame's word until the entry stub has
-  loaded the thread's again, or the caller stands at its extent, the
-  frame's header and registers lie past the stack pointer, where Windows
-  writes an exception's or an asynchronous procedure call's record; Linux
-  and macOS leave 128 bytes there alone, the red zone, and no more. The
-  caller's code reads nothing of its callee. The run loop's pop of a frame
-  it entered needs four things of it: `Heap::note_entered_frame` takes them
-  before the entry, `Resumption::Returned` hands them over as a
-  `ReturnedFrame`, and `Heap::pop_returned` pops by them. The caller, the
-  argument count and the counted mark are written at the push and by
-  nothing after it. The continuation changes in one way, by the budget's
-  leaf, which wraps it to withhold an arming
-  (`Heap::withhold_arming_until_return`) and writes the note with it. A
+  pointer goes to the returning frame's word until the entry stub has loaded
+  the thread's again, or the caller stands at its extent, the frame's header
+  and registers lie past the stack pointer, where Windows writes an
+  exception's or an asynchronous procedure call's record; Linux and macOS
+  leave 128 bytes there alone, the red zone, and no more. The caller's code
+  reads nothing of its callee. The run loop's pop of a frame it entered needs
+  four things of it: `Heap::note_entered_frame` takes them before the entry,
+  and `Heap::pop_returned` pops by that note. The words stay in the note and
+  out of `Resumption::Returned`, which every interpreted send's outcome holds
+  as well: carried there, five words written narrow and copied wide, they cost
+  each call of a compiled callee from the interpreter 4.5 ns ("What is
+  measured, and what is not"). The caller, the argument count and the counted
+  mark are written at the push and by nothing after it. The continuation
+  changes in one way, by the budget's leaf, which wraps it to withhold an
+  arming (`Heap::withhold_arming_until_return`) and writes the note with it. A
   debug build writes over everything from the returned frame's word to the
-  fault room's end before anything is read, compares the note with the
-  header at every exit, and traps in machine code before a reified frame
-  returns.
+  fault room's end before anything is read, compares the note with the header
+  at every exit, and traps in machine code before a reified frame returns.
 - **On AArch64 `sp` stays on the thread's stack**, lowered once at the
   entry. The architecture requires every access through `sp` to be
   aligned to 16 bytes, which a frame of 8-byte words cannot promise. A

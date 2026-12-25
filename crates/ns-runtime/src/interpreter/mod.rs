@@ -5202,6 +5202,18 @@ mod tests {
         assert_eq!(std::mem::size_of::<Result<Step, Signal>>(), 56);
     }
 
+    /// Where an entry into machine code left the run loop travels in every
+    /// interpreted send's outcome (`Sent`), so a variant that grows it costs
+    /// each of them a copy: the words of a returned frame, once carried
+    /// here, made a call of a compiled callee 9% slower
+    /// (`Heap::pop_returned`).
+    #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
+    #[test]
+    fn a_resumption_stays_two_words() {
+        assert_eq!(std::mem::size_of::<crate::jit::Resumption>(), 16);
+        assert_eq!(std::mem::size_of::<super::Sent>(), 24);
+    }
+
     /// The debug-build twin of the pin above, so that a variant that grows a
     /// decision is noticed by the ordinary suite and not only by the release
     /// run the measurement protocol makes. It only notices growth: the

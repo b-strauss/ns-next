@@ -886,8 +886,9 @@ struct ActivationStack {
 /// an exception, an asynchronous procedure call or a signal may have written
 /// over it (`r[vm.machine.returned-frame-never-read]`). None of them names an
 /// object, and no safepoint lies between the entry and the pop.
+#[cfg(ns_jit)]
 #[derive(Clone, Copy)]
-pub(crate) struct ReturnedFrame {
+struct ReturnedFrame {
     offset: u32,
     /// How many arguments it takes and whether it counted against the depth
     /// limit: written at the push and never again. What a twin's
@@ -10234,14 +10235,13 @@ impl<'gc> Heap<'gc> {
         self.stack.entered = Some(self.stack.as_returned(activation.offset));
     }
 
-    /// The frame `note_entered_frame` took the words of, which machine code
-    /// has returned from: nothing here reads the frame.
+    /// The words `note_entered_frame` took: nothing here reads the frame.
     #[cfg(ns_jit)]
-    pub(crate) fn take_returned_frame(&mut self) -> ReturnedFrame {
-        let Some(returned) = self.stack.entered.take() else {
-            unreachable!("internal: the frame an entry returned from was noted before it");
+    fn take_entered_frame(&mut self) -> ReturnedFrame {
+        let Some(entered) = self.stack.entered.take() else {
+            unreachable!("internal: the frame of an entry is noted before it");
         };
-        returned
+        entered
     }
 
     /// Forgets the frame `note_entered_frame` took the words of, which left
@@ -10250,7 +10250,7 @@ impl<'gc> Heap<'gc> {
     /// while machine code ran is found.
     #[cfg(ns_jit)]
     pub(crate) fn forget_entered_frame(&mut self) {
-        let taken = self.take_returned_frame();
+        let taken = self.take_entered_frame();
         #[cfg(debug_assertions)]
         {
             let now = self.stack.as_returned(taken.offset);
@@ -10266,10 +10266,16 @@ impl<'gc> Heap<'gc> {
         let _ = taken;
     }
 
-    /// `pop_activation` of a frame machine code returned from, by what was
-    /// taken of its header before the entry. Its code divorced it, if it was
-    /// reified, before it returned.
-    pub(crate) fn pop_returned(&mut self, returned: ReturnedFrame) -> Popped<'gc> {
+    /// `pop_activation` of the frame the run loop entered machine code at,
+    /// once that code returned from it, by what `note_entered_frame` took of
+    /// its header. Its code divorced it, if it was reified, before it
+    /// returned. The words stay in the note until here rather than travel in
+    /// what the entry answers, which every interpreted send's outcome holds
+    /// as well (`jit::Resumption`): five words written narrow there and
+    /// copied wide cost each entry a store-forwarding stall.
+    #[cfg(ns_jit)]
+    pub(crate) fn pop_returned(&mut self) -> Popped<'gc> {
+        let returned = self.take_entered_frame();
         debug_assert_eq!(
             returned.offset, self.stack.innermost,
             "only the top activation can be popped"
@@ -10281,6 +10287,12 @@ impl<'gc> Heap<'gc> {
             returned.caller,
             returned.continuation,
         )
+    }
+
+    /// Without a JIT the run loop enters no machine code, so none returns.
+    #[cfg(not(ns_jit))]
+    pub(crate) fn pop_returned(&mut self) -> Popped<'gc> {
+        unreachable!("internal: no body has machine code without a JIT")
     }
 
     /// The divorce of the frame object at `frame` from the popped frame at
@@ -11418,10 +11430,11 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.overwrite_past(place.words());
     }
 
-    /// Whether every header word of the frame `returned` was taken from is
+    /// Whether every header word of the frame `note_entered_frame` noted is
     /// written over (`overwrite_returned_frame`).
     #[cfg(all(test, ns_jit, debug_assertions))]
-    pub(crate) fn is_overwritten(&self, returned: ReturnedFrame) -> bool {
+    pub(crate) fn returned_frame_is_overwritten(&self) -> bool {
+        let returned = self.stack.entered.expect("the frame of an entry");
         (0..frame_header::COUNT).all(|field| {
             let word = returned.offset as usize + field;
             self.stack.frames.committed_word(word) == frames::OVERWRITTEN
@@ -23807,8 +23820,7 @@ mod tests {
 
         heap.note_entered_frame(evaluates);
         heap.withhold_arming_until_return(evaluates);
-        let returned = heap.take_returned_frame();
-        let Continuation::ArmingWithheld(withheld) = heap.pop_returned(returned).then else {
+        let Continuation::ArmingWithheld(withheld) = heap.pop_returned().then else {
             panic!("the return finds the arming")
         };
         assert!(matches!(withheld.then, Continuation::Evaluated));

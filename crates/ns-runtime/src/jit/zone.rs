@@ -1971,13 +1971,13 @@ mod tests {
             mutator.heap.pop_activation(stopped);
             let running = push(mutator, &moved);
             let register_base = mutator.heap.activation_register_base(running);
-            let Resumption::Returned { value, frame } =
+            let Resumption::Returned { value } =
                 resumed(mutator, running, &moved, register_base, 0)
             else {
                 panic!("a frame of a moved body resumes in its machine code");
             };
             assert_eq!(value, crate::heap::Immediate::boolean(false).bits());
-            mutator.heap.pop_returned(frame);
+            mutator.heap.pop_returned();
         });
     }
 

@@ -62,9 +62,7 @@ use crate::hash::IdentityMap;
 #[cfg(ns_jit)]
 use crate::heap::walk::ScopeCursor;
 use crate::heap::walk::StackPosition;
-use crate::heap::{
-    ActivationReference, ClassReference, CodeId, Heap, RegisterBase, ReturnedFrame, Value,
-};
+use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBase, Value};
 use crate::interpreter::{FeedbackBase, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
 use crate::trace_events::{
@@ -8908,11 +8906,11 @@ pub(crate) enum Resumption {
     },
     /// The frame the run loop entered -- its own, or a caller's whose
     /// optimized copy took the activations above it in -- returned the value
-    /// whose word this is: the loop pops it by `frame`, what was taken of it
-    /// before the entry, and applies its continuation, as for a return it ran
-    /// itself (`vm::finish`). Nothing reads the frame any more
-    /// (`r[vm.machine.returned-frame-never-read]`).
-    Returned { value: u64, frame: ReturnedFrame },
+    /// whose word this is: the loop pops it by what the heap took of it
+    /// before the entry (`Heap::pop_returned`) and applies its continuation,
+    /// as for a return it ran itself (`vm::finish`). Nothing reads the frame
+    /// any more (`r[vm.machine.returned-frame-never-read]`).
+    Returned { value: u64 },
 }
 
 /// A frame of optimized code that its poll's light exit left at a
@@ -10265,7 +10263,6 @@ fn enter_machine_code(
     if kind == ExitKind::Returned as u64 {
         return Resumption::Returned {
             value: block.get(BlockWord::ExitProgramCounter.index()),
-            frame: mutator.heap.take_returned_frame(),
         };
     }
     mutator.heap.forget_entered_frame();
@@ -15100,10 +15097,8 @@ mod tests {
                     .unwrap_or_else(|_| panic!("the stack holds the frame"));
                 mutator.heap.spoil_operand(activation);
                 let register_base = mutator.heap.activation_register_base(activation);
-                let crate::jit::Resumption::Returned {
-                    value,
-                    frame: returned,
-                } = crate::jit::entered(mutator, activation, &code, register_base)
+                let crate::jit::Resumption::Returned { value } =
+                    crate::jit::entered(mutator, activation, &code, register_base)
                 else {
                     panic!("the body makes its block and returns in machine code");
                 };
@@ -15117,7 +15112,7 @@ mod tests {
                     panic!("the frame object is a clause's");
                 };
                 assert!(named.same(class), "it names the declaring class");
-                mutator.heap.pop_returned(returned);
+                mutator.heap.pop_returned();
             });
         }
 
@@ -15189,10 +15184,8 @@ mod tests {
             }
             let leaf_calls = mutator.jit.statistics.leaf_calls;
             let register_base = mutator.heap.activation_register_base(activation);
-            let crate::jit::Resumption::Returned {
-                value,
-                frame: returned,
-            } = crate::jit::entered(mutator, activation, &code, register_base)
+            let crate::jit::Resumption::Returned { value } =
+                crate::jit::entered(mutator, activation, &code, register_base)
             else {
                 panic!("the body runs to its return in machine code");
             };
@@ -15222,7 +15215,7 @@ mod tests {
             } else {
                 assert_eq!(local, None, "no register was copied out");
             }
-            mutator.heap.pop_returned(returned);
+            mutator.heap.pop_returned();
             assert_eq!(mutator.heap.activation_depth(), depth);
         }
 
@@ -15369,10 +15362,8 @@ mod tests {
                     // stopped at, as the exit's walk wrote it.
                     mutator.heap.activation_set_program_counter(activation, 1);
                     let register_base = mutator.heap.activation_register_base(activation);
-                    let crate::jit::Resumption::Returned {
-                        value,
-                        frame: returned,
-                    } = crate::jit::resumed(mutator, activation, &code, register_base, 0)
+                    let crate::jit::Resumption::Returned { value } =
+                        crate::jit::resumed(mutator, activation, &code, register_base, 0)
                     else {
                         panic!("the body runs to its return in machine code");
                     };
@@ -15386,7 +15377,7 @@ mod tests {
                             mutator.heap.frame_register_shape(frame).0,
                         )
                     });
-                    mutator.heap.pop_returned(returned);
+                    mutator.heap.pop_returned();
                     divorced
                 };
                 assert_eq!(resume(mutator, false), None);
@@ -15486,13 +15477,16 @@ mod tests {
                 for counted in [true, false] {
                     let entered = push(mutator, false, counted);
                     let register_base = mutator.heap.activation_register_base(entered);
-                    let crate::jit::Resumption::Returned { frame, .. } =
+                    let crate::jit::Resumption::Returned { .. } =
                         crate::jit::entered(mutator, entered, &code, register_base)
                     else {
                         panic!("the body runs to its return in machine code");
                     };
-                    assert!(mutator.heap.is_overwritten(frame), "counted {counted}");
-                    let popped = mutator.heap.pop_returned(frame);
+                    assert!(
+                        mutator.heap.returned_frame_is_overwritten(),
+                        "counted {counted}"
+                    );
+                    let popped = mutator.heap.pop_returned();
                     assert!(matches!(popped.then, Continuation::Reexecute));
                     assert_eq!(popped.counted, counted);
                     let on_top = mutator.heap.top_activation().expect("the caller");
@@ -15503,10 +15497,9 @@ mod tests {
                 let entered = push(mutator, true, true);
                 mutator.heap.note_entered_frame(entered);
                 mutator.heap.withhold_arming_until_return(entered);
-                let frame = mutator.heap.take_returned_frame();
                 let place = mutator.heap.machine_return_address_place(entered);
                 mutator.heap.overwrite_returned_frame(place);
-                let popped = mutator.heap.pop_returned(frame);
+                let popped = mutator.heap.pop_returned();
                 assert!(matches!(popped.then, Continuation::ArmingWithheld(_)));
                 mutator.heap.pop_activation(caller);
             });

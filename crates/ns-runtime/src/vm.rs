@@ -3442,7 +3442,7 @@ fn machine_code_switch<'gc>(
                     program_counter as usize,
                 ));
             }
-            Resumption::Returned { value, frame } => {
+            Resumption::Returned { value } => {
                 mutator.jit.count_returned(|counts| match arrives {
                     Arrival::Pushed => &mut counts.at_a_push,
                     Arrival::ReturnedTo => &mut counts.after_a_send,
@@ -3450,7 +3450,7 @@ fn machine_code_switch<'gc>(
                     Arrival::AtPoll => &mut counts.at_a_poll,
                 });
                 let value = mutator.heap.machine_value(value);
-                let popped = mutator.heap.pop_returned(frame);
+                let popped = mutator.heap.pop_returned();
                 let (then, counted) = (popped.then, popped.counted);
                 match apply_continuation(mutator, then, counted, value, floor, handoff) {
                     Transfer::Switched => {
