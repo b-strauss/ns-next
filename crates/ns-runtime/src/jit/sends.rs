@@ -323,21 +323,27 @@ fn block_frame_words(macro_assembler: &mut MacroAssembler, facts: &BodyFacts) {
 /// with what `callee_counted` holds added: the `counted` bit, set or not
 /// as the call said, and the slots the call shifted the frame by
 /// (`frames::CALL_SHIFT_BITS`) -- over the word a debug build's
-/// generation was written into, or a release build's constant flags.
-/// Clobbers the idiom scratch register.
+/// generation was written into, or a release build's constant flags. Both
+/// say counted, so the bit is taken off before the call's is put back: from
+/// the constant while this is compiled, so that a block's call pays no
+/// operation for it. Clobbers the idiom scratch register.
 fn record_counted(macro_assembler: &mut MacroAssembler, argument_count: u16) {
     let roles = macro_assembler.roles();
     let (flags, addend) = (roles.idiom_scratch, roles.callee_counted());
     let place = frame_slot(roles.frame, argument_count + Heap::flags_register());
-    let counted_bit = i32::try_from(Heap::machine_counted_word())
-        .expect("internal: the counted bit lies in the flags word's low half");
     let assembler = macro_assembler.assembler();
     #[cfg(debug_assertions)]
-    assembler.load(Width::Word64, flags, place);
+    {
+        let counted_bit = i32::try_from(Heap::machine_counted_word())
+            .expect("internal: the counted bit lies in the flags word's low half");
+        assembler.load(Width::Word64, flags, place);
+        assembler.add_immediate(flags, -counted_bit);
+    }
     #[cfg(not(debug_assertions))]
-    assembler.move_immediate(flags, Heap::machine_flags_word(argument_count));
-    // Both words say counted: the bit taken off, and the call's put back.
-    assembler.add_immediate(flags, -counted_bit);
+    assembler.move_immediate(
+        flags,
+        Heap::machine_flags_word(argument_count) - Heap::machine_counted_word(),
+    );
     assembler.add(flags, addend);
     assembler.store(Width::Word64, place, flags);
 }
@@ -671,8 +677,16 @@ fn load_call_shift(macro_assembler: &mut MacroAssembler, argument_count: u16, sh
     let place = frame_slot(roles.frame, argument_count + Heap::flags_register());
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, shift, place);
-    assembler.shift_right_logical(shift, Heap::machine_call_shift_shift());
-    assembler.shift_left(shift, WORD_SHIFT);
+    // The slots lie in the word's top bits. Below them a debug build keeps
+    // the generation, which the way down to bit 0 and back up drops; a
+    // release build keeps nothing there, and one shift leaves the bytes.
+    #[cfg(debug_assertions)]
+    {
+        assembler.shift_right_logical(shift, Heap::machine_call_shift_shift());
+        assembler.shift_left(shift, WORD_SHIFT);
+    }
+    #[cfg(not(debug_assertions))]
+    assembler.shift_right_logical(shift, Heap::machine_call_shift_shift() - WORD_SHIFT);
 }
 
 /// The divorce of a reified frame at its return, as the pop divorces it
