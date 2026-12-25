@@ -65,11 +65,16 @@ const LEAF_FRAME_BYTES: i32 = 0;
 #[cfg(windows)]
 const FIFTH_ARGUMENT: i32 = 32;
 
+/// The word on top of the code's stack.
+const TOP_WORD: Memory = Memory {
+    base: RSP,
+    displacement: 0,
+};
+
 impl Code {
     /// The entry: saves the registers of its caller and the thread's stack
     /// pointer, and goes to the code's stack.
     pub fn enter(&mut self) {
-        self.assembler.enter_called();
         for register in CALLEE_SAVED {
             self.assembler.push(*register);
         }
@@ -130,7 +135,7 @@ impl Code {
     /// Begins a routine: its return address is on top of the code's stack,
     /// where `call` wrote it.
     pub fn enter_routine(&mut self) {
-        self.assembler.enter_called();
+        self.assembler.enter_called(TOP_WORD);
     }
 
     /// Returns to the address on top of the code's stack, taking it off.

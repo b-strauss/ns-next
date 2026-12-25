@@ -77,7 +77,6 @@ impl StackPosition {
 
     /// Where register `register` lies of the frame whose register 0 lies
     /// here.
-    #[cfg(ns_jit)]
     #[inline(always)]
     pub(crate) fn register(self, register: u32) -> StackPosition {
         StackPosition(self.0 + register)

@@ -871,6 +871,8 @@ struct ActivationStack {
     /// code (`Heap::keep_for_blocks`).
     #[cfg(ns_jit)]
     kept_for_blocks: Vec<KeptForBlock>,
+    /// Which words a debug build's trace refuses.
+    code_addresses: CodeAddresses,
 }
 
 /// The stack's top and innermost frame as `Heap::stack_extent` read them,
@@ -934,6 +936,51 @@ fn trace_words<'words, T: crate::trace::Tracer>(
         let mut word = Word::from_bits(*bits);
         tracer.word(&mut word);
         *bits = word.bits();
+    }
+}
+
+/// The addresses of the code zone machine code lies in, by which a debug
+/// build's trace of the activation stack refuses a return address
+/// (`r[vm.machine.no-return-address-at-safepoint]`): a word of a frame a
+/// call pushed one into, and no one took it back out of, would be read as a
+/// tagged value. An address whose low bits are a number's tag passes: a
+/// program may have computed that very number. No other value's word lies in
+/// the zone's range, an object's offset being less than the cage is long and
+/// the cage's base no less than that. Empty while there is no zone, and
+/// nothing in a release build.
+#[derive(Clone, Copy, Default)]
+struct CodeAddresses {
+    #[cfg(debug_assertions)]
+    start: u64,
+    #[cfg(debug_assertions)]
+    end: u64,
+}
+
+impl CodeAddresses {
+    /// Whether `bits` is an address in the code zone that no value of a
+    /// program is.
+    #[cfg(debug_assertions)]
+    fn refuses(self, bits: u64) -> bool {
+        (self.start..self.end).contains(&bits) && !Word::from_bits(bits).is_tagged_number()
+    }
+
+    /// `trace_words` of words of the activation stack, none of which may be
+    /// an address in the code zone.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, where one is and is no number either.
+    #[inline(always)]
+    fn trace_stack_words<T: crate::trace::Tracer>(self, words: StackWordsMut<'_>, tracer: &mut T) {
+        let words = words.iter_mut();
+        #[cfg(debug_assertions)]
+        let words = words.inspect(|bits| {
+            assert!(
+                !self.refuses(**bits),
+                "internal: a trace of the stack meets the address {bits:#x} of machine code"
+            );
+        });
+        trace_words(words, tracer);
     }
 }
 
@@ -1630,11 +1677,11 @@ impl FrameWindow {
         &self,
         words: &mut StackWordsMut<'_>,
         claimed: &[Range<usize>],
-        tracer: &mut T,
+        (code_addresses, tracer): (CodeAddresses, &mut T),
     ) {
         let first = self.header + frame_header::FIRST_TAGGED;
         for_each_unclaimed(claimed, first..self.until, |run| {
-            trace_words(words.window(run).iter_mut(), tracer)
+            code_addresses.trace_stack_words(words.window(run), tracer)
         });
     }
 }
@@ -1699,14 +1746,14 @@ impl CalleeArguments {
         words: &mut StackWordsMut<'_>,
         claimed: &mut Vec<Range<usize>>,
         filler: u64,
-        tracer: &mut T,
+        (code_addresses, tracer): (CodeAddresses, &mut T),
     ) {
         let own = self.words.start.max(end)..self.words.end;
         if own.is_empty() {
             return;
         }
         self.for_each_unneeded(own.clone(), |run| words.window(run).fill(filler));
-        trace_words(words.window(own.clone()).iter_mut(), tracer);
+        code_addresses.trace_stack_words(words.window(own.clone()), tracer);
         claim(claimed, own);
     }
 }
@@ -2115,6 +2162,7 @@ impl ActivationStack {
             evaluation_runs: false,
             #[cfg(ns_jit)]
             kept_for_blocks: Vec::new(),
+            code_addresses: CodeAddresses::default(),
         }
     }
 
@@ -2235,19 +2283,20 @@ impl ActivationStack {
     /// was pushed at, or the frame's start for the bottom frame. That top
     /// is at or past its caller's window end -- past it where a frame
     /// below lies longer than the caller on its slots, since a push never
-    /// lowers the top -- and its caller word records it as a distance
-    /// from its start, so that the pop reads nothing of the caller's
-    /// header (`frames::caller_link_word`). `flags` and `caller` are the
-    /// frame's flags and caller words, which the pop has already read:
-    /// taken rather than read again, since a read after the pop's own
-    /// stores is one the compiler cannot fold into the first.
+    /// lowers the top --, below the frame's start where its caller's raw
+    /// area lies between (`r[vm.machine.raw-area]`), and its caller word
+    /// records it as a distance from its start, so that the pop reads nothing
+    /// of the caller's header (`frames::caller_link_word`). `flags` and
+    /// `caller` are the frame's flags and caller words, which the pop has
+    /// already read: taken rather than read again, since a read after the pop's
+    /// own stores is one the compiler cannot fold into the first.
     #[inline(always)]
     fn top_without(&self, offset: u32, flags: FrameFlags, caller: Word) -> usize {
         let start = offset as usize - usize::from(flags.argument_count);
         if !caller.is_small_integer() {
             return start;
         }
-        let top = start + frames::caller_top_above_start(caller);
+        let top = frames::caller_top_of(caller, start);
         debug_assert!(
             top >= self.window_end(frames::caller_offset_of(caller)),
             "internal: a frame's caller word records a top at or past its caller's window end"
@@ -4982,8 +5031,7 @@ impl<'gc> Heap<'gc> {
         }
         let caller = header.word(frame_header::CALLER);
         let caller_below = caller.bits() == Word::NIL.bits()
-            || (caller.is_non_negative_small_integer()
-                && frames::caller_offset_of(caller) < offset);
+            || (caller.is_small_integer() && frames::caller_offset_of(caller) < offset);
         if !caller_below {
             return None;
         }
@@ -11844,6 +11892,17 @@ impl<'gc> Heap<'gc> {
         self.space.base_address()
     }
 
+    /// Makes a debug build's trace of the activation stack refuse every
+    /// address of the code zone, whose addresses `addresses` are
+    /// (`CodeAddresses`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn refuse_code_addresses(&mut self, addresses: Range<u64>) {
+        self.stack.code_addresses = CodeAddresses {
+            start: addresses.start,
+            end: addresses.end,
+        };
+    }
+
     /// The address of the activation stack's word at position 0, its
     /// highest, from which a position counts down
     /// (`jit::stubs::BlockWord::StackOrigin`).
@@ -11858,8 +11917,8 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether the frame whose registers start at `register_base`, pushed
-    /// and counted, has room for `chain` more counted activations within
-    /// the depth limit word, and its registers up to `extent` within the
+    /// and counted, has room for `chain` more counted activations, if any,
+    /// within the depth limit word, and its registers up to `extent` within the
     /// ordinary stack's end: what optimized code whose inlined scopes nest
     /// `chain` deep and reach `extent` needs of the frame it is entered
     /// for (`jit::entered`), as its prologue compares them for a call.
@@ -11873,7 +11932,7 @@ impl<'gc> Heap<'gc> {
         let depth = words.get(MachineWord::DepthCount);
         let limit = words.get(MachineWord::DepthLimit);
         let end = words.get(MachineWord::OrdinaryStackEnd);
-        depth.saturating_add(u64::from(chain)) <= limit
+        (chain == 0 || depth.saturating_add(u64::from(chain)) <= limit)
             && self.ends_within(register_base, extent, end)
     }
 
@@ -12417,9 +12476,9 @@ impl<'gc> Heap<'gc> {
 
     /// The header words of machine code's frame `frame` its two writers
     /// write alike -- no return address, since a frame an exit materializes
-    /// returns into the interpreter, and one machine code pops and divorces
-    /// (`jit::materialize`) returns by the native stack and leaves its
-    /// header to the frame object, which keeps none; its operand, the
+    /// returns into the interpreter, but for a frame that is divorced alone
+    /// (`jit::materialize::divorce_machine_frame`), whose own return reads
+    /// its address after the divorce; its operand, the
     /// selector or the current class; its code; its feedback base; its
     /// caller link; no continuation; its register count -- with the
     /// `reified` word, the flags word and the program counter each decided.
@@ -12448,11 +12507,12 @@ impl<'gc> Heap<'gc> {
             MachineOperand::Recorded => header_word(self, frame_header::OPERAND),
             MachineOperand::NotMadeYet => Word::NIL,
         };
+        let return_address = match frame.caller {
+            Some(_) => Word::from_bits(frame_header::NO_RETURN_ADDRESS),
+            None => header_word(self, frame_header::RETURN_ADDRESS),
+        };
         let words = [
-            (
-                frame_header::RETURN_ADDRESS,
-                Word::from_bits(frame_header::NO_RETURN_ADDRESS),
-            ),
+            (frame_header::RETURN_ADDRESS, return_address),
             (frame_header::OPERAND, operand),
             (frame_header::REIFIED, reified),
             (frame_header::FLAGS, flags_word),
@@ -12614,6 +12674,44 @@ impl<'gc> Heap<'gc> {
             frame_header::PROGRAM_COUNTER,
             frames::number_word(u64::from(program_counter)),
         );
+    }
+
+    /// Whether the stack stays committed past its top as far as machine code
+    /// running on the innermost frame needs it
+    /// (`FrameStack::has_fault_room`).
+    pub(crate) fn has_fault_room(&self) -> bool {
+        self.stack.frames.has_fault_room()
+    }
+
+    /// Makes `has_fault_room` answer no from now on, or what is so again.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fn withhold_fault_room(&mut self, withheld: bool) {
+        self.stack.frames.withholds_fault_room = withheld;
+    }
+
+    /// The address of the word `activation`'s frame keeps its return
+    /// address in while its machine code runs.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_return_address_place(&self, activation: ActivationReference) -> u64 {
+        self.check_activation(activation);
+        let place = activation.offset as usize + frame_header::RETURN_ADDRESS;
+        self.stack.frames.address_of(place)
+    }
+
+    /// Takes the return address out of `activation`'s frame, which goes on in
+    /// the interpreter.
+    #[cfg(ns_jit)]
+    pub(crate) fn clear_return_address(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        let none = Word::from_bits(frame_header::NO_RETURN_ADDRESS);
+        self.stack
+            .set_header_word(activation.offset, frame_header::RETURN_ADDRESS, none);
+    }
+
+    /// The address of the last word before the position `end`.
+    #[cfg(ns_jit)]
+    pub(crate) fn last_word_address(&self, end: StackPosition) -> u64 {
+        self.stack.frames.address_of(end.words() - 1)
     }
 
     /// Fills the operand of `activation` with `true`, an object no reader
@@ -13379,6 +13477,11 @@ impl<'gc> Heap<'gc> {
     /// slots of it, and the bottom frame's, are decided by their frame
     /// alone.
     ///
+    /// Between a frame machine code pushed past its caller's raw area and
+    /// the top it was pushed at lies that area, whose words are `Float64`s
+    /// and slots no frame needs any more: neither written nor traced
+    /// (`r[vm.machine.raw-area]`).
+    ///
     /// The stack is walked once, and each frame's words are traced as the
     /// walk drops them, while its header's lines are still in the cache: a
     /// frame's words but those of the windows above, which the frames
@@ -13392,7 +13495,8 @@ impl<'gc> Heap<'gc> {
     /// lies. None is: the bottom frame starts at 0, a push raises the top
     /// to its frame's window end and a pop gives back the top its frame was
     /// pushed at, so the top is always some live frame's window end and the
-    /// windows cover `[0, top)`; a debug build refuses such a word.
+    /// windows, with the raw areas between them, cover `[0, top)`; a debug
+    /// build refuses such a word.
     ///
     /// A frame costs the reads of its header, the writes of its dead registers and
     /// the trace of its words, and a lookup of its set only where its body,
@@ -13421,12 +13525,16 @@ impl<'gc> Heap<'gc> {
             trace_words(stack.frames.words_mut().iter_mut(), tracer);
             return;
         }
+        let code_addresses = stack.code_addresses;
         let top = stack.frames.top();
         let filler = Word::DEAD_REGISTER.bits();
         // The windows of the frames walked so far but for their arguments,
         // merged, ordered by start, the lowest last.
         let mut claimed: Vec<Range<usize>> = Vec::new();
         let mut arguments = CalleeArguments::default();
+        // The raw area between the frame walked just before and the top it
+        // was pushed at, which is no frame's to trace.
+        let mut raw_area: Option<Range<usize>> = None;
         // The start and the header of the frame walked just before: the
         // callee of the frame walked now.
         let mut callee: Option<(usize, usize)> = None;
@@ -13490,8 +13598,11 @@ impl<'gc> Heap<'gc> {
                 &mut stack.frames.words_mut(),
                 &mut claimed,
                 filler,
-                tracer,
+                (code_addresses, tracer),
             );
+            if let Some(raw_area) = raw_area.take() {
+                claim(&mut claimed, raw_area);
+            }
             #[cfg(ns_jit)]
             let kept = stack.dead_but_kept_for_blocks(offset, &set.dead);
             #[cfg(ns_jit)]
@@ -13506,7 +13617,7 @@ impl<'gc> Heap<'gc> {
             if !window.untouched(&claimed, first_dead) {
                 window.nil(&mut words, &claimed, dead, &arguments, filler);
             }
-            window.trace(&mut words, &claimed, tracer);
+            window.trace(&mut words, &claimed, (code_addresses, tracer));
             arguments.take(&window, dead);
             claim(&mut claimed, header..end);
             callee = Some((start, header));
@@ -13515,13 +13626,27 @@ impl<'gc> Heap<'gc> {
             {
                 callee_kind = stack.flags(offset).kind_tag;
             }
+            let pushed_at = stack.top_without(
+                offset,
+                stack.flags(offset),
+                stack.header_word(offset, frame_header::CALLER),
+            );
+            if pushed_at < start {
+                raw_area = Some(pushed_at..start);
+            }
             match caller {
                 Some(caller) => offset = caller,
                 None => break,
             }
         }
         let mut words = stack.frames.words_mut();
-        arguments.settle(0, &mut words, &mut claimed, filler, tracer);
+        arguments.settle(
+            0,
+            &mut words,
+            &mut claimed,
+            filler,
+            (code_addresses, tracer),
+        );
         // The words no frame's window holds, which the windows' cover of
         // `[0, top)` says are none: `claimed` is now every window's,
         // merged.
@@ -18131,7 +18256,7 @@ mod tests {
             optimized: false,
             index: 0,
             described: false,
-            raw_words: 0,
+            layout: crate::jit::FrameLayout::default(),
             notes_retained: false,
         };
         let frame = crate::jit::materialize::machine_frame(
@@ -18214,11 +18339,34 @@ mod tests {
         heap.pop_activation(sender);
     }
 
+    /// The trace of the stack refuses an address of the code zone, but not
+    /// one a program's number is, whose bits past the tag are its own: a
+    /// loop's sum passes through any range of words.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.no-return-address-at-safepoint
+    #[test]
+    fn the_trace_takes_a_number_for_no_code_address() {
+        let addresses = CodeAddresses {
+            start: 0x1000,
+            end: 0x2000,
+        };
+        let refused: Vec<u64> = (0x1008..0x1010)
+            .filter(|bits| addresses.refuses(*bits))
+            .map(|bits| bits - 0x1008)
+            .collect();
+        assert_eq!(refused, [0b000, 0b010, 0b011, 0b101, 0b110, 0b111]);
+        assert!(!addresses.refuses(0x0FF8));
+        assert!(!addresses.refuses(0x2000));
+        assert!(!CodeAddresses::default().refuses(0));
+    }
+
     /// An exit writes no return address into the header of a frame machine
     /// code pushed, nor into an inlined scope's, both of which it lets
-    /// return into the interpreter: neither's code wrote the word.
+    /// return into the interpreter; a frame divorced alone, which has no
+    /// caller to name, keeps the one its own return reads.
     #[cfg(ns_jit)]
     // spec: vm.activation.frame-words-tagged
+    // spec: vm.machine.no-return-address-at-safepoint
     #[test]
     fn an_exit_writes_no_return_address() {
         let mut heap = frame_heap();
@@ -18234,7 +18382,12 @@ mod tests {
             .stack
             .header_word(activation.offset, frame_header::CALLER);
         let stale = heap.store(Value::object(class));
-        for inlined in [false, true] {
+        let below = (PhysicalFrame::default(), StackPosition::OUTERMOST);
+        for (inlined, caller, expected) in [
+            (false, Some(below), frame_header::NO_RETURN_ADDRESS),
+            (true, Some(below), frame_header::NO_RETURN_ADDRESS),
+            (false, None, stale.bits()),
+        ] {
             heap.stack
                 .set_header_word(activation.offset, frame_header::RETURN_ADDRESS, stale);
             let written = MachineFrame {
@@ -18244,14 +18397,14 @@ mod tests {
                 } else {
                     MachineKind::initializer()
                 },
-                ..machine_frame_of(&mut heap, activation, false, None)
+                ..machine_frame_of(&mut heap, activation, false, caller)
             };
             let written = heap.write_machine_frame(&written);
             assert_eq!(
                 heap.stack
                     .header_word(written.offset, frame_header::RETURN_ADDRESS)
                     .bits(),
-                frame_header::NO_RETURN_ADDRESS,
+                expected,
                 "inlined: {inlined}"
             );
         }

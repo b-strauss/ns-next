@@ -58,6 +58,7 @@ use super::metadata::{Metadata, PollSource};
 use super::snapshot::{Snapshot, SnapshotInstruction};
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
+use crate::jit::FrameLayout;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
@@ -103,14 +104,12 @@ pub(crate) struct OptimizedBody {
     /// Every block the compile eliminated, by its `EliminatedId`: what the
     /// exit that finds it live makes it from (`jit::materialize`).
     pub(crate) eliminated: Vec<EliminatedBlock>,
-    /// The most scopes inlined into one another below the body's own, and
-    /// one past the highest physical register any scope's frame reaches
+    /// The most scopes inlined into one another below the body's own
     /// (`plan::InliningPlan`).
     pub(crate) deepest_chain: u16,
-    pub(crate) deepest_extent: u32,
-    /// The words of the raw area the code reserves below its frame's
-    /// return address (`r[vm.machine.raw-area]`).
-    pub(crate) raw_words: u16,
+    /// Where the frame's raw area lies and how far the frame reaches with it
+    /// and every scope inlined into it (`r[vm.machine.raw-area]`).
+    pub(crate) layout: FrameLayout,
     /// What the code relied on beyond its own body, which the install
     /// records as the copy's dependencies (`jit::CopyDependencies`).
     pub(crate) relied_on: ReliedOn,
@@ -316,17 +315,8 @@ pub(in crate::jit) fn emit(
     // before the first block, whose own label a back edge may jump to with
     // values in registers: the entry's countdown, if any, sees the frame
     // as the interpreter left it.
-    // The prologue reserved the raw area; the push, which enters at the
-    // frame's return address, reserves it itself (`r[vm.machine.raw-area]`).
-    let raw_words = body.raw_words;
-    let reserved = body.macro_assembler.assembler().label();
-    if raw_words > 0 {
-        body.macro_assembler.assembler().jump(reserved);
-    }
     let push_entry = body.macro_assembler.assembler().label();
     body.macro_assembler.assembler().bind(push_entry);
-    body.macro_assembler.reserve_raw_area(raw_words);
-    body.macro_assembler.assembler().bind(reserved);
     // A lean copy's prologue writes no flags word in a build without debug
     // assertions; a twin's frame came with its own.
     if graph.scope(ScopeId::ROOT).notes_retained() && !body.reifies {
@@ -2326,11 +2316,8 @@ impl Emitter<'_> {
             let entry = body.macro_assembler.assembler().label();
             body.macro_assembler.assembler().bind(entry);
             // The run loop enters the physical frame at its register 0,
-            // where the frame register stood at the poll, and at its
-            // return address, below which the frame's raw area goes again.
+            // where the frame register stood at the poll.
             body.macro_assembler.assume_frame_shift(0);
-            let raw_words = body.macro_assembler.raw_words();
-            body.macro_assembler.reserve_raw_area(raw_words);
             self.hold(body, poll.position);
             #[cfg(test)]
             let rewrites_lost_words = restores.iter().any(|restore| !restore.lost.is_empty());
@@ -2512,6 +2499,7 @@ mod tests {
         let mut machine = Machine::new();
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(snapshot.facts.argument_count, optimized.layout.extent);
         machine.run(entry, frame, 0, false, &mut (), &[]).0
     }
 
@@ -2534,6 +2522,7 @@ mod tests {
         let mut machine = Machine::new();
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(snapshot.facts.argument_count, optimized.layout.extent);
         let (exit, block) = machine.run(entry, frame, 0, false, &mut (), &[]);
         let offset = block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
         let point = optimized
@@ -2767,6 +2756,7 @@ mod tests {
             .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
             let mut machine = Machine::new();
             let baseline_start = machine.install(&baseline_body.code);
+            machine.lay_frames(baseline.argument_count, baseline.register_count.into());
             let baseline_entry = ns_memory::CodeOffset(
                 baseline_start.0 + baseline_body.map.machine_offset(0).expect("mapped"),
             );
@@ -2844,6 +2834,7 @@ mod tests {
         );
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(0, optimized.layout.extent);
         let mut frame = [0u64; 64];
         frame[usize::from(crate::heap::Heap::receiver_register(0))] =
             u64::try_from(receiver).expect("small");
@@ -3376,6 +3367,7 @@ mod tests {
         }
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(tree.root.facts.argument_count, optimized.layout.extent);
         let mut frame = [0u64; 64];
         frame[0] = first;
         frame[1] = second;

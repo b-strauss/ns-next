@@ -10343,11 +10343,6 @@ median of eight averages, which are the ones that compile, and the
 stage is arranged so that a program computing no `Float` pays nothing
 there:
 
-- A leaf call's bound on the native stack for
-  `native_stack::machine_word` is the stack pointer machine code stores
-  at every leaf call anyway (`ns_memory::LEAF_STACK_POINTER_WORD`;
-  memory.md, "The memory layer"), so the leaf shim stores nothing of
-  its own at the iteration's 32,000 leaf calls.
 - The builder records whether it made a node that may define a
   `Float64` (`Graph::float_candidates`). A graph without one is left as
   built without a walk of its nodes or values, its blocks hold no step
@@ -10974,10 +10969,8 @@ could only end the run as L, uncatchable and under the wrong name.
   most at L + `DEPTH_RESERVE`, the program's own reserve held at the
   stop, so the stack holds at most L + 2 × `DEPTH_RESERVE` +
   `EVALUATION_DEPTH_RESERVE` counted activations. The native stack's
-  need (`jit::NATIVE_STACK_NEED`) does not grow: a stop is a safepoint,
-  where no compiled frame keeps a return address, and the evaluation's
-  compiled frames nest above its base no deeper than L and its reserve
-  allow.
+  need (`jit::NATIVE_STACK_NEED`) does not grow with them: compiled
+  frames take none of it.
 - **What an overrun ends with.** A push past the reserve answers
   `Signal::Terminate`, so the run ends at once and uncatchably, running the
   pending `ensure:` blocks on the way, with the error
@@ -11148,9 +11141,7 @@ lowerings and in every tier, which the depth-limit goldens that count
 alike pin; a byte bound would give that up and need machine code to
 check the native stack pointer instead. A program that needs a deeper
 recursion than L has L raised, not the model changed; what bounds L is
-the native stack an entry into machine code needs, a return address's
-slot an activation, eight bytes on x64 and sixteen on AArch64
-(`jit::NATIVE_STACK_NEED`).
+the activation stack's reservation, on which every frame lies.
 
 ### No re-entry from Rust
 
@@ -13069,19 +13060,16 @@ section are to the generated C under
   send, as HotSpot and V8 spill every live value across a call -- but for
   an unboxed float of optimized code, which is stored raw into its code's
   raw area (below).
-- **The return addresses are on the native stack** of the thread that
-  runs the interpreter, on which compiled code calls and returns with the
-  processor's `call` and `ret`, so a return is predicted by the return
-  stack buffer, and not on the activation stack, whose words the
-  collector reads as tagged values; they are
-  on the thread's own stack rather than a reservation of their own so
-  that a call into Rust needs no switch of stacks, as HotSpot's and V8's
-  need none ("The baseline JIT", "The native stack carries the
-  return addresses"). It holds only the return addresses of the
-  compiled frames above the run loop's latest entry into machine code,
-  and the frame's own base register addresses the activation stack;
-  an optimized frame that keeps a `Float64` across an interrupt point
-  has its raw area below its return address (below).
+- **The return address lies in the frame**, as its header's first word,
+  right past the last argument, where x64's `call` writes it: the
+  processor's stack pointer stands in the activation stack while
+  compiled code runs, so a call and its return are the processor's
+  `call` and `ret` and a return is predicted by the return stack buffer.
+  The word is raw, and every reader of the stack's tagged words passes
+  it over by its place. A call into Rust runs on the thread's own stack
+  ("The return addresses lie in the frames"). An optimized frame that
+  keeps a `Float64` across an interrupt point has its raw area past its
+  registers (below).
 - **Machine code holds no handle** (`r[vm.machine.code-holds-no-handle]`),
   as compiled code holds none today
   ([compiler.md](compiler.md), "Readers of compiled code take the
@@ -13104,26 +13092,28 @@ section are to the generated C under
   every other header word of each inlined scope, so that nothing is
   rebuilt, copied or deoptimized lazily ("Inlining", "Inlined scopes in
   the frame").
-- **Optimized code may declare a raw area** on the native stack, below
-  its return address, a number of words fixed per code -- not per
-  program counter -- that its prologue reserves and its epilogue gives
-  back (decided with the user on 2026-12-07, built with stage 5 on
-  2026-12-08; `r[vm.machine.raw-area]`).
+- **Optimized code may have a raw area** in its frame, past every
+  register of the frame and of its inlined scopes, a number of words
+  fixed per code -- not per program counter (decided with the user on
+  2026-12-07, built with stage 5 on 2026-12-08;
+  `r[vm.machine.raw-area]`).
   An unboxed float then lives across a send without being tagged or
   boxed; with only tagged spills, a float outside the `SmallFloat64`
   range kept across a call in a hot loop would allocate a box on every
-  iteration. No observer reads the native stack -- the collector, the
-  leftover pre-pass, the debug poison, the debugger, a reification and
-  a divorce read the activation stack alone -- so none of them changes;
-  the exit's walk of the compiled frames, which runs while the native
-  stack stands, reads each raw area and writes its values into their
-  frame words ("Numbers", under "The optimizing JIT"). The activation
-  stack has no room for it: a send's callee lies on its sending scope's
-  argument slots and covers every word above them. Maglev spills its
-  untagged values to the machine stack beside its tagged ones
-  (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its
-  oop maps. Baseline code declares none, and optimized code one only
-  where a `Float64` lives across an interrupt point.
+  iteration. A send's callee lies on its sending scope's argument slots
+  and covers every word above them, so code with a raw area lays every
+  callee past the area instead, its arguments copied there
+  (`FrameLayout::callee_past_the_raw_area`). The callee's caller word
+  then names a top before the callee's start, a negative distance
+  (`frames::caller_link_word`), and the collector, which finds a frame's
+  end by its body and its start by its header, passes the words between
+  over (`Heap::trace_stack`); the exit's walk reads the
+  area and writes its values into their frame words ("Numbers", under
+  "The optimizing JIT"). Maglev spills its untagged values to the machine
+  stack beside its tagged ones (`maglev/maglev-regalloc.cc:222-256`),
+  HotSpot its raw ones through its oop maps. Baseline code has none, and
+  optimized code one only where a `Float64` lives across an interrupt
+  point.
 
 ### The exit materializes
 
@@ -13159,15 +13149,18 @@ begins at the frame register an exit hands over, which the exiting code
 moves back from an inlined scope's register 0 to its frame's own, and which
 a refused call leaves where the callee would lie; it ends at the frame
 whose register 0 the entry gave the frame register (the block's
-`RegisterBase`; `materialize::entry_registers`). The return addresses and
-the raw areas it reads on the native stack, one frame's after the other's;
-where they end decides nothing. Each compiled frame's registers hold
+`RegisterBase`; `materialize::entry_registers`). Each frame's return
+address it reads from the frame's own header, whose place its register 0
+and its body's argument count give, and a frame's raw area where its
+code's layout says it lies. Each compiled frame's registers hold
 by then every value an observer can need, spilled at its send. In an
 optimized frame the walk writes, beside, the whole header of every
 inlined scope the interrupt point's metadata names, and makes the
 blocks the compile eliminated that the point finds live ("Inlining",
 "The exit that writes the scopes"). The exit
-then resets the native stack to where the run loop entered machine code.
+then writes 0 over the return address of every frame it leaves to the
+interpreter, and the exit stub gives the thread's stack back as the entry
+found it.
 
 From the exit on, **every frame on the activation stack reads as an
 interpreted frame**, word for word: a baseline frame as it lies, an
@@ -13528,7 +13521,7 @@ The shape was decided with the road step's design (2026-11-04 and
   Cranelift, which knows stack maps but no deoptimization point -- every
   guard would pass every live value to a cold block -- and whose calling
   convention and frames cannot express the activation stack, the cells
-  and the return addresses on the native stack; `regalloc2` behind the
+  and the return addresses beside them; `regalloc2` behind the
   same interface stays possible if a measurement shows linear scan
   limits the peak.
 
@@ -14792,7 +14785,7 @@ whatever the point -- its code, its method, its feedback base and where
 its register 0 lies (`jit::InlinedScope`). The exit's walk hands it the
 frames of its stretch outermost first
 (`r[vm.machine.exit-writes-every-scope]`), each with its raw area, copied
-while the native stack stands; the innermost is the one frame whose
+before any word of the stack is written; the innermost is the one frame whose
 values may lie in machine registers, which the exit stub saved into the
 entry block.
 
@@ -14946,29 +14939,27 @@ install in one verified run each, the descriptions take 244,580 bytes
 beside 1,231,856 bytes of code, 19.9%: 98,680 the tables, 96,460 the
 streams, 49,440 the maps (a count, not a timing).
 
-**No address is left out.** The macro assembler records an address with
-the point its code belongs to, and optimized code between two points is
-marked as having none (`macro_assembler::Site`): an address handed over
-there fails the compile, and so does a call whose return address no point
-describes. Not described are the prologue's addresses, where the frame is
-not there yet, the return's divorce, where it ends, and the return
-address of a `^`'s call of the cut stub, which is no safepoint: the cut
-runs no Newspeak code and never collects, it is handed the frame in a
-register and walks the native stack from the caller's return address
+**No address is left out.** The macro assembler records an address with the
+point its code belongs to, and optimized code between two points is marked as
+having none (`macro_assembler::Site`): an address handed over there fails the
+compile, and so does a call whose return address no point describes. Not
+described are the prologue's addresses, where the frame is not there yet, the
+return's divorce, where it ends, and the return address of a `^`'s call of the
+cut stub, which is no safepoint: the cut runs no Newspeak code and never
+collects, it is handed the frame in a register and walks the frames from there
 outwards, and it returns there only for the exit, whose own address is
-described.
-`metadata::verify_allocation` reads every description back at its point
-and holds it to the replayed frame: the scopes, exactly the registers the
-rule keeps in either part, each place against the value the interpreter
-would hold there, the closures, the blocks and the maps, and the noted
-words, which every way to the point must have written. What it expects it
-takes from each body's own code (`BodyEvidence`): the leftover analysis
-asked of the body itself, the register each instruction writes, the
-header words each reads and the blocks it makes, none of it through what
-the passes read, so that an omission of theirs is not repeated in the
-check. Which instructions call a callee, and where it lies, is one
-`match` (`SnapshotInstruction::callee`), which the descriptions, the
-calls' slots and the dead registers of a waiting frame are all read off.
+described. `metadata::verify_allocation` reads every description back at its
+point and holds it to the replayed frame: the scopes, exactly the registers the
+rule keeps in either part, each place against the value the interpreter would
+hold there, the closures, the blocks and the maps, and the noted words, which
+every way to the point must have written. What it expects it takes from each
+body's own code (`BodyEvidence`): the leftover analysis asked of the body
+itself, the register each instruction writes, the header words each reads and
+the blocks it makes, none of it through what the passes read, so that an
+omission of theirs is not repeated in the check. Which instructions call a
+callee, and where it lies, is one `match` (`SnapshotInstruction::callee`), which
+the descriptions, the calls' slots and the dead registers of a waiting frame are
+all read off.
 
 ### The recompilee walk
 
@@ -15036,8 +15027,8 @@ still the stack's innermost chain and none of them reified
 (`Heap::inlined_scopes_stand`), the frame's code the same, its copy found
 again by body and key with the same install serial
 (`InstalledBody::installation`) -- a copy freed, or freed and installed again,
-has another -- and the same feedback base, and room on the native stack,
-against the depth limit and at the stack's end
+has another -- and the same feedback base, and room on both stacks
+and against the depth limit
 (`Heap::machine_frame_fits_without`). Then the scopes are folded back into the
 physical frame (`Heap::fold_inlined_scopes`), the depth count less the scopes,
 and the frame enters the poll's entry as the copy now lies, past the poll's
@@ -15995,26 +15986,18 @@ solves for every node after such a merge (below, and
    in brings no binding of it, and a phi would need a value from every
    way; the repair's phis join only the uses of a value kept across a
    frame node, where every way brings it.
-6. **The raw area lies on the native stack, its room checked in the
-   prologue.** Below its return address, reserved by the prologue and
-   given back on every way out of the frame -- the return, the transfer
-   into the reifying twin, the exit stub's reset of the stack pointer
-   and the cut, which steps over each area to the next return address
-   (`cut::cut_frame`) -- so that no walker of the activation stack
-   changes ("Where a compiled frame lives", under "The deoptimization
-   contract"). The exit kind word carries the area's words above the
-   kind (`macro_assembler::exit_kind_word`), which the exit stub strips
-   before it writes the kind into the block. An entry into machine
-   code checks room for the depth limit's return addresses, not for raw
-   areas, so a prologue that reserves one compares the stack pointer
-   with a limit among the machine words and refuses the push where the
-   room is gone (`ExitKind::PushRefused`); an entry at a push, a poll
-   or a loop's head asks for the area's room besides
-   (`jit::native_stack_has_room_for`). Rejected: a cap on a raw
-   area's size, which would raise the room every entry needs to about
-   4 MiB for four slots and tag every float past it; and the activation
-   stack, where a callee covers every word above its sender's argument
-   slots.
+6. **The raw area lies in the frame, past every register of it.** Its
+   room is part of the frame's extent, which the prologue compares with
+   the activation stack's ordinary end in the one check every push makes
+   (`FrameLayout`), and a return gives it back with the frame. Every
+   callee of such a frame is laid past the area, its arguments copied
+   there, since a callee on its sender's slots covers every word above
+   them; the walk of the collector passes the area over ("Where a
+   compiled frame lives", under "The deoptimization contract"). An entry
+   at a push, a poll or a loop's head puts the stack pointer at the
+   frame's extent and asks whether the frame fits
+   (`Heap::machine_frame_fits_without`). Rejected: a cap on a raw area's
+   size, which would tag every float past it.
 7. **Every NaN a `Float` object holds is the canonical one.** The three
    places that make a `Float` object -- `Mutator::new_float`, machine
    code's `box_float` and the exit's boxing -- write the quiet positive
@@ -16375,20 +16358,18 @@ observer simple, and it costs:
      leaf call.
    - The interpreter's frame is the compiled one: register *n* lies *n*
      words below register 0, the return address directly below the last
-     argument, where x64's `call` writes it, as the header's first word.
-     An optimized frame's header is that word and the receiver.
+     argument, where x64's `call` writes it, as the header's first word:
+     built, "The return addresses lie in the frames". An optimized frame's
+     header is that word and the receiver.
    - The thread's stack, HotSpot's and V8's choice, would need an
      interpreter in machine code first
      ([issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md))
      and would bind a stack to a thread, which actors
      ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md))
      argue against. Such an interpreter stays possible on this stack.
-   - "The native stack carries the return addresses" chose the thread's
-     stack so that a leaf call needs no switch and Windows finds the
-     stack it expects. Neither argues against a stack of our own: a leaf
-     call with the switch costs, in a loop of empty ones, what one costs
-     that saves and realigns the stack pointer, and Windows runs code on
-     another stack ("Conditions").
+   - A leaf call that switches to the thread's stack costs, in a loop of
+     empty ones, what one costs that saves and realigns the stack
+     pointer, and Windows runs code on another stack ("Conditions").
 
 4. **The receiver and the first arguments in machine registers** between
    compiled bodies, the rest on the stack, the result in a register as
@@ -16746,10 +16727,6 @@ What a program observes stays as it is but for decision 8.
 - **macOS on x86_64 has no JIT**, as Windows on ARM has none: nothing
   tests it there, and macOS 27 runs on Apple silicon only. `build.rs`
   sets no `cfg(ns_jit)` for it.
-- **What reads the thread's stack today changes with the stack.**
-  `native_stack::machine_word` reads between the leaf call's stack
-  pointer in the entry block and the entry's frame, which then lie on
-  two stacks.
 - **Calls back from C are a fixed requirement.** The specification
   prescribes them (§8.5): C called by Newspeak may call Newspeak again,
   so the two stacks alternate to any depth.
@@ -16997,14 +16974,12 @@ the baseline JIT's foundation moved" that of the first two.
   zone the system cannot back fails as a value rather than by `SIGBUS`, on
   every kernel with `memfd`. `CodeZone::enter` calls the entry or the call
   stub with the platform's C convention, handing it a block of
-  ninety-eight words, an `EntryBlock` kept from one entry to the next --
-  0 to 3 its own, written at every entry; 14 the stack pointer of the
-  running leaf call, which machine code stores before the call and `enter`
-  makes 0; 4 to 33 but 14 the caller's (`jit::stubs::BlockWord`); and 34 to
-  97 a place for each machine and each float register, which the exit stub
-  saves there; `set` refuses 0 to 3 and 14, so that no safe code makes the
-  shim call or dereference a word `enter` did not establish, or moves the
-  bound of what a leaf reads of the native stack --
+  a hundred and two words, an `EntryBlock` kept from one entry to the next
+  -- 0 to 3 its own, written at every entry; 4 to 37 the caller's
+  (`jit::stubs::BlockWord`); and 38 to 101 a place for each machine and
+  each float register, which the exit stub saves there; `set` refuses 0 to
+  3, so that no safe code makes the shim call or dereference a word `enter`
+  did not establish --
   and the leaf shim calls a Rust function `fn(&mut C, [u64; 3]) -> u64` back,
   from a leaf table that is one constant for the process. Every zone has an
   identity of its own, which a body records
@@ -17023,10 +16998,9 @@ the baseline JIT's foundation moved" that of the first two.
   `pthread_attr_get_np` on FreeBSD and NetBSD, `pthread_get_stackaddr_np` and
   `pthread_get_stacksize_np` on Apple -- asked once per thread; `None`
   elsewhere. Every entry into machine code (`r[vm.machine.native-stack-room]`)
-  compares it with `jit::NATIVE_STACK_NEED`, a return address's slot per
-  activation the depth limit and its reserve count plus 64 KiB for the deepest
-  leaf -- eight bytes a slot on x64, about 0.87 MB, sixteen on AArch64, about
-  1.68 MB ("The native stack carries the return addresses" below).
+  compares it with `jit::NATIVE_STACK_NEED`, the entry stub's own frame and
+  64 KiB for the deepest leaf, however deep the compiled frames nest ("The
+  return addresses lie in the frames" below).
 - **`ns-assembler`** (`crates/ns-assembler`): the abstract operations and
   two encoders, x64's (`X64`, `x64.rs`) and AArch64's (`Aarch64`,
   `aarch64.rs`), branches sized in one pass, among them
@@ -17040,9 +17014,10 @@ the baseline JIT's foundation moved" that of the first two.
   `Condition::Overflow` is defined only after an add, a subtract or
   `multiply_checked` -- which AArch64 honours with `smulh`, `mul`, a
   compare of the high word with the low word's sign and one `ccmp` that
-  sets V alone. Three operations are the call convention's
-  ("Fixed registers and the calling convention" below): `enter_called`,
-  `jump_into_called` and `call_unentered`. Every constant of an
+  sets V alone. Five operations are the call convention's ("The return
+  addresses lie in the frames" below): `enter_called`,
+  `load_return_address`, `restore_return_address`, `return_` and
+  `call_unentered`. Every constant of an
   encoder is a named `const` citing its official source -- the Intel SDM's
   volume and section for x64, the instruction's support.arm.com page
   for AArch64 -- and no integer literal but 0 and 1 stands outside one,
@@ -17070,8 +17045,8 @@ the baseline JIT's foundation moved" that of the first two.
   argument placement's six, the cell's address, the compared guard, the
   level, the key, the entry, the callee's receiver and class, the
   megamorphic stub's rule and hash, the accessor stubs' field, the depth
-  count, the prologue's frame end and stack end, the debug poison, a
-  return address read off the native stack, and the stack pointer itself
+  count, the prologue's frame end and stack end, the debug poison, the
+  return address a walk hands over, and the stack pointer itself
   -- each documented with what it holds and across which idioms. **No
   file under `jit/` but `macro_assembler.rs` names an architecture's
   register or its encoder** (`x64`, `aarch64`) outside a test module: a
@@ -17084,13 +17059,12 @@ the baseline JIT's foundation moved" that of the first two.
   and `rbp`: preserved by both conventions and saved by the entry stub,
   they are the free registers a value survives a leaf call in, `r13`
   left for road step 9's register allocation ("The register cache"
-  below); and a leaf call keeps the stack
-  pointer it aligned away from in block word `LeafStackPointer` (14)
-  instead. Its idioms are the only way a
+  below); and a leaf call keeps machine code's stack pointer in block word
+  `LeafStackPointer` (14) instead. Its idioms are the only way a
   template touches a frame, the block, a leaf, a poll or an exit: load and
   store a frame register, load the receiver, load an immediate word, call
-  a leaf (aligning the native stack at run time, as Cog aligns the C
-  stack before each call into the runtime), exit, exit on a condition,
+  a leaf (on the thread's stack, at the place the entry aligned once),
+  exit, exit on a condition,
   poll, and count a back edge for the tests. In a debug build a frame
   register's load refuses a dead register's poison word as the
   interpreter's read does, by an exit of its own (`ExitKind::DeadRegister`,
@@ -17570,8 +17544,8 @@ sends and the inline caches in machine code.
   `MacroAssembler::grow_stack_if`), which makes the room the
   interpreter's push would, committing pages or raising an ordinary end a
   collection's band lowered ([memory.md](memory.md), "Giving committed
-  memory back"), the call's handover (`Roles::call_handover`) kept on the
-  native stack across it, so that only a frame the ordinary room cannot
+  memory back"), the call's handover (`Roles::call_handover`) kept in the
+  entry block across it, so that only a frame the ordinary room cannot
   hold refuses the call -- then counts the activation,
   stores header places 0 and 1, nils its named locals and, in a debug
   build, poisons its scratch registers and writes its flags word's
@@ -18136,8 +18110,8 @@ stack and jumps into `interpret()` afresh
 that entered machine code; here the run loop's frames hold `Rc`s and the
 protected `&mut Mutator`, and skipping a Rust frame without returning through
 it is undefined behaviour, so every entry returns to the Rust that made it
-(`r[vm.machine.entry-returns-to-its-caller]`; "The native stack carries the
-return addresses" below). What is kept of the prior art is what makes its
+(`r[vm.machine.entry-returns-to-its-caller]`; "The return addresses lie in
+the frames" below). What is kept of the prior art is what makes its
 transitions cheap without that: the callee builds its own frame -- the
 compiled prologue does ("Sends, returns and the exit that materializes", "The
 callee writes its own header places"), and the overlapping windows lay a
@@ -18168,7 +18142,7 @@ goes on, with no pop and no second reading of the send.
   call is refused), and places the arguments into the slots when they
   lie elsewhere. `jit::called` refuses (`Called::Refused`) when the body
   has no machine code in this zone compiled against the feedback base or
-  the native stack has too little room; otherwise it hands the receiver
+  either stack has too little room; otherwise it hands the receiver
   and the defining class over in the machine words (`CalleeReceiver`,
   `CalleeClass`; `Heap::hand_machine_callee`), seeds the exit's walk,
   writes the block's frame word at the send's argument base, and calls
@@ -18516,86 +18490,115 @@ the AArch64 encoder's sources are unfetched.
   (`AArch64ICacheInvalidationContext`, `os_cpu/linux_aarch64/icache_linux_aarch64.hpp:64-142`).
   x64 needs no flush.
 
-### The native stack carries the return addresses
+### The return addresses lie in the frames
 
-The return addresses of compiled frames are on the **native stack of
-the thread that runs the interpreter**, so that a call into Rust needs
-no switch of stacks. HotSpot and V8 call their
-runtime on the same stack their compiled code runs on, with no switch
-(`cpu/x86/c1_Runtime1_x86.cpp:78`; `src/builtins/x64/builtins-x64.cc:4934`,
-switching only for WebAssembly), while Cog switches to the C stack on
-every call into the runtime and back (`genSmalltalkToCStackSwitch`,
-`:9078-9088`). With the return addresses on the thread's own stack, a
-leaf call is a plain call, and Windows' stack probes and unwinder find
-the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
-"gets hopelessly confused" by a stack switch (`:8489-8500`).
+The frames of machine code lie on one stack with the interpreter's, the
+activation stack, and each frame's return address in it, as its header's
+first word (`r[vm.machine.return-address-slot]`). While compiled code
+runs on x64, the processor's stack pointer stands in the activation
+stack; a call into Rust runs on the stack of the thread that runs the
+interpreter, as Cog switches to the C stack on every call into the
+runtime and back (`genSmalltalkToCStackSwitch`, `cogitX64SysV.c:9078-9088`).
+Why the frames and their addresses share a stack, "Standing optimized
+frames" says, decision 3.
 
-- **The activation stack is unchanged**: compiled frames' words are
-  there, at the interpreter's positions; the native stack holds only the
-  return addresses of compiled frames above the latest entry, and leaf
-  calls while they run.
-- **On AArch64 the return address lies in a 16-byte slot on `sp`**
-  (`r[vm.machine.return-address-slot]`; decided with the user on
-  2026-11-03). A call is `blr`, which leaves
-  the return address in `x30` alone, so every address a call reaches
-  begins with `enter_called`, `str x30, [sp, #-16]!`, and a return is
-  `ldr x30, [sp], #16` then `ret`; `sp` stays 16-byte aligned at all
-  times, as the architecture requires of every access through it, and a
-  compiled frame's return address lies where x64's `call` leaves it, one
-  slot at `[sp]`, so the exit's walk, the cut and the lookup of a body by
-  a return address read the same layout, a slot's size apart
-  (`Abi::stack_slot_bytes`). V8 (`EnterFrame`,
+- **Where the stack pointer stands on x64.** At a frame's *extent*: the
+  last word of its registers, its inlined scopes' and its raw area
+  (`FrameLayout`, `MacroAssembler::stand_at_extent`), so that what a
+  signal or a fault writes below it reaches no word of a frame. A send
+  sets it to its last argument, so that `call` writes the address right
+  past it, into the callee's word; the callee's prologue, once it has
+  checked the depth and the stack's end, sets it to its own extent; a
+  return sets it to the callee's word and returns; and the code after the
+  call sets it back to the caller's extent. Each is computed from the
+  frame register, so no value has to be kept. A frame the run loop pushed
+  stands at the stack's top until its first call, which is as good, since
+  no word past the top is any frame's. In a debug build every exit
+  compares the stack pointer with the extent (`jit::verify_stands_at_extent`).
+- **On AArch64 `sp` stays on the thread's stack**, lowered once at the
+  entry. The architecture requires every access through `sp` to be
+  aligned to 16 bytes, which a frame of 8-byte words cannot promise. A
+  call is `blr`, which leaves the address in `x30`; the callee's prologue
+  stores it in the frame's word and the return loads it from there, so
+  the frames have x64's order of words and every walk reads both alike.
+  The frame register alone addresses the frame. V8 (`EnterFrame`,
   `src/codegen/arm64/macro-assembler-arm64.cc:3124`) and HotSpot
   (`build_frame`, `cpu/aarch64/macroAssembler_aarch64.cpp:5996-6004`)
-  keep it so. Rejected: Cog's second stack pointer, `x16`, which its
-  frames are pushed on in 8-byte words while `sp` is loaded from the C
-  stack's saved pointer before a call into C (`cogitARMv8.c:345`,
-  `:6543`) -- a register
-  taken, and a native stack laid out unlike x64's. Three operations of
-  `ns-assembler` carry it, each nothing or the plain instruction on x64, whose machine code they leave byte for byte
-  as it was:
-  - `enter_called` begins every address a call reaches: a body's
-    prologue, the entry, call and closure call stubs, the cut, miss and
-    refusing stubs, the polymorphic, megamorphic, accessor, leaf and
-    closure stubs and the machine entry table's row stubs -- never the
-    exit stub, which is only jumped to, nor a twin, which is entered by
-    the transfer's jump. x64 encodes it as nothing.
-  - `jump_into_called` is a stub's tail jump into such an address, past
-    its `enter_called`, the return address already saved (the miss stub
-    into what the leaf answered, the polymorphic stub into a megamorphic
-    cell's entry, a hit into its cell's or row's entry, a closure stub
-    into the block's machine entry): `add x16, target, #4; br x16`, a
-    `jmp` on x64.
-  - `call_unentered` calls an address in a body's middle -- the entry at
-    a push, which is an instruction past the prologue, an on-stack
-    replacement's loop head, a resumption after a send, the instruction
-    after a served safepoint -- that fall-through and branches reach too,
-    so it cannot begin with `enter_called`, and saves the return address
-    itself where `enter_called` would: `bl +8; b +12; str x30, [sp,
-    #-16]!; br target`, 16 bytes, the `bl` keeping the return-address
-    predictor balanced and the body's `ret` landing on the `b`, which
-    skips to the next operation; x64's `call`.
-
-  The tests that name `r[vm.machine.return-address-slot]` can expose a
-  breach only where AArch64 runs -- the `aarch64` gate under QEMU and the
-  CI's macOS runner on Apple silicon -- since on x64 all three operations
-  are the plain `call` and jump.
-- **The entry checks the native stack's room**
-  (`r[vm.machine.native-stack-room]`). A counted activation
-  costs one slot of it, eight bytes on x64 and sixteen on AArch64, so the
-  depth limit with its reserve bounds the compiled frames at about 0.8 MB
-  and 1.6 MB; the entry compares what is left of the thread's stack
-  (`ns-memory` reads its bounds) against that bound plus 64 KiB for the
-  deepest leaf (`jit::NATIVE_STACK_NEED`, about 0.87 MB and 1.68 MB).
-  `ns-next` runs programs on a thread of 8 MiB
-  (`INTERPRETER_STACK_BYTES`, `crates/ns-cli/src/main.rs:160`); a test
-  thread's default 2 MiB is close to AArch64's bound, so the `aarch64`
-  gate runs the suite with `RUST_MIN_STACK=8388608` ("Tests" below).
-- **The exit resets the stack pointer in the entry stub** to the value
-  the entry saved, after the walk over the compiled frames "The exit
-  materializes" above describes, and returns to the run loop. No Rust
-  frame lies between the entry and the compiled frames except a leaf
-  call's, which has returned before any exit.
+  save the pair on `sp`; Cog keeps a second stack pointer, `x16`
+  (`cogitARMv8.c:345`, `:6543`), which would take a register.
+- **Five operations of `ns-assembler` carry the difference**, so that the
+  templates and the stubs are written once:
+  - `enter_called` keeps the address of the call that reached the code in
+    the frame's word: nothing on x64, whose `call` wrote it, and `str x30`
+    on AArch64. A body's prologue does it after its checks, so that a
+    refused push wrote nothing there on AArch64.
+  - `load_return_address` reads the address into a register before
+    anything moved it, which a stub that calls a leaf and a refused push
+    need.
+  - `restore_return_address` puts a frame's address back where a call
+    leaves one -- the stack pointer at the word on x64, `x30` on AArch64
+    -- before `return_` or a jump to an address a call reaches. A stub
+    that tail-jumps into a callee is a plain jump, since the address is
+    still where the call left it.
+  - `call_unentered` calls an address in a body's middle -- the entry at a
+    push, an on-stack replacement's loop head, a resumption after a send,
+    the instruction after a served safepoint, a poll's entry --, which no
+    prologue precedes: it puts the address of its own next operation into
+    the entered frame's word and jumps there with the stack pointer at
+    the frame's end, through a `call` on x64 and a `bl` on AArch64, so
+    that the processor's predictor stays balanced.
+- **Three callees do not lie on the slots of the send that calls them**,
+  and their address moves with them. An initializer of a level that an
+  invocation reaches past ones that run nothing takes none of the
+  arguments: its header begins where the slots do, and its prologue moves
+  the address there, leaving nil in the word it came from. A block called
+  through a closure stub lies past the slots, its arguments copied there,
+  and the stub moves the address and the stack pointer before it copies
+  them, whose first may lie in the very word (`targets.rs`). And a callee
+  of a frame with a raw area lies past the area ("Where a compiled frame
+  lives", under "The deoptimization contract").
+- **A refused call leaves no address behind.** The prologue, a stub or a
+  leaf that refuses a push leaves through `ExitKind::PushRefused`, and the
+  exit stub takes the address the `call` wrote out of the caller's window,
+  writes nil there and hands the address to the walk
+  (`BlockWord::RefusedReturnAddress`). The word lies right past the slots,
+  so it is dead once the send has run, but the send now runs again: an
+  argument whose source is that very register is still in its slot, from
+  where the walk gives it back (`materialize::give_back_the_sources`), and
+  a send whose receiver lies past the slots is never a call.
+- **Where an address ends.** No frame holds one at a safepoint
+  (`r[vm.machine.no-return-address-at-safepoint]`): a return, the cut and
+  an unwind pop the frame, whose words then lie in registers of its caller
+  that a send leaves dead, which the collector's pre-pass drops before it
+  traces them; an exit writes 0 into the word of every frame it leaves;
+  and a refused call's is taken out. A frame that is divorced alone, at its
+  own return, keeps its word, since it still returns through it. A debug
+  build's trace refuses a word inside the code zone's range unless its low
+  bits are a number's tag, since a program may have computed that number
+  (`CodeAddresses`).
+- **Every leaf runs at one place of the thread's stack**
+  (`BlockWord::LeafFrame`), which the entry stub fixes below its own frame,
+  aligned as the host convention asks and with room for the shim's
+  arguments: a leaf call loads it and keeps its own stack pointer in the
+  block, where Cog aligns the C stack anew at every call. One place is
+  enough, since a leaf never enters machine code
+  (`r[vm.machine.leaf-contract]`) and no entry is made while another is in
+  progress (`JitState::entries_in_progress`).
+- **An entry checks both stacks** (`r[vm.machine.native-stack-room]`,
+  `jit::stacks_have_room`). The thread's has to have the entry stub's
+  frame and 64 KiB for the deepest leaf (`jit::NATIVE_STACK_NEED`),
+  however deep the frames nest, so a small thread runs machine code to the
+  depth limit. The activation stack has to be committed for the *fault
+  room* past its top (`FrameStack::fault_room`), 64 KiB, or on Linux on
+  x64 what the kernel publishes as `AT_MINSIGSTKSZ` with the red zone and
+  16 KiB for the handler where that is more; the ordinary end a prologue
+  compares with lies that much below the committed end, so that the room
+  is there at every depth. Only past a push into the reserve, near the
+  reservation's end, may it be missing, and there the entry is refused.
+- **The exit stub stands on the thread's stack** from its first leaf on
+  and returns to the run loop as the entry was made. No Rust frame lies
+  between the entry and the compiled frames except a leaf call's, which
+  has returned before any exit.
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
 
@@ -18637,7 +18640,7 @@ role: the entry stub saves them with the other preserved registers, and
 address a valid frame record at all times. `x16` and `x17` are the
 encoder's, `x18` is never used on any target, and `x30` is the call
 convention's ("The foundation and the one extension point" above, "The
-native stack carries the return addresses" above). The whole JIT --
+return addresses lie in the frames" above). The whole JIT --
 every stub and every body of the core library and of the goldens, lean
 and twin, under both lowerings -- is assembled for AAPCS64 on every
 host by `jit::cross_assembly_tests`, and runs on AArch64 under QEMU
@@ -19004,7 +19007,7 @@ compare is not built
   (`JitSlot::back_edge_is_armed`, true while the body counts its entries
   or is compiled); the count, the compile and the question whether the
   frame can enter -- its feedback base the body's, the twin for a
-  reified frame, room on the native stack -- are `jit::back_edge_ready`'s,
+  reified frame, room on both stacks -- are `jit::back_edge_ready`'s,
   out of line, and the stretch ends only when it answers yes. A frame
   that cannot enter, or a compile the exhausted zone holds, makes the
   body wait as many back jumps again before it tries, so that a loop that
@@ -19102,7 +19105,7 @@ that make everything that grows reclaimable (plan
   reaches a safepoint, so no return address into the zone exists there
   (`r[vm.machine.zone-compacted-at-safepoint]`,
   `r[vm.machine.no-return-address-at-safepoint]`):
-  moving a body needs no walk of the native stack, and a debug build
+  moving a body needs no walk of the frames, and a debug build
   asserts that no entry is in progress (`JitState.entries_in_progress`).
   A compile from inside a leaf -- the miss leaf, the initializer leaf, a
   future's `resolve` -- only sets the flags. Cog likewise only sets a flag
@@ -19641,8 +19644,9 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     layout for a frame machine code called. The walk places a block a compiled send
     called past the slots and its arguments, and one an interpreter's send
     called (`jit::called_closure`), whose arguments are the slots, on them
-    (`materialize`'s `Callee`). No second return address lies on the native
-    stack, so the native stack a recursion takes is a method's.
+    (`materialize`'s `Callee`). The stub moves the return address, which the
+    send's `call` wrote right past the slots, to the block's own word, and
+    the stack pointer with it.
   - A stub finds the block's machine entry by the closure's code id in a table
     of the heap's (`heap/machine_entries.rs`, the entry block's
     `MachineEntries`; `r[vm.machine.machine-entry-rows]`): each row the
@@ -19738,7 +19742,7 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   entry frame, and a home not running, suspended or below the stretch's entry
   frame. Then it walks the compiled frames of the current stretch, innermost
   first, one leaf call per frame (`Leaf::CutFrame`): the return address, read
-  on the native stack, names the caller and the send it stopped at
+  in the frame's header, names the caller and the send it stopped at
   (`JitState::return_call`, one lookup a frame), and the callee's register 0
   and that call give the caller's, as in the exit's walk
   (`materialize::caller_of`). A caller whose code
@@ -19754,10 +19758,10 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   `NonLocalReturn`'s for the block, its send's for each other -- and each
   frame's count, which its prologue added, is taken off the depth count.
   Machine code resumes where the home's own `ret` would have gone: at the
-  home's return address, the stack pointer above it, the frame register at the
-  home's register 0 and the value in the leaf result's register
-  (`BlockWord::CutStackPointer`, `CutFrameRegister`, `CutValue`) -- in its
-  caller's code after the call, which stores the value as the send's, or in
+  home's return address, the frame register at the home's register 0 and the
+  value in the leaf result's register (`BlockWord::CutFrameRegister`,
+  `CutValue`) -- in its caller's code after the call, which stores the value
+  as the send's and puts the stack pointer at its own frame's extent, or in
   the entry or the call stub, which hand it to the run loop or the
   interpreter's send as the home's return would. Where the cut declines, the
   stub returns and the template exits at the `NonLocalReturn`, and the

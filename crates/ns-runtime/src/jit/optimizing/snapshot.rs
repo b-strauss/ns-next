@@ -79,7 +79,9 @@ impl BodyFacts {
     }
 
     /// How many registers an activation has above its header
-    /// (`CompiledCode::registers_above_header`).
+    /// (`CompiledCode::registers_above_header`): the ones a debug build's
+    /// prologue poisons.
+    #[cfg(debug_assertions)]
     pub(crate) fn registers_above_header(&self) -> usize {
         usize::from(self.register_count)
             .saturating_sub(usize::from(self.argument_count) + usize::from(HEADER_REGISTERS))

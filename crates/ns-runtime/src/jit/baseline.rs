@@ -24,7 +24,7 @@ use super::macro_assembler::{
 use super::optimizing::snapshot::BodyFacts;
 use super::sends;
 use super::stubs::ExitKind;
-use super::{CallReturn, ProgramCounterMap, Refusal};
+use super::{CallReturn, FrameLayout, ProgramCounterMap, Refusal};
 use crate::trace_events::{Annotation, Position};
 
 /// A compiled body: its machine code, and where each instruction's code
@@ -240,15 +240,9 @@ pub(super) struct BodyAssembler {
     /// adds to the depth count around its call (`call_send`).
     pub(super) inlined_depth: u16,
     /// For optimized code, the most scopes its inlining nests below the
-    /// body's own, and one past the highest physical register any of them
-    /// reaches: what its prologue holds the depth limit and the stack's
-    /// room to (`sends::prologue`); 0 for a body that inlines nothing.
+    /// body's own: what its prologue holds the depth limit to
+    /// (`sends::prologue`); 0 for a body that inlines nothing.
     pub(super) deepest_chain: u16,
-    pub(super) deepest_extent: u32,
-    /// For optimized code, the words of its raw area, which its prologue
-    /// reserves below its return address (`sends::prologue`,
-    /// `r[vm.machine.raw-area]`); 0 for every other body.
-    pub(super) raw_words: u16,
     /// The row of the literal table the `LoadLiteral` being lowered reads
     /// its literal's one object from (`heap/literal_rows.rs`), when its
     /// body has a range; `None` for any other instruction, and for a
@@ -391,6 +385,7 @@ impl BodyAssembler {
         let starts = (0..count)
             .map(|_| macro_assembler.assembler().label())
             .collect();
+        macro_assembler.set_frame_layout(FrameLayout::of_registers(facts.window_end().into()));
         Ok(BodyAssembler {
             macro_assembler,
             starts,
@@ -411,8 +406,6 @@ impl BodyAssembler {
             optimized: true,
             inlined_depth: 0,
             deepest_chain: 0,
-            deepest_extent: 0,
-            raw_words: 0,
             literal_row: None,
             operands_in_registers: Vec::new(),
             #[cfg(test)]
@@ -1169,25 +1162,26 @@ impl BodyAssembler {
         if self.reifies {
             sends::exit_if_reified(&mut self.macro_assembler, self.argument_count, failed);
         }
+        sends::return_loaded(self);
         let macro_assembler = &mut self.macro_assembler;
-        sends::return_value(macro_assembler);
         macro_assembler.assembler().bind(unfilled);
         macro_assembler.exit_at(failed, ExitKind::Reexecute, program_counter);
         Lowering::Transfer
     }
 
-    /// `NonLocalReturn`: the call of the cut stub
-    /// (`stubs::assemble_cut_stub`), handed the program counter, which
-    /// returns only when the cut cannot carry the return out, having
+    /// `NonLocalReturn`: a jump to the cut stub
+    /// (`stubs::assemble_cut_stub`), handed the program counter and where it
+    /// comes back to, which it does only when the cut cannot carry the return out, having
     /// changed nothing, and then an exit that re-executes the instruction,
     /// so that the interpreter's unwinder carries it. In a block the
     /// operands are the closure the frame runs and the value returned, both
     /// handed over in the machine words, so that the cut reads neither from
     /// the frame. Nothing is stored into the frame: the cut records the
-    /// program counter of a frame it divorces. The call's return address is
+    /// program counter of a frame it divorces. A jump, since a call would
+    /// push past the frame; the address it comes back to is
     /// recorded nowhere: the stub hands its leaves this frame in a register
-    /// and they walk from its caller's return address outwards, no leaf of
-    /// it runs Newspeak code or can collect, and it returns here only for
+    /// and they walk from its own return address outwards, no leaf of
+    /// it runs Newspeak code or can collect, and it comes back only for
     /// the exit, which hands over an address of its own.
     fn non_local_return(&mut self, operands: Operands<'_>) -> Lowering {
         let program_counter = self.program_counter;
@@ -1206,20 +1200,22 @@ impl BodyAssembler {
         }
         let stub = macro_assembler.block_word(super::stubs::BlockWord::CutStub);
         let assembler = macro_assembler.assembler();
+        let declined = assembler.label();
         assembler.move_immediate(roles.leaf_result, u64::from(program_counter));
+        assembler.load_label_address(roles.return_address, declined, 0);
         assembler.load(ns_assembler::Width::Word64, roles.idiom_scratch, stub);
         macro_assembler.annotate(Annotation::Stub(super::stubs::BlockWord::CutStub.name()));
-        macro_assembler
-            .assembler()
-            .call_register(roles.idiom_scratch);
+        let assembler = macro_assembler.assembler();
+        assembler.jump_register(roles.idiom_scratch);
+        assembler.bind(declined);
         macro_assembler.exit(ExitKind::Reexecute, program_counter);
         Lowering::Transfer
     }
 
     /// A send's call of the code at the address in `target`, recorded so
     /// that its return address -- the address right after the `call`,
-    /// which the processor pushes and the exit's walk over the native
-    /// stack finds -- maps back to the send being lowered
+    /// which the callee's frame keeps and the exit's walk finds there --
+    /// maps back to the send being lowered
     /// (`ProgramCounterMap::program_counter_of_return`). Every call a
     /// send's template emits goes through here, so none is left unmapped.
     /// A send in an inlined scope of optimized code adds its depth to the
@@ -1384,6 +1380,8 @@ pub(crate) fn compile(
     let count =
         u16::try_from(code.instruction_count()).map_err(|_| Refusal::TooManyInstructions)?;
     let annotating = macro_assembler.is_annotating();
+    let layout = FrameLayout::of_registers(sends::window_end(code).into());
+    macro_assembler.set_frame_layout(layout);
     let starts = (0..count)
         .map(|_| macro_assembler.assembler().label())
         .collect();
@@ -1407,8 +1405,6 @@ pub(crate) fn compile(
         optimized: false,
         inlined_depth: 0,
         deepest_chain: 0,
-        deepest_extent: 0,
-        raw_words: 0,
         literal_row: None,
         operands_in_registers: Vec::new(),
         #[cfg(test)]
@@ -1540,6 +1536,9 @@ pub(super) fn compile_displaced(
         BodyCopy::Lean,
     )?;
     body.optimized = shift > 0;
+    let extent = u32::from(shift) + u32::from(body.window_end);
+    body.macro_assembler
+        .set_frame_layout(FrameLayout::of_registers(extent));
     body.displaced = Some(displaced.clone());
     body.literal_row = literal_base.and_then(|base| {
         let row = code.body().literal_row(0)?;
@@ -1550,6 +1549,21 @@ pub(super) fn compile_displaced(
     for (slot, register) in displaced.in_registers() {
         body.macro_assembler
             .load_operand(register, Operand::Slot(slot));
+    }
+    // Only a frame of its own returns, so an inlined scope's header holds no
+    // return address, which its return reads there.
+    let returns = matches!(
+        code.instruction(0),
+        Instruction::Return { .. }
+            | Instruction::ImplicitReturn { .. }
+            | Instruction::ReturnSlotIfFilled { .. }
+    );
+    if shift > 0 && returns {
+        let scratch = body.macro_assembler.roles().idiom_scratch;
+        let own = code.argument_count;
+        body.macro_assembler.load_physical_header(scratch, own);
+        body.macro_assembler
+            .store_physical_register(shift + own, scratch);
     }
     body.macro_assembler.shift_frame(i32::from(shift));
     let lowering = lower(&code.instruction(0), &mut body);
@@ -2258,8 +2272,6 @@ mod tests {
             optimized: false,
             inlined_depth: 0,
             deepest_chain: 0,
-            deepest_extent: 0,
-            raw_words: 0,
             literal_row: None,
             operands_in_registers: Vec::new(),
             displaced: None,

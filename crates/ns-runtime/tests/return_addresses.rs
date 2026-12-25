@@ -1,0 +1,758 @@
+//! The return addresses of machine code's calls, which lie in the frames
+//! of the activation stack (`docs/design/execution.md`, "The return
+//! addresses lie in the frames"): each program here makes one kind of
+//! call or entry leave by every way there is -- a return, an exit, a cut, a
+//! refusal -- with collections in between, and answers what the
+//! interpreter answers. A debug build checks more on the way: every exit
+//! that the stack pointer stood at its frame's extent
+//! (`jit::verify_stands_at_extent`), every trace of the stack that it meets
+//! no address of machine code (`heap.rs`'s `CodeAddresses`).
+#![cfg(ns_jit)]
+
+mod support;
+
+use indoc::indoc;
+use ns_runtime::{
+    HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, SourceOrigin, Symbol,
+    ValueKind,
+};
+
+/// How often each program is sent `run`: its bodies compiled at the second
+/// at the latest.
+const RUNS: usize = 4;
+
+/// What makes machine code leave and the collector run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Setting {
+    /// Baseline code, each body compiled at its first entry.
+    Baseline,
+    /// The same, and eden so small that a scavenge comes every few
+    /// allocations.
+    #[cfg(debug_assertions)]
+    BaselineScavenging,
+    /// Every body with feedback optimized at once.
+    Optimized,
+    /// The same, and a small eden.
+    #[cfg(debug_assertions)]
+    OptimizedScavenging,
+    /// Optimized code left at one interrupt point after another.
+    Deoptimizing,
+    /// Baseline code, and a full collection at every safepoint.
+    #[cfg(debug_assertions)]
+    Collecting,
+    /// Baseline code, and every live object moved at every safepoint.
+    #[cfg(debug_assertions)]
+    Moving,
+    /// `Collecting` while a debugger is attached: a collection then drops no
+    /// register but what a callee left over, and traces every other word.
+    #[cfg(debug_assertions)]
+    Attached,
+}
+
+impl Setting {
+    /// Whether optimized code runs under it that nothing but the program
+    /// makes leave.
+    fn optimizes_and_stays(self) -> bool {
+        match self {
+            Setting::Optimized => true,
+            #[cfg(debug_assertions)]
+            Setting::OptimizedScavenging => true,
+            _ => false,
+        }
+    }
+}
+
+const SETTINGS: &[Setting] = &[
+    Setting::Baseline,
+    #[cfg(debug_assertions)]
+    Setting::BaselineScavenging,
+    Setting::Optimized,
+    #[cfg(debug_assertions)]
+    Setting::OptimizedScavenging,
+    Setting::Deoptimizing,
+    #[cfg(debug_assertions)]
+    Setting::Collecting,
+    #[cfg(debug_assertions)]
+    Setting::Moving,
+    #[cfg(debug_assertions)]
+    Setting::Attached,
+];
+
+fn expect_ok(result: HostResult, what: &str) -> Root {
+    match result {
+        Ok(root) => root,
+        Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
+        Err(HostSignal::Error(error)) => {
+            panic!("{what}: unexpected Newspeak error: {}", error.message)
+        }
+    }
+}
+
+/// What each of `RUNS` sends of `run`, and of `limited` but where
+/// collections come often, each of which walks the whole stack, at the depth
+/// limit `limited` runs into, to one instance of `source`'s class answers,
+/// a String, under `lowering`: in machine code as `setting` has
+/// it, or interpreted without one; and what the JIT counted.
+fn answers(
+    source: &str,
+    lowering: Lowering,
+    setting: Option<Setting>,
+    selectors: &[&str],
+) -> (Vec<String>, JitStatistics) {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
+    interpreter.set_jit_enabled(setting.is_some());
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_counting(true);
+    match setting {
+        None => {}
+        Some(Setting::Baseline) => interpreter.set_jit_stress(true),
+        #[cfg(debug_assertions)]
+        Some(Setting::BaselineScavenging) => {
+            interpreter.set_jit_stress(true);
+            interpreter.set_scavenge_threshold(4 << 10);
+        }
+        Some(Setting::Optimized) => interpreter.set_optimize_stress(true),
+        #[cfg(debug_assertions)]
+        Some(Setting::OptimizedScavenging) => {
+            interpreter.set_optimize_stress(true);
+            interpreter.set_scavenge_threshold(4 << 10);
+        }
+        Some(Setting::Deoptimizing) => {
+            interpreter.set_optimize_stress(true);
+            interpreter.set_deopt_stress(true);
+        }
+        #[cfg(debug_assertions)]
+        Some(Setting::Collecting | Setting::Attached) => {
+            interpreter.set_jit_stress(true);
+            interpreter.set_stress_collect(true);
+        }
+        #[cfg(debug_assertions)]
+        Some(Setting::Moving) => {
+            interpreter.set_jit_stress(true);
+            interpreter.set_stress_moves(true);
+        }
+    }
+    #[cfg(debug_assertions)]
+    let _attached = (setting == Some(Setting::Attached)).then(|| interpreter.attach_debugger());
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let answers = (0..RUNS)
+        .flat_map(|_| selectors)
+        .map(|selector| {
+            let answer = expect_ok(
+                interpreter.send(&instance, Symbol::intern(selector), &[]),
+                selector,
+            );
+            interpreter.enter(|mutator| {
+                let ValueKind::Object(answer) = mutator.fetch(&answer).kind() else {
+                    panic!("run: expected a String");
+                };
+                mutator.heap().str_value(answer).expect("a String")
+            })
+        })
+        .collect();
+    (answers, interpreter.jit_statistics())
+}
+
+/// Holds `source`'s answers to the interpreter's under every setting, and
+/// hands `check` what the JIT counted under each.
+fn answers_as_the_interpreter(
+    source: &str,
+    lowering: Lowering,
+    check: impl Fn(Setting, &JitStatistics),
+) {
+    for setting in SETTINGS {
+        let collects_often = !matches!(
+            setting,
+            Setting::Baseline | Setting::Optimized | Setting::Deoptimizing
+        );
+        let selectors: &[&str] = if source.contains("public limited") && !collects_often {
+            &["run", "limited"]
+        } else {
+            &["run"]
+        };
+        let (expected, _) = answers(source, lowering, None, selectors);
+        let (answered, statistics) = answers(source, lowering, Some(*setting), selectors);
+        assert_eq!(answered, expected, "{setting:?}");
+        // The reference lowering's sends are uncached and leave machine
+        // code; a stress mode of the environment's moves every count.
+        let stressed = std::env::vars_os()
+            .any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_"));
+        if lowering == Lowering::Optimized && !stressed {
+            check(*setting, &statistics);
+        }
+    }
+}
+
+/// `run` loops: entered at a push, switched into at a loop's head, gone
+/// back into at a poll after a scavenge, and after a send whose callee left
+/// machine code -- `leaving:` sends a message nothing understands.
+const ENTERED_IN_ITS_MIDDLE: &str = indoc! {"
+    class Subject = Object new () (
+      leaving: value = (
+        ^value + self missing
+      )
+      staying: value = (
+        ^value printString size
+      )
+      public doesNotUnderstand: message = (
+        ^3
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 2000] whileTrue: [
+          sum:: sum + (self staying: index).
+          index:: index + 1.
+        ].
+        index:: 0.
+        [index < 300] whileTrue: [
+          sum:: sum + (self staying: index).
+          index \\\\ 16 = 0 ifTrue: [
+            sum:: sum + (self leaving: index).
+          ].
+          index:: index + 1.
+        ].
+        ^sum printString
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Code entered in its middle -- at a push, at a loop's head, at a
+    /// poll, after a send -- has its stack pointer at its frame's extent
+    /// from its first instruction, as code its prologue began has: the
+    /// exits that follow each entry check where it stood.
+    // spec: vm.machine.return-address-slot
+    fn a_body_entered_in_its_middle_stands_at_its_extent(lowering) {
+        answers_as_the_interpreter(ENTERED_IN_ITS_MIDDLE, lowering, |setting, statistics| {
+            assert!(statistics.machine_entries > 0, "{setting:?}: {statistics:?}");
+            match setting {
+                Setting::Baseline | Setting::Optimized => {
+                    assert!(statistics.resumed_entries > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
+                Setting::BaselineScavenging => {
+                    assert!(statistics.safepoint_resumptions > 0, "{setting:?}: {statistics:?}");
+                    assert!(statistics.back_edge_switches > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
+                Setting::OptimizedScavenging => {
+                    assert!(statistics.poll_reentries > 0, "{setting:?}: {statistics:?}");
+                    assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
+                }
+                _ => {}
+            }
+        });
+    }
+}
+
+/// Sends whose call is refused: `deep:` at the depth limit, by its
+/// prologue; `futures`, whose body machine code never runs, by the miss
+/// leaf and the refusing stub; `at:` out of its Array's bounds and `+` of a
+/// String, by the mirror method stub; and `value:` of a block that takes two
+/// arguments, by the closure stub. An argument a setter was just sent lies
+/// where that send left it, past the slots of the send it goes to, where the
+/// call pushes the return address, and the interpreter reads it there as it
+/// runs the send again.
+const REFUSED: &str = indoc! {"
+    class Subject = Object new (
+      |
+        numbers = Array new: 3.
+        protected kept ::= 0.
+      |
+    ) (
+      join: text = (
+        ^text , '.'
+      )
+      join: text to: other = (
+        ^other , text
+      )
+      sizeOf: text = (
+        ^[:value | value size] value: text
+      )
+      deep: depth = (
+        ^depth = 0 ifTrue: [0] ifFalse: [1 + (self deep: depth - 1)]
+      )
+      attempt: block = (
+        ^block on: Error do: [:error | 'refused' , error messageText]
+      )
+      add: first to: second = (
+        ^second + first
+      )
+      two = (
+        ^[:first :second | first + second]
+      )
+      unary = (
+        ^kept
+      )
+      forward: first with: second and: third = (
+        ^second value: first value: third
+      )
+      public run = (
+        |
+          text ::= ''.
+          index ::= 0.
+        |
+        [index < 6] whileTrue: [
+          text:: text , (attempt: [(numbers at: 7) printString]).
+          text:: text , (attempt: [(self add: 'a' to: index) printString]).
+          text:: text , (attempt: [(two value: index) printString]).
+          text:: text , (attempt: [(self forward: index with: two and: 5) printString]).
+          text:: text , (attempt: [(self missing: index) printString]).
+          text:: text , (attempt: [(numbers at: (kept:: 7 + index)) printString]).
+          text:: text , (attempt: [(two value: (kept:: index printString)) printString]).
+          text:: text , (attempt: [(self missing: (kept:: index printString)) printString]).
+          text:: text , (join: (kept:: index printString)).
+          text:: text , (join: (kept:: index printString) to: 'to').
+          text:: text , (sizeOf: (kept:: index printString , 'size')) printString.
+          kept:: index printString.
+          unary.
+          index:: index + 1.
+        ].
+        ^text
+      )
+      public limited = (
+        ^attempt: [(deep: 1000000) printString]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A send whose call is refused leaves the address the call pushed in no
+    /// word of its caller's frame: every word past the slots, where it was
+    /// pushed, holds what the interpreter finds there when it runs the send
+    /// again, and the collection that follows traces no address.
+    // spec: vm.machine.no-return-address-at-safepoint
+    // spec: vm.activation.reexecuted-instruction-wrote-nothing
+    fn a_refused_send_leaves_no_code_address_in_a_register(lowering) {
+        answers_as_the_interpreter(REFUSED, lowering, |setting, statistics| {
+            assert!(statistics.pushes_refused > 0, "{setting:?}: {statistics:?}");
+            assert!(statistics.send_exits > 0, "{setting:?}: {statistics:?}");
+        });
+    }
+}
+
+/// `Passed` declares nothing to initialize, so that its factory's two
+/// arguments are laid for a level the decision passes on to `Middle`'s
+/// initializer, which takes none: it returns, leaves machine code at
+/// `missing`, and allocates.
+const PASSED_LEVEL: &str = indoc! {"
+    class Subject = Object new () (
+      class Base = Object new (
+        |
+          text = 'base' , 7 printString.
+        |
+      ) (
+        public answer = (
+          ^text
+        )
+      )
+      class Middle = Base new (
+        |
+          first = self counted.
+          second = Array new: 3.
+          third = self missing.
+        |
+      ) (
+        counted = (
+          ^text size
+        )
+        public doesNotUnderstand: message = (
+          ^message selector size
+        )
+        public sum = (
+          ^first + second size + third
+        )
+      )
+      class Passed one: one two: two = Middle new () (
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          passed
+        |
+        [index < 60] whileTrue: [
+          passed:: Passed one: index two: index printString.
+          sum:: sum + passed sum + passed answer size.
+          index:: index + 1.
+        ].
+        ^sum printString
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The initializer a decision passed on to lies on the slots of the
+    /// level it passed on from, and takes fewer arguments: its return
+    /// address goes into its own frame's word, and it returns, exits and is
+    /// collected past from there.
+    // spec: vm.machine.return-address-slot
+    fn an_initializer_of_a_passed_level_returns_exits_and_collects(lowering) {
+        answers_as_the_interpreter(PASSED_LEVEL, lowering, |setting, statistics| {
+            assert!(statistics.compiled_calls > 0, "{setting:?}: {statistics:?}");
+            assert!(statistics.exits > 0, "{setting:?}: {statistics:?}");
+        });
+    }
+}
+
+/// Blocks of none to three arguments sent through each closure stub --
+/// `value` to `value:value:value:`, and `cull:` of a block of none and of
+/// one -- each returning, leaving machine code at `missing`, and returning
+/// non-locally past `apply`.
+const BLOCKS: &str = indoc! {"
+    class Subject = Object new () (
+      public doesNotUnderstand: message = (
+        ^message selector size
+      )
+      none: block = (
+        ^block value + 1
+      )
+      one: block = (
+        ^(block value: 2) + 1
+      )
+      two: block = (
+        ^(block value: 2 value: 3) + 1
+      )
+      three: block = (
+        ^(block value: 2 value: 3 value: 4) + 1
+      )
+      culled: block = (
+        ^(block cull: 5) + 1
+      )
+      returning: index = (
+        |
+          copied = index + 1.
+        |
+        ^(none: [copied]) + (one: [:first | first + copied])
+            + (two: [:first :second | first * second + copied])
+            + (three: [:first :second :third | first * second * third + copied])
+            + (culled: [copied]) + (culled: [:first | first + copied])
+      )
+      leaving: index = (
+        |
+          copied = index + 1.
+        |
+        ^(none: [copied + self missing]) + (one: [:first | first + self missing + copied])
+            + (two: [:first :second | first * second + self missing + copied])
+            + (three: [:first :second :third | first * second * third + self missing + copied])
+            + (culled: [copied + self missing]) + (culled: [:first | first + self missing])
+      )
+      cut: index = (
+        |
+          text = index printString.
+          kind = index \\\\ 6.
+        |
+        kind = 0 ifTrue: [none: [^text size]].
+        kind = 1 ifTrue: [one: [:first | ^first + text size]].
+        kind = 2 ifTrue: [two: [:first :second | ^first * second + text size]].
+        kind = 3 ifTrue: [three: [:first :second :third | ^first * second * third + text size]].
+        kind = 4 ifTrue: [culled: [^text size + 9]].
+        ^culled: [:first | ^first + text size]
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 120] whileTrue: [
+          sum:: sum + (returning: index) + (leaving: index) + (cut: index).
+          index:: index + 1.
+        ].
+        ^sum printString
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A block called through each closure stub, whose frame the stub lays
+    /// past the closure's slot or on it, finds its return address in its
+    /// own frame's word: when it returns, when it leaves machine code, and
+    /// when the cut pops it.
+    // spec: vm.machine.return-address-slot
+    // spec: vm.machine.cut-pops-as-returns-pop
+    fn a_block_of_none_to_three_arguments_returns_exits_and_is_cut(lowering) {
+        answers_as_the_interpreter(BLOCKS, lowering, |setting, statistics| {
+            assert!(statistics.compiled_calls > 0, "{setting:?}: {statistics:?}");
+            assert!(statistics.exits > 0, "{setting:?}: {statistics:?}");
+            if setting == Setting::Baseline {
+                assert!(statistics.cuts > 0, "{setting:?}: {statistics:?}");
+            }
+        });
+    }
+}
+
+/// `floats:` keeps three doubles across a call of each kind, in optimized
+/// code in its raw area, past which its callees' frames lie: one that
+/// returns, one that leaves machine code, one that allocates, one a
+/// non-local return passes, one whose push is refused, and one that runs
+/// into the depth limit.
+const RAW_AREA: &str = indoc! {"
+    class Subject = Object new () (
+      public doesNotUnderstand: message = (
+        ^message selector size
+      )
+      quiet: value = (
+        ^value printString size
+      )
+      leaving: value = (
+        ^value + self missing
+      )
+      allocating: value = (
+        ^(value printString , 'abcdefgh') size
+      )
+      passed: block = (
+        ^(block value: 4) + 1
+      )
+      cut: value = (
+        passed: [:argument | ^argument + value].
+        ^0
+      )
+      deep: depth = (
+        ^depth = 0 ifTrue: [0] ifFalse: [1 + (self deep: depth - 1)]
+      )
+      unbounded: index = (
+        ^[deep: 1000000] on: Error do: [:error | index]
+      )
+      floats: turns limited: isLimited = (
+        |
+          first ::= 0.1.
+          second ::= 1.7.
+          third ::= -3.25.
+          index ::= 0.
+        |
+        [index < turns] whileTrue: [
+          first:: first * 1.0000001 + third.
+          second:: second - first * 0.5.
+          third:: third * 0.75 + second * 0.001.
+          index:: index + (quiet: index) - (quiet: index).
+          first:: first + 0.3.
+          index:: index + (leaving: index) - index - 7.
+          second:: second * 0.999.
+          index:: index + (allocating: index) - (allocating: index).
+          third:: third - 0.7.
+          index:: index + (cut: index) - index - 4.
+          first:: first * 0.25.
+          index:: index + (numbers at: index \\\\ 5) - (numbers at: index \\\\ 5).
+          second:: second + 0.125.
+          isLimited ifTrue: [
+            index:: unbounded: index.
+          ].
+          index:: index + 1.
+        ].
+        ^first printString , ' ' , second printString , ' ' , third printString
+      )
+      numbers = (
+        ^self
+      )
+      public at: index = (
+        ^index = 0 ifTrue: [self missing] ifFalse: [index]
+      )
+      public run = (
+        ^floats: 150 limited: false
+      )
+      public limited = (
+        ^floats: 2 limited: true
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame whose doubles lie in its raw area calls past it, and has them
+    /// bit for bit afterwards, whichever way the callee came to an end: the
+    /// printed digits name each double.
+    // spec: vm.machine.raw-area
+    fn a_copy_with_a_raw_area_calls(lowering) {
+        answers_as_the_interpreter(RAW_AREA, lowering, |setting, statistics| {
+            assert!(statistics.compiled_calls > 0, "{setting:?}: {statistics:?}");
+            if setting.optimizes_and_stays() {
+                assert!(statistics.optimized_bodies > 0, "{setting:?}: {statistics:?}");
+                assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
+            }
+        });
+    }
+}
+
+/// `counter` answers a block that counts in a variable of `counter`'s
+/// frame, which its return divorces, and which goes on in the block's
+/// hands; `keep:` hands a block that reads its frame's registers by
+/// reference, a conditional's of a receiver that is no Boolean, to one that
+/// keeps it, so that its return divorces the frame with its registers. `run`
+/// calls both from machine code.
+const DIVORCED: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeper = Keeper new.
+      |
+    ) (
+      class Keeper = Object new (
+        |
+          public kept
+        |
+      ) (
+        public ifTrue: consequence ifFalse: alternative = (
+          kept:: consequence.
+          ^7
+        )
+      )
+      keep: value = (
+        |
+          text = value printString.
+          twice = value + value.
+        |
+        ^(keeper ifTrue: [text size + twice] ifFalse: [0]) + twice
+      )
+      counter: start = (
+        |
+          count ::= start.
+          text = start printString.
+        |
+        ^[
+          count:: count + 1.
+          count + text size
+        ]
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          block
+        |
+        [index < 200] whileTrue: [
+          block:: counter: index.
+          sum:: sum + block value.
+          sum:: sum + index printString size + block value.
+          sum:: sum + (keep: index) + keeper kept value.
+          index:: index + 1.
+        ].
+        ^sum printString
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame divorced alone at its return, whose header the divorce
+    /// writes, returns through the address in it all the same, and is
+    /// collected as an object afterwards.
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.machine.return-address-slot
+    fn a_frame_divorced_at_its_return_returns_through_its_own_word(lowering) {
+        answers_as_the_interpreter(DIVORCED, lowering, |setting, statistics| {
+            assert!(statistics.compiled_twins > 0, "{setting:?}: {statistics:?}");
+            assert!(statistics.compiled_calls > 0, "{setting:?}: {statistics:?}");
+        });
+    }
+}
+
+/// Runs `action` with about `bytes` of the thread's stack left, the rest
+/// taken by frames of its own.
+fn with_native_stack_left<T>(bytes: usize, action: &mut dyn FnMut() -> T) -> T {
+    const TAKEN: usize = 4 << 10;
+    let remaining = ns_memory::native_stack::remaining_bytes().expect("known here");
+    if remaining < bytes + 2 * TAKEN {
+        return action();
+    }
+    let taken = std::hint::black_box([0u8; TAKEN]);
+    let answer = with_native_stack_left(bytes, action);
+    std::hint::black_box(&taken);
+    answer
+}
+
+/// `run` nests its sends in machine code up to the depth limit, at each
+/// level calling leaves, and answers how the error found it.
+const TO_THE_DEPTH_LIMIT: &str = indoc! {"
+    class Subject = Object new () (
+      deep: depth = (
+        ^1 + (deep: depth + depth printString size)
+      )
+      public run = (
+        ^[(deep: 1) printString] on: Error do: [:error | error messageText]
+      )
+    ) : ()
+"};
+
+/// `TO_THE_DEPTH_LIMIT` sent `run` three times on a thread of which about
+/// `bytes` are left at the third: what that answered, and what the JIT did
+/// for it.
+fn to_the_depth_limit_with(bytes: usize) -> (String, JitStatistics, JitStatistics) {
+    let module = ns_syntax::parse(TO_THE_DEPTH_LIMIT).expect("parse");
+    let source = TO_THE_DEPTH_LIMIT.into();
+    let resolved =
+        ns_runtime::resolve(module, source, SourceOrigin::File("test.ns".into())).expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_counting(true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let mut send = || {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "run",
+        )
+    };
+    send();
+    send();
+    let before = interpreter.jit_statistics();
+    let answer = with_native_stack_left(bytes, &mut || {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "run",
+        )
+    });
+    let after = interpreter.jit_statistics();
+    let answer = interpreter.enter(|mutator| {
+        let ValueKind::Object(answer) = mutator.fetch(&answer).kind() else {
+            panic!("run: expected a String");
+        };
+        mutator.heap().str_value(answer).expect("a String")
+    });
+    (answer, before, after)
+}
+
+/// `action` on a thread with the stack `ns-next` runs programs on, 8 MiB.
+fn on_a_thread_of_its_own<T: Send + 'static>(action: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(action)
+        .expect("a thread")
+        .join()
+        .expect("the run finished")
+}
+
+/// The native stack a thread needs left for machine code to be entered
+/// (`jit::NATIVE_STACK_NEED`), the entry stub's frame rounded up, and what
+/// a run takes of it before the entry asks.
+const ENOUGH_FOR_AN_ENTRY: usize = 160 << 10;
+
+/// Machine code nests to the depth limit on the activation stack, however
+/// little of the thread's stack is left: what an entry finds there is all
+/// its leaves have at every depth, the last one's included.
+// spec: vm.machine.native-stack-room
+#[test]
+fn a_leaf_at_the_depth_limit_has_room_on_a_small_thread() {
+    let (answer, before, after) =
+        on_a_thread_of_its_own(|| to_the_depth_limit_with(ENOUGH_FOR_AN_ENTRY));
+    let (expected, ..) = on_a_thread_of_its_own(|| to_the_depth_limit_with(4 << 20));
+    assert_eq!(answer, expected);
+    assert!(after.leaf_calls > before.leaf_calls, "{after:?}");
+    if std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_")) {
+        return;
+    }
+    let calls = after.compiled_calls - before.compiled_calls;
+    assert!(calls > 5_000, "{calls} calls nested in machine code");
+}

@@ -1380,8 +1380,45 @@ fn a_call_saves_and_a_return_restores_the_link_register() {
             format!("br {register}")
         );
     }
-    assert_eq!(text(Assembler::enter_called), "str x30, [sp, #-0x10]!");
-    assert_eq!(text(Assembler::return_), "ldr x30, [sp], #0x10\nret");
+    let place = Memory {
+        base: aarch64::X19,
+        displacement: -24,
+    };
+    assert_eq!(
+        text(|assembler| assembler.enter_called(place)),
+        "stur x30, [x19, #-0x18]"
+    );
+    assert_eq!(
+        text(|assembler| assembler.restore_return_address(place)),
+        "ldur x30, [x19, #-0x18]"
+    );
+    assert_eq!(text(Assembler::return_), "ret");
+    for target in allowed() {
+        assert_eq!(
+            text(|assembler| assembler.load_return_address(target)),
+            format!("mov {}, x30", name(target))
+        );
+    }
+}
+
+/// An address is computed by `add` and `sub`, which keep the flags, into a
+/// register or the stack pointer.
+#[test]
+fn an_address_is_an_add_that_keeps_the_flags() {
+    let address_of = |target, displacement| {
+        text(|assembler| {
+            assembler.load_address(
+                target,
+                Memory {
+                    base: aarch64::X19,
+                    displacement,
+                },
+            );
+        })
+    };
+    assert_eq!(address_of(aarch64::X0, 16), "add x0, x19, #0x10");
+    assert_eq!(address_of(aarch64::X0, -16), "sub x0, x19, #0x10");
+    assert_eq!(address_of(aarch64::SP, -16), "sub sp, x19, #0x10");
 }
 
 #[test]
@@ -1399,34 +1436,53 @@ fn a_push_and_a_pop_move_the_stack_pointer_by_a_slot() {
     }
 }
 
+/// The word at the stack pointer.
+const STACK_WORD: Memory = Memory {
+    base: aarch64::SP,
+    displacement: 0,
+};
+
+/// A save that takes several instructions is skipped whole.
 #[test]
-fn a_jump_into_a_called_address_skips_its_save() {
-    // The save is one instruction, the four bytes the jump skips.
-    assert_eq!(bytes(Assembler::enter_called).len(), 4);
-    for target in allowed() {
-        assert_eq!(
-            text(|assembler| assembler.jump_into_called(target)),
-            format!("add x16, {}, #0x4\nbr x16", name(target))
-        );
+fn a_call_into_a_body_skips_a_save_far_from_its_base() {
+    let far = Memory {
+        base: aarch64::X19,
+        displacement: -0x12_3458,
+    };
+    let saved = bytes(|assembler| assembler.enter_called(far)).len();
+    assert!(saved > 4, "the place is far");
+    let mut assembler = Assembler::<Aarch64>::new();
+    let after = assembler.label();
+    assembler.call_unentered(aarch64::X0, far);
+    assembler.bind(after);
+    assembler.return_();
+    match assembler.finish() {
+        Ok(assembled) => assert_eq!(
+            assembled.label_offsets[after.index()],
+            u32::try_from(saved + 12).ok()
+        ),
+        Err(error) => panic!("assembly failed: {error}"),
     }
+    let text = text(|assembler| assembler.call_unentered(aarch64::X0, far));
+    assert!(
+        text.starts_with(&format!("bl $+0x8\nb $+{:#x}\n", saved + 8)),
+        "{text}"
+    );
 }
 
 #[test]
 fn a_call_into_a_body_saves_the_return_address_itself() {
     for target in allowed() {
         assert_eq!(
-            text(|assembler| assembler.call_unentered(target)),
-            format!(
-                "bl $+0x8\nb $+0xc\nstr x30, [sp, #-0x10]!\nbr {}",
-                name(target)
-            )
+            text(|assembler| assembler.call_unentered(target, STACK_WORD)),
+            format!("bl $+0x8\nb $+0xc\nstr x30, [sp]\nbr {}", name(target))
         );
     }
     // The callee's `ret` lands on the `b`, which goes on at the operation
     // after the call, 16 bytes past its start.
     let mut assembler = Assembler::<Aarch64>::new();
     let after = assembler.label();
-    assembler.call_unentered(aarch64::X0);
+    assembler.call_unentered(aarch64::X0, STACK_WORD);
     assembler.bind(after);
     assembler.return_();
     match assembler.finish() {
@@ -1438,19 +1494,13 @@ fn a_call_into_a_body_saves_the_return_address_itself() {
 #[test]
 #[should_panic(expected = "reserved")]
 fn a_call_into_a_body_through_a_scratch_register_is_refused() {
-    text(|assembler| assembler.call_unentered(aarch64::X16));
+    text(|assembler| assembler.call_unentered(aarch64::X16, STACK_WORD));
 }
 
 #[test]
 #[should_panic(expected = "stack pointer")]
 fn a_call_into_a_body_through_the_stack_pointer_is_refused() {
-    text(|assembler| assembler.call_unentered(aarch64::SP));
-}
-
-#[test]
-#[should_panic(expected = "stack pointer")]
-fn a_jump_into_a_body_through_the_stack_pointer_is_refused() {
-    text(|assembler| assembler.jump_into_called(aarch64::SP));
+    text(|assembler| assembler.call_unentered(aarch64::SP, STACK_WORD));
 }
 
 #[test]

@@ -88,8 +88,9 @@ an unwind stops at -- an `on:do:`, `ensure:` or `ifCurtailed:`. The
 non-local return, an exception's return or retry, a debugger's restart
 -- and the **depth count** is the number of activations the depth limit
 is held to, from which a few block activations are **exempt**. The
-**native stack** is the processor's stack, on which the host, the run
-loop and compiled frames' **return addresses** lie.
+**native stack** is the running thread's stack, on which the host, the
+run loop and every call into Rust lie; compiled frames and their
+**return addresses** lie on the activation stack.
 
 The object space holds a **nursery** -- **eden**, where new objects are
 allocated, and two **survivor** spaces -- below the **old space**. A
@@ -1071,6 +1072,9 @@ sender's argument slots never lowers the stack's top, a frame's caller
 word records the top it was pushed at and its pop restores exactly that
 top without writing the caller's registers above its slots, so the top
 is always some live frame's window end and no word at or above it is
+traced. A frame machine code laid past its caller's raw area
+([`vm.machine.raw-area`](#r-vm.machine.raw-area)) starts above the top it
+was pushed at; the words between are no frame's, neither written nor
 traced.
 
 Protects:
@@ -1080,18 +1084,21 @@ Protects:
 
 r[vm.activation.only-senders-callee-on-slots]
 Only an activation that takes the sending instruction's own arguments is
-laid on the sender's argument slots, but for two machine code's calls alone
-lay in the sender's window: the initializer of the level an invocation
-reaches past ones that run nothing, which takes none of the arguments and
-whose header lies where the slots begin, every register from there on being
-dead after the invocation
+laid on the sender's argument slots, or past the raw area of a sender
+that has one ([`vm.machine.raw-area`](#r-vm.machine.raw-area)), but for
+two that machine code's calls alone lay in the sender's window: the
+initializer of the level an invocation reaches past ones that run
+nothing, which takes none of the arguments and whose header lies where
+the slots begin, every register from there on being dead after the
+invocation
 ([`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers));
 and a block a closure stub calls, laid just past the slots
 ([`vm.machine.block-frame-room`](#r-vm.machine.block-frame-room)). Every
 other push -- a does-not-understand handler, a reified message's send, a
-forcing, an unwind block, a host's entry, a resumed frame, an initializer a
-factory enters, a leaf's push -- copies its arguments above the sender's
-whole window. So no live register of the sender is overwritten.
+forcing, an unwind block, a host's entry, a resumed frame, an
+initializer a factory enters, a leaf's push -- copies its arguments
+above the sender's whole window. So no live register of the sender is
+overwritten.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -1423,7 +1430,10 @@ after a trap or a refused call, or after machine code handed it to the
 interpreter -- wrote nothing in its first run: it forces before it
 writes, and a leaf that declined or raised changed nothing but, for a
 send, its own argument slots, which nothing reads after the send but the
-send run again.
+send run again. A refused call wrote its return address over the word
+past the slots as well: the refusal takes the address out, leaving nil
+there, and gives back each argument the send's instruction names as a
+source in that word, so that the send run again reads what it read.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order),
@@ -2615,10 +2625,12 @@ Protects:
 
 r[vm.machine.exited-frame-returns-through-loop]
 A compiled frame that lived through an exit returns only through the run
-loop; a frame compiled code pushed since the latest exit returns by a
-bare return, is counted against the depth limit and is reified only by
-its own code, so only code with an instruction that reifies its own
-frame tests for a divorce.
+loop, the exit having written 0 over its return address; a frame
+compiled code pushed since the latest exit returns to the address its
+own frame holds, is counted against the depth limit and is reified only
+by its own code, so only code with an instruction that reifies its own
+frame tests for a divorce. A divorce leaves the address as it is, since
+the frame still returns to it.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.method.return`](language/semantics.md#r-semantics.method.return),
@@ -2668,14 +2680,20 @@ Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
 
 r[vm.machine.native-stack-room]
-Every entry into machine code compares the room left on the thread's
-native stack with what the depth limit and its reserve need -- a
-return-address slot per counted activation and a margin for the deepest
-leaf -- and a thread with less runs the body interpreted, so machine
-code reaches the depth limit before the native stack ends; an entry
-into optimized code with a raw area asks for the area's room besides,
-and the prologue of such code refuses the push whose area would reach
-below that room (`vm.machine.raw-area`).
+Every entry into machine code checks the room of both stacks, and a
+thread or an activation stack with less runs the body interpreted:
+
+- The thread's native stack has room for the entry's own frame and the
+  deepest leaf. Compiled frames take none of it, so what an entry finds
+  there every leaf has, at whatever depth it is called.
+- The activation stack is committed for the *fault room* past its top, in
+  which the operating system may write below the stack pointer when it
+  delivers a signal or a fault to code that stands there: 64 KiB, on
+  Linux on x86_64 more where the processor's saved state asks for it. A
+  compiled frame's push past the ordinary end, which leaves that room, is
+  refused, so it is there at every depth.
+
+So machine code reaches the depth limit before either stack ends.
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
@@ -2692,19 +2710,18 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind)
 
 r[vm.machine.raw-area]
 Optimized code whose `Float64` values live across an interrupt point
-reserves a raw area of that many words on the native stack, directly
-below its frame's return address: its prologue -- after refusing a push
-whose area would reach below the native stack's limit -- and its entry
-at a push or at a poll reserve it, and every way out of the frame gives
-it back before it leaves: a return, the transfer into the reifying twin,
-the exit, whose stub resets the stack pointer, and the cut, which pops
-each frame with its area as its return would. Each such value is stored
-raw into its slot before the interrupt point, but at a trap, which
-leaves it in its float register, and nothing but the exit's walk reads
-the area: it finds every compiled frame's return address past the areas
-below it, and each value goes into its frame word as the word of a
-`Float`, boxed where it is no `SmallFloat64`, before any block the exit
-makes copies a register or anything else reads the frame. A value bound to no
+has a raw area of that many words in its frame on the activation stack,
+past every register of the frame and of its inlined scopes. The
+prologue's check of the stack's end counts it, and every callee of such a
+frame lies past it, its arguments copied there, so that no callee's words
+are over it and the callee's caller word may name a top past the caller's
+registers. Each such value is stored raw into its slot before the
+interrupt point, but at a trap, which leaves it in its float register,
+and nothing but the exit's walk reads the area: each value goes into its
+frame word as the word of a `Float`, boxed where it is no `SmallFloat64`,
+before any block the exit makes copies a register or anything else reads
+the frame. No trace of the stack reads the area, and the exit lays the
+frame's top back below it. A value bound to no
 frame register that no machine register is free for between two frame nodes
 waits in a raw slot of its own as its tagged word, which no interrupt point's
 description names and no collection reads, since none runs before the next frame
@@ -2736,7 +2753,7 @@ scopes are still the stack's innermost chain and none is reified -- nor
 the copy's own frame, unless the code it left is the copy's optimized
 twin -- its code is the same copy, or the same copy's twin, by install
 serial, its feedback base unchanged,
-and the native stack, the depth limit and the stack's end leave room;
+and both stacks and the depth limit leave room;
 the poll's entry restores every value the code past it reads from a
 frame word the frame kept or a constant -- a `Float64` decoded from the
 word its exit boxed it into, or from its constant's `SmallFloat64`, into
@@ -3233,9 +3250,12 @@ Protects: [`runtime.instantiate`](runtime.md#r-runtime.instantiate),
 r[vm.machine.entry-returns-to-its-caller]
 Every entry into machine code returns to the native frame that made it:
 no native frame lies between an entry and its compiled frames but a leaf
-call that returned before any exit, the exit resets the native stack
-pointer to the one the entry saved, and a failure of an internal check
-in a leaf aborts the process before it unwinds through machine code.
+call that returned before any exit, every leaf runs on the thread's
+native stack at the one place below the entry's frame that the entry
+fixed, aligned as the host convention asks, the exit resets the stack
+pointer to the one the entry saved, no entry is made while another is in
+progress, and a failure of an internal check in a leaf aborts the process
+before it unwinds through machine code.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind)
@@ -3268,9 +3288,10 @@ only stubs at the zone's base, which never move, and no handle. The
 words the exit stub saves the machine's registers in are the last exit's
 alone: the exit reads them before anything can collect, and nothing
 reads them after. The words the entry writes and the leaf shim dereferences --
-the context, the shim, the leaf table and its length -- and the stack pointer of
-the running leaf call, which bounds what a leaf reads of the native stack, are
-written by the entry and the code it enters alone, every other writer refused.
+the context, the shim, the leaf table and its length -- are written by the
+entry alone, every other writer refused; the place on the thread's native
+stack every leaf call runs at is written by the entry stub and nothing after
+it.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.invoke`](runtime.md#r-runtime.invoke)
@@ -3347,10 +3368,17 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
 
 r[vm.machine.no-return-address-at-safepoint]
-At a safepoint -- a debugger's stop among them -- no compiled frame
-keeps a return address into the code zone, so the zone may be changed
-there and the native stack's use above a stop is bounded by the counted
-depth alone.
+At a safepoint -- a debugger's stop among them -- no frame of the
+activation stack holds a return address into the code zone, in its header
+or in a register, so the zone may be changed there, and no trace, move,
+suspension or image reads one. Each address ends where its frame leaves
+machine code: a return, a non-local return's cut and an unwind pop the
+frame, and what is left of it lies in registers its caller's code never
+reads and every trace drops; an exit writes 0 over the address of every
+frame it leaves to the interpreter; and a refused call's is taken out of
+its caller's window before anything reads it. A build with debug
+assertions refuses, in every trace of the stack, a word inside the code
+zone's range.
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`runtime.send`](runtime.md#r-runtime.send)
@@ -3573,11 +3601,22 @@ Protects:
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
 
 r[vm.machine.return-address-slot]
-Every address a call reaches begins by saving the return address in its
-slot, a stub's tail jump into one goes past that save, and a call into a
-body's middle saves it itself; the stack pointer stays aligned, so every
-walk of the native stack -- the exit's, the cut's, the lookup by return
-address -- reads one slot per compiled frame.
+A compiled frame's return address lies in the first word of its header,
+right past its last argument, on every architecture: on x86_64 the stack
+pointer stands at the last argument at a call, whose `call` writes the
+word, and on AArch64, whose call leaves the address in a register, the
+address a call reaches begins by storing it there. A frame pushed or
+entered in its middle is given its address there by the entry, a passed
+level's initializer and a block a closure stub calls have it moved to
+their own word, and a return goes to what the word holds. On x86_64 the
+stack pointer stands at the frame's *extent*, the last word of its
+registers, its inlined scopes' and its raw area, wherever the frame's
+code runs but between a call and its return -- but in a frame the run
+loop pushed, at the activation stack's top until its first call -- so
+that nothing the operating system writes below it reaches a word of the
+frame. So the exit's walk, the cut and the lookup by return address read
+one word per compiled frame, at a place its register 0 and its argument
+count give.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
@@ -3934,6 +3973,8 @@ rules whose breach it finds.
 | lean transfer check | debug | As lean code transfers its frame into the body's twin, it traps on a frame that is reified already. | `vm.machine.reify-only-in-twin` |
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
+| code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
+| frame extent check | debug | At every exit from machine code but a refused push's, on an architecture whose calls push, the stack pointer the code left with is compared with the extent its frame's layout gives. | `vm.machine.return-address-slot` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
 | held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused, and so is a site the graph builder sends at which the plan inlined a scope. | `vm.machine.eliminated-block-made-once` |

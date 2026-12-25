@@ -27,4 +27,4 @@ It needs real hardware to measure on, which the project does not have
 - `crates/ns-assembler/src/aarch64.rs`; `xtask/src/codegen.rs` (the codegen
   budgets)
 - [execution.md](../design/execution.md), "Stages", "Fixed registers and the
-  calling convention", "The native stack carries the return addresses"
+  calling convention", "The return addresses lie in the frames"

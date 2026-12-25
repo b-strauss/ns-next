@@ -45,7 +45,7 @@ use crate::trace_events::profile::Noted;
 use crate::types::Value;
 use crate::vm::future_of;
 
-use super::cut::{cut, cut_frame};
+use super::cut::cut;
 use super::macro_assembler::{LeafIndex, Spend};
 use super::materialize;
 use super::{Installed, RunningCode};
@@ -113,7 +113,7 @@ pub(crate) enum Leaf {
     /// stands at no loop's backward jump (`entry_budget`).
     EntryBudget = 20,
     /// Finds the compiled frames an exit leaves, innermost first, with
-    /// their return addresses and raw areas (`materialize::walk_exit`).
+    /// their return addresses (`materialize::walk_exit`).
     WalkExit = 21,
 }
 
@@ -1374,13 +1374,17 @@ fn materialize_frame(mutator: &mut Mutator<'_>, _arguments: [u64; 3]) -> u64 {
     0
 }
 
-/// The exit stub's walk from the stack pointer it left at,
-/// `arguments[0]`, the exit's kind word, `arguments[1]`, with the raw
-/// area's words above the kind, and the frame register, `arguments[2]`
+/// The cut stub's call for each further step of the cut's walk
+/// (`cut::cut_frame`).
+fn cut_frame(mutator: &mut Mutator<'_>, _arguments: [u64; 3]) -> u64 {
+    super::cut::cut_frame(mutator)
+}
+
+/// The exit stub's walk from the frame register, `arguments[0]`
 /// (`materialize::walk_exit`).
 fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [stack_pointer, kind_word, frame_address] = arguments;
-    materialize::walk_exit(mutator, stack_pointer, kind_word, frame_address)
+    let [frame_address, _, _] = arguments;
+    materialize::walk_exit(mutator, frame_address)
 }
 
 /// The exit stub's last call of its walk: the exit's code address, kind

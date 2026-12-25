@@ -25,6 +25,8 @@ pub(crate) mod tree;
 pub(crate) mod verify;
 
 #[cfg(ns_jit)]
+use crate::jit::FrameLayout;
+#[cfg(ns_jit)]
 use crate::jit::baseline::BodyCopy;
 
 /// How far a compile speculates (`docs/design/execution.md`, "Speculation",
@@ -316,7 +318,6 @@ fn compile_planned(
     let declined = std::mem::take(&mut plan.declined);
     let plan = &plan;
     body.deepest_chain = plan.deepest_chain;
-    body.deepest_extent = plan.deepest_extent;
     let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin)?;
     // A twin's frame is reified, and a closure it makes reads every
     // register of it from its frame word, so it keeps no `Float64` across
@@ -345,7 +346,12 @@ fn compile_planned(
         numbers: numbers.clone(),
     });
     let (allocation, mut metadata) = metadata::allocate_and_describe(&graph, &roles);
-    body.raw_words = allocation.raw_slots;
+    let layout = frame_layout(
+        plan.deepest_extent.max(snapshot.facts.window_end().into()),
+        allocation.raw_slots,
+        || most_arguments_of_a_call(&graph, snapshot, tree),
+    );
+    body.macro_assembler.set_frame_layout(layout);
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
     let scopes: Vec<emit::EmittedScope<'_>> = graph
@@ -492,8 +498,7 @@ fn compile_planned(
             })
             .collect(),
         deepest_chain: plan.deepest_chain,
-        deepest_extent: plan.deepest_extent,
-        raw_words: allocation.raw_slots,
+        layout,
         relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated, tree),
         eliminated,
         push_entry,
@@ -505,6 +510,58 @@ fn compile_planned(
         #[cfg(test)]
         small_integer_tag_tests,
     })
+}
+
+/// How the frame of a copy is laid out whose scopes' registers end before
+/// `registers` and whose raw area takes `raw_words`: past the area lie the
+/// arguments of its calls, as many as `most_arguments` says any has, whose
+/// callees' frames go on from them (`r[vm.machine.raw-area]`).
+#[cfg(ns_jit)]
+fn frame_layout(
+    registers: u32,
+    raw_words: u16,
+    most_arguments: impl FnOnce() -> u16,
+) -> FrameLayout {
+    if raw_words == 0 {
+        return FrameLayout::of_registers(registers);
+    }
+    FrameLayout {
+        extent: registers + u32::from(raw_words) + u32::from(most_arguments()),
+        raw_start: registers,
+        raw_words,
+    }
+}
+
+/// The most arguments any call the code of `graph` makes lays for its
+/// callee: one pass over the graph's nodes.
+#[cfg(ns_jit)]
+fn most_arguments_of_a_call(
+    graph: &graph::Graph,
+    root: &snapshot::Snapshot,
+    tree: &tree::SnapshotTree,
+) -> u16 {
+    graph
+        .blocks
+        .iter()
+        .flat_map(|block| &block.nodes)
+        .filter_map(|node| {
+            let graph::Node::Frame {
+                scope, instruction, ..
+            } = node
+            else {
+                return None;
+            };
+            let snapshot = if *scope == graph::ScopeId::ROOT {
+                root
+            } else {
+                tree.snapshot_of(graph.scope(*scope).code_id)
+                    .expect("internal: every inlined scope's body is snapshotted")
+            };
+            crate::jit::sends::call_slots_of(&snapshot.facts, instruction)
+        })
+        .map(|slots| slots.argument_count)
+        .max()
+        .unwrap_or(0)
 }
 
 /// A listing's positions of `code`: each recorded at a label of

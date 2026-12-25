@@ -1372,6 +1372,7 @@ fn the_prologue_refuses_within_the_deepest_chain_of_the_limit() {
                 .expect("a SmallInteger")
                 .bits(),
         );
+        machine.lay_frames(0, optimized.layout.extent);
         let body = machine.install(&optimized.code);
         let leaves: [ns_memory::Leaf<()>; 4] = [|_, _| 0, |_, _| 0, |_, _| 0, |_, _| 0];
         let mut frame = vec![0u64; 1 << 12];
@@ -1459,7 +1460,7 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
     )
     .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
     assert_eq!(optimized.deepest_chain, 1, "`helper:` is inlined");
-    let extent = optimized.deepest_extent;
+    let extent = optimized.layout.extent;
     assert!(extent > window_end + 1, "the scope reaches past the window");
     let run_with_end = |end: u32| {
         let mut machine = Machine::new();
@@ -1472,6 +1473,7 @@ fn the_prologue_holds_the_room_to_the_deepest_extent() {
                 .expect("a SmallInteger")
                 .bits(),
         );
+        machine.lay_frames(0, extent);
         let body = machine.install(&optimized.code);
         let mut leaves: Vec<ns_memory::Leaf<Growth>> = vec![no_leaf; Leaf::GrowStack as usize + 1];
         leaves[Leaf::GrowStack as usize] = refuse_growth;
@@ -4545,7 +4547,7 @@ mod polls {
         }
 
         /// The frame `stopped` names, whose scopes stand on the stack,
-        /// rebuilt at `point` with `raw_area` below its return address and
+        /// rebuilt at `point` with `raw_area` past everything they hold and
         /// `result` delivered to it; what `check` finds; and every word of
         /// the frame put back.
         fn rebuilt<'gc>(
@@ -4555,10 +4557,16 @@ mod polls {
             result: Option<Value<'gc>>,
             check: impl FnOnce(&mut Mutator<'gc>, StackPosition, Resumption),
         ) {
-            let (copy, _, installed) = left_at(mutator, stopped).expect("the copy stands");
+            let (copy, _, mut installed) = left_at(mutator, stopped).expect("the copy stands");
             let base = Heap::register_base_position(
                 mutator.heap.activation_register_base(stopped.physical),
             );
+            let top = mutator.heap.activation_stack_top();
+            let raw_start = base.register_at(top).expect("past the frame");
+            installed.layout.raw_start = raw_start;
+            for (register, bits) in (raw_start..).zip(raw_area) {
+                mutator.heap.set_walked_word(base.register(register), *bits);
+            }
             let words: Vec<u64> = (0..)
                 .map(|register| base.register(register))
                 .take_while(|slot| mutator.heap.activation_stack_top().is_above(*slot))
@@ -4571,7 +4579,6 @@ mod polls {
                 installed: &installed,
                 copy: &copy,
                 header: FrameHeader::Waiting,
-                raw_area,
                 defers_blocks: false,
             };
             let resumption = rebuild(mutator, &left, point, result);
@@ -5003,7 +5010,6 @@ mod polls {
                 header: FrameHeader::Unwritten {
                     caller: Heap::physical_frame_of(caller),
                 },
-                raw_area: &[],
                 defers_blocks: false,
             };
             let Resumption::Interpreted { activation, .. } = rebuild(mutator, &left, &point, None)

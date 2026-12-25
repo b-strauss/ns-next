@@ -294,6 +294,35 @@ pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) -> Result<(),
     unsafe { decommit(address, bytes) }
 }
 
+/// The bytes the kernel writes at a signal's delivery on this processor,
+/// its saved state among them (`AT_MINSIGSTKSZ` of the auxiliary vector); 0
+/// for a kernel before 5.14, which names no size.
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
+pub(crate) fn signal_frame_bytes() -> usize {
+    /// `AT_MINSIGSTKSZ`, the entry's number, which `libc` does not declare
+    /// for every Linux target.
+    ///
+    /// <https://man7.org/linux/man-pages/man3/getauxval.3.html>
+    const MINIMUM_SIGNAL_STACK_SIZE: libc::c_ulong = 51;
+    // SAFETY: `getauxval` reads the process's auxiliary vector and answers 0
+    // for an entry that is not there.
+    let bytes = unsafe { libc::getauxval(MINIMUM_SIGNAL_STACK_SIZE) };
+    usize::try_from(bytes).unwrap_or(0)
+}
+
+/// No other system publishes the size, and AArch64's machine code keeps
+/// `sp` on the thread's stack, where every handler then runs.
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+)))]
+pub(crate) fn signal_frame_bytes() -> usize {
+    0
+}
+
 /// The lowest address of the running thread's stack, as its attributes
 /// report it (`pthread_getattr_np`; since glibc 2.27 the guard lies below
 /// what it reports). `None` when the call fails.

@@ -369,13 +369,17 @@ const CALLER_OFFSET_BITS: u32 = 31;
 
 /// The bits above the caller's offset, which hold how far the top the
 /// frame was pushed at -- its caller's window end or past it -- lies above
-/// the frame's start: 29, so that the word stays a `number_word`. A frame
-/// is pushed either at the top, so the distance is 0, or on its caller's
-/// slots. Each frame of a chain laid on slots starts inside the window of
-/// every frame below it in the chain, and the top stands at the end of
-/// one of those windows, so the distance is at most the largest window in
-/// the chain, whose registers are numbered in 16 bits: far below 2^29.
-const CALLER_TOP_BITS: u32 = 60 - CALLER_OFFSET_BITS;
+/// the frame's start, a signed number: 30, so that the word is a
+/// `SmallInteger`. A frame is pushed at the top, so that the distance is
+/// 0; on its caller's slots, so that it is more; or, by the machine code
+/// of a frame with a raw area, past that area and so past the top
+/// (`r[vm.machine.raw-area]`), so that it is less than 0. Each frame of a
+/// chain laid on slots starts inside the window of every frame below it in
+/// the chain, and the top stands at the end of one of those windows, so
+/// the distance is at most the largest window in the chain, whose registers
+/// are numbered in 16 bits, and so is a raw area with the slots past it:
+/// either way far inside 2^29.
+const CALLER_TOP_BITS: u32 = 61 - CALLER_OFFSET_BITS;
 
 const _: () = assert!(MAXIMUM_STACK_WORDS <= 1 << CALLER_OFFSET_BITS);
 
@@ -385,29 +389,32 @@ const _: () = assert!(MAXIMUM_STACK_WORDS <= 1 << CALLER_OFFSET_BITS);
 /// caller's header.
 #[inline(always)]
 pub(super) fn caller_link_word(caller: u32, start: usize, top: usize) -> Word {
+    let above = (top as i64) - (start as i64);
     debug_assert!(
-        start <= top,
-        "internal: a frame starts at or below the top it is pushed at"
-    );
-    let above = (top - start) as u64;
-    debug_assert!(
-        above < 1 << CALLER_TOP_BITS && u64::from(caller) < 1 << CALLER_OFFSET_BITS,
+        above.unsigned_abs() < 1 << (CALLER_TOP_BITS - 1)
+            && u64::from(caller) < 1 << CALLER_OFFSET_BITS,
         "internal: a caller word's offset and distance fit their bits"
     );
-    number_word(u64::from(caller) | (above << CALLER_OFFSET_BITS))
+    let distance = above.cast_unsigned() << (CALLER_OFFSET_BITS + SMALL_INTEGER_TAG_BITS);
+    Word::from_bits(distance | number_word(u64::from(caller)).bits())
 }
 
 /// The caller's offset a caller word holds.
 #[inline(always)]
 pub(super) fn caller_offset_of(word: Word) -> u32 {
-    (number_of(word) & ((1 << CALLER_OFFSET_BITS) - 1)) as u32
+    debug_assert!(
+        word.is_small_integer(),
+        "internal: a caller word is a SmallInteger"
+    );
+    ((word.bits() >> SMALL_INTEGER_TAG_BITS) & ((1 << CALLER_OFFSET_BITS) - 1)) as u32
 }
 
-/// How far above its frame's start the top stood when the frame was
-/// pushed, which a caller word holds.
+/// The top at which the frame that starts at stack word `start` was
+/// pushed, which its caller word holds as a distance.
 #[inline(always)]
-pub(super) fn caller_top_above_start(word: Word) -> usize {
-    (number_of(word) >> CALLER_OFFSET_BITS) as usize
+pub(super) fn caller_top_of(word: Word, start: usize) -> usize {
+    let distance = word.bits().cast_signed() >> (CALLER_OFFSET_BITS + SMALL_INTEGER_TAG_BITS);
+    start.wrapping_add_signed(distance as isize)
 }
 
 /// The number `number_word` stored; `word` must be one it answered.
@@ -653,15 +660,19 @@ pub(super) struct FrameStack {
     /// The end of the committed range, in words: a whole number of pages,
     /// never below `top`.
     committed: usize,
+    /// `fault_room` in words.
+    fault_room: usize,
     /// The reservation's size, in words: no frame ends past it.
     limit: usize,
     /// Where an ordinary frame must end by, in words: `limit` less the
     /// reserve. Only a reserved push (`push_reserved`) ends past it.
     ordinary_limit: usize,
     /// Where an ordinary push may end without a growth: the committed end
-    /// or `ordinary_limit`, whichever is lower, so that the one comparison
-    /// of the hot path also refuses a frame that would use the reserve,
-    /// though a reserved push has committed past it.
+    /// less the fault room or `ordinary_limit`, whichever is lower, so that
+    /// the one comparison of the hot path also refuses a frame that would
+    /// use the reserve, though a reserved push has committed past it, and
+    /// so that a frame machine code runs on always has the fault room
+    /// committed past its end (`fault_room`).
     ordinary_end: usize,
     /// The machine words, whose `OrdinaryStackEnd` is the address of
     /// `ordinary_end` for machine code (`set_ordinary_end`).
@@ -678,12 +689,19 @@ pub(super) struct FrameStack {
     #[cfg(test)]
     seat_ordinary_end_at_top: bool,
     /// Where the seat last wrote `SEAT_SENTINEL` into the words above the
-    /// seated end, which nothing may write before Rust next pushes or
-    /// pops, and how many times one was found disturbed.
+    /// seated end and the word right past it, which nothing may write
+    /// before Rust next pushes or pops, and how many times one was found
+    /// disturbed. The word right past an end is no frame's yet, but a call
+    /// whose slots end there may push its return address into it, of a
+    /// callee its prologue then refuses.
     #[cfg(test)]
     seat_sentinel: Option<usize>,
     #[cfg(test)]
     seat_disturbances: u64,
+    /// Whether `has_fault_room` answers no, for a test of what an entry into
+    /// machine code does then.
+    #[cfg(test)]
+    pub(super) withholds_fault_room: bool,
 }
 
 /// The word a seat writes into the words right above a seated ordinary
@@ -717,6 +735,7 @@ impl FrameStack {
             reservation,
             top: 0,
             committed: 0,
+            fault_room: Self::fault_room() / 8,
             limit,
             ordinary_limit: limit - limit / RESERVE_FRACTION,
             ordinary_end: 0,
@@ -729,9 +748,47 @@ impl FrameStack {
             seat_sentinel: None,
             #[cfg(test)]
             seat_disturbances: 0,
+            #[cfg(test)]
+            withholds_fault_room: false,
         };
         stack.set_ordinary_end(0);
         Ok(stack)
+    }
+
+    /// The bytes that stay committed past every frame machine code runs on,
+    /// where the stack pointer of an architecture whose calls push lies
+    /// (`r[vm.machine.native-stack-room]`): what the operating system may
+    /// write below it at any instruction of machine code -- a fault's
+    /// record before a handler sees it, a signal's frame, with the red
+    /// zone it steps over and what its handler takes -- and one return
+    /// address. 64 KiB, or what the processor's own state makes a signal's
+    /// frame larger by (`ns_memory::native_stack::signal_frame_bytes`).
+    pub(super) fn fault_room() -> usize {
+        /// The bytes the System V convention lets a function use below its
+        /// stack pointer, which a signal's frame is laid past.
+        const RED_ZONE_BYTES: usize = 128;
+        /// What a signal's handler may take past its frame.
+        const HANDLER_BYTES: usize = 16 << 10;
+        (ns_memory::native_stack::signal_frame_bytes() + RED_ZONE_BYTES + HANDLER_BYTES)
+            .max(64 << 10)
+    }
+
+    /// Whether the fault room is committed past the top, as it is past
+    /// every frame that ends before the ordinary end: one a reserved push
+    /// laid at the reservation's end may lack it.
+    pub(super) fn has_fault_room(&self) -> bool {
+        #[cfg(test)]
+        if self.withholds_fault_room {
+            return false;
+        }
+        self.top + self.fault_room <= self.committed
+    }
+
+    /// The ordinary end what is committed now allows.
+    fn committed_ordinary_end(&self) -> usize {
+        self.committed
+            .saturating_sub(self.fault_room)
+            .min(self.ordinary_limit)
     }
 
     /// Sets `ordinary_end` and the machine word that holds its address: the
@@ -758,11 +815,11 @@ impl FrameStack {
     /// committed stack holds them; a seat without that room is not made.
     #[cfg(test)]
     fn seat_if_asked(&mut self) {
-        if !self.seat_ordinary_end_at_top || self.top + SEAT_SENTINEL_WORDS > self.committed {
+        if !self.seat_ordinary_end_at_top || self.top + 1 + SEAT_SENTINEL_WORDS > self.committed {
             return;
         }
         self.set_ordinary_end(self.top);
-        let start = self.top;
+        let start = self.top + 1;
         self.lent_mut(start + SEAT_SENTINEL_WORDS)
             .window(start..start + SEAT_SENTINEL_WORDS)
             .fill(SEAT_SENTINEL);
@@ -925,7 +982,9 @@ impl FrameStack {
 
     /// `push`, but a frame may end anywhere in the reservation, the reserve
     /// included: the push of an activation the depth limit's reserve is
-    /// held for. Cold, since only the unwinding of an overflow makes it.
+    /// held for. The fault room is committed past it as far as the
+    /// reservation reaches; past that no machine code runs on the frame
+    /// (`has_fault_room`). Cold, since only the unwinding of an overflow makes it.
     #[cold]
     #[inline(never)]
     pub(super) fn push_reserved(
@@ -934,7 +993,7 @@ impl FrameStack {
     ) -> Result<(usize, StackWords<'_>, StackWordsMut<'_>), ReservationExhausted> {
         let start = self.top;
         let end = start + words;
-        if end > self.committed {
+        if end + self.fault_room > self.committed {
             self.grow(words, self.limit)?;
         }
         self.top = end;
@@ -966,7 +1025,8 @@ impl FrameStack {
         }
     }
 
-    /// `grow`, for a frame that ends at `needed`.
+    /// `grow`, for a frame that ends at `needed`, the fault room past it
+    /// committed too as far as the reservation reaches.
     #[cold]
     #[inline(never)]
     fn grow_to(&mut self, needed: usize, ceiling: usize) -> Result<(), ReservationExhausted> {
@@ -975,11 +1035,12 @@ impl FrameStack {
         }
         // Demand, which the next collection reads (`shrink`).
         self.grew = true;
+        let needed = (needed + self.fault_room).min(self.limit);
         if needed <= self.committed {
             // Past an ordinary end below the committed one -- the end a
             // collection's band would keep: the pages are there, and the
             // push only shows that the stack's peak still reaches them.
-            self.set_ordinary_end(self.committed.min(self.ordinary_limit));
+            self.set_ordinary_end(self.committed_ordinary_end());
             return Ok(());
         }
         let page = Reservation::page_size();
@@ -990,7 +1051,7 @@ impl FrameStack {
         let needed_bytes = (needed * 8).div_ceil(page) * page;
         let growth = committed_bytes.clamp(MINIMUM_GROWTH, MAXIMUM_GROWTH);
         let generous = (committed_bytes + growth)
-            .min(ceiling * 8)
+            .min((ceiling + self.fault_room) * 8)
             .div_ceil(page)
             .saturating_mul(page)
             .min(size);
@@ -1005,23 +1066,31 @@ impl FrameStack {
             out_of_memory(needed_bytes - committed_bytes)
         };
         self.committed = self.committed.max(end / 8);
-        self.set_ordinary_end(self.committed.min(self.ordinary_limit));
+        self.set_ordinary_end(self.committed_ordinary_end());
         Ok(())
     }
 
     /// Gives back the committed pages above the top and `shrink`'s
-    /// headroom by the band and the damping (`limits::Shrink::decide`),
-    /// unless a push went past the ordinary end since the last call, and
-    /// answers how many bytes that was. Run after a full collection,
-    /// between entries, so that no frame machine code pushed lies above
-    /// the top. The ordinary end -- and the machine word machine code
-    /// compares a push with -- is lowered first: to the band's end while
-    /// the stack is in its band, whatever the damping gives back, so that
-    /// a push past it before the next collection is seen as the peak it
-    /// is (`grow_to`), and otherwise to what is committed. It never lies
-    /// below the top: the band's end is the top and a headroom.
+    /// headroom, in which the fault room lies, by the band and the damping
+    /// (`limits::Shrink::decide`), unless a push went past the ordinary end
+    /// since the last call, and answers how many bytes that was. Run after
+    /// a full collection, between entries, so that no frame machine code
+    /// pushed lies above the top. The ordinary end -- and the machine word
+    /// machine code compares a push with -- is lowered first: to the band's
+    /// end while the stack is in its band, whatever the damping gives back,
+    /// so that a push past it before the next collection is seen as the peak
+    /// it is (`grow_to`), and otherwise to what is committed, less the fault
+    /// room.
     pub(super) fn shrink(&mut self, shrink: super::limits::Shrink, damped: bool) -> usize {
         let committed_bytes = self.committed * 8;
+        // The headroom holds the fault room and a page before it at the
+        // least, or the next frames would each be refused as past the
+        // ordinary end: the stress modes' pair is smaller.
+        let least_headroom = self.fault_room * 8 + Reservation::page_size();
+        let shrink = super::limits::Shrink {
+            headroom: shrink.headroom.max(least_headroom),
+            ..shrink
+        };
         let decision = shrink.decide(
             &mut self.damping,
             damped,
@@ -1032,10 +1101,11 @@ impl FrameStack {
         if let Some(end) = decision.kept_end {
             self.committed = end / 8;
         }
+        let committed_end = self.committed_ordinary_end();
         let ordinary_end = decision
             .band_end
-            .map_or(self.committed, |end| (end / 8).min(self.committed));
-        self.set_ordinary_end(ordinary_end.min(self.ordinary_limit));
+            .map_or(committed_end, |end| (end / 8).min(committed_end));
+        self.set_ordinary_end(ordinary_end);
         let Some(end) = decision.kept_end else {
             return 0;
         };
@@ -1055,8 +1125,9 @@ impl FrameStack {
     /// `end`, past the ordinary end (the growth leaf,
     /// `jit::leaves::grow_stack`): `grow_to` within the ordinary room, as
     /// the interpreter's push takes it -- the pages committed, or an
-    /// ordinary end below the committed one raised -- and false, nothing
-    /// changed, where the ordinary room cannot hold it. The top stays:
+    /// ordinary end below the committed one raised -- and false where the
+    /// ordinary room, or the reservation with the fault room past it,
+    /// cannot hold it. The top stays:
     /// machine code's frames lie above it until an exit materializes them.
     #[cfg(ns_jit)]
     pub(super) fn grow_for_machine_push(&mut self, end: usize) -> bool {
@@ -1064,7 +1135,7 @@ impl FrameStack {
         // stack grows, here as at Rust's own push.
         #[cfg(test)]
         self.check_seat_sentinel();
-        self.grow_to(end, self.ordinary_limit).is_ok()
+        self.grow_to(end, self.ordinary_limit).is_ok() && end <= self.ordinary_end
     }
 
     /// The first `count` positions' words: one comparison, of the count
@@ -1373,13 +1444,22 @@ mod tests {
         let start = 1000;
         let top = start + usize::from(u16::MAX) + 1;
         let word = caller_link_word(caller, start, top);
-        assert!(word.is_non_negative_small_integer());
+        assert!(word.is_small_integer());
         assert_eq!(caller_offset_of(word), caller);
-        assert_eq!(start + caller_top_above_start(word), top);
+        assert_eq!(caller_top_of(word, start), top);
         // A frame pushed at the top: nothing above its start.
         let word = caller_link_word(7, start, start);
         assert_eq!(caller_offset_of(word), 7);
-        assert_eq!(caller_top_above_start(word), 0);
+        assert_eq!(caller_top_of(word, start), start);
+        // A frame past the largest raw area, at the bottom of the stack and
+        // at its last offset.
+        let raw_area = usize::from(u16::MAX) + 1;
+        for top in [0, MAXIMUM_STACK_WORDS - raw_area] {
+            let word = caller_link_word(caller, top + raw_area, top);
+            assert!(word.is_small_integer());
+            assert_eq!(caller_offset_of(word), caller);
+            assert_eq!(caller_top_of(word, top + raw_area), top);
+        }
     }
 
     // spec: vm.activation.header-one-size
@@ -1473,6 +1553,65 @@ mod tests {
         }
         assert!(pushed > 0);
         assert_eq!(stack.words().len(), stack.top());
+    }
+
+    /// A shrink leaves the fault room past the top and a page before it, even
+    /// with the stress modes' pair, whose headroom of one page is far less:
+    /// the next frame within that page is pushed without growing, and
+    /// machine code runs on it.
+    // spec: vm.machine.native-stack-room
+    #[test]
+    fn a_shrink_leaves_the_fault_room_and_a_page() {
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            4 << 20,
+            MachineWords::new(),
+        )
+        .expect("reserve");
+        while stack.top() * 8 < 1 << 20 {
+            stack.push(frame_header::COUNT).expect("room");
+        }
+        stack.lower_top(frame_header::COUNT);
+        let page = Reservation::page_size();
+        let one_page = crate::Shrink {
+            threshold: page,
+            headroom: page,
+        };
+        // The first call takes the growth, the second finds none.
+        stack.shrink(one_page, false);
+        assert!(stack.shrink(one_page, false) > 0, "in the band");
+        assert!(stack.has_fault_room());
+        assert!(stack.ordinary_end >= stack.top() + page / 8);
+        let committed = stack.committed;
+        stack.push(page / 8).expect("room");
+        assert!(stack.has_fault_room());
+        assert_eq!(stack.committed, committed, "within the page");
+    }
+
+    /// Past every frame an ordinary push makes, the last one that fits
+    /// included, the fault room stays committed; past a reserved push's it
+    /// does as far as the reservation reaches, and the stack says where it
+    /// does not.
+    // spec: vm.machine.native-stack-room
+    #[test]
+    fn the_fault_room_stays_committed_past_every_ordinary_frame() {
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            4 << 20,
+            MachineWords::new(),
+        )
+        .expect("reserve");
+        let frame_words = frame_header::COUNT + 100;
+        while stack.push(frame_words).is_ok() {
+            assert!(stack.has_fault_room(), "at {}", stack.top());
+        }
+        let mut lacking = 0;
+        while stack.push_reserved(frame_words).is_ok() {
+            let room = stack.limit() - stack.top();
+            assert_eq!(stack.has_fault_room(), room >= FrameStack::fault_room() / 8);
+            lacking += usize::from(!stack.has_fault_room());
+        }
+        assert!(lacking > 0, "the last ones reach the reservation's end");
     }
 
     #[test]

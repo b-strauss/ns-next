@@ -32,7 +32,7 @@ use super::baseline::{BodyAssembler, BodyRole, Lowering, TemplateRegisters, leaf
 use super::leaves::Leaf;
 use super::macro_assembler::{
     HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
-    Operand, ROW_DECLINED_IMMEDIATE, register_displacement,
+    Operand, ROW_DECLINED_IMMEDIATE, register_count, register_displacement,
 };
 use super::optimizing::description::FrameSlot;
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
@@ -61,35 +61,32 @@ const _: () = assert!(
 /// where a compiled call enters it, the frame register at the callee's
 /// register 0 -- on the send's slots, or for a block a closure stub calls
 /// past them, where the stub copied a block row's arguments
-/// (`targets::ClosureStub`) -- and the call's return address on top of
-/// the native stack: the checks the interpreter's push makes, each of
-/// which, failing, refuses the call before anything is written, so that
-/// the caller re-executes the send and the interpreter decides what the
-/// push does -- the depth limit's error, a growth of the activation
-/// stack, the safepoint (`Mutator::push_on_slots`); then the count, and
-/// the words of the frame the push writes but the header: the named
-/// locals nil, the guard and the entered level of code that addresses its
-/// own slots (`own_slot_words`) -- but no reified word, program counter
-/// or flags word of a method's or a factory's frame, which a lean frame
-/// never needs and its transfer into the twin writes
-/// (`closures::transfer_to_twin`) -- and in a debug build the dead register's
-/// word in the scratch registers and the flags word with the push's
-/// generation, the rest of the header the exit's walk's
-/// (`jit::materialize`) -- but for an initializer's kind, which its
-/// code does not say: the prologue adds the tag the initializer leaf
-/// handed over to the flags word (`MacroAssembler::record_frame_kind`);
-/// and for a block's what `Step::Block`'s push writes besides
-/// (`block_frame_words`): its closure, its copied values and whether it
-/// counts, the named locals past the copied values nil; last, the spend
-/// of the body's length from its optimization budget
-/// (`BodyAssembler::spend_budget`), which the run loop's push, entering
-/// past the prologue, does not make.
-/// A factory's current class is the class object it runs on, its
-/// receiver. The run
-/// loop's push writes all of it itself and enters the body past the
-/// prologue, at its first instruction; an interpreter's send that calls
-/// the body enters at the prologue, through the call stub, as a compiled
-/// call does (`jit::called`).
+/// (`targets::ClosureStub`) -- and the call's return address where the call
+/// left it, which the frame keeps past its arguments once nothing refuses
+/// the call (`MacroAssembler::begin_frame`): the checks the interpreter's push
+/// makes, each of which, failing, refuses the call before anything is written,
+/// so that the caller re-executes the send and the interpreter decides what the
+/// push does -- the depth limit's error, a growth of the activation stack, the
+/// safepoint (`Mutator::push_on_slots`); then the count, and the words of the
+/// frame the push writes but the header: the named locals nil, the guard and
+/// the entered level of code that addresses its own slots (`own_slot_words`) --
+/// but no reified word, program counter or flags word of a method's or a
+/// factory's frame, which a lean frame never needs and its transfer into the
+/// twin writes (`closures::transfer_to_twin`) -- and in a debug build the dead
+/// register's word in the scratch registers and the flags word with the push's
+/// generation, the rest of the header the exit's walk's (`jit::materialize`) --
+/// but for an initializer's kind, which its code does not say: the prologue
+/// adds the tag the initializer leaf handed over to the flags word
+/// (`MacroAssembler::record_frame_kind`); and for a block's what
+/// `Step::Block`'s push writes besides (`block_frame_words`): its closure, its
+/// copied values and whether it counts, the named locals past the copied values
+/// nil; last, the spend of the body's length from its optimization budget
+/// (`BodyAssembler::spend_budget`), which the run loop's push, entering past
+/// the prologue, does not make. A factory's current class is the class object
+/// it runs on, its receiver. The run loop's push writes all of it itself and
+/// enters the body past the prologue, at its first instruction; an
+/// interpreter's send that calls the body enters at the prologue, through the
+/// call stub, as a compiled call does (`jit::called`).
 ///
 /// The depth limit word is a bound, not the limit: at or past it the
 /// interpreter decides, as it does while a `doesNotUnderstand:` handler
@@ -112,16 +109,10 @@ pub(super) fn prologue(
     let machine_words = roles.idiom_scratch;
     let (depth, scratch, spare) = (roles.depth_count, roles.frame_extent, roles.stack_end);
     let word = |name| MacroAssembler::machine_word(machine_words, name);
-    // Optimized code's frame reaches as far as its deepest inlined scope's.
-    let frame_end = (i32::from(facts.argument_count)
-        + i32::from(HEADER_REGISTERS)
-        + register_number(facts.registers_above_header()))
-    .max(register_number(body.deepest_extent as usize));
+    // Optimized code's frame reaches as far as its deepest inlined scope's,
+    // its raw area and the arguments it lays past that.
+    let frame_end = register_count(macro_assembler.frame_layout().extent);
     let deepest_chain = i32::from(body.deepest_chain);
-    let raw_words = body.raw_words;
-    // The machine entry is what a compiled call, a stub's tail jump and
-    // the call stubs reach.
-    macro_assembler.assembler().enter_called();
     macro_assembler.load_machine_words(machine_words);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, depth, word(MachineWord::DepthCount));
@@ -147,17 +138,6 @@ pub(super) fn prologue(
             super::stubs::REFUSED_WITHIN_THE_INLINED_DEPTH,
         );
     }
-    // A raw area that would reach below the native stack's limit is
-    // refused before anything is reserved or written: the room every
-    // activation the depth limit allows takes for its return address
-    // stays free below it (`r[vm.machine.native-stack-room]`).
-    if raw_words > 0 {
-        let assembler = macro_assembler.assembler();
-        assembler.move_register(scratch, roles.stack_pointer);
-        assembler.add_immediate(scratch, -(i32::from(raw_words) * REGISTER_BYTES));
-        assembler.compare_memory(scratch, word(MachineWord::NativeStackLimit));
-        macro_assembler.exit_if(Condition::Below, ExitKind::PushRefused, 0);
-    }
     let assembler = macro_assembler.assembler();
     assembler.move_register(scratch, roles.frame);
     assembler.add_immediate(scratch, register_displacement(frame_end));
@@ -174,8 +154,11 @@ pub(super) fn prologue(
     let assembler = macro_assembler.assembler();
     assembler.add_immediate(depth, 1);
     assembler.store(Width::Word64, word(MachineWord::DepthCount), depth);
-    // Only now, every check passed: the receiver and the current class the
-    // call handed over.
+    // Only now, every check passed: the return address, then the receiver
+    // and the current class the call handed over. An initializer's call may
+    // have been laid on the slots of a level the decision passed on from.
+    macro_assembler.begin_frame(facts.argument_count, role == BodyRole::Initializer, scratch);
+    let assembler = macro_assembler.assembler();
     let receiver_place = Heap::receiver_register(facts.argument_count);
     assembler.store(
         Width::Word64,
@@ -241,9 +224,6 @@ pub(super) fn prologue(
         0,
         super::macro_assembler::Spend::Entry,
     );
-    // The raw area, once nothing before it can exit: every exit from here
-    // on hands its size to the exit stub (`r[vm.machine.raw-area]`).
-    body.macro_assembler.reserve_raw_area(raw_words);
     // An initializer whose cell's record verified the checks its body
     // opens with -- or whose leaf did -- goes on past them: the kind word
     // the call handed over says so (`Heap::CLAUSES_VERIFIED`), read after
@@ -555,12 +535,6 @@ pub(crate) fn window_end(code: &CompiledCode) -> u16 {
 /// offset.
 const WORD_SHIFT: u8 = 3;
 
-/// A register count as the `i32` a displacement is computed in: every
-/// count is numbered in 16 bits.
-fn register_number(count: usize) -> i32 {
-    i32::try_from(count).expect("internal: a body's registers are numbered in 16 bits")
-}
-
 /// The frame's register `register`.
 pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
     Memory {
@@ -625,33 +599,51 @@ pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
 }
 
 /// The rest of `return_from` once the value is in the value register
-/// (`Roles::leaf_result`): a block's frame register moved back, the count
-/// taken back and `ret`. Optimized code, which never reifies its frame,
-/// returns a value it holds in a machine register through it.
+/// (`Roles::leaf_result`): the count taken back, a block's frame register
+/// moved back and `ret` to the address the frame keeps -- also
+/// `ReturnSlotIfFilled`'s return of a filled lazy slot (`jit::baseline`).
+/// Optimized code, which never reifies its frame, returns a value it holds
+/// in a machine register through it.
 pub(super) fn return_loaded(body: &mut BodyAssembler) {
     let argument_count = body.argument_count;
     let block = body.role == BodyRole::Block;
     let macro_assembler = &mut body.macro_assembler;
+    let roles = macro_assembler.roles();
+    let machine_words = roles.idiom_scratch;
+    macro_assembler.load_machine_words(machine_words);
+    let depth = MacroAssembler::machine_word(machine_words, MachineWord::DepthCount);
+    let assembler = macro_assembler.assembler();
+    let count = roles.depth_count;
+    assembler.load(Width::Word64, count, depth);
+    assembler.add_immediate(count, -1);
+    assembler.store(Width::Word64, depth, count);
+    // Every word of the frame is read before its return address is taken
+    // out: the frame's words lie past the stack pointer from there on.
+    let shift = roles.stack_end;
     if block {
-        unshift_block_frame(macro_assembler, argument_count);
+        load_call_shift(macro_assembler, argument_count, shift);
     }
-    return_value(macro_assembler);
+    macro_assembler.restore_return_address(argument_count);
+    let assembler = macro_assembler.assembler();
+    if block {
+        assembler.add(roles.frame, shift);
+    }
+    assembler.return_();
 }
 
-/// The frame register of a block's frame taking `argument_count`
-/// arguments moved back by the slots its call shifted it on by
+/// `shift :=` the bytes the call of a block's frame taking
+/// `argument_count` arguments shifted the frame register on by, its slots'
 /// (`frames::CALL_SHIFT_BITS`, 0 for a call that shifted nothing, and for
-/// a frame the run loop pushed), so that the send it returns to finds its
-/// own frame where it left it. Clobbers the flags and `stack_end`.
-fn unshift_block_frame(macro_assembler: &mut MacroAssembler, argument_count: u16) {
+/// a frame the run loop pushed), which its return takes off, so that the
+/// send it returns to finds its own frame where it left it. Clobbers the
+/// flags.
+fn load_call_shift(macro_assembler: &mut MacroAssembler, argument_count: u16, shift: Register) {
     let roles = macro_assembler.roles();
-    let shift = roles.stack_end;
     let place = frame_slot(roles.frame, argument_count + Heap::flags_register());
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, shift, place);
     assembler.shift_right_logical(shift, Heap::machine_call_shift_shift());
     assembler.shift_left(shift, WORD_SHIFT);
-    assembler.add(roles.frame, shift);
 }
 
 /// The divorce of a reified frame at its return, as the pop divorces it
@@ -745,24 +737,6 @@ pub(super) fn store_program_counter(body: &mut BodyAssembler) {
     body.macro_assembler
         .assembler()
         .store_immediate32(frame_slot(frame, register), word);
-}
-
-/// The return of the value in the value register (`Roles::leaf_result`):
-/// the count taken back and `ret`, as `return_from` returns -- also
-/// `ReturnSlotIfFilled`'s return of a filled lazy slot (`jit::baseline`).
-pub(super) fn return_value(macro_assembler: &mut MacroAssembler) {
-    let roles = macro_assembler.roles();
-    let machine_words = roles.idiom_scratch;
-    macro_assembler.load_machine_words(machine_words);
-    let depth = MacroAssembler::machine_word(machine_words, MachineWord::DepthCount);
-    let assembler = macro_assembler.assembler();
-    let count = roles.depth_count;
-    assembler.load(Width::Word64, count, depth);
-    assembler.add_immediate(count, -1);
-    assembler.store(Width::Word64, depth, count);
-    // The raw area goes with the frame (`r[vm.machine.raw-area]`).
-    macro_assembler.release_raw_area();
-    macro_assembler.assembler().return_();
 }
 
 /// The argument placement of a send whose sources are not all its slots:
@@ -946,8 +920,9 @@ enum Receiver {
 /// send whose site is uncached -- the reference lowering's, or past its
 /// family's range -- exits, and so does one whose arguments cannot be
 /// placed without a register to spare, and one a placement of whose
-/// arguments writes the receiver's register, which the interpreter reads
-/// again after a refused call.
+/// arguments, or whose call past them, writes the receiver's register, which
+/// the interpreter reads again after a refused call. No send compiled from
+/// source has its receiver there (`r[vm.compiler.argument-slots-top-live-registers]`).
 pub(super) fn send_public(
     body: &mut BodyAssembler,
     selector: Symbol,
@@ -960,7 +935,9 @@ pub(super) fn send_public(
     let writes_the_receiver = (argument_base..)
         .zip(argument_sources)
         .any(|(slot, source)| slot == receiver_register && *source != slot);
-    if writes_the_receiver {
+    let past_the_slots =
+        usize::from(receiver_register) >= usize::from(argument_base) + argument_sources.len();
+    if writes_the_receiver || past_the_slots {
         return Lowering::Exit;
     }
     let receiver = Receiver::Operand(body.operand(receiver_register));
@@ -1089,6 +1066,7 @@ pub(super) fn initialize(
 ) -> Lowering {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
+    let above_the_window = slots.is_none();
     let (argument_base, count) = match slots {
         Some((argument_base, sources)) => {
             let Ok(count) = u16::try_from(sources.len()) else {
@@ -1099,6 +1077,7 @@ pub(super) fn initialize(
                 return Lowering::Exit;
             }
             place(&mut body.macro_assembler, &placement);
+            lay_past_the_raw_area(body, argument_base, count);
             (argument_base, count)
         }
         None => {
@@ -1158,6 +1137,9 @@ pub(super) fn initialize(
         assembler.jump(done);
         assembler.bind(passes);
         macro_assembler.store_operand(destination, roles.callee_receiver());
+        if above_the_window {
+            macro_assembler.stand_at_extent();
+        }
         macro_assembler.assembler().bind(done);
     }
     Lowering::Transfer
@@ -1339,32 +1321,93 @@ pub(super) fn call_decided(
     // After the last exit, as every template's store into its frame: the
     // leaf decided without reading it.
     store_program_counter(body);
-    let slots = register_displacement(i32::from(argument_base));
-    body.macro_assembler
-        .assembler()
-        .add_immediate(roles.frame, slots);
-    body.call_send(entry, Some(Annotation::Target(callee)));
-    let macro_assembler = &mut body.macro_assembler;
-    macro_assembler
-        .assembler()
-        .add_immediate(roles.frame, -slots);
-    #[cfg(test)]
-    macro_assembler.fill_unlisted_words();
-    #[cfg(debug_assertions)]
-    give_back_dead_registers(body, argument_base.saturating_add(count));
-    #[cfg(not(debug_assertions))]
-    let _ = count;
+    call_on_slots(
+        body,
+        (argument_base, count),
+        entry,
+        Annotation::Target(callee),
+    );
     body.macro_assembler
         .store_operand(destination, roles.leaf_result);
 }
 
+/// The call of the callee at the address in `target`, its `count`
+/// arguments laid from the register `argument_base` on, and past the raw
+/// area of a frame that has one (`lay_past_the_raw_area`): the frame
+/// register at the callee's register 0 and the stack pointer where the call
+/// pushes the return address into the word past the arguments
+/// (`MacroAssembler::stand_at_call`), for the call alone; after it both are
+/// where they were. `annotation` names the callee in a listing.
+fn call_on_slots(
+    body: &mut BodyAssembler,
+    (argument_base, count): (u16, u16),
+    target: Register,
+    annotation: Annotation,
+) {
+    let callee = callee_register(&body.macro_assembler, argument_base);
+    let slots = register_displacement(callee);
+    let macro_assembler = &mut body.macro_assembler;
+    let frame = macro_assembler.roles().frame;
+    macro_assembler.assembler().add_immediate(frame, slots);
+    macro_assembler.stand_at_call(count);
+    body.call_send(target, Some(annotation));
+    let macro_assembler = &mut body.macro_assembler;
+    macro_assembler.assembler().add_immediate(frame, -slots);
+    macro_assembler.stand_at_extent();
+    #[cfg(test)]
+    macro_assembler.fill_unlisted_words();
+    #[cfg(debug_assertions)]
+    give_back_dead_registers(body, argument_base.saturating_add(count));
+}
+
+/// The register, counted from where the frame register stands, a callee
+/// laid on the slots from `argument_base` on has its register 0 at: the
+/// first slot, or past the raw area of a frame that has one, whose words no
+/// callee may lie over (`r[vm.machine.raw-area]`).
+fn callee_register(macro_assembler: &MacroAssembler, argument_base: u16) -> i32 {
+    let past = macro_assembler.frame_layout().callee_past_the_raw_area();
+    past.map_or(i32::from(argument_base), |past| {
+        register_count(past) - macro_assembler.frame_shift()
+    })
+}
+
+/// The register `register` from where the frame register stands, of a callee
+/// past a raw area, which may lie past every number a register has.
+fn callee_slot(macro_assembler: &MacroAssembler, register: i32) -> Memory {
+    Memory {
+        base: macro_assembler.roles().frame,
+        displacement: register_displacement(register),
+    }
+}
+
+/// The `count` arguments in the slots from `argument_base` on copied to
+/// where a callee of a frame with a raw area takes them
+/// (`callee_register`), the slots keeping them as after every send; nothing
+/// for any other frame. Clobbers the first placement register.
+fn lay_past_the_raw_area(body: &mut BodyAssembler, argument_base: u16, count: u16) {
+    let macro_assembler = &mut body.macro_assembler;
+    let callee = callee_register(macro_assembler, argument_base);
+    if callee == i32::from(argument_base) {
+        return;
+    }
+    let value = macro_assembler.roles().placement[0];
+    for argument in 0..count {
+        macro_assembler.load_frame_register(value, argument_base + argument);
+        let slot = callee_slot(macro_assembler, callee + i32::from(argument));
+        macro_assembler
+            .assembler()
+            .store(Width::Word64, slot, value);
+    }
+}
+
 /// `InitializeInstance`'s placement: the factory's own arguments, its
 /// `argument_count` first registers, copied from where they lie into the
-/// registers from `argument_base`, its window's end, once the activation
-/// stack's ordinary room is found to reach past them -- the room the callee's
-/// prologue checks for its whole frame only after they are written -- and an
-/// exit that re-executes the instruction otherwise, nothing written, so that
-/// the interpreter's push grows the stack or raises.
+/// registers from `argument_base`, its window's end -- or past the raw area
+/// of a frame that has one, whose prologue made sure of the room --, once the
+/// activation stack's ordinary room is found to reach past them -- the room
+/// the callee's prologue checks for its whole frame only after they are
+/// written -- and an exit that re-executes the instruction otherwise, nothing
+/// written, so that the interpreter's push grows the stack or raises.
 fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
@@ -1373,6 +1416,18 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
         .collect();
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
+    let value = roles.placement[0];
+    let callee = callee_register(macro_assembler, argument_base);
+    if callee != i32::from(argument_base) {
+        for (register, argument) in (callee..).zip(arguments) {
+            let value = macro_assembler.operand_in_register(argument, value);
+            let slot = callee_slot(macro_assembler, register);
+            macro_assembler
+                .assembler()
+                .store(Width::Word64, slot, value);
+        }
+        return;
+    }
     let extent = roles.frame_extent;
     let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
@@ -1406,7 +1461,10 @@ fn copy_above_window(body: &mut BodyAssembler, argument_base: u16) {
         program_counter,
         rejoin,
     );
-    let value = roles.placement[0];
+    // Past the frame's extent, so the stack pointer goes past them first; the
+    // call's return puts it back, and the way that calls nothing itself
+    // (`initialize`).
+    macro_assembler.stand_after(i32::from(argument_base) + i32::from(argument_count));
     for (slot, argument) in (argument_base..).zip(arguments) {
         let value = macro_assembler.operand_in_register(argument, value);
         macro_assembler.store_frame_register(slot, value);
@@ -1506,6 +1564,8 @@ fn send_through_cell(
         }
     }
     place(macro_assembler, &placement);
+    lay_past_the_raw_area(body, argument_base, count);
+    let macro_assembler = &mut body.macro_assembler;
     let cells_word = macro_assembler.block_word(BlockWord::Cells);
     let polymorphic_stub = macro_assembler.block_word(BlockWord::PolymorphicStub);
     let cell_word = |displacement: i32| Memory {
@@ -1636,28 +1696,16 @@ fn send_through_cell(
     macro_assembler
         .assembler()
         .load(Width::Word64, entry, polymorphic_stub);
-    let slots = register_displacement(i32::from(argument_base));
     macro_assembler.assembler().bind(call);
     store_program_counter(body);
-    body.macro_assembler
-        .assembler()
-        .add_immediate(roles.frame, slots);
-    body.call_send(
+    call_on_slots(
+        body,
+        (argument_base, count),
         entry,
-        Some(Annotation::Cell {
+        Annotation::Cell {
             site: call_site.number,
-        }),
+        },
     );
-    let macro_assembler = &mut body.macro_assembler;
-    macro_assembler
-        .assembler()
-        .add_immediate(roles.frame, -slots);
-    #[cfg(test)]
-    macro_assembler.fill_unlisted_words();
-    #[cfg(debug_assertions)]
-    give_back_dead_registers(body, argument_base + count);
-    #[cfg(not(debug_assertions))]
-    let _ = count;
     let macro_assembler = &mut body.macro_assembler;
     macro_assembler.store_operand(destination, roles.leaf_result);
     Lowering::Transfer

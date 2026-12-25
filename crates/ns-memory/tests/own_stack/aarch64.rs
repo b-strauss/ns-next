@@ -56,27 +56,14 @@ pub const KEPT_BY_HOST: &[Register] = &[X29];
 /// A word of the own stack.
 const WORD_BYTES: i32 = 8;
 
-// `ns-assembler` keeps `x30` out of every operand, so the three
-// instructions that name it on the own stack are written out here, each as
-// the four little-endian bytes of its word.
+/// The bytes of a slot on the thread's stack, which `sp` moves by.
+const SLOT_BYTES: i32 = 16;
 
-/// `str x30, [x19]`, `STR Xt, [Xn|SP, #pimm]` (immediate, unsigned offset,
-/// 64-bit), `0xF9000000`, with `Rn` 19 at bit 5 and `Rt` 30 at bit 0.
-///
-/// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/STR--immediate---Store-register--immediate-->
-const STORE_RETURN_ADDRESS: &[u8] = &0xF900_027E_u32.to_le_bytes();
-
-/// `ldr x30, [x19]`, `LDR Xt, [Xn|SP, #pimm]` (immediate, unsigned offset,
-/// 64-bit), `0xF9400000`, with the same two registers.
-///
-/// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/LDR--immediate---Load-register--immediate-->
-const LOAD_RETURN_ADDRESS: &[u8] = &0xF940_027E_u32.to_le_bytes();
-
-/// `ret`, to the address in `x30`. `Assembler::return_` pops `x30` from
-/// `sp` first.
-///
-/// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/RET--Return-from-subroutine->
-const RETURN: &[u8] = &0xD65F_03C0_u32.to_le_bytes();
+/// The slot `sp` is at.
+const TOP_SLOT: Memory = Memory {
+    base: SP,
+    displacement: 0,
+};
 
 /// The word `FRAME` points at.
 const TOP_WORD: Memory = Memory {
@@ -86,10 +73,10 @@ const TOP_WORD: Memory = Memory {
 
 impl Code {
     /// The entry: saves the registers of its caller and points `FRAME` into
-    /// the own stack. On the thread's stack the code pushes through `sp`,
-    /// as ns-next's machine code does today.
+    /// the own stack. On the thread's stack the code pushes through `sp`.
     pub fn enter(&mut self) {
-        self.assembler.enter_called();
+        self.assembler.add_stack(-SLOT_BYTES);
+        self.assembler.enter_called(TOP_SLOT);
         for register in CALLEE_SAVED {
             self.assembler.push(*register);
         }
@@ -130,22 +117,23 @@ impl Code {
     /// `x30`, on top of the code's stack.
     pub fn enter_routine(&mut self) {
         if self.stack == Stack::Thread {
-            self.assembler.enter_called();
+            self.assembler.add_stack(-SLOT_BYTES);
+            self.assembler.enter_called(TOP_SLOT);
             return;
         }
         self.assembler.add_immediate(FRAME, -WORD_BYTES);
-        self.raw(STORE_RETURN_ADDRESS);
+        self.assembler.enter_called(TOP_WORD);
     }
 
     /// Returns to the address on top of the code's stack, taking it off.
     pub fn return_from_routine(&mut self) {
         if self.stack == Stack::Thread {
-            self.assembler.return_();
+            self.return_from_the_thread_s_stack();
             return;
         }
-        self.raw(LOAD_RETURN_ADDRESS);
+        self.assembler.restore_return_address(TOP_WORD);
         self.assembler.add_immediate(FRAME, WORD_BYTES);
-        self.raw(RETURN);
+        self.assembler.return_();
     }
 
     /// `ANSWER :=` what leaf `index` answers to `first`, 0 and `third`.
@@ -169,6 +157,13 @@ impl Code {
         for register in CALLEE_SAVED.iter().rev() {
             self.assembler.pop(*register);
         }
+        self.return_from_the_thread_s_stack();
+    }
+
+    /// Returns to the address in the slot `sp` is at, taking it off.
+    fn return_from_the_thread_s_stack(&mut self) {
+        self.assembler.restore_return_address(TOP_SLOT);
+        self.assembler.add_stack(SLOT_BYTES);
         self.assembler.return_();
     }
 }

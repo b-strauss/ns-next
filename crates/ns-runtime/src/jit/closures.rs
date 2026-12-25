@@ -211,6 +211,7 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
         word,
     });
     let divorce = Heap::machine_divorce(body.argument_count);
+    let window_end = body.window_end;
     let writes_flags = matches!(body.role, BodyRole::Method | BodyRole::Factory);
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -235,8 +236,11 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
     );
     // The twin runs without the raw area, which goes with the transfer: a
     // value only a raw slot held is in no register the twin reads
-    // (`represent::keeps`; `r[vm.machine.raw-area]`).
-    macro_assembler.release_raw_area();
+    // (`represent::keeps`; `r[vm.machine.raw-area]`). Its frame ends with the
+    // body's window, where its code has the stack pointer stand.
+    if macro_assembler.frame_layout().extent != u32::from(window_end) {
+        macro_assembler.stand_after(i32::from(window_end));
+    }
     let frame = roles.frame;
     let nil = Heap::machine_layout().nil_word;
     // A debug build, whose lean prologue writes the reified word nil,

@@ -21,8 +21,8 @@
 //! (docs/design/execution.md, "Executable memory"); `CodeZone::enter` runs
 //! it, and it calls Rust back through the zone's leaf shim. Before it
 //! enters, the JIT asks `native_stack::remaining_bytes` whether the
-//! running thread's stack has room for the return addresses of compiled
-//! frames, and before it makes a zone at all, it asks
+//! running thread's stack has room for the leaves the code calls, whose
+//! frames lie on the activation stack, and before it makes a zone at all, it asks
 //! `shadow_stack::refuses_rewritten_returns` whether the process may leave
 //! frames otherwise than by their returns.
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -43,9 +43,7 @@ use std::ops::Range;
 use std::ptr::NonNull;
 
 pub use cage::{CAGE_GRANULARITY, Cage};
-pub use code_zone::{
-    CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, LEAF_STACK_POINTER_WORD, Leaf,
-};
+pub use code_zone::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
 pub use in_place::{SharedWords, WordsPage};
 use page_map::PageMap;
 pub use random::{RandomError, fill_random};

@@ -331,9 +331,7 @@ pub(crate) struct Allocation {
     /// register (`Location::RawSlot`), by its id, `None` for a value never
     /// stored.
     pub(crate) raw_slot_of: Vec<Option<u16>>,
-    /// The raw area's size in words: one past the highest slot, rounded
-    /// up to an even count, so that the native stack stays aligned to 16
-    /// bytes below it.
+    /// The raw area's size in words: one past the highest slot.
     pub(crate) raw_slots: u16,
     /// Each back edge's poll, by its position: every value live there, as
     /// a frame going back into the code at the poll after its safepoint
@@ -672,7 +670,7 @@ fn allocate_with<const FLOATS: bool>(
     );
     let used = u16::try_from(allocator.slot_users.len())
         .expect("internal: a raw area's slots are counted in 16 bits");
-    allocator.allocation.raw_slots = used.next_multiple_of(2);
+    allocator.allocation.raw_slots = used;
     allocator.allocation
 }
 

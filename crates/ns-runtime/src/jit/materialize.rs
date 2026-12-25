@@ -1,11 +1,12 @@
 //! The exit that materializes (`docs/design/execution.md`, "The exit
 //! materializes"): a frame machine code pushed holds only the receiver and
-//! the current class its call wrote, and its return address on the native
-//! stack names the send it was pushed for. Before any exit reaches the run
-//! loop, `walk_exit` steps from the innermost frame to its caller
+//! the current class its call wrote, and its return address, past its
+//! arguments, names the send it was pushed for. Before any exit reaches the
+//! run loop, `walk_exit` steps from the innermost frame to its caller
 //! (`caller_of`) down to the stretch's entry frame, the one the run loop
 //! entered machine code at or an interpreter's send called, reading each
-//! return address on the native stack; `materialize_frame` then writes the
+//! return address where its frame keeps it (`return_address_place`);
+//! `materialize_frame` then writes the
 //! frames it found, outermost first, and `materialize_innermost` writes the
 //! innermost frame, the one the exit left. Each is the stack's as soon as
 //! it is written, so that each reads as an interpreted frame word for
@@ -59,14 +60,12 @@ pub(crate) struct Walk {
 }
 
 /// What the exit's walk found (`walk_exit`), Rust's alone: the frames below
-/// the innermost, outermost last; where the innermost lies, or the callee
-/// a refused call never pushed; and the innermost frame's raw area, copied
-/// while it is there (`r[vm.machine.raw-area]`).
+/// the innermost, outermost last; and where the innermost lies, or the
+/// callee a refused call never pushed.
 #[derive(Default)]
 pub(crate) struct RawWalk {
     frames: Vec<WalkedFrame>,
     innermost_registers: StackPosition,
-    innermost: Vec<u64>,
 }
 
 /// A compiled frame the exit's walk stepped to from its callee's.
@@ -74,8 +73,6 @@ pub(crate) struct RawWalk {
 struct WalkedFrame {
     /// Where its register 0 lies.
     registers: StackPosition,
-    /// Where its raw area begins on the native stack.
-    raw_area: u64,
     /// The address the call it made returns to, and that call.
     return_address: u64,
     call: ReturnCall,
@@ -86,8 +83,8 @@ struct WalkedFrame {
 /// (`docs/design/execution.md`, "The exit materializes"). A callee lies on
 /// the slots its call placed its arguments on -- a send's, an
 /// initializer invocation's, whatever the level its decision passed on to
-/// takes of them, or those above the window (`sends::call_slots`) --, which
-/// a call inside an inlined scope numbers from the scope's own register 0;
+/// takes of them, or those above the window (`sends::call_slots`) --, or
+/// past the caller's raw area (`ReturnCall::callee_register`);
 /// `past_slots` a block a closure stub laid past them
 /// (`targets::ClosureStub`). The callee need not have been pushed: a
 /// refused call's is where the frame register stood when it was refused.
@@ -98,11 +95,19 @@ pub(crate) fn caller_of(
     call: &ReturnCall,
 ) -> StackPosition {
     let shift = if past_slots { call.argument_count } else { 0 };
-    let register = u32::from(call.scope_offset) + u32::from(call.argument_base) + u32::from(shift);
+    let register = call.callee_register + u32::from(shift);
     let Some(caller) = callee.base_of_register(register) else {
         unreachable!("internal: a callee lies above its caller's slots");
     };
     caller
+}
+
+/// Where the frame whose register 0 lies at `registers` and whose body takes
+/// `arguments` arguments keeps its return address while its machine code
+/// runs: its header's first word, right past the arguments.
+#[inline(always)]
+pub(crate) fn return_address_place(registers: StackPosition, arguments: u16) -> StackPosition {
+    registers.register(u32::from(arguments))
 }
 
 /// A frame of optimized code a collection's exit left: the frame, and the
@@ -201,82 +206,67 @@ fn note_out_for_a_collection(
     mutator.jit.owed_after_exit.push(owed);
 }
 
-/// `Leaf::WalkExit`: the walk of an exit that left at `stack_pointer` --
-/// the exiting frame's raw area, if it has one, begins there -- with
-/// `kind_word`, the exit's kind and above it the raw area's words
-/// (`macro_assembler::exit_kind_word`), which the stub wrote without them
-/// into the block, and the frame register at `frame_address`: the
-/// innermost frame's register 0, or, for a refused call, that of the
-/// callee it did not push. Copies the innermost raw area, and steps from
-/// that frame to its caller (`caller_of`) until it stands at the stretch's
-/// entry frame. Each frame's return address and raw area are read on the
-/// native stack, the next one's above them. Answers 0 when the entry
-/// stub's frame exited with nothing above it, which the run loop pushed and
-/// so is the interpreter's already; otherwise one past the frames found,
+/// `Leaf::WalkExit`: the walk of an exit that left with the frame register
+/// at `frame_address`: the innermost frame's register 0, or, for a refused
+/// call, that of the callee it did not push. Steps from that frame to its
+/// caller (`caller_of`) until it stands at the stretch's entry frame. Each
+/// frame's return address is read where the frame keeps it, and a refused
+/// call's, which no frame keeps, where the stub put it
+/// (`BlockWord::RefusedReturnAddress`). Answers one past the frames found,
 /// which the stub has materialized one by one (`materialize_frame`) before
 /// the innermost.
-pub(crate) fn walk_exit(
-    mutator: &mut Mutator<'_>,
-    stack_pointer: u64,
-    kind_word: u64,
-    frame_address: u64,
-) -> u64 {
-    let raw_words = kind_word >> super::macro_assembler::RAW_WORDS_SHIFT;
+pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     let block = &mutator.jit.block;
-    let saved = block.get(BlockWord::SavedStackPointer.index());
+    #[cfg(test)]
     let entered_by_call = block.get(BlockWord::EnteredByCall.index()) != 0;
-    let word = |address: u64| {
-        let Some(word) = ns_memory::native_stack::machine_word(address) else {
-            unreachable!("internal: a compiled frame's words lie on the native stack");
-        };
-        word
-    };
+    let refused = block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
+    let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
     let Some(innermost) = mutator.heap.position_of_machine_address(frame_address) else {
         unreachable!("internal: a frame's registers lie in the activation stack");
     };
     let entry = entry_registers(mutator);
     #[cfg(test)]
     let lookups_before = mutator.jit.return_lookups.get();
-    let walk = &mut mutator.jit.raw_walk;
-    walk.frames.clear();
-    walk.innermost_registers = innermost;
-    walk.innermost = (0..raw_words)
-        .map(|slot| word(stack_pointer + slot * WORD_BYTES))
-        .collect();
-    let slot_bytes = return_address_bytes();
-    let mut cursor = stack_pointer + raw_words * WORD_BYTES;
+    mutator.jit.raw_walk.frames.clear();
+    mutator.jit.raw_walk.innermost_registers = innermost;
     let mut registers = innermost;
-    // A block's prologue refuses a call where the block would lie, a stub
-    // on the send's slots: the exit's address tells the two apart.
-    let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
-    let mut past_slots = registers != entry && mutator.jit.lies_in_a_block(left_at);
+    let word = |mutator: &Mutator<'_>, registers, arguments| {
+        let place = return_address_place(registers, arguments);
+        mutator.heap.walked_word(place)
+    };
+    // The body the exit left, `None` for a call a stub refused. A block's
+    // prologue refuses a call where the block would lie, a stub on the
+    // send's slots: the exit's address tells the two apart.
+    let left = mutator.jit.frame_of_the_body_at(left_at);
+    let mut past_slots = left.is_some_and(|(_, is_block)| is_block);
+    let mut return_address = match left {
+        _ if refused => mutator
+            .jit
+            .block
+            .get(BlockWord::RefusedReturnAddress.index()),
+        Some((arguments, _)) => word(mutator, innermost, arguments),
+        None => unreachable!("internal: an exit but a refused call's leaves an installed body"),
+    };
     while registers != entry {
         assert!(
-            cursor + slot_bytes < saved,
-            "internal: the walk stays below the entry's return address"
+            registers.is_above(entry),
+            "internal: the walk ends at the stretch's entry frame"
         );
-        let return_address = word(cursor);
         // The call is found once a frame, here, and handed on to its
         // materialization: an exit walks every compiled frame of its
         // stretch.
         let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
             unreachable!("internal: a compiled frame's return address lies in an installed body");
         };
-        let raw_area = cursor + slot_bytes;
         registers = caller_of(registers, past_slots, &call);
         past_slots = call.from_a_block;
         mutator.jit.raw_walk.frames.push(WalkedFrame {
             registers,
-            raw_area,
             return_address,
             call,
         });
-        cursor = raw_area + u64::from(call.raw_words) * WORD_BYTES;
+        return_address = word(mutator, registers, call.frame_arguments);
     }
-    assert!(
-        cursor + slot_bytes == saved,
-        "internal: the entry's frame returns to the entry stub"
-    );
     #[cfg(test)]
     {
         let walked = mutator.jit.raw_walk.frames.iter();
@@ -285,11 +275,7 @@ pub(crate) fn walk_exit(
             .collect();
         super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
     }
-    let frames = mutator.jit.raw_walk.frames.len() as u64;
-    if frames == 0 && !entered_by_call {
-        return 0;
-    }
-    frames + 1
+    mutator.jit.raw_walk.frames.len() as u64 + 1
 }
 
 /// Where register 0 lies of the frame the stretch began at, from the block's
@@ -306,19 +292,8 @@ fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
     registers
 }
 
-/// The bytes of a word of a raw area, and of the activation stack.
+/// The bytes of a word of the activation stack.
 const WORD_BYTES: u64 = 8;
-
-/// The bytes of a return address on the native stack, the host
-/// convention's stack slot.
-fn return_address_bytes() -> u64 {
-    crate::reach::record(crate::reach::Reach::Platform);
-    u64::from(
-        super::macro_assembler::Abi::host()
-            .stack_slot_bytes()
-            .unsigned_abs(),
-    )
-}
 
 /// The copy of optimized code a frame of `installed` runs, and what the
 /// frame is at `address` of its code: where the value of the call it made
@@ -364,8 +339,6 @@ pub(crate) struct LeftFrame<'left> {
     pub(crate) installed: &'left Installed,
     pub(crate) copy: &'left OptimizedMetadata,
     pub(crate) header: FrameHeader,
-    /// The words of its raw area, the first slot's first.
-    pub(crate) raw_area: &'left [u64],
     /// Whether the blocks its code did not make stay unmade, because the
     /// frame may go back into the code (`JitState::deferred_blocks`).
     pub(crate) defers_blocks: bool,
@@ -412,23 +385,24 @@ struct Doubles {
 /// Reads the places of a frame of optimized code. The one function that
 /// says where each kind of place is, a machine register in the area the
 /// exit stub saved them in (`SavedRegisters`).
-struct Places<'left> {
+struct Places {
     register_base: StackPosition,
-    raw_area: &'left [u64],
+    /// Where the frame's raw area begins, past its registers.
+    raw_area: StackPosition,
     doubles: Doubles,
 }
 
-impl Places<'_> {
+impl Places {
     fn read(&mut self, mutator: &Mutator<'_>, place: DescribedPlace) -> Held {
         let word = |slot: FrameSlot| {
             let slot = self.register_base.register(u32::from(slot.0));
             mutator.heap.walked_word(slot)
         };
         let raw = |slot: u16| {
-            let Some(bits) = self.raw_area.get(usize::from(slot)) else {
-                unreachable!("internal: a raw slot lies in its frame's raw area");
-            };
-            (DoubleAt::Slot(slot), *bits)
+            let bits = mutator
+                .heap
+                .walked_word(self.raw_area.register(u32::from(slot)));
+            (DoubleAt::Slot(slot), bits)
         };
         let float_register = |number: u8| {
             let bits = mutator.jit.block.get(SavedRegisters::word_of_float(number));
@@ -522,7 +496,8 @@ struct ScopeRead<'left> {
 /// (`r[vm.heap.old-allocations-born-remembered]`).
 ///
 /// Without a result, a frame that waits for a call's value has its callee
-/// laid from the call's arguments on, whose frame no word is written into.
+/// laid from the call's arguments on, or past its raw area, whose frame no
+/// word is written into.
 pub(crate) fn rebuild<'gc>(
     mutator: &mut Mutator<'gc>,
     left: &LeftFrame<'_>,
@@ -533,7 +508,7 @@ pub(crate) fn rebuild<'gc>(
     let register_base = left.frame.register_base(argument_count);
     let mut places = Places {
         register_base,
-        raw_area: left.raw_area,
+        raw_area: register_base.register(left.installed.layout.raw_start),
         doubles: Doubles::default(),
     };
     let scopes: Vec<ScopeRead<'_>> = point
@@ -618,7 +593,11 @@ pub(crate) fn rebuild<'gc>(
     }
     written.sort_unstable();
     let innermost_scope = &scopes[0];
-    let callee_from = (point.result != ResultKind::None && result.is_none()).then(|| {
+    let waits = point.result != ResultKind::None && result.is_none();
+    // Past a raw area lies the callee, and nothing but the frame's own words
+    // before it: the arguments' slots hold copies the send needs no more.
+    let past_the_raw_area = left.installed.layout.callee_past_the_raw_area();
+    let callee_from = (waits && past_the_raw_area.is_none()).then(|| {
         callee_of_call(
             innermost_scope.code,
             innermost_scope.program_counter,
@@ -650,7 +629,7 @@ pub(crate) fn rebuild<'gc>(
     if left.defers_blocks {
         defer_blocks(mutator, blocks);
     } else {
-        make_blocks(mutator, &blocks, callee_from.is_some());
+        make_blocks(mutator, &blocks, waits);
     }
     let mut program_counter = innermost_scope.program_counter;
     if let (Some(result), ResultKind::Tagged(register)) = (result, point.result) {
@@ -1157,7 +1136,7 @@ pub(crate) fn machine_frame(
         optimized: _,
         index: _,
         described: _,
-        raw_words: _,
+        layout: _,
         notes_retained,
     } = installed;
     let kind = match (method, code.kind) {
@@ -1388,8 +1367,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         unreachable!("internal: the stub materializes the frames its walk found");
     };
     let WalkedFrame {
-        registers: _,
-        raw_area,
+        registers,
         return_address,
         call,
     } = walked;
@@ -1400,22 +1378,16 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     mutator.jit.walked_optimized = installed.optimized;
     let refused = mutator.jit.raw_walk.frames.is_empty()
         && mutator.jit.block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
+    if refused {
+        let address = return_address_of(return_address);
+        give_back_the_sources(mutator, &installed, (address, &call), registers);
+    }
     let callee = mutator.jit.walk.callee.take();
     if installed.optimized {
-        let raw_area: Vec<u64> = (0..u64::from(installed.raw_words))
-            .map(|slot| {
-                let address = raw_area + slot * WORD_BYTES;
-                let Some(bits) = ns_memory::native_stack::machine_word(address) else {
-                    unreachable!("internal: a raw area lies on the native stack");
-                };
-                bits
-            })
-            .collect();
         rebuild_walked(
             mutator,
             (&installed, return_address_of(return_address)),
             callee,
-            &raw_area,
             (refused, false),
         );
     } else {
@@ -1436,6 +1408,43 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         registers,
         caller: Heap::physical_frame_of(sender),
     });
+}
+
+/// Puts back what a refused call wrote over in the frame whose register 0
+/// lies at `registers`, before the interpreter runs the send again: the call
+/// itself wrote its return address past the send's slots, and a closure stub
+/// the block's arguments, where an argument the send copies from -- a value
+/// a setter's argument left there -- may lie. Every argument is in its slot,
+/// which no other argument is copied from
+/// (`r[bytecode.register.argument-window]`), so that each source takes its
+/// value back from there; every other register past the slots is dead
+/// (`r[vm.compiler.argument-slots-top-live-registers]`), and the send's
+/// receiver never lies there (`sends::send_public`).
+fn give_back_the_sources(
+    mutator: &mut Mutator<'_>,
+    installed: &Installed,
+    (address, call): (usize, &ReturnCall),
+    registers: StackPosition,
+) {
+    let running = mutator.jit.running_at(installed, address);
+    let instruction = running.code.instruction(call.program_counter as usize);
+    let Some((argument_base, sources)) = instruction.argument_slots() else {
+        return;
+    };
+    let offset = running
+        .inlined
+        .as_ref()
+        .map_or(0, |inlined| inlined.scope().offset);
+    let scope = registers.register(u32::from(offset));
+    let past = usize::from(argument_base) + sources.len();
+    for (slot, source) in (argument_base..).zip(sources) {
+        if usize::from(*source) >= past {
+            let bits = mutator.heap.walked_word(scope.register(u32::from(slot)));
+            mutator
+                .heap
+                .set_walked_word(scope.register(u32::from(*source)), bits);
+        }
+    }
 }
 
 /// The frame of baseline code a walk met, stopped at `program_counter`: the
@@ -1461,17 +1470,15 @@ fn write_baseline_frame(
 }
 
 /// The frame of the copy of optimized code `installed` a walk met at
-/// `address`, rebuilt, its raw area `raw_area`: the one `callee` says
-/// machine code pushed, or the stretch's entry frame. `refused` says
-/// whether it runs a send again whose push was refused, `defers_blocks`
-/// whether the blocks it holds stay unmade. Answers how many inlined
-/// scopes the frame stood for (`inlined_depth`), which the depth count
-/// lacks unless a call inside one of them counted them.
+/// `address`, rebuilt: the one `callee` says machine code pushed, or the
+/// stretch's entry frame. `refused` says whether it runs a send again whose
+/// push was refused, `defers_blocks` whether the blocks it holds stay unmade.
+/// Answers how many inlined scopes the frame stood for (`inlined_depth`), which
+/// the depth count lacks unless a call inside one of them counted them.
 fn rebuild_walked(
     mutator: &mut Mutator<'_>,
     (installed, address): (&Installed, usize),
     callee: Option<Callee>,
-    raw_area: &[u64],
     (refused, defers_blocks): (bool, bool),
 ) -> i64 {
     mutator.jit.statistics.optimized_frames_materialized += 1;
@@ -1496,7 +1503,6 @@ fn rebuild_walked(
         installed,
         copy: &copy,
         header,
-        raw_area,
         defers_blocks,
     };
     let _ = rebuild(mutator, &left, &point, None);
@@ -1536,20 +1542,17 @@ pub(crate) fn materialize_innermost(
         };
         mutator.jit.walked_optimized = installed.optimized;
         if installed.optimized {
-            let raw_area = std::mem::take(&mut mutator.jit.raw_walk.innermost);
             let defers_blocks = defers_the_poll_s_blocks(mutator, kind, address);
             let inlined = rebuild_walked(
                 mutator,
                 (&installed, address),
                 Some(callee),
-                &raw_area,
                 (false, defers_blocks),
             );
             // Its scopes are activations from here on, counted as the
             // interpreter's pushes count them. A call inside one counted
             // them already (`BodyAssembler::call_send`).
             mutator.heap.adjust_counted_depth(inlined);
-            mutator.jit.raw_walk.innermost = raw_area;
         } else {
             write_baseline_frame(mutator, &installed, program_counter, Some(callee));
         }
@@ -1584,7 +1587,6 @@ pub(crate) fn materialize_at_entry(
     let frame = Heap::physical_frame_of(entry);
     note_thrown_out(mutator, (&installed, &copy), &point, frame);
     let inlined = inlined_depth(&point);
-    let raw_area = std::mem::take(&mut mutator.jit.raw_walk.innermost);
     let left = LeftFrame {
         frame,
         installed: &installed,
@@ -1594,11 +1596,9 @@ pub(crate) fn materialize_at_entry(
         } else {
             FrameHeader::Written
         },
-        raw_area: &raw_area,
         defers_blocks: defers_the_poll_s_blocks(mutator, kind, address),
     };
     let _ = rebuild(mutator, &left, &point, None);
-    mutator.jit.raw_walk.innermost = raw_area;
     if inlined == 0 {
         return None;
     }

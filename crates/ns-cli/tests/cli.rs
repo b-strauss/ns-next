@@ -1949,120 +1949,120 @@ const A_CONSTANT_METHOD: &str = indoc! {"
 /// The listing of `answer`'s baseline code in a build with debug
 /// assertions, which checks every register it reads for the dead word.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=576
+const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=640
     +0x0000  mov r11,[r14+58h]
     +0x0004  mov rcx,[r11+8]
     +0x0008  cmp rcx,[r11+10h]
-    +0x000c  jae +0x00d1
+    +0x000c  jae +0x00d8
     +0x0012  mov rax,rbx
     +0x0015  add rax,0FFFFFFFFFFFFFF88h
     +0x0019  cmp rax,[r11+18h]
-    +0x001d  jb +0x00e9
+    +0x001d  jb +0x00f0
     +0x0023  add rcx,1
     +0x0027  mov [r11+8],rcx
-    +0x002b  mov [rbx-8],rsi
-    +0x002f  mov [rbx-10h],rdi
-    +0x0033  mov rdx,2F56AF56Eh
-    +0x003d  mov [rbx-70h],rdx
-    +0x0041  mov qword ptr [rbx-20h],2
-    +0x0049  mov qword ptr [rbx-68h],9
-    +0x0051  mov r11,[r14+58h]
-    +0x0055  mov rdx,[r11+70h]
-    +0x0059  add rdx,1
-    +0x005d  and rdx,3FFFFFFFh
-    +0x0064  mov [r11+70h],rdx
-    +0x0068  shl rdx,1Fh
-    +0x006c  mov ecx,28000001h
-    +0x0071  add rdx,rcx
-    +0x0074  mov [rbx-28h],rdx
-    +0x0078  mov r11,[data+0x0010]
-    +0x007f  sub qword ptr [r11],2
-    +0x0083  jl +0x016c
+    +0x002b  lea rsp,[rbx-70h]
+    +0x002f  mov [rbx-8],rsi
+    +0x0033  mov [rbx-10h],rdi
+    +0x0037  mov rdx,2F56AF56Eh
+    +0x0041  mov [rbx-70h],rdx
+    +0x0045  mov qword ptr [rbx-20h],2
+    +0x004d  mov qword ptr [rbx-68h],9
+    +0x0055  mov r11,[r14+58h]
+    +0x0059  mov rdx,[r11+70h]
+    +0x005d  add rdx,1
+    +0x0061  and rdx,3FFFFFFFh
+    +0x0068  mov [r11+70h],rdx
+    +0x006c  shl rdx,1Fh
+    +0x0070  mov ecx,28000001h
+    +0x0075  add rdx,rcx
+    +0x0078  mov [rbx-28h],rdx
+    +0x007c  mov r11,[data+0x0010]
+    +0x0083  sub qword ptr [r11],2
+    +0x0087  jl +0x01bd
   @0  stmt 0  LoadLiteral r14, 42
-    +0x0089  mov ecx,151h
-    +0x008e  mov [rbx-70h],rcx
+    +0x008d  mov ecx,151h
+    +0x0092  mov [rbx-70h],rcx
   @1  stmt 0  Return r14
-    +0x0092  mov rax,[rbx-70h]
-    +0x0096  mov r11,2F56AF56Eh
-    +0x00a0  cmp rax,r11
-    +0x00a3  je +0x01cc
-    +0x00a9  mov r11,[r14+58h]
-    +0x00ad  mov rcx,[r11+8]
-    +0x00b1  add rcx,0FFFFFFFFFFFFFFFFh
-    +0x00b5  mov [r11+8],rcx
-    +0x00b9  ret
+    +0x0096  mov rax,[rbx-70h]
+    +0x009a  mov r11,2F56AF56Eh
+    +0x00a4  cmp rax,r11
+    +0x00a7  je +0x021b
+    +0x00ad  mov r11,[r14+58h]
+    +0x00b1  mov rcx,[r11+8]
+    +0x00b5  add rcx,0FFFFFFFFFFFFFFFFh
+    +0x00b9  mov [r11+8],rcx
+    +0x00bd  lea rsp,[rbx]
+    +0x00c0  ret
   out of line
-    +0x00ba  mov r9,[data+0x0000]
-    +0x00c1  mov rcx,[data+0x0008]
-    +0x00c8  lea r10,[+0x0000]
-    +0x00cf  jmp rcx  ; stub dispatching-stub
-    +0x00d1  lea rdx,[+0x00d8]
-    +0x00d8  mov eax,3
-    +0x00dd  mov ecx,1
-    +0x00e2  mov r11,[r14+60h]
-    +0x00e6  jmp r11  ; exit push-refused @1
-    +0x00e9  push r11
-    +0x00eb  push rcx
-    +0x00ec  push rsi
-    +0x00ed  push rdi
-    +0x00ee  push r9
-    +0x00f0  push r10
-    +0x00f2  push r12
-    +0x00f4  mov [r14+70h],rsp
-    +0x00f8  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x00fc  lea rsp,[rsp-30h]
-    +0x0101  mov [rsp],rax
-    +0x0105  mov r8,[rsp]
-    +0x0109  mov r9d,0
-    +0x010f  mov qword ptr [rsp+20h],0
-    +0x0118  mov rcx,r14
-    +0x011b  mov edx,11h
-    +0x0120  mov r11,[r14+8]
-    +0x0124  call r11  ; leaf grow-stack
-    +0x0127  mov rsp,[r14+70h]
-    +0x012b  mov rdx,2F56AF56Eh
-    +0x0135  mov r8,2F56AF56Eh
-    +0x013f  pop r12
-    +0x0141  pop r10
-    +0x0143  pop r9
-    +0x0145  pop rdi
-    +0x0146  pop rsi
-    +0x0147  pop rcx
-    +0x0148  pop r11
-    +0x014a  cmp rax,0
-    +0x014e  je +0x0023
-    +0x0154  lea rdx,[+0x015b]
-    +0x015b  mov eax,3
-    +0x0160  mov ecx,0
-    +0x0165  mov r11,[r14+60h]
-    +0x0169  jmp r11  ; exit push-refused @0
-    +0x016c  mov [r14+70h],rsp
-    +0x0170  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x0174  lea rsp,[rsp-30h]
-    +0x0179  mov [rsp],r11
-    +0x017d  mov [rsp+8],rbx
-    +0x0182  mov r8,[rsp]
-    +0x0186  mov r9,[rsp+8]
-    +0x018b  lea r11,[+0x0192]
-    +0x0192  mov [rsp+20h],r11
-    +0x0197  mov rcx,r14
-    +0x019a  mov edx,14h
-    +0x019f  mov r11,[r14+8]
-    +0x01a3  call r11  ; leaf entry-budget
-    +0x01a6  mov rsp,[r14+70h]
-    +0x01aa  cmp rax,0
-    +0x01ae  je +0x0089
-    +0x01b4  lea rdx,[+0x01bb]
-    +0x01bb  mov eax,6
-    +0x01c0  mov ecx,0
-    +0x01c5  mov r11,[r14+60h]
-    +0x01c9  jmp r11  ; exit budget-spent @0
-    +0x01cc  mov qword ptr [r14+0F0h],0Eh
-    +0x01d7  lea rdx,[+0x01de]
-    +0x01de  mov eax,2
-    +0x01e3  mov ecx,1
-    +0x01e8  mov r11,[r14+60h]
-    +0x01ec  jmp r11  ; exit dead-register @1
+    +0x00c1  mov r9,[data+0x0000]
+    +0x00c8  mov rcx,[data+0x0008]
+    +0x00cf  lea r10,[+0x0000]
+    +0x00d6  jmp rcx  ; stub dispatching-stub
+    +0x00d8  lea rdx,[+0x00df]
+    +0x00df  mov eax,3
+    +0x00e4  mov ecx,1
+    +0x00e9  mov r11,[r14+60h]
+    +0x00ed  jmp r11  ; exit push-refused @1
+    +0x00f0  mov [r14+188h],r11
+    +0x00f7  mov [r14+138h],rcx
+    +0x00fe  mov [r14+160h],rsi
+    +0x0105  mov [r14+168h],rdi
+    +0x010c  mov [r14+178h],r9
+    +0x0113  mov [r14+180h],r10
+    +0x011a  mov [r14+190h],r12
+    +0x0121  mov [r14+70h],rsp
+    +0x0125  mov rsp,[r14+0D0h]
+    +0x012c  mov [rsp],rax
+    +0x0130  mov r8,[rsp]
+    +0x0134  mov r9d,0
+    +0x013a  mov qword ptr [rsp+20h],0
+    +0x0143  mov rcx,r14
+    +0x0146  mov edx,11h
+    +0x014b  mov r11,[r14+8]
+    +0x014f  call r11  ; leaf grow-stack
+    +0x0152  mov rsp,[r14+70h]
+    +0x0156  mov rdx,2F56AF56Eh
+    +0x0160  mov r8,2F56AF56Eh
+    +0x016a  mov r11,[r14+188h]
+    +0x0171  mov rcx,[r14+138h]
+    +0x0178  mov rsi,[r14+160h]
+    +0x017f  mov rdi,[r14+168h]
+    +0x0186  mov r9,[r14+178h]
+    +0x018d  mov r10,[r14+180h]
+    +0x0194  mov r12,[r14+190h]
+    +0x019b  cmp rax,0
+    +0x019f  je +0x0023
+    +0x01a5  lea rdx,[+0x01ac]
+    +0x01ac  mov eax,3
+    +0x01b1  mov ecx,0
+    +0x01b6  mov r11,[r14+60h]
+    +0x01ba  jmp r11  ; exit push-refused @0
+    +0x01bd  mov [r14+70h],rsp
+    +0x01c1  mov rsp,[r14+0D0h]
+    +0x01c8  mov [rsp],r11
+    +0x01cc  mov [rsp+8],rbx
+    +0x01d1  mov r8,[rsp]
+    +0x01d5  mov r9,[rsp+8]
+    +0x01da  lea r11,[+0x01e1]
+    +0x01e1  mov [rsp+20h],r11
+    +0x01e6  mov rcx,r14
+    +0x01e9  mov edx,14h
+    +0x01ee  mov r11,[r14+8]
+    +0x01f2  call r11  ; leaf entry-budget
+    +0x01f5  mov rsp,[r14+70h]
+    +0x01f9  cmp rax,0
+    +0x01fd  je +0x008d
+    +0x0203  lea rdx,[+0x020a]
+    +0x020a  mov eax,6
+    +0x020f  mov ecx,0
+    +0x0214  mov r11,[r14+60h]
+    +0x0218  jmp r11  ; exit budget-spent @0
+    +0x021b  mov qword ptr [r14+0F0h],0Eh
+    +0x0226  lea rdx,[+0x022d]
+    +0x022d  mov eax,2
+    +0x0232  mov ecx,1
+    +0x0237  mov r11,[r14+60h]
+    +0x023b  jmp r11  ; exit dead-register @1
 data:
     data+0x0000  dispatching rows
     data+0x0008  dispatching tail
@@ -2073,96 +2073,96 @@ data:
 /// The listing of `answer`'s baseline code in a build without debug
 /// assertions.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=448
+const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=512
     +0x0000  mov r11,[r14+58h]
     +0x0004  mov rcx,[r11+8]
     +0x0008  cmp rcx,[r11+10h]
-    +0x000c  jae +0x0079
+    +0x000c  jae +0x0080
     +0x0012  mov rax,rbx
     +0x0015  add rax,0FFFFFFFFFFFFFF88h
     +0x0019  cmp rax,[r11+18h]
-    +0x001d  jb +0x0091
+    +0x001d  jb +0x0098
     +0x0023  add rcx,1
     +0x0027  mov [r11+8],rcx
-    +0x002b  mov [rbx-8],rsi
-    +0x002f  mov [rbx-10h],rdi
-    +0x0033  mov r11,[data+0x0010]
-    +0x003a  sub qword ptr [r11],2
-    +0x003e  jl +0x0100
+    +0x002b  lea rsp,[rbx-70h]
+    +0x002f  mov [rbx-8],rsi
+    +0x0033  mov [rbx-10h],rdi
+    +0x0037  mov r11,[data+0x0010]
+    +0x003e  sub qword ptr [r11],2
+    +0x0042  jl +0x0151
   @0  stmt 0  LoadLiteral r14, 42
-    +0x0044  mov ecx,151h
-    +0x0049  mov [rbx-70h],rcx
+    +0x0048  mov ecx,151h
+    +0x004d  mov [rbx-70h],rcx
   @1  stmt 0  Return r14
-    +0x004d  mov rax,[rbx-70h]
-    +0x0051  mov r11,[r14+58h]
-    +0x0055  mov rcx,[r11+8]
-    +0x0059  add rcx,0FFFFFFFFFFFFFFFFh
-    +0x005d  mov [r11+8],rcx
-    +0x0061  ret
+    +0x0051  mov rax,[rbx-70h]
+    +0x0055  mov r11,[r14+58h]
+    +0x0059  mov rcx,[r11+8]
+    +0x005d  add rcx,0FFFFFFFFFFFFFFFFh
+    +0x0061  mov [r11+8],rcx
+    +0x0065  lea rsp,[rbx]
+    +0x0068  ret
   out of line
-    +0x0062  mov r9,[data+0x0000]
-    +0x0069  mov rcx,[data+0x0008]
-    +0x0070  lea r10,[+0x0000]
-    +0x0077  jmp rcx  ; stub dispatching-stub
-    +0x0079  lea rdx,[+0x0080]
-    +0x0080  mov eax,3
-    +0x0085  mov ecx,1
-    +0x008a  mov r11,[r14+60h]
-    +0x008e  jmp r11  ; exit push-refused @1
-    +0x0091  push r11
-    +0x0093  push rcx
-    +0x0094  push rsi
-    +0x0095  push rdi
-    +0x0096  push r9
-    +0x0098  push r10
-    +0x009a  push r12
-    +0x009c  mov [r14+70h],rsp
-    +0x00a0  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x00a4  lea rsp,[rsp-30h]
-    +0x00a9  mov [rsp],rax
-    +0x00ad  mov r8,[rsp]
-    +0x00b1  mov r9d,0
-    +0x00b7  mov qword ptr [rsp+20h],0
-    +0x00c0  mov rcx,r14
-    +0x00c3  mov edx,11h
-    +0x00c8  mov r11,[r14+8]
-    +0x00cc  call r11  ; leaf grow-stack
-    +0x00cf  mov rsp,[r14+70h]
-    +0x00d3  pop r12
-    +0x00d5  pop r10
-    +0x00d7  pop r9
-    +0x00d9  pop rdi
-    +0x00da  pop rsi
-    +0x00db  pop rcx
-    +0x00dc  pop r11
-    +0x00de  cmp rax,0
-    +0x00e2  je +0x0023
-    +0x00e8  lea rdx,[+0x00ef]
-    +0x00ef  mov eax,3
-    +0x00f4  mov ecx,0
-    +0x00f9  mov r11,[r14+60h]
-    +0x00fd  jmp r11  ; exit push-refused @0
-    +0x0100  mov [r14+70h],rsp
-    +0x0104  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x0108  lea rsp,[rsp-30h]
-    +0x010d  mov [rsp],r11
-    +0x0111  mov [rsp+8],rbx
-    +0x0116  mov r8,[rsp]
-    +0x011a  mov r9,[rsp+8]
-    +0x011f  lea r11,[+0x0126]
-    +0x0126  mov [rsp+20h],r11
-    +0x012b  mov rcx,r14
-    +0x012e  mov edx,14h
-    +0x0133  mov r11,[r14+8]
-    +0x0137  call r11  ; leaf entry-budget
-    +0x013a  mov rsp,[r14+70h]
-    +0x013e  cmp rax,0
-    +0x0142  je +0x0044
-    +0x0148  lea rdx,[+0x014f]
-    +0x014f  mov eax,6
-    +0x0154  mov ecx,0
-    +0x0159  mov r11,[r14+60h]
-    +0x015d  jmp r11  ; exit budget-spent @0
+    +0x0069  mov r9,[data+0x0000]
+    +0x0070  mov rcx,[data+0x0008]
+    +0x0077  lea r10,[+0x0000]
+    +0x007e  jmp rcx  ; stub dispatching-stub
+    +0x0080  lea rdx,[+0x0087]
+    +0x0087  mov eax,3
+    +0x008c  mov ecx,1
+    +0x0091  mov r11,[r14+60h]
+    +0x0095  jmp r11  ; exit push-refused @1
+    +0x0098  mov [r14+188h],r11
+    +0x009f  mov [r14+138h],rcx
+    +0x00a6  mov [r14+160h],rsi
+    +0x00ad  mov [r14+168h],rdi
+    +0x00b4  mov [r14+178h],r9
+    +0x00bb  mov [r14+180h],r10
+    +0x00c2  mov [r14+190h],r12
+    +0x00c9  mov [r14+70h],rsp
+    +0x00cd  mov rsp,[r14+0D0h]
+    +0x00d4  mov [rsp],rax
+    +0x00d8  mov r8,[rsp]
+    +0x00dc  mov r9d,0
+    +0x00e2  mov qword ptr [rsp+20h],0
+    +0x00eb  mov rcx,r14
+    +0x00ee  mov edx,11h
+    +0x00f3  mov r11,[r14+8]
+    +0x00f7  call r11  ; leaf grow-stack
+    +0x00fa  mov rsp,[r14+70h]
+    +0x00fe  mov r11,[r14+188h]
+    +0x0105  mov rcx,[r14+138h]
+    +0x010c  mov rsi,[r14+160h]
+    +0x0113  mov rdi,[r14+168h]
+    +0x011a  mov r9,[r14+178h]
+    +0x0121  mov r10,[r14+180h]
+    +0x0128  mov r12,[r14+190h]
+    +0x012f  cmp rax,0
+    +0x0133  je +0x0023
+    +0x0139  lea rdx,[+0x0140]
+    +0x0140  mov eax,3
+    +0x0145  mov ecx,0
+    +0x014a  mov r11,[r14+60h]
+    +0x014e  jmp r11  ; exit push-refused @0
+    +0x0151  mov [r14+70h],rsp
+    +0x0155  mov rsp,[r14+0D0h]
+    +0x015c  mov [rsp],r11
+    +0x0160  mov [rsp+8],rbx
+    +0x0165  mov r8,[rsp]
+    +0x0169  mov r9,[rsp+8]
+    +0x016e  lea r11,[+0x0175]
+    +0x0175  mov [rsp+20h],r11
+    +0x017a  mov rcx,r14
+    +0x017d  mov edx,14h
+    +0x0182  mov r11,[r14+8]
+    +0x0186  call r11  ; leaf entry-budget
+    +0x0189  mov rsp,[r14+70h]
+    +0x018d  cmp rax,0
+    +0x0191  je +0x0048
+    +0x0197  lea rdx,[+0x019e]
+    +0x019e  mov eax,6
+    +0x01a3  mov ecx,0
+    +0x01a8  mov r11,[r14+60h]
+    +0x01ac  jmp r11  ; exit budget-spent @0
 data:
     data+0x0000  dispatching rows
     data+0x0008  dispatching tail

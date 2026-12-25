@@ -172,8 +172,8 @@ slots at fixed offsets; guards that trap at arithmetic, conditionals and sites
 never executed; versions against deoptimization loops, an abandonment one too,
 the last compiled without traps; the invalidation of copies by an edit, a bulk
 forward and a reclaimed id, what a copy whose key lives relied on kept across a
-full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on
-the geometric mean against `master` ("What speculation moved"). Its third stage,
+full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on the
+geometric mean against `master` ("What speculation moved"). Its third stage,
 inlining, is built (2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of
 snapshots of the body and its callees, by frequency under limits measured;
 type-cases of up to four inlined callees in the cache's order; accessors, quick
@@ -196,12 +196,12 @@ frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
 frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
 fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
-float register between interrupt points and in the frame's raw area on the
-native stack across them, tagged only where a use needs its word, its tagged
-word kept as its shadow; measured -8.82% on the geometric mean against
-`master`, Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80
-+0.2 to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and
-its steady state level ("What unboxed floats moved").
+float register between interrupt points and in the frame's raw area across them,
+tagged only where a use needs its word, its tagged word kept as its shadow;
+measured -8.82% on the geometric mean against `master`, Mandelbrot 74.6%, NBody
+51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2 to +1.3% by the sitting, its
+compiles 1.0% shorter than `master`'s and its steady state level ("What unboxed
+floats moved").
 
 The step of standing optimized frames (above) that lets a block escape
 from an inlined method is road step 9's **fourth stage, inlined
@@ -263,23 +263,23 @@ on-stack replacement moved"; [issue
 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md)). Stage 6
 is all of it on AArch64, on Linux and Apple's platforms, Windows on ARM staying
 interpreted: the AAPCS64 roles mapped one to one from x64's, the return address
-in a 16-byte slot on `sp` behind three operations of the call convention that
-encode on x64 as nothing, `jmp` and `call`, and the suite run under
-`qemu-aarch64` in Docker in the gate group `aarch64`, beside `linux`, both at
-the end of a batch ("Fixed registers and the calling convention", "The native
-stack carries the return addresses", "Tests"); AArch64 is unmeasured, since QEMU
-times nothing ([issue 24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows
-on ARM [issue 25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8
-as a whole, Cog's class, for x64 and arm64, is step 8 of
-[ROADMAP.md](ROADMAP.md). Road step 7 is complete: 7c wrote the contract the JIT
-tiers build to ([execution.md](design/execution.md), "The deoptimization
-contract"). The step between 7 and 8 is built: `Closure>>whileTrue:` and
-`whileFalse:` and `Array>>do:` are Newspeak loops, whose sends the JIT sees
-through ([core-library.md](design/core-library.md), "Real bodies for control
-flow and `do:`"); before the JIT they cost: `bench_do.ns` is 61% slower, Bounce
-17%, CD 3.3%, the geometric mean 4.8%, which the baseline JIT is to recover by
-inlining the loops' sends ([execution.md](design/execution.md), "What Newspeak
-loop bodies moved").
+stored into its frame by the callee's prologue, `sp` on the thread's stack, and
+the suite run under `qemu-aarch64` in Docker in the gate group `aarch64`, beside
+`linux`, both at the end of a batch ("Fixed registers and the calling
+convention", "The return addresses lie in the frames", "Tests"); AArch64 is
+unmeasured, since QEMU times nothing ([issue
+24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows on ARM [issue
+25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8 as a whole,
+Cog's class, for x64 and arm64, is step 8 of [ROADMAP.md](ROADMAP.md). Road step
+7 is complete: 7c wrote the contract the JIT tiers build to
+([execution.md](design/execution.md), "The deoptimization contract"). The step
+between 7 and 8 is built: `Closure>>whileTrue:` and `whileFalse:` and
+`Array>>do:` are Newspeak loops, whose sends the JIT sees through
+([core-library.md](design/core-library.md), "Real bodies for control flow and
+`do:`"); before the JIT they cost: `bench_do.ns` is 61% slower, Bounce 17%, CD
+3.3%, the geometric mean 4.8%, which the baseline JIT is to recover by inlining
+the loops' sends ([execution.md](design/execution.md), "What Newspeak loop
+bodies moved").
 
 7a′, 7b and 7a are built. The register windows overlap, in Cog's layout -- the
 arguments, then the header, then the other registers, the header's words left

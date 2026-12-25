@@ -679,6 +679,28 @@ const INDIRECT_JUMP_EXTENSION: u8 = 4;
 /// Intel SDM Vol. 2B, PUSH—Push Word, Doubleword, or Quadword Onto the Stack.
 const PUSH_REGISTER_BASE: u8 = 0x50;
 
+/// `POP r/m64` (`8F /0`) — into memory, whose base register the pop of the
+/// stack pointer has not changed.
+///
+/// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
+const POP_MEMORY: u8 = 0x8F;
+
+/// The `/0` extension of [`POP_MEMORY`].
+///
+/// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
+const POP_MEMORY_EXTENSION: u8 = 0;
+
+/// `CALL rel32` (`E8 cd`) — near, relative to the next instruction.
+///
+/// Intel SDM Vol. 2A, CALL—Call Procedure.
+const CALL_NEAR: u8 = 0xE8;
+
+/// How far `CallUnentered`'s `call` calls: past the short `jmp` after it,
+/// where the callee returns to, an opcode and a byte's distance.
+///
+/// Intel SDM Vol. 2A, JMP—Jump.
+const JUMP_SHORT_BYTES: i32 = 2;
+
 /// `POP r64` (`58+rd`) — the opcode whose low three bits are the register.
 ///
 /// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
@@ -927,6 +949,18 @@ fn scalar_double(
         opcode,
         float_number(reg_field),
         float_number(rm_field),
+    );
+}
+
+/// `lea target, source`: an address, computed without touching the flags.
+fn load_address(code: &mut Vec<u8>, target: Register, source: Memory) {
+    register_memory(
+        code,
+        true,
+        false,
+        &LOAD_EFFECTIVE_ADDRESS,
+        number(target),
+        source,
     );
 }
 
@@ -1426,19 +1460,55 @@ impl Encoder for X64 {
                 code.push(modrm(MODRM_MODE_REGISTER, TEST_IMMEDIATE_EXTENSION, left));
                 code.extend_from_slice(&right.to_le_bytes());
             }
-            // `call` pushes the return address where `EnterCalled` finds it,
-            // whatever the callee begins with.
-            Operation::CallRegister { target } | Operation::CallUnentered { target } => {
+            Operation::CallRegister { target } => {
                 indirect_branch(code, INDIRECT_CALL_EXTENSION, target);
+            }
+            // The `call` pushes below where the stack pointer stands and the
+            // `pop` takes the word off again, into its place: the place may
+            // lie above words the callee has already, which no stack pointer
+            // may be above for an instant, while a `call` all the same has
+            // the processor's return-address predictor see what the callee's
+            // `ret` returns from; that `ret` lands on the `jmp`, which skips
+            // the `pop` and the jump to the callee.
+            Operation::CallUnentered { target, place } => {
+                assert!(
+                    target != RSP && target != place.base,
+                    "a call's target is no part of its return address's place"
+                );
+                assert!(
+                    place.base != RSP,
+                    "the place is found while the return address is on the stack"
+                );
+                let mut entered = Vec::new();
+                register_memory(
+                    &mut entered,
+                    false,
+                    false,
+                    &[POP_MEMORY],
+                    POP_MEMORY_EXTENSION,
+                    place,
+                );
+                indirect_branch(&mut entered, INDIRECT_JUMP_EXTENSION, target);
+                let skipped = i8::try_from(entered.len()).expect("two instructions are short");
+                code.push(CALL_NEAR);
+                code.extend_from_slice(&JUMP_SHORT_BYTES.to_le_bytes());
+                code.push(JUMP_SHORT);
+                code.extend_from_slice(&skipped.to_le_bytes());
+                code.extend_from_slice(&entered);
             }
             Operation::JumpRegister { target } => {
                 indirect_branch(code, INDIRECT_JUMP_EXTENSION, target);
             }
-            // `call` pushes the return address, which `ret` pops: nothing to
-            // save, and a jump past nothing is a plain jump.
-            Operation::EnterCalled => {}
-            Operation::JumpIntoCalled { target } => {
-                indirect_branch(code, INDIRECT_JUMP_EXTENSION, target);
+            // `call` wrote the return address into its word, where `ret`
+            // finds it: nothing to keep.
+            Operation::EnterCalled { .. } => {}
+            Operation::RestoreReturnAddress { place } => load_address(code, RSP, place),
+            Operation::LoadReturnAddress { target } => {
+                let top = Memory {
+                    base: RSP,
+                    displacement: 0,
+                };
+                register_memory(code, true, false, &MOVE_RM_TO_REGISTER, number(target), top);
             }
             Operation::Push { source } => opcode_register(code, PUSH_REGISTER_BASE, source),
             Operation::Pop { target } => opcode_register(code, POP_REGISTER_BASE, target),
@@ -1449,15 +1519,9 @@ impl Encoder for X64 {
                     base: RSP,
                     displacement: amount,
                 };
-                register_memory(
-                    code,
-                    true,
-                    false,
-                    &LOAD_EFFECTIVE_ADDRESS,
-                    number(RSP),
-                    stack,
-                );
+                load_address(code, RSP, stack);
             }
+            Operation::LoadAddress { target, source } => load_address(code, target, source),
             Operation::LoadCodeAddress { target } => {
                 // `lea target, [rip + 0]`: the displacement counts from the
                 // end of this instruction, so 0 names the next one.

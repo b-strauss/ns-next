@@ -2188,7 +2188,12 @@ band, whatever the damping gives back (`FrameStack::shrink`), and a push
 past it is a growth too, which raises the end again without a commit
 (`FrameStack::grow_to`) -- machine code's push past it calls the growth
 leaf, which does the same and lets the push go on
-(`jit::leaves::grow_stack`). The tables grow only by minting rows
+(`jit::leaves::grow_stack`). Either end lies at least the fault room below the
+committed one (`FrameStack::fault_room`), which code standing on the
+stack may need past its frame ([execution.md](execution.md), "The return
+addresses lie in the frames"); it lies in the stack's headroom, which is
+therefore never less than it and a page, whatever the pair says. The tables
+grow only by minting rows
 between two collections, so their high mark at a collection is their
 peak.
 
@@ -3074,22 +3079,11 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   QEMU; the BSD and Apple AArch64 paths are checked by clippy alone (the
   `memory` gate). The bounds of the running thread's
   native stack are read there too (`native_stack.rs`), for the entry's
-  check of its room ([execution.md](execution.md), "The native stack
-  carries the return addresses"), and the words of the frames machine
-  code pushed, a return address or a raw double, which a leaf walking
-  them reads through `machine_word`: only between the stack pointer of
-  the code's running leaf call and a marker of the innermost
-  `CodeZone::enter`, so that no word of a Rust frame -- the shim's and
-  the leaf's lie below that stack pointer -- is ever read, whoever calls
-  it. The stack pointer is the entry block's word
-  `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
-  to restore its stack pointer from after it, so that the bound costs a
-  leaf call nothing: a marker the shim wrote, a local kept alive across
-  the leaf's call, cost DeltaBlueTon80, whose iterations make 32,000
-  leaf calls each, about 1% in two of three layouts; `EntryBlock::set` refuses that word, so that
-  no safe code moves the bound, and `enter` clears it and puts it back
-  for an entry it runs inside of. It refuses the four words `enter`
-  writes too -- the context, the shim, the leaf table and its length --
+  check of its room ([execution.md](execution.md), "The return addresses
+  lie in the frames"), and what a signal may write below the stack
+  pointer (`signal_frame_bytes`), for the fault room the activation stack
+  keeps committed. `EntryBlock::set` refuses the four words `enter`
+  writes -- the context, the shim, the leaf table and its length --
   which the shim dereferences, so that writing an entry block's words
   is sound whoever writes them; the caller's words name what the JIT's
   own machine code reads, under `CodeZone::enter`'s one trust.

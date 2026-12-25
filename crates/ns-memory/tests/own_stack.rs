@@ -2,8 +2,8 @@
 //! into Rust runs on the thread's: what a processor and an operating system
 //! make of it
 //! (docs/design/execution.md, "Standing optimized frames", decision 3 and
-//! "Conditions"). ns-next's own machine code runs on the thread's stack;
-//! these tests hold what a stack of its own may rely on.
+//! "Conditions"). ns-next's own machine code runs so, its frames on the
+//! activation stack; these tests hold what it relies on.
 //!
 //! On x64 the processor's stack pointer moves onto the own stack
 //! (`own_stack/x64.rs`); on AArch64 it stays on the thread's, and the
@@ -41,10 +41,7 @@ mod windows;
 
 use machine::{ANSWER, BLOCK, KEPT, Machine, SCRATCH};
 
-/// The words of the entry block the code under test uses. The stack
-/// pointer of a leaf call is not stored in the block's own word for it,
-/// `LEAF_STACK_POINTER_WORD`: `native_stack::machine_word` takes that word
-/// for an address on the thread's stack.
+/// The words of the entry block the code under test uses.
 mod word {
     /// The shim's address, which `CodeZone::enter` writes.
     pub const SHIM: usize = 1;
@@ -83,7 +80,7 @@ const PUSHED_WORD: u64 = 0x5EED_0F0A_57AC_C0DE;
 /// The stack the code's frames lie on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stack {
-    /// The thread's, as ns-next's machine code runs today.
+    /// The thread's, for comparison.
     Thread,
     /// The own one, the TEB's limits left naming the thread's.
     Own,
@@ -156,7 +153,7 @@ impl Code {
 
     /// `bytes` in the code's line: `finish` writes them over the zeros the
     /// assembler lays out here.
-    #[cfg(any(windows, target_arch = "aarch64"))]
+    #[cfg(windows)]
     fn raw(&mut self, bytes: &'static [u8]) {
         let label = self.assembler.label();
         self.assembler.bind(label);

@@ -747,6 +747,7 @@ ns-analyzer::syntax_dump formatting_away_an_empty_class_side_leaves_the_abstract
 ns-analyzer::syntax_dump the_editor_verdict_says_whether_the_recovery_kept_its_two_properties
 ns-assembler::aarch64_encodings a_branch_past_a_mebibyte_is_out_of_reach_only_when_conditional
 ns-assembler::aarch64_encodings a_call_into_a_body_saves_the_return_address_itself
+ns-assembler::aarch64_encodings a_call_into_a_body_skips_a_save_far_from_its_base
 ns-assembler::aarch64_encodings a_call_into_a_body_through_a_scratch_register_is_refused
 ns-assembler::aarch64_encodings a_call_into_a_body_through_the_stack_pointer_is_refused
 ns-assembler::aarch64_encodings a_call_saves_and_a_return_restores_the_link_register
@@ -765,8 +766,6 @@ ns-assembler::aarch64_encodings a_division_whose_remainder_is_its_dividend_is_re
 ns-assembler::aarch64_encodings a_flag_setting_add_on_the_stack_pointer_is_refused
 ns-assembler::aarch64_encodings a_float_load_and_store_take_the_forms_of_a_word_s
 ns-assembler::aarch64_encodings a_float_register_beyond_d31_is_refused
-ns-assembler::aarch64_encodings a_jump_into_a_body_through_the_stack_pointer_is_refused
-ns-assembler::aarch64_encodings a_jump_into_a_called_address_skips_its_save
 ns-assembler::aarch64_encodings a_label_reference_reaches_a_mebibyte_either_way
 ns-assembler::aarch64_encodings a_load_beyond_imm9_goes_through_x16
 ns-assembler::aarch64_encodings a_load_into_the_stack_pointer_goes_through_x17
@@ -802,6 +801,7 @@ ns-assembler::aarch64_encodings aarch64_has_sixteen_byte_slots_and_four_byte_ins
 ns-assembler::aarch64_encodings an_add_and_a_subtract_set_the_flags
 ns-assembler::aarch64_encodings an_add_of_an_immediate_takes_imm12_its_shifted_form_or_x16
 ns-assembler::aarch64_encodings an_add_to_the_stack_pointer_keeps_the_flags
+ns-assembler::aarch64_encodings an_address_is_an_add_that_keeps_the_flags
 ns-assembler::aarch64_encodings an_and_and_an_or_of_an_immediate_take_the_bitmask_or_x16
 ns-assembler::aarch64_encodings an_and_into_the_stack_pointer_goes_through_x16
 ns-assembler::aarch64_encodings an_and_of_registers_is_an_and
@@ -828,7 +828,7 @@ ns-assembler::encoding_sources every_encoding_constant_is_named_and_sourced
 ns-assembler::encoding_sources the_checker_reports_a_literal_in_a_body_and_an_uncited_const
 ns-assembler::x64_encodings a_backward_branch_reaches_short_exactly_as_far_as_a_byte_does
 ns-assembler::x64_encodings a_backward_branch_within_reach_is_short
-ns-assembler::x64_encodings a_call_into_a_body_is_a_register_call
+ns-assembler::x64_encodings a_call_into_a_body_keeps_the_stack_pointer_where_it_stands
 ns-assembler::x64_encodings a_conditional_move_of_every_condition
 ns-assembler::x64_encodings a_division_by_rdx_is_refused
 ns-assembler::x64_encodings a_division_of_another_register_is_refused
@@ -836,11 +836,11 @@ ns-assembler::x64_encodings a_float_load_and_store_take_every_displacement_form
 ns-assembler::x64_encodings a_float_register_beyond_xmm15_is_refused
 ns-assembler::x64_encodings a_forward_branch_is_long
 ns-assembler::x64_encodings a_forward_branch_is_patched_past_a_byte_s_reach
-ns-assembler::x64_encodings a_jump_into_a_called_address_is_a_register_jump
 ns-assembler::x64_encodings a_label_bound_twice_is_refused
 ns-assembler::x64_encodings a_label_reference_reaches_its_label_in_both_directions
 ns-assembler::x64_encodings a_label_reference_to_a_label_never_bound_is_an_error
 ns-assembler::x64_encodings a_preserved_float_is_stored_and_loaded_whole
+ns-assembler::x64_encodings a_restored_return_address_has_the_stack_pointer_at_its_word
 ns-assembler::x64_encodings a_rotation_by_sixty_four_is_refused
 ns-assembler::x64_encodings a_shift_by_another_register_is_refused
 ns-assembler::x64_encodings a_shift_of_the_count_s_register_is_refused
@@ -1172,6 +1172,7 @@ ns-runtime bytecode::leftovers::tests::a_mirror_send_taints_nothing
 ns-runtime bytecode::leftovers::tests::a_program_counter_past_the_body_is_refused
 ns-runtime bytecode::leftovers::tests::a_read_a_join_brings_back_is_refused
 ns-runtime bytecode::leftovers::tests::a_send_taints_from_its_slot_end_and_writes_none_of_its_slots
+ns-runtime bytecode::leftovers::tests::an_initializers_invocation_taints_its_slots
 ns-runtime bytecode::leftovers::tests::an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs
 ns-runtime bytecode::leftovers::tests::crafted_bodies_agree_with_the_oracle
 ns-runtime bytecode::leftovers::tests::crafted_bodies_of_many_registers_agree_with_the_oracle
@@ -2607,6 +2608,7 @@ xtask::bin/xtask codegen::tests::every_narrow_write_to_the_stack_is_a_store
 xtask::bin/xtask codegen::tests::the_listing_gives_each_function_its_size
 xtask::bin/xtask generated_programs::tests::the_code_bodies_are_read_in_each_dialect
 xtask::bin/xtask generated_programs::tests::the_expected_files_count_programs_near_misses_and_framed_sequences
+xtask::bin/xtask generated_texts::tests::the_plugins_build_reads_every_variable_the_gate_sets
 xtask::bin/xtask grammar_blocks::tests::a_malformed_region_is_refused
 xtask::bin/xtask grammar_blocks::tests::a_region_is_its_lines_between_the_markers
 xtask::bin/xtask grammar_blocks::tests::a_region_on_one_side_only_is_refused
@@ -2673,6 +2675,14 @@ xtask::bin/xtask lean_memory::tests::only_the_models_own_sources_are_its_modules
 xtask::bin/xtask lean_memory::tests::quotes_hold_an_argument_together
 xtask::bin/xtask lean_memory::tests::the_judgement_names_every_module_over_the_budget_and_every_unmeasured_one
 xtask::bin/xtask lean_memory::tests::the_status_file_gives_the_private_resident_memory
+xtask::bin/xtask lean_paths::tests::a_change_to_sources_or_what_no_step_reads_runs_the_short_group
+xtask::bin/xtask lean_paths::tests::a_dump_runs_no_more_of_the_runtime_than_the_list_says
+xtask::bin/xtask lean_paths::tests::anything_else_runs_the_whole_group
+xtask::bin/xtask lean_paths::tests::every_line_reads_alike_in_bash_and_here
+xtask::bin/xtask lean_paths::tests::every_pattern_matches_a_tracked_file
+xtask::bin/xtask lean_paths::tests::the_workflow_reads_the_list_and_runs_either_group
+xtask::bin/xtask lean_paths::tests::the_workflows_triggers_are_the_lists_sources_and_whole_paths
+xtask::bin/xtask lean_paths::tests::what_the_short_group_reads_is_listed_as_sources
 xtask::bin/xtask lexer_differential::tests::the_fixtures_index_names_every_fixture
 xtask::bin/xtask lexer_differential::tests::the_names_are_cut_into_runs_short_enough_for_a_command_line
 xtask::bin/xtask lexer_differential::tests::the_sources_are_found_under_every_directory
@@ -2781,6 +2791,7 @@ xtask::bin/xtask tests::the_docker_suites_leave_out_what_no_platform_reaches
 xtask::bin/xtask tests::the_end_of_batch_runs_no_docker_group
 xtask::bin/xtask tests::the_end_of_batch_runs_the_runtime_gates_and_the_stress_runs
 xtask::bin/xtask tests::the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs
+xtask::bin/xtask tests::the_lean_sources_group_leaves_out_the_long_and_the_generated_inputs_alone
 xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_out
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
@@ -3099,6 +3110,7 @@ ns-runtime::image a_statement_map_leaving_its_body_is_refused
 ns-runtime::image a_store_to_an_outer_local_is_checked_like_a_load
 ns-runtime::image a_write_to_an_argument_register_is_refused
 ns-runtime::image an_image_past_the_verification_bound_is_refused
+ns-runtime::image an_image_reading_a_slot_after_an_initializers_invocation_is_refused
 ns-runtime::image an_image_reading_unwritten_scratch_is_refused
 ns-runtime::image an_image_with_a_send_of_256_arguments_is_refused
 ns-runtime::image an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused
@@ -3175,10 +3187,12 @@ ns-runtime heap::tests::a_withheld_arming_wraps_the_activation_s_own_continuatio
 ns-runtime heap::tests::a_young_value_written_into_a_suspended_old_frame_is_remembered
 ns-runtime heap::tests::an_activation_addresses_its_arguments_before_its_temporaries
 ns-runtime heap::tests::an_activation_that_is_never_reified_leaves_nothing_behind
+ns-runtime heap::tests::an_exit_writes_no_return_address
 ns-runtime heap::tests::an_overlapped_push_lays_the_callee_on_its_senders_slots
 ns-runtime heap::tests::collecting_reclaims_what_no_root_reaches
 ns-runtime heap::tests::comparing_a_popped_activation_handle_with_its_successor_panics
 ns-runtime heap::tests::comparing_two_activation_handles_from_different_heaps_panics
+ns-runtime heap::tests::every_frame_starts_with_no_return_address
 ns-runtime heap::tests::every_word_of_the_stack_is_a_tagged_value
 ns-runtime heap::tests::marking_follows_an_edge_out_of_a_reachable_object
 ns-runtime heap::tests::marking_reaches_a_frame_through_an_activation_object
@@ -3204,6 +3218,7 @@ ns-runtime heap::tests::nil_leftovers::crafted_bodies_share_one_room_for_their_s
 ns-runtime heap::tests::nil_leftovers::marking_traces_no_tainted_register_and_keeps_a_claimed_one
 ns-runtime heap::tests::nil_leftovers::repeated_and_interleaved_frames_take_their_own_sets
 ns-runtime heap::tests::nil_leftovers::the_scavenge_traces_no_tainted_register_and_keeps_a_claimed_one
+ns-runtime heap::tests::nil_leftovers::the_trace_skips_the_return_word
 ns-runtime heap::tests::popping_a_reified_activation_divorces_its_frame
 ns-runtime heap::tests::popping_an_activation_that_is_not_on_top_panics
 ns-runtime heap::tests::reading_an_activation_handle_through_a_foreign_heap_panics
@@ -3416,6 +3431,7 @@ ns-runtime heap::frames::tests::a_push_past_the_committed_end_commits_the_words_
 ns-runtime heap::frames::tests::a_push_the_reservation_cannot_hold_is_refused_and_leaves_the_top
 ns-runtime heap::frames::tests::a_reserved_push_may_use_the_room_an_ordinary_push_leaves
 ns-runtime heap::frames::tests::lowering_the_top_then_pushing_reuses_the_offset
+ns-runtime heap::frames::tests::the_fault_room_stays_committed_past_every_ordinary_frame
 ns-runtime heap::frames::tests::the_stack_reservation_is_reserved_and_commits_nothing_until_a_push
 ns-runtime heap::layout::tests::a_layout_places_each_region_at_its_offset_from_an_aligned_base
 ns-runtime heap::limits::tests::a_shrink_is_damped_zero_ten_forty_then_all

@@ -129,6 +129,12 @@ pub(crate) unsafe fn release(address: *mut u8, _bytes: usize) {
     );
 }
 
+/// Windows delivers no signals; what it writes below the stack pointer at a
+/// fault is a small constant, which it does not publish.
+pub(crate) fn signal_frame_bytes() -> usize {
+    0
+}
+
 /// The lowest address of the running thread's stack a frame may use: the
 /// stack's reserved lower limit (`GetCurrentThreadStackLimits`) raised by
 /// what the system keeps below the last usable page -- the guard page,

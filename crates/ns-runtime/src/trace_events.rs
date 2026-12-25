@@ -640,6 +640,9 @@ impl HoldReason {
 pub enum OsrRefusal {
     /// The native stack has no room for machine code's frames.
     NativeStackFull,
+    /// The activation stack has too little room left past the frame, which
+    /// the depth limit's reserve pushed at the stack's end.
+    ActivationStackFull,
     /// The body has no machine code in this zone any more.
     NoMachineCode,
     /// The frame runs against another feedback base than the one the
@@ -714,6 +717,7 @@ impl OsrRefusal {
     pub fn name(self) -> &'static str {
         match self {
             OsrRefusal::NativeStackFull => "native-stack-full",
+            OsrRefusal::ActivationStackFull => "activation-stack-full",
             OsrRefusal::NoMachineCode => "no-machine-code",
             OsrRefusal::OtherFeedbackBase => "other-feedback-base",
             OsrRefusal::TwinHeld => "twin-held",

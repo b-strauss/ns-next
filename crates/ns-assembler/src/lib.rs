@@ -165,7 +165,8 @@ pub struct Memory {
 /// - **Keeps**: every other operation -- `move_register`, `move_if`,
 ///   `move_immediate`, `load`, `store`, `store_immediate32`, `push`, `pop`,
 ///   `add_stack`, `load_code_address`, `load_labelled`, `load_label_address`, `jump`, `jump_if`,
-///   `jump_register`, `enter_called`, `jump_into_called`, `return_`, `trap`,
+///   `jump_register`, `enter_called`, `load_return_address`,
+///   `restore_return_address`, `return_`, `trap`,
 ///   `move_to_float`, `move_from_float`, `move_float`, `load_float`,
 ///   `store_float`, `store_preserved_float`, `load_preserved_float`,
 ///   `float_arithmetic` and `float_square_root` -- so a
@@ -395,33 +396,44 @@ pub enum Operation {
     /// Calls the address in `target`.
     CallRegister { target: Register },
     /// Calls the address in `target`, which does not begin with
-    /// [`Operation::EnterCalled`] -- a position inside a body -- saving the
-    /// return address where that operation would, so that the callee's
-    /// [`Operation::Return`] returns to the operation after this one.
-    CallUnentered { target: Register },
+    /// [`Operation::EnterCalled`] -- a position inside a body -- with the
+    /// return address in the word at `place`, where that operation would
+    /// have put it, so that the callee returns to the operation after this
+    /// one, the stack pointer where it stood at the call.
+    CallUnentered { target: Register, place: Memory },
     /// Jumps to the address in `target`.
     JumpRegister { target: Register },
-    /// The first operation of every address a call reaches: after it the
-    /// return address the call left lies at `[stack pointer + 0]`, where
-    /// [`Operation::Return`] expects it. An architecture whose call already
-    /// leaves it there encodes nothing.
-    EnterCalled,
-    /// Jumps to the address in `target`, which begins with
-    /// [`Operation::EnterCalled`], past that operation: the return address
-    /// is already saved where the callee expects it. A stub's tail jump
-    /// into a callee.
-    JumpIntoCalled { target: Register },
+    /// Keeps the return address of the call that reached the code in the
+    /// word at `place`, where [`Operation::RestoreReturnAddress`] finds it.
+    /// An architecture whose call writes it to memory, where the caller put
+    /// the stack pointer for it, encodes nothing: there `place` is that
+    /// word already.
+    EnterCalled { place: Memory },
+    /// `target :=` the return address of the call that reached the code,
+    /// while it is where the call left it: no other call was made since,
+    /// and the stack pointer did not move.
+    LoadReturnAddress { target: Register },
+    /// Puts the return address the word at `place` holds back where a call
+    /// leaves one, for [`Operation::Return`] or a jump to an address a call
+    /// reaches: into the link register, or, where a return pops, the stack
+    /// pointer to that word.
+    RestoreReturnAddress { place: Memory },
     /// Pushes `source` on the machine stack.
     Push { source: Register },
     /// Pops the machine stack into `target`.
     Pop { target: Register },
     /// Adds `amount` bytes to the stack pointer, keeping the flags.
     AddStack { amount: i32 },
+    /// `target :=` the address of the word at `source`, which is not read,
+    /// keeping the flags; `target` may be the stack pointer.
+    LoadAddress { target: Register, source: Memory },
     /// `target :=` the address of the operation that follows this one:
     /// an address inside the code, which needs no relocation wherever the
     /// code is placed.
     LoadCodeAddress { target: Register },
-    /// Returns to the caller.
+    /// Returns to the caller whose return address is where the call left
+    /// it, as [`Operation::LoadReturnAddress`] finds it, or where
+    /// [`Operation::RestoreReturnAddress`] put it back.
     Return,
     /// Stops the program with an illegal-instruction fault.
     Trap,
@@ -1027,12 +1039,14 @@ impl<E: Encoder> Assembler<E> {
 
     /// Calls the address in `target`, which does not begin with
     /// [`Assembler::enter_called`] -- a position inside a body, reached by
-    /// fall-through and branches too -- saving the return address where
-    /// `enter_called` would, so that the callee's [`Assembler::return_`]
-    /// returns to the operation after this one. Clobbers the flags: the
-    /// callee may do anything with them.
-    pub fn call_unentered(&mut self, target: Register) {
-        self.emit(Operation::CallUnentered { target });
+    /// fall-through and branches too -- with the return address in the word
+    /// at `place`, so that the callee, which restores it from there
+    /// (`restore_return_address`), returns to the operation after this one.
+    /// The callee begins with the stack pointer where it stands here: at the
+    /// end of its frame, on an architecture whose calls push, which `place`
+    /// lies above. Clobbers the flags: the callee may do anything with them.
+    pub fn call_unentered(&mut self, target: Register, place: Memory) {
+        self.emit(Operation::CallUnentered { target, place });
     }
 
     /// Jumps to the address in `target`, pushing nothing: a jump that
@@ -1042,19 +1056,25 @@ impl<E: Encoder> Assembler<E> {
         self.emit(Operation::JumpRegister { target });
     }
 
-    /// The first operation of every address a call reaches: afterwards the
-    /// return address the call left lies at `[stack pointer + 0]`, where
-    /// [`Assembler::return_`] expects it. Keeps the flags.
-    pub fn enter_called(&mut self) {
-        self.emit(Operation::EnterCalled);
+    /// Keeps the return address of the call that reached the code in the
+    /// word at `place`, where `restore_return_address` finds it: before the
+    /// code makes a call of its own. Keeps the flags.
+    pub fn enter_called(&mut self, place: Memory) {
+        self.emit(Operation::EnterCalled { place });
     }
 
-    /// Jumps to the address in `target`, which begins with
-    /// [`Assembler::enter_called`], past that operation: the return address
-    /// is already saved where it expects it. A stub's tail jump into a
-    /// callee. Keeps the flags.
-    pub fn jump_into_called(&mut self, target: Register) {
-        self.emit(Operation::JumpIntoCalled { target });
+    /// `target :=` the return address of the call that reached the code,
+    /// before anything moved it: no other call was made since, and the
+    /// stack pointer did not move. Keeps the flags.
+    pub fn load_return_address(&mut self, target: Register) {
+        self.emit(Operation::LoadReturnAddress { target });
+    }
+
+    /// Puts the return address the word at `place` holds back where a call
+    /// leaves one, before a [`Assembler::return_`] or a jump to an address
+    /// a call reaches. Keeps the flags.
+    pub fn restore_return_address(&mut self, place: Memory) {
+        self.emit(Operation::RestoreReturnAddress { place });
     }
 
     /// Pushes `source` on the machine stack. Keeps the flags.
@@ -1071,6 +1091,12 @@ impl<E: Encoder> Assembler<E> {
     /// frame may be released between a compare and its branch.
     pub fn add_stack(&mut self, amount: i32) {
         self.emit(Operation::AddStack { amount });
+    }
+
+    /// `target :=` the address of the word at `source`, which is not read;
+    /// `target` may be the stack pointer. Keeps the flags.
+    pub fn load_address(&mut self, target: Register, source: Memory) {
+        self.emit(Operation::LoadAddress { target, source });
     }
 
     /// `target :=` the address of the operation emitted next: an address
@@ -1140,7 +1166,9 @@ impl<E: Encoder> Assembler<E> {
         self.items.push(Item::Data(byte_count));
     }
 
-    /// Returns to the caller. Keeps the flags.
+    /// Returns to the caller, the return address where the call left it
+    /// (`load_return_address`) or put back there
+    /// (`restore_return_address`). Keeps the flags.
     pub fn return_(&mut self) {
         self.emit(Operation::Return);
     }

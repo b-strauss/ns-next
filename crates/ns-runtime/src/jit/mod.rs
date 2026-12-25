@@ -63,7 +63,7 @@ use crate::hash::IdentityMap;
 use crate::heap::walk::ScopeCursor;
 use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBase, Value};
-use crate::interpreter::{DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator};
+use crate::interpreter::{FeedbackBase, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
 use crate::trace_events::{
     CodeListing, CompileRefusal, CompileTrigger, HeldCode, HoldReason, OsrRefusal, Pending,
@@ -129,32 +129,26 @@ pub(crate) const OPTIMIZATION_BUDGET: i64 = 240_000;
 /// and no value separated from another.
 pub(crate) const BUDGET_AFTER_CACHE_CHANGE: i64 = OPTIMIZATION_BUDGET / 6;
 
-/// The native stack an entry into machine code needs left: a return
-/// address's stack slot for every activation the depth limit and its
-/// reserve count, since compiled frames keep theirs on the native stack,
-/// and 64 KiB for the deepest leaf call below the innermost
-/// (`docs/design/execution.md`, "The native stack carries the return
-/// addresses"). A thread with less runs interpreted.
-pub(crate) const NATIVE_STACK_NEED: usize =
-    (MAX_ACTIVATION_DEPTH + DEPTH_RESERVE) * RETURN_ADDRESS_BYTES + 64 * 1024;
-
-/// The bytes a compiled frame's return address takes on the native stack,
-/// the host convention's stack slot.
-#[cfg(ns_jit)]
-const RETURN_ADDRESS_BYTES: usize = macro_assembler::Abi::host()
-    .stack_slot_bytes()
-    .unsigned_abs() as usize;
-
-/// No machine code runs, so no frame keeps a return address on the
-/// native stack.
-#[cfg(not(ns_jit))]
-const RETURN_ADDRESS_BYTES: usize = 0;
+/// The native stack an entry into machine code needs left: the entry
+/// stub's own frame, and 64 KiB for the deepest leaf call, however deep the
+/// compiled frames nest, since they and their return addresses lie on the
+/// activation stack (`docs/design/execution.md`, "The return addresses lie
+/// in the frames"). A thread with less runs interpreted.
+pub(crate) const NATIVE_STACK_NEED: usize = ENTRY_STUB_BYTES + 64 * 1024;
 
 /// Whether the running thread's native stack has `NATIVE_STACK_NEED` left
 /// below the caller; `false` where the platform does not say.
 fn native_stack_has_room() -> bool {
     ns_memory::native_stack::remaining_bytes()
         .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED)
+}
+
+/// Whether machine code may run on the stack's innermost frame, or call a
+/// callee laid on its slots: the leaves' room is left on the thread's
+/// stack, and past the frame the room the operating system may write in
+/// (`Heap::has_fault_room`, `r[vm.machine.native-stack-room]`).
+fn stacks_have_room(heap: &Heap<'_>) -> bool {
+    native_stack_has_room() && heap.has_fault_room()
 }
 
 /// The native stack an entry stub's own frame takes at most, under the
@@ -174,17 +168,6 @@ pub(crate) const ENTRY_STUB_BYTES: usize = {
     const ALIGNMENT: usize = 16;
     WIDEST_SLOT * (1 + MOST_CALLEE_SAVED + 1) + WIDEST_FLOAT * MOST_PRESERVED_FLOATS + ALIGNMENT
 };
-
-/// `native_stack_has_room` for an entry into optimized code that reserves
-/// a raw area of `raw_words` words at once, past its prologue: the area
-/// and the entry stub's frame still leave `NATIVE_STACK_NEED` below it,
-/// as its prologue's check leaves it for a compiled call
-/// (`sends::prologue`, `r[vm.machine.native-stack-room]`).
-fn native_stack_has_room_for(raw_words: u16) -> bool {
-    let raw_bytes = usize::from(raw_words) * 8;
-    ns_memory::native_stack::remaining_bytes()
-        .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED + ENTRY_STUB_BYTES + raw_bytes)
-}
 
 /// Whether this build has a JIT: its target is one `build.rs` sets
 /// `cfg(ns_jit)` for, the one list of them, which a crate above asks here.
@@ -1528,16 +1511,16 @@ pub(crate) struct ReturnCall {
     /// The send's program counter, in the body of the inlined scope the
     /// call stands in, if it stands in one.
     pub(crate) program_counter: u32,
-    /// The call's placement (`materialize::caller_of`): the first slot it
-    /// lays its callee on, numbered in the scope the call stands in, how
-    /// many arguments it places there, and that scope's register 0's number
-    /// in the calling frame, 0 for the frame's own.
-    pub(crate) argument_base: u16,
+    /// The call's placement (`materialize::caller_of`): the register of the
+    /// calling frame it lays its callee's register 0 on -- the first of its
+    /// slots, or past the frame's raw area
+    /// (`FrameLayout::callee_past_the_raw_area`) --, and how many arguments
+    /// it places there.
+    pub(crate) callee_register: u32,
     pub(crate) argument_count: u16,
-    pub(crate) scope_offset: u16,
-    /// The words of the calling frame's raw area
-    /// (`InstalledBody::raw_words`).
-    pub(crate) raw_words: u16,
+    /// How many arguments the calling frame's own body takes, past which
+    /// the frame keeps its own return address (`materialize::return_address_place`).
+    pub(crate) frame_arguments: u16,
     /// Whether the calling frame is itself a block's, which a call from
     /// machine code laid past its send's slots (`InstalledBody::is_block`).
     pub(crate) from_a_block: bool,
@@ -1583,8 +1566,8 @@ struct InstalledBody {
     /// The method the body is the body of, when it is one's, held weakly
     /// as the body is: a frame materialized for it names it through its
     /// code's row (`materialize`). Neither upgrade fails while a frame runs
-    /// the body -- and so while a return address into it lies on the
-    /// native stack: the frame names the body's row of the heap's code
+    /// the body -- and so while a return address into it lies in a frame:
+    /// the frame names the body's row of the heap's code
     /// table (`heap/tables.rs`'s `CodeEntry`), which holds the code and its
     /// method, and a full collection reclaims no row a frame names. The
     /// exit's walk therefore treats a failed upgrade as unreachable; a
@@ -1709,16 +1692,16 @@ struct InstalledBody {
     /// `Installed::described`, beside the row's other words, since a leaf
     /// asks it of every body.
     described: bool,
-    /// Optimized code's deepest chain of inlined scopes and one past the
-    /// highest physical register they reach, which a push into it holds
-    /// the depth limit and the stack's room to (`entered`); 0 for code
-    /// that inlines nothing.
+    /// Optimized code's deepest chain of inlined scopes, which a push into
+    /// it holds the depth limit to (`entered`); 0 for code that inlines
+    /// nothing.
     deepest_chain: u16,
-    deepest_extent: u32,
-    /// The words of optimized code's raw area, which every entry into it
-    /// reserves below the frame's return address and the exit's walk
-    /// steps over (`r[vm.machine.raw-area]`); 0 for baseline code.
-    raw_words: u16,
+    /// How far the code's frame reaches on the activation stack, which every
+    /// entry into it holds the stack's room to, and where its raw area lies
+    /// (`r[vm.machine.raw-area]`).
+    layout: FrameLayout,
+    /// How many arguments the body takes.
+    argument_count: u16,
     /// Whether the body is a block's, whose frame a closure stub lays past
     /// its send's slots (`materialize::caller_of`).
     is_block: bool,
@@ -1983,7 +1966,7 @@ pub(crate) struct JitState {
     /// Where the next stretch enters the frame `resumed_at_poll` sent back
     /// into its optimized code (`entered_at_poll`).
     #[cfg(ns_jit)]
-    poll_entry: Option<CodeOffset>,
+    poll_entry: Option<EntryAndEnd>,
     /// How many bodies this state installed (`InstalledBody::installation`).
     #[cfg(ns_jit)]
     installations: u64,
@@ -3112,10 +3095,12 @@ impl JitState {
         Some(ReturnCall {
             body: site.body,
             program_counter: site.program_counter,
-            argument_base: site.argument_base,
+            callee_register: body
+                .layout
+                .callee_past_the_raw_area()
+                .unwrap_or(u32::from(site.scope_offset) + u32::from(site.argument_base)),
             argument_count: site.argument_count,
-            scope_offset: site.scope_offset,
-            raw_words: body.raw_words,
+            frame_arguments: body.argument_count,
             from_a_block: body.is_block,
         })
     }
@@ -3138,13 +3123,13 @@ impl JitState {
         }
     }
 
-    /// Whether an address machine code handed over -- never a call's return
-    /// address -- lies in a block's body. An address in a stub lies in
-    /// none.
+    /// How many arguments the body an address machine code handed over --
+    /// never a call's return address -- lies in takes, and whether it is a
+    /// block's. `None` for an address in a stub.
     #[cfg(ns_jit)]
-    pub(crate) fn lies_in_a_block(&self, address: usize) -> bool {
-        self.installed_body_at(address)
-            .is_some_and(|body| body.is_block)
+    pub(crate) fn frame_of_the_body_at(&self, address: usize) -> Option<(u16, bool)> {
+        let body = self.installed_body_at(address)?;
+        Some((body.argument_count, body.is_block))
     }
 
     /// The scope an address inside optimized code belongs to -- an address
@@ -3881,6 +3866,45 @@ impl JitState {
     }
 }
 
+/// How a body's code lays its frame on the activation stack, in registers
+/// of the physical frame (`docs/design/execution.md`, "The return addresses
+/// lie in the frames").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct FrameLayout {
+    /// One past the last word the frame's code writes, but for a callee's
+    /// frame: where the stack pointer of an architecture whose calls push
+    /// stands while the body runs (`MacroAssembler::stand_at_extent`).
+    pub(crate) extent: u32,
+    /// The first word of the raw area, past every register of the frame
+    /// and of the scopes inlined into it (`r[vm.machine.raw-area]`).
+    pub(crate) raw_start: u32,
+    /// The words of the raw area; 0 for a body without one.
+    pub(crate) raw_words: u16,
+}
+
+impl FrameLayout {
+    /// The layout of a frame without a raw area that ends before the
+    /// register `extent`.
+    pub(crate) fn of_registers(extent: u32) -> FrameLayout {
+        FrameLayout {
+            extent,
+            raw_start: extent,
+            raw_words: 0,
+        }
+    }
+
+    /// Where every callee's register 0 lies of a frame with a raw area:
+    /// past the area, so that no callee's words are over it. `None` for one
+    /// without, whose callees lie on their sends' slots.
+    pub(crate) fn callee_past_the_raw_area(self) -> Option<u32> {
+        (self.raw_words > 0).then(|| self.raw_start + u32::from(self.raw_words))
+    }
+}
+
+/// Where machine code is entered, and one past the last word the entered
+/// code's frame reaches on the activation stack (`FrameLayout::extent`).
+type EntryAndEnd = (CodeOffset, StackPosition);
+
 /// An installed body, while it lives: its code, its method when it is
 /// one's, and the feedback base it was compiled against.
 #[derive(Clone)]
@@ -3901,8 +3925,8 @@ pub(crate) struct Installed {
     /// leaf call pays nothing for it and this one one probe of the
     /// metadata's table.
     pub(crate) described: bool,
-    /// The words of the code's raw area (`InstalledBody::raw_words`).
-    pub(crate) raw_words: u16,
+    /// `InstalledBody::layout`.
+    pub(crate) layout: FrameLayout,
     /// `InstalledBody::notes_retained`.
     pub(crate) notes_retained: bool,
 }
@@ -4150,7 +4174,7 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         optimized: body.tier == Tier::Optimized,
         index,
         described: body.described,
-        raw_words: body.raw_words,
+        layout: body.layout,
         notes_retained: body.notes_retained,
     })
 }
@@ -5198,7 +5222,7 @@ impl JitState {
     }
 
     /// `optimized_push_entry`, with the copy's deepest chain of inlined
-    /// scopes and one past the highest physical register they reach.
+    /// scopes and how far its frame reaches (`FrameLayout::extent`).
     fn optimized_push(
         &self,
         code: &CompiledCode,
@@ -5206,12 +5230,10 @@ impl JitState {
         key: Option<CustomizationKey>,
     ) -> Option<(CodeOffset, u16, u32)> {
         let body = self.optimized_for(code, key)?;
-        (body.feedback_base == feedback_base
-            && (body.raw_words == 0 || native_stack_has_room_for(body.raw_words)))
-        .then_some((
+        (body.feedback_base == feedback_base).then_some((
             CodeOffset(body.start + body.push_entry),
             body.deepest_chain,
-            body.deepest_extent,
+            body.layout.extent,
         ))
     }
 
@@ -6166,12 +6188,11 @@ fn install_body(
         deepest_chain: optimized
             .as_ref()
             .map_or(0, |optimized| optimized.deepest_chain),
-        deepest_extent: optimized
-            .as_ref()
-            .map_or(0, |optimized| optimized.deepest_extent),
-        raw_words: optimized
-            .as_ref()
-            .map_or(0, |optimized| optimized.raw_words),
+        layout: optimized.as_ref().map_or_else(
+            || FrameLayout::of_registers(u32::from(sends::window_end(code))),
+            |optimized| optimized.layout,
+        ),
+        argument_count: code.argument_count,
         is_block: code.kind == crate::bytecode::CodeKind::Block,
         polls: optimized
             .as_ref()
@@ -8411,8 +8432,7 @@ fn install_optimized(
         twin_transfers,
         push_entry,
         deepest_chain,
-        deepest_extent,
-        raw_words,
+        layout,
         polls,
         annotations,
         positions,
@@ -8460,8 +8480,7 @@ fn install_optimized(
             baseline: lean,
             metadata,
             deepest_chain,
-            deepest_extent,
-            raw_words,
+            layout,
             dependencies,
             polls,
         }),
@@ -8692,8 +8711,7 @@ struct OptimizedInstall {
     baseline: u32,
     metadata: Rc<OptimizedMetadata>,
     deepest_chain: u16,
-    deepest_extent: u32,
-    raw_words: u16,
+    layout: FrameLayout,
     dependencies: CopyDependencies,
     polls: Vec<optimizing::emit::PollEntry>,
 }
@@ -8971,8 +8989,8 @@ pub(crate) fn entered(
     // A push enters the body's optimized code for the frame's key once it
     // has some, unless the frame is reified already, which only the twin,
     // baseline code, keeps (`entry_of_frame`).
-    // A copy whose inlined scopes the depth limit or the stack's room would
-    // not hold above this frame is not entered either: its baseline code
+    // A copy whose inlined scopes the depth limit, or whose frame's extent
+    // the stack's room, would not hold is not entered either: its baseline code
     // pushes them one by one, and overflows or grows the stack where the
     // interpreter does, as optimized code's prologue refuses a call for
     // them (`sends::prologue`).
@@ -8982,15 +9000,21 @@ pub(crate) fn entered(
         .optimized_push(code, feedback_base, key)
         .filter(|_| mutator.heap.activation_reified(activation).is_none())
         .filter(|(_, chain, extent)| {
-            *chain == 0
-                || mutator.heap.machine_frame_fits(
-                    Heap::register_base_position(register_base),
-                    *chain,
-                    *extent,
-                )
+            mutator.heap.machine_frame_fits(
+                Heap::register_base_position(register_base),
+                *chain,
+                *extent,
+            )
         })
-        .map(|(entry, _, _)| entry);
-    match optimized.or_else(|| entry_of_frame(mutator, activation, code, feedback_base, 0)) {
+        .map(|(entry, _, extent)| {
+            let end = Heap::register_base_position(register_base).register(extent);
+            (entry, end)
+        });
+    let entry = optimized.or_else(|| {
+        let entry = entry_of_frame(mutator, activation, code, feedback_base, 0)?;
+        Some((entry, mutator.heap.activation_stack_top()))
+    });
+    match entry {
         Some(entry) => run_machine_code(mutator, activation, register_base, entry),
         None => Resumption::Interpreted {
             activation,
@@ -9077,14 +9101,15 @@ pub(crate) fn resumed(
 ) -> Resumption {
     let feedback_base = mutator.heap.activation_feedback_base(activation);
     match entry_of_frame(mutator, activation, code, feedback_base, program_counter) {
-        Some(entry) if native_stack_has_room() => {
+        Some(entry) if stacks_have_room(&mutator.heap) => {
             #[cfg(all(test, ns_jit))]
             inlining_tests::record_resumption(mutator, activation, program_counter, entry);
             mutator.jit.statistics.resumed_entries += 1;
             if mutator.jit.has_optimized_code(code) {
                 mutator.jit.statistics.optimized_bodies_resumed += 1;
             }
-            run_machine_code(mutator, activation, register_base, entry)
+            let end = mutator.heap.activation_stack_top();
+            run_machine_code(mutator, activation, register_base, (entry, end))
         }
         _ => {
             mutator.heap.clear_compiled(activation);
@@ -9108,12 +9133,12 @@ pub(crate) fn resumed(
 /// entry, unless the exhausted zone would hold the compile, when it counts
 /// its jumps as a body not yet compiled does. A body with machine code switches
 /// when the frame can enter it at `target` -- its feedback base the
-/// body's, the twin compiled for a reified frame, room on the native
-/// stack (`entry_of_frame`); when it cannot, the body waits as many back
-/// jumps again before it tries, so that neither a frame that never can
-/// nor a twin an exhausted zone holds costs every turn a try. Out of
-/// line, so that the interpreter's backward jump pays only the slot's
-/// test for the JIT inline.
+/// body's, the twin compiled for a reified frame, room on both
+/// stacks (`entry_of_frame`, `stacks_have_room`); when it cannot, the body
+/// waits as many back jumps again before it tries, so that neither a frame that
+/// never can nor a twin an exhausted zone holds costs every turn a try. Out of
+/// line, so that the interpreter's backward jump pays only the slot's test for
+/// the JIT inline.
 #[cold]
 #[inline(never)]
 pub(crate) fn back_edge_ready(
@@ -9207,8 +9232,7 @@ pub(crate) fn back_edge_ready(
             note_block_entry(mutator, id, code);
         }
     }
-    // Compiled frames keep their return addresses on the native stack.
-    let ready = native_stack_has_room()
+    let ready = stacks_have_room(&mutator.heap)
         && entry_of_frame(mutator, activation, code, feedback_base, target).is_some();
     if !ready && mutator.jit.is_entered_here(code) {
         slot.back_jumps.set(1);
@@ -9234,6 +9258,8 @@ fn record_osr_refusal(
 ) {
     let reason = if !native_stack_has_room() {
         OsrRefusal::NativeStackFull
+    } else if !mutator.heap.has_fault_room() {
+        OsrRefusal::ActivationStackFull
     } else {
         match mutator.jit.installed(code) {
             None => OsrRefusal::NoMachineCode,
@@ -9297,7 +9323,7 @@ pub(crate) fn at_back_edge(
     floor: StackPosition,
 ) -> Option<(ActivationReference, Resumption)> {
     // `run_machine_code` would answer program counter 0 without room.
-    if !mutator.jit.is_entered_here(code) || !native_stack_has_room() {
+    if !mutator.jit.is_entered_here(code) || !stacks_have_room(&mutator.heap) {
         return None;
     }
     #[cfg(ns_jit)]
@@ -9334,7 +9360,8 @@ pub(crate) fn at_back_edge(
             PendingKind::OsrEntered { loop_head: target },
         ));
     }
-    let resumption = run_machine_code(mutator, activation, register_base, entry);
+    let end = mutator.heap.activation_stack_top();
+    let resumption = run_machine_code(mutator, activation, register_base, (entry, end));
     Some((activation, resumption))
 }
 
@@ -9352,7 +9379,7 @@ const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
 #[cfg(ns_jit)]
 struct OptimizedSwitch {
     physical: ActivationReference,
-    entry: CodeOffset,
+    entry: EntryAndEnd,
     inlined: u16,
     twin: bool,
 }
@@ -9516,7 +9543,7 @@ fn switched_into_optimized(
         statistics.optimized_switches_into_twins += 1;
     }
     let register_base = mutator.heap.activation_register_base(physical);
-    // `switch_into_optimized` found the native stack's room, and the
+    // `at_back_edge` and `switch_refusal` found both stacks' room, and the
     // frame cannot start over at its first instruction, as
     // `run_machine_code` starts one without room.
     Some((
@@ -9606,9 +9633,11 @@ fn switch_into_optimized(
                 });
             match entry {
                 Some(entry) => {
+                    let base = mutator.heap.activation_register_base(physical);
+                    let end = Heap::register_base_position(base).register(body.layout.extent);
                     found = Some(OptimizedSwitch {
                         physical,
-                        entry: CodeOffset(body.start + entry),
+                        entry: (CodeOffset(body.start + entry), end),
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
                         twin: reified,
@@ -9730,13 +9759,11 @@ fn switch_refusal<'gc>(
             return Some(OptimizedSwitchRefusal::ReceiverClass);
         }
     }
-    if !native_stack_has_room_for(body.raw_words)
-        || !heap.machine_frame_fits_without(
-            physical_position,
-            (body.deepest_chain, body.deepest_extent),
-            inlined,
-        )
-    {
+    if !heap.machine_frame_fits_without(
+        physical_position,
+        (body.deepest_chain, body.layout.extent),
+        inlined,
+    ) {
         return Some(OptimizedSwitchRefusal::NoRoom);
     }
     let position = |register: optimizing::metadata::ScopeRegister| {
@@ -9945,7 +9972,7 @@ pub(crate) fn resumed_at_poll(
     #[cfg(not(test))]
     let _ = (poll, start);
     mutator.jit.poll_entry = Some(entry);
-    Some(entry)
+    Some(entry.0)
 }
 
 #[cfg(not(ns_jit))]
@@ -9971,7 +9998,7 @@ pub(crate) fn resumed_at_poll(
 fn poll_reentry(
     mutator: &Mutator<'_>,
     stopped: &StoppedAtPoll,
-) -> Option<(CodeOffset, optimizing::emit::PollEntry, u32)> {
+) -> Option<(EntryAndEnd, optimizing::emit::PollEntry, u32)> {
     let heap = &mutator.heap;
     let inlined = stopped.scopes.checked_sub(1)?;
     if !heap.inlined_scopes_stand(stopped.physical, inlined, stopped.twin)
@@ -9997,14 +10024,17 @@ fn poll_reentry(
         Heap::register_base_position(heap.activation_register_base(stopped.physical));
     let enters = body.installation == stopped.installation
         && body.feedback_base == heap.activation_feedback_base(stopped.physical)
-        && native_stack_has_room_for(body.raw_words)
+        && native_stack_has_room()
         && heap.machine_frame_fits_without(
             register_base,
-            (body.deepest_chain, body.deepest_extent),
+            (body.deepest_chain, body.layout.extent),
             inlined,
         );
     enters.then_some((
-        CodeOffset(body.start + poll.entry),
+        (
+            CodeOffset(body.start + poll.entry),
+            register_base.register(body.layout.extent),
+        ),
         poll.clone(),
         body.start,
     ))
@@ -10052,10 +10082,9 @@ pub(crate) fn entered_at_poll(
     let Some(entry) = mutator.jit.poll_entry.take() else {
         unreachable!("internal: a frame is entered at a poll that `resumed_at_poll` answered");
     };
-    // `resumed_at_poll` found the native stack's room at the run loop's
-    // own depth before it took the scopes off the stack, and the frame
-    // cannot start over at its first instruction, as `run_machine_code`
-    // starts one without room.
+    // `resumed_at_poll` found both stacks' room before it took the scopes
+    // off the stack, and the frame cannot start over at its first
+    // instruction, as `run_machine_code` starts one without room.
     enter_machine_code(mutator, activation, register_base, entry)
 }
 
@@ -10069,10 +10098,10 @@ pub(crate) fn entered_at_poll(
 }
 
 /// Runs the machine code at `entry` on `activation`'s frame, whose
-/// registers start at `register_base`, and answers where the interpreter
-/// goes on: at 0, running nothing, when the thread's native stack has less
-/// than `NATIVE_STACK_NEED` left, since compiled frames' return addresses
-/// lie there.
+/// registers start at `register_base` and which reaches as far as the entry
+/// says, and answers where the interpreter goes on: at 0, running nothing,
+/// when either stack lacks the room machine code needs of it
+/// (`stacks_have_room`).
 ///
 /// # Panics
 ///
@@ -10083,9 +10112,9 @@ fn run_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
-    entry: CodeOffset,
+    entry: EntryAndEnd,
 ) -> Resumption {
-    if !native_stack_has_room() {
+    if !stacks_have_room(&mutator.heap) {
         return Resumption::Interpreted {
             activation,
             program_counter: 0,
@@ -10094,13 +10123,13 @@ fn run_machine_code(
     enter_machine_code(mutator, activation, register_base, entry)
 }
 
-/// `run_machine_code` once the native stack's room is known.
+/// `run_machine_code` once both stacks' room is known.
 #[cfg(ns_jit)]
 fn enter_machine_code(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
-    entry: CodeOffset,
+    (entry, end): EntryAndEnd,
 ) -> Resumption {
     use stubs::{BlockWord, ExitKind};
 
@@ -10111,10 +10140,12 @@ fn enter_machine_code(
     // code as its context.
     let code = Rc::clone(zone.writer.zone());
     let entry_stub = zone.entry_stub;
+    let return_address = mutator.heap.machine_return_address_place(activation);
     let block = prepared_block(
         mutator,
         Heap::register_base_position(register_base),
         code.executable_address(entry) as u64,
+        (mutator.heap.last_word_address(end), return_address),
     );
     mutator.jit.statistics.machine_entries += 1;
     mutator.jit.walked = None;
@@ -10130,6 +10161,9 @@ fn enter_machine_code(
             value: block.get(BlockWord::ExitProgramCounter.index()),
         };
     }
+    // The frame returns into the interpreter from here on: no address into
+    // the zone stays in it (`r[vm.machine.no-return-address-at-safepoint]`).
+    mutator.heap.clear_return_address(activation);
     mutator.heap.restore_class_operand(activation);
     // The innermost frame the exit materialized, or the entry's when no
     // compiled frame lay above it.
@@ -10150,7 +10184,7 @@ fn enter_machine_code(
 /// callee's machine code (`called`).
 pub(crate) enum Called {
     /// Nothing ran: the body has no machine code in this zone for the
-    /// step's feedback base, the native stack has too little room, or the
+    /// step's feedback base, a stack has too little room, or the
     /// callee's prologue refused the call before it wrote anything -- at
     /// the depth limit's bound, past the stack's room, or with a safepoint
     /// requested. The interpreter pushes the callee as it pushes a body
@@ -10172,7 +10206,7 @@ pub(crate) enum Called {
 /// send's slots from register `argument_base`, at `feedback_base`: calls
 /// the body's machine entry through the call stub, as a compiled send
 /// calls it, when it has machine code in this zone compiled against
-/// `feedback_base` and the native stack has room
+/// `feedback_base` and both stacks have room
 /// (`docs/design/execution.md`, "The entry at a send"). The callee's
 /// prologue checks and counts the push and writes the frame as a
 /// compiled call's callee does, so no frame is pushed here, and none is
@@ -10212,7 +10246,7 @@ pub(crate) fn called<'gc>(
     let Some(machine_entry) = machine_entry else {
         return Called::Refused;
     };
-    if !native_stack_has_room() {
+    if !stacks_have_room(&mutator.heap) {
         return Called::Refused;
     }
     mutator.heap.hand_machine_callee(receiver, defining_class);
@@ -10233,8 +10267,8 @@ pub(crate) fn called<'gc>(
 /// exempt as `counted` says, as `Mutator::push_step`'s `Step::Block` arm
 /// decides it: calls the block's machine entry through the closure call
 /// stub, as a closure stub calls it from machine code, when it has machine
-/// code in this zone compiled against `feedback_base` and the native stack
-/// has room (`docs/design/execution.md`, "Stage 4: closures, non-local
+/// code in this zone compiled against `feedback_base` and both stacks
+/// have room (`docs/design/execution.md`, "Stage 4: closures, non-local
 /// return, allocation and the barrier"). The block's prologue checks the
 /// push and counts it as a method's does, so an exempt activation's count
 /// is taken off first and given back once nothing stands in its place --
@@ -10265,7 +10299,7 @@ pub(crate) fn called_closure<'gc>(
     let Some(machine_entry) = machine_entry_address(&mutator.jit, code, feedback_base, None) else {
         return Called::Refused;
     };
-    if !native_stack_has_room() {
+    if !stacks_have_room(&mutator.heap) {
         return Called::Refused;
     }
     let Some(captured) = mutator.heap.closure_captured_frame(closure) else {
@@ -10316,15 +10350,22 @@ fn call_through(
     };
     let zone_code = Rc::clone(zone.writer.zone());
     let call_stub = stub(zone);
-    // Only a debug build's check of the frame below asks how many slots.
-    #[cfg(not(debug_assertions))]
-    let _ = slots;
     let callee = Heap::register_base_position(register_base).register(u32::from(argument_base));
     mutator
         .jit
         .walk
         .seed_call(Heap::physical_frame_of(sender), callee);
-    let block = prepared_block(mutator, callee, machine_entry);
+    // The call writes the callee's return address, past its last argument.
+    let place = callee.register(u32::from(slots));
+    let block = prepared_block(
+        mutator,
+        callee,
+        machine_entry,
+        (
+            mutator.heap.last_word_address(place),
+            mutator.heap.machine_address_of(place),
+        ),
+    );
     mutator.jit.statistics.called_entries += 1;
     mutator.jit.walked = None;
     mutator.jit.walked_optimized = false;
@@ -10467,7 +10508,9 @@ fn register_base_word(register_base: StackPosition) -> u64 {
 }
 
 /// The entry block for an entry into the frame whose registers start at
-/// `register_base`, at `machine_entry`. The words that name the frame and
+/// `register_base`, at `machine_entry`, machine code's stack pointer to
+/// begin at `stack_pointer` and the frame's return address to lie at
+/// `return_address`. The words that name the frame and
 /// the code are written at every entry; the others name what does not move
 /// between entries -- reservations, the stubs, the global cache's mask --
 /// and are written afresh only once something marked the block stale
@@ -10478,6 +10521,7 @@ fn prepared_block(
     mutator: &mut Mutator<'_>,
     register_base: StackPosition,
     machine_entry: u64,
+    (stack_pointer, return_address): (u64, u64),
 ) -> EntryBlock {
     use stubs::BlockWord;
 
@@ -10491,6 +10535,8 @@ fn prepared_block(
         for (word, value) in lasting_block_words(mutator, exit_stub) {
             block.set(word.index(), value);
         }
+        #[cfg(debug_assertions)]
+        refuse_code_addresses(mutator);
         mutator.jit.block_stale = false;
     } else {
         debug_assert!(
@@ -10505,12 +10551,28 @@ fn prepared_block(
         register_base_word(register_base),
     );
     block.set(BlockWord::MachineEntry.index(), machine_entry);
+    block.set(BlockWord::EnteredStackPointer.index(), stack_pointer);
+    block.set(BlockWord::EnteredReturnAddress.index(), return_address);
     if mutator.jit.counting {
         block.set(BlockWord::BackEdges.index(), 0);
         block.set(BlockWord::CompiledCalls.index(), 0);
         block.set(BlockWord::DispatchedCalls.index(), 0);
     }
     block
+}
+
+/// Has a debug build's trace of the activation stack refuse every address
+/// of the zone machine code is entered in
+/// (`r[vm.machine.no-return-address-at-safepoint]`).
+#[cfg(all(ns_jit, debug_assertions))]
+fn refuse_code_addresses(mutator: &mut Mutator<'_>) {
+    let Some(zone) = mutator.jit.zone.as_ref() else {
+        unreachable!("internal: machine code is entered in a zone");
+    };
+    let zone = zone.writer.zone();
+    let start = zone.executable_address(CodeOffset(0)) as u64;
+    let bytes = zone.size() as u64;
+    mutator.heap.refuse_code_addresses(start..start + bytes);
 }
 
 /// Enters `zone`'s machine code at `stub`, the entry or the call stub,
@@ -10527,6 +10589,10 @@ fn enter_block(
 
     #[cfg(debug_assertions)]
     {
+        assert_eq!(
+            mutator.jit.entries_in_progress, 0,
+            "internal: an entry into machine code nests in another"
+        );
         mutator.jit.entries_in_progress += 1;
     }
     // The leaves the code calls: the counting copies while the profile
@@ -10536,16 +10602,6 @@ fn enter_block(
     } else {
         leaves::table()
     };
-    // How far down a frame of optimized code may reserve its raw area on
-    // this thread (`sends::prologue`); the entry's own check of the room
-    // has found the thread's lowest address known.
-    let limit = ns_memory::native_stack::lowest_usable_address()
-        .and_then(|lowest| lowest.checked_add(NATIVE_STACK_NEED))
-        .map_or(u64::MAX, |limit| limit as u64);
-    mutator.jit.machine_words.set(
-        crate::heap::machine_words::MachineWord::NativeStackLimit,
-        limit,
-    );
     let kind = zone.enter(stub, block, mutator, leaves);
     #[cfg(debug_assertions)]
     {
@@ -10556,12 +10612,54 @@ fn enter_block(
         block.get(BlockWord::ExitKind.index()),
         "internal: the exit stub answers the kind it wrote"
     );
+    #[cfg(debug_assertions)]
+    verify_stands_at_extent(mutator, block, kind);
     if mutator.jit.counting {
         mutator.jit.statistics.machine_back_edges += block.get(BlockWord::BackEdges.index());
         mutator.jit.statistics.compiled_calls += block.get(BlockWord::CompiledCalls.index());
         mutator.jit.statistics.dispatched_calls += block.get(BlockWord::DispatchedCalls.index());
     }
     kind
+}
+
+/// Checks that machine code which left by an exit of `kind` stood where
+/// every body stands outside a call, the stack pointer at the last word of
+/// its frame's extent (`MacroAssembler::stand_at_extent`): higher, what a
+/// signal's handler or the next call writes below it is a register's or a
+/// raw word; lower, frames nest deeper than the prologues count. A refused
+/// call is left out, whose callee has no frame; and an `InitializeInstance`
+/// whose leaf declines leaves past the copies of its body's arguments, which
+/// it laid behind the extent. A frame the run loop pushed may stand
+/// further down until its first call, at the top it was pushed under, its
+/// sender's window's end.
+///
+/// # Panics
+///
+/// Where it stood elsewhere.
+#[cfg(all(ns_jit, debug_assertions))]
+fn verify_stands_at_extent(mutator: &mut Mutator<'_>, block: &EntryBlock, kind: u64) {
+    use stubs::{BlockWord, ExitKind, SavedRegisters};
+
+    let abi = macro_assembler::Abi::host();
+    let left = kind == ExitKind::Returned as u64 || kind == ExitKind::PushRefused as u64;
+    if left || !abi.calls_push() {
+        return;
+    }
+    let address = materialize::return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
+    let Some(body) = mutator.jit.body_at_code_address(address) else {
+        return;
+    };
+    let roles = macro_assembler::Roles::of_abi(abi);
+    let saved = |register: ns_assembler::Register| block.get(SavedRegisters::word_of(register.0));
+    let extent = u64::from(body.layout.extent);
+    let stands_at = saved(roles.stack_pointer);
+    let words = (saved(roles.frame) - stands_at) / 8 + 1;
+    assert!(
+        words == extent
+            || words == extent + u64::from(body.code.argument_count)
+            || (words > extent && stands_at == block.get(BlockWord::EnteredStackPointer.index())),
+        "internal: machine code exits standing at {words} words of a frame of {extent}"
+    );
 }
 
 /// Where the run loop goes on after machine code exited with `kind`, no
@@ -12274,7 +12372,7 @@ fn run_machine_code(
     _mutator: &mut Mutator<'_>,
     _activation: ActivationReference,
     _register_base: RegisterBase,
-    _entry: CodeOffset,
+    _entry: EntryAndEnd,
 ) -> Resumption {
     unreachable!("internal: no body has machine code without a JIT")
 }
@@ -12844,8 +12942,7 @@ mod tests {
                 &executable,
                 stubs,
                 caller,
-                &mut frame,
-                0,
+                (&mut frame, 0, None),
                 false,
                 &mut context,
                 &leaves,
@@ -12862,8 +12959,7 @@ mod tests {
                 &executable,
                 stubs,
                 entry,
-                &mut frame,
-                0,
+                (&mut frame, 0, Some((0, 15))),
                 false,
                 &mut (),
                 &[],
@@ -15303,11 +15399,12 @@ mod tests {
             ) : ()
         "};
 
-        fn run_at_the_ordinary_end(jit: bool) -> (i64, crate::jit::JitStatistics, u64) {
-            let module = ns_syntax::parse(AT_THE_ORDINARY_END).expect("parse");
+        /// `source` loaded, and an instance of its class.
+        fn loaded(source: &str) -> (Interpreter, crate::Root) {
+            let module = ns_syntax::parse(source).expect("parse");
             let resolved = crate::resolve(
                 module,
-                std::rc::Rc::from(AT_THE_ORDINARY_END),
+                std::rc::Rc::from(source),
                 crate::SourceOrigin::File(std::path::PathBuf::from("edge.ns")),
             )
             .expect("resolve");
@@ -15321,12 +15418,17 @@ mod tests {
             // copy that inlined it.
             #[cfg(debug_assertions)]
             interpreter.set_stress_step(false);
-            interpreter.set_jit_enabled(jit);
             let class = interpreter.load_module(&resolved);
             let subject = match interpreter.instantiate(&class, &[]) {
                 Ok(subject) => subject,
                 Err(_) => panic!("instantiate"),
             };
+            (interpreter, subject)
+        }
+
+        fn run_at_the_ordinary_end(jit: bool) -> (i64, crate::jit::JitStatistics, u64) {
+            let (mut interpreter, subject) = loaded(AT_THE_ORDINARY_END);
+            interpreter.set_jit_enabled(jit);
             interpreter.enter(|mutator| mutator.heap.set_seat_ordinary_end_at_top(true));
             let mut answer = 0;
             let mut before = interpreter.jit_statistics();
@@ -15352,6 +15454,81 @@ mod tests {
             statistics.stack_growths = after.stack_growths - before.stack_growths;
             let disturbances = interpreter.enter(|mutator| mutator.heap.seat_disturbances());
             (answer, statistics, disturbances)
+        }
+
+        /// Runs `action` with less of the thread's stack left than an entry
+        /// into machine code needs, the rest taken by frames of its own: by
+        /// two of them less, since the last may give its room back before
+        /// it calls `action`.
+        fn short_of_native_stack<T>(action: &mut dyn FnMut() -> T) -> T {
+            const TAKEN: usize = 4 << 10;
+            let remaining = ns_memory::native_stack::remaining_bytes().expect("known here");
+            if remaining < crate::jit::NATIVE_STACK_NEED - 2 * TAKEN {
+                return action();
+            }
+            let taken = std::hint::black_box([0u8; TAKEN]);
+            let answer = short_of_native_stack(action);
+            std::hint::black_box(&taken);
+            answer
+        }
+
+        /// An entry into machine code -- at a push, at a loop's head and at
+        /// a call -- is made only where the thread's stack has the room its
+        /// leaves need and the activation stack the room the operating
+        /// system may write in; without either the program runs
+        /// interpreted, to the same answer.
+        // spec: vm.machine.native-stack-room
+        #[test]
+        fn an_entry_is_refused_where_either_stack_lacks_room() {
+            const LOOPING: &str = indoc::indoc! {"
+                class Subject = Object new () (
+                  add: value = (
+                    ^value + 1
+                  )
+                  public run = (
+                    |
+                      sum ::= 0.
+                      index ::= 0.
+                    |
+                    [index < 200] whileTrue: [
+                      sum:: sum + (self add: index).
+                      index:: index + 1.
+                    ].
+                    ^sum
+                  )
+                ) : ()
+            "};
+            std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(|| {
+                    let (mut interpreter, subject) = loaded(LOOPING);
+                    interpreter.set_jit_enabled(true);
+                    let entries = |interpreter: &mut Interpreter| {
+                        let before = interpreter.jit_statistics();
+                        let answer = interpreter.send(&subject, crate::Symbol::intern("run"), &[]);
+                        let Ok(answer) = answer else {
+                            panic!("run raised");
+                        };
+                        let answer =
+                            interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
+                        assert_eq!(answer, Some(200 * 201 / 2));
+                        let after = interpreter.jit_statistics();
+                        after.machine_entries + after.called_entries
+                            - before.machine_entries
+                            - before.called_entries
+                    };
+                    entries(&mut interpreter);
+                    assert!(entries(&mut interpreter) > 0, "room on both");
+                    let refused = short_of_native_stack(&mut || entries(&mut interpreter));
+                    assert_eq!(refused, 0, "the thread's stack lacks room");
+                    interpreter.enter(|mutator| mutator.heap.withhold_fault_room(true));
+                    assert_eq!(entries(&mut interpreter), 0, "the activation stack does");
+                    interpreter.enter(|mutator| mutator.heap.withhold_fault_room(false));
+                    assert!(entries(&mut interpreter) > 0, "room on both again");
+                })
+                .expect("a thread")
+                .join()
+                .expect("the runs finished");
         }
 
         /// A closure stub's copies of a block row's arguments, which lie

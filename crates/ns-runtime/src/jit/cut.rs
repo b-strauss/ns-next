@@ -6,11 +6,11 @@
 //! otherwise, so that the interpreter's one unwinder carries the return
 //! on (`interpreter::unwind`).
 //!
-//! The cut stub (`stubs::assemble_cut_stub`) walks the native stack's
-//! return addresses from the innermost frame down, handing each to Rust:
-//! `cut` takes the block's home as `Mutator::raise_return` takes it, then
-//! `cut_frame` finds the caller of one frame after another, its code by the
-//! return address and its place by the callee's
+//! The cut stub (`stubs::assemble_cut_stub`) has Rust walk the frames from
+//! the innermost down, a step at a time: `cut` takes the block's home as
+//! `Mutator::raise_return` takes it, then `cut_frame` finds the caller of
+//! one frame after another, its code by the return address the frame keeps
+//! (`materialize::return_address_place`) and its place by the callee's
 //! (`materialize::caller_of`), as the exit's walk does, until it reaches
 //! the home. Nothing is changed before the home is found: every answer of
 //! `EXIT` leaves the frames as machine code left them. Once it is found,
@@ -30,7 +30,7 @@ use crate::heap::walk::{PhysicalFrame, StackPosition};
 use crate::interpreter::Mutator;
 
 use super::Installed;
-use super::materialize::{caller_of, divorce_machine_frame};
+use super::materialize::{caller_of, divorce_machine_frame, return_address_place};
 use super::stubs::BlockWord;
 
 /// What `cut` and `cut_frame` answer when the cut cannot carry the return
@@ -40,19 +40,17 @@ use super::stubs::BlockWord;
 pub(crate) const EXIT: u8 = 0;
 
 /// What `cut` and `cut_frame` answer while the home is still to be found:
-/// the stub hands over the next return address down the native stack.
+/// the stub asks for the next step.
 pub(crate) const CONTINUE: u8 = 1;
 
 /// Where machine code resumes once the cut popped the home: the home's own
 /// return address -- after the call of the send that called it, in its
 /// caller's code, or in the entry or the call stub for the frame the
-/// stretch began at -- the native stack pointer that address's `ret`
-/// would leave, and the frame register as the home's caller left it for
+/// stretch began at -- and the frame register as the home's caller left it for
 /// the home, at the home's register 0, from which the code after the call
 /// takes the send's argument base off again.
 pub(crate) struct CutAnswer {
     pub(crate) resume_address: u64,
-    pub(crate) stack_pointer: u64,
     pub(crate) frame_register: u64,
 }
 
@@ -65,12 +63,12 @@ struct PassedFrame {
     program_counter: u32,
 }
 
-/// The cut's walk while the stub hands it return addresses, from `cut` to
+/// The cut's walk while the stub has it step, from `cut` to
 /// the `cut_frame` that answers. Rust's alone; machine code never reads it.
 #[derive(Default)]
 pub(crate) struct CutWalk {
-    /// The frame whose return address the stub hands over next: its
-    /// register 0's position, and its body.
+    /// The frame the walk stands at, whose return address the next step
+    /// reads: its register 0's position, and its body.
     current: Option<(StackPosition, Installed)>,
     /// Every frame above the home passed so far, innermost first.
     passed: Vec<PassedFrame>,
@@ -194,18 +192,14 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     u64::from(CONTINUE)
 }
 
-/// `Leaf::CutFrame`: one step of the walk `cut` set out on, handed the
-/// native stack's word the raw area of the frame the walk stands at begins
-/// at, `arguments[0]`: above the area lies the frame's return address,
-/// and above that the caller's raw area and the caller's own return
-/// address -- the one the cut resumes at, when the caller is the home
-/// (`r[vm.machine.raw-area]`). A frame passed sets the walk's cursor at
-/// its caller's raw area. The return address names the caller and the
+/// `Leaf::CutFrame`: one step of the walk `cut` set out on: the return
+/// address of the frame the walk stands at names its caller and the
 /// send it is stopped at (`JitState::return_call`), from which the
 /// caller's frame is found (`materialize::caller_of`). A caller that is the
 /// home and catches a return -- a method's activation, or a superclass
-/// clause's -- is where the walk ends: the cut pops every frame above it
-/// and the home, and answers the home's return address (`CutAnswer`).
+/// clause's -- is where the walk ends: the cut reads the home's own return
+/// address, pops every frame above it and the home, and answers it
+/// (`CutAnswer`).
 /// `EXIT` for a home that catches none -- an initializer's, whose `^`
 /// escapes -- for a return address into a stub,
 /// whose caller is the interpreter's, for the entry's frame reached
@@ -213,15 +207,12 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// marker -- `ensure:`, `ifCurtailed:`, `on:do:` -- whose pending block or
 /// handler the interpreter's unwinder decides; `CONTINUE` for any other
 /// caller, which the walk passes.
-pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [raw_area, _, _] = arguments;
+pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     let Some((current_base, current)) = mutator.jit.cut.current.take() else {
         unreachable!("internal: the cut's walk stands at a frame");
     };
-    let slot = raw_area + u64::from(current.raw_words) * register_bytes();
-    let Some(return_address) = ns_memory::native_stack::machine_word(slot) else {
-        unreachable!("internal: a compiled frame's return address lies on the native stack");
-    };
+    let place = return_address_place(current_base, current.code.argument_count);
+    let return_address = mutator.heap.walked_word(place);
     let Some((address, call)) = usize::try_from(return_address)
         .ok()
         .and_then(|address| Some((address, mutator.jit.return_call(address)?)))
@@ -274,15 +265,10 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             mutator.jit.cut.reset();
             return u64::from(EXIT);
         }
-        // The home's own return address, above its raw area.
-        let home_slot =
-            slot + return_address_bytes() + u64::from(caller.raw_words) * register_bytes();
-        let Some(home_return_address) = ns_memory::native_stack::machine_word(home_slot) else {
-            unreachable!("internal: a compiled frame's return address lies on the native stack");
-        };
+        // Read before the frame that keeps it is popped.
+        let home_place = return_address_place(caller_base, caller.code.argument_count);
         let answer = CutAnswer {
-            resume_address: home_return_address,
-            stack_pointer: home_slot + return_address_bytes(),
+            resume_address: mutator.heap.walked_word(home_place),
             frame_register: mutator.heap.machine_address_of(caller_base),
         };
         let home = (!at_entry).then_some(PassedFrame {
@@ -302,10 +288,6 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         program_counter,
     });
     walk.current = Some((caller_base, caller));
-    mutator
-        .jit
-        .block
-        .set(BlockWord::WalkCursor.index(), slot + return_address_bytes());
     u64::from(CONTINUE)
 }
 
@@ -358,27 +340,8 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
     let value = walk.value;
     walk.reset();
     let block = &mutator.jit.block;
-    block.set(BlockWord::CutStackPointer.index(), answer.stack_pointer);
     block.set(BlockWord::CutFrameRegister.index(), answer.frame_register);
     block.set(BlockWord::CutValue.index(), value);
     mutator.jit.statistics.cuts += 1;
     answer.resume_address
-}
-
-/// The bytes of a frame register (`sends::REGISTER_BYTES`), as an
-/// address's addend.
-fn register_bytes() -> u64 {
-    u64::from(super::sends::REGISTER_BYTES.unsigned_abs())
-}
-
-/// The bytes of a return address on the native stack, the host
-/// convention's stack slot (`Abi::stack_slot_bytes`), as an address's
-/// addend.
-fn return_address_bytes() -> u64 {
-    crate::reach::record(crate::reach::Reach::Platform);
-    u64::from(
-        super::macro_assembler::Abi::host()
-            .stack_slot_bytes()
-            .unsigned_abs(),
-    )
 }

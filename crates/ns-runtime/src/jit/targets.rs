@@ -132,6 +132,7 @@ const _: () = assert!(MAXIMUM_GLOBAL_ROWS / 2 <= 1 << crate::hash::FINISH_ROTATI
 /// scans the block's entries, and continues at the first that holds it.
 pub(crate) fn assemble_polymorphic_stub(abi: Abi) -> Assembled {
     let mut macro_assembler = MacroAssembler::new(abi);
+    macro_assembler.begin_called_stub();
     let roles = macro_assembler.roles();
     let (cell, guard, entry) = (roles.send_cells, roles.send_guard, roles.send_entry);
     let scratch = roles.idiom_scratch;
@@ -142,7 +143,6 @@ pub(crate) fn assemble_polymorphic_stub(abi: Abi) -> Assembled {
         displacement,
     };
     let assembler = macro_assembler.assembler();
-    assembler.enter_called();
     let (miss, scan, hit) = (assembler.label(), assembler.label(), assembler.label());
     assembler.load(Width::Word64, entry, word(CELL_GUARD));
     assembler.compare_immediate(entry, VACANT_GUARD_IMMEDIATE);
@@ -152,7 +152,7 @@ pub(crate) fn assemble_polymorphic_stub(abi: Abi) -> Assembled {
     assembler.jump_if(Condition::Equal, miss);
     assembler.compare_memory(entry, polymorphic_stub);
     assembler.jump_if(Condition::Equal, scan);
-    assembler.jump_into_called(entry);
+    assembler.jump_register(entry);
     assembler.bind(scan);
     assembler.load(Width::Word64, cell, word(CELL_LEVEL));
     assembler.shift_left(cell, BLOCK_SHIFT);
@@ -202,6 +202,7 @@ pub(crate) fn assemble_polymorphic_stub(abi: Abi) -> Assembled {
 /// what a key finds, and machine code writes no row.
 pub(crate) fn assemble_megamorphic_stub(abi: Abi) -> Assembled {
     let mut macro_assembler = MacroAssembler::new(abi);
+    macro_assembler.begin_called_stub();
     let roles = macro_assembler.roles();
     let (cell, guard, key, rule) = (
         roles.send_cells,
@@ -222,7 +223,6 @@ pub(crate) fn assemble_megamorphic_stub(abi: Abi) -> Assembled {
         assembler.label(),
         assembler.label(),
     );
-    assembler.enter_called();
     split_rule_tag(&mut macro_assembler);
     let assembler = macro_assembler.assembler();
     assembler.shift_right_arithmetic(key, RULE_TAG_BITS);
@@ -308,6 +308,7 @@ pub(crate) fn assemble_megamorphic_stub(abi: Abi) -> Assembled {
 pub(crate) fn assemble_dispatching_stub(abi: Abi, counting: bool) -> Assembled {
     use crate::heap::optimized_copies::{DISPATCHING_ROWS, ROW_BYTES, RowWord};
     let mut macro_assembler = MacroAssembler::new(abi);
+    macro_assembler.begin_called_stub();
     macro_assembler.set_count_back_edges(counting);
     let roles = macro_assembler.roles();
     let (rows, baseline) = (roles.dispatching_rows(), roles.dispatching_baseline());
@@ -333,12 +334,12 @@ pub(crate) fn assemble_dispatching_stub(abi: Abi, counting: bool) -> Assembled {
         macro_assembler.count_dispatched_call();
         let assembler = macro_assembler.assembler();
         assembler.load(Width::Word64, entry, row_word(row, RowWord::Entry));
-        assembler.jump_into_called(entry);
+        assembler.jump_register(entry);
         assembler.bind(next);
     }
     let assembler = macro_assembler.assembler();
     assembler.bind(unmatched);
-    assembler.jump_into_called(baseline);
+    assembler.jump_register(baseline);
     finish_stub(macro_assembler)
 }
 
@@ -372,7 +373,6 @@ pub(crate) fn emit_dispatching_entry(
     );
     let assembler = macro_assembler.assembler();
     assembler.bind(entry);
-    assembler.enter_called();
     macro_assembler.load_body_word(rows, rows_word);
     macro_assembler.load_body_word(tail, tail_word);
     macro_assembler
@@ -434,7 +434,7 @@ fn emit_hit(
     if chain_start_displacement != CELL_CHAIN_START {
         assembler.add_immediate(cell, chain_start_displacement - CELL_CHAIN_START);
     }
-    assembler.jump_into_called(entry);
+    assembler.jump_register(entry);
 }
 
 /// `lookup_hash :=` the index of the group `GlobalCache::group` answers
@@ -643,6 +643,7 @@ pub(crate) struct AccessorEntries {
 /// caller re-executes the send and the interpreter runs it.
 pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) {
     let mut macro_assembler = MacroAssembler::new(abi);
+    macro_assembler.begin_called_stub();
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
     let (field, answer, address) = (roles.accessor_field, roles.leaf_result, roles.idiom_scratch);
@@ -668,14 +669,10 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     );
     let (guarded_getter, guarded_setter, guarded_nested_class) =
         (assembler.label(), assembler.label(), assembler.label());
-    // The leaf stub as a cell names it, and `act`, past its entry, where
-    // the guarded accessors go on with the return address already saved.
-    let act_entry = assembler.label();
     let getters: Vec<Label> = (0..GETTER_STUBS)
         .map(|index| {
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             assembler.move_immediate(field, u64::from(index));
             assembler.jump(getter);
             entry
@@ -685,7 +682,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         .map(|index| {
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             assembler.move_immediate(field, u64::from(index));
             assembler.jump(setter);
             entry
@@ -696,7 +692,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             .map(|index| {
                 let entry = assembler.label();
                 assembler.bind(entry);
-                assembler.enter_called();
                 assembler.move_immediate(field, u64::from(index));
                 assembler.jump(target);
                 entry
@@ -711,7 +706,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         .map(|index| {
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             assembler.move_immediate(field, u64::from(index));
             assembler.jump(nested_class);
             entry
@@ -723,7 +717,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         .map(|row| {
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             assembler.move_immediate(field, u64::from(row));
             assembler.jump(mirror_method);
             entry
@@ -733,7 +726,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         .map(|position| {
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             assembler.load(
                 Width::Word64,
                 answer,
@@ -749,7 +741,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     let mut constant = |word: u64| {
         let entry = assembler.label();
         assembler.bind(entry);
-        assembler.enter_called();
         assembler.move_immediate(answer, word);
         assembler.return_();
         entry
@@ -759,7 +750,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     let false_constant = constant(crate::heap::Immediate::boolean(false).bits());
     let receiver_entry = assembler.label();
     assembler.bind(receiver_entry);
-    assembler.enter_called();
     assembler.move_register(answer, receiver);
     assembler.return_();
     let builtin_classes: Vec<Label> = BuiltinClass::ALL
@@ -768,7 +758,6 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             let assembler = macro_assembler.assembler();
             let entry = assembler.label();
             assembler.bind(entry);
-            assembler.enter_called();
             macro_assembler.load_builtin_class(answer, class);
             macro_assembler.assembler().return_();
             entry
@@ -925,14 +914,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     let handed = MacroAssembler::machine_word(address, MachineWord::CalleeReceiver);
     let assembler = macro_assembler.assembler();
     assembler.store(Width::Word64, handed, receiver);
-    assembler.load(
-        Width::Word64,
-        roles.return_address,
-        Memory {
-            base: roles.stack_pointer,
-            displacement: 0,
-        },
-    );
+    macro_assembler.load_return_address(roles.return_address);
     macro_assembler.call_leaf(
         Leaf::MirrorMethod.index(),
         [
@@ -948,21 +930,12 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     // The leaf stub: the receiver handed over in the machine words, the
     // cell the send hit in `send_cells` -- its site's own on a direct hit,
     // a block's cell or a global row from a stub, 0 after the miss leaf.
-    assembler.bind(act_entry);
-    assembler.enter_called();
     assembler.bind(act);
     macro_assembler.load_machine_words(address);
     let handed = MacroAssembler::machine_word(address, MachineWord::CalleeReceiver);
     let assembler = macro_assembler.assembler();
     assembler.store(Width::Word64, handed, receiver);
-    assembler.load(
-        Width::Word64,
-        roles.return_address,
-        Memory {
-            base: roles.stack_pointer,
-            displacement: 0,
-        },
-    );
+    macro_assembler.load_return_address(roles.return_address);
     macro_assembler.call_leaf(
         Leaf::Act.index(),
         [
@@ -992,7 +965,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         true_constant: offset(true_constant),
         false_constant: offset(false_constant),
         receiver: offset(receiver_entry),
-        act: offset(act_entry),
+        act: offset(act),
         guarded_getters: guarded_getters.into_iter().map(offset).collect(),
         guarded_setters: guarded_setters.into_iter().map(offset).collect(),
         nested_classes: nested_classes.into_iter().map(offset).collect(),
@@ -1035,7 +1008,6 @@ fn emit_closure_stub_entry(
     let assembler = macro_assembler.assembler();
     let start = assembler.label();
     assembler.bind(start);
-    assembler.enter_called();
     let (slots, takes) = match stub {
         ClosureStub::ClosureValue { arity } => {
             assembler.move_register(closure, roles.callee_receiver());
@@ -1080,8 +1052,9 @@ fn emit_closure_stub_entry(
 /// Anything else -- no
 /// closure, a body without machine code here, an arity the interpreter
 /// refuses, a closure an image decoded, whose feedback base is assigned at
-/// its first activation -- declines at `decline` before anything is
-/// written, so that the caller re-executes the send and the interpreter
+/// its first activation -- declines at `decline` before any argument is
+/// copied, the return address still past what lies at the stack pointer, so
+/// that the caller re-executes the send and the interpreter
 /// decides it.
 fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, decline: Label) {
     let roles = macro_assembler.roles();
@@ -1206,19 +1179,26 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.move_register(address, roles.frame);
     assembler.subtract(address, row);
     // A block that takes the send's own arguments takes copies of them;
-    // `cull:`'s receiver its prologue places.
+    // `cull:`'s receiver its prologue places. The return address the
+    // send's call left past the send's slots, at the block's register 0,
+    // goes past the block's arguments with them.
+    assembler.compare_immediate(word, 0);
+    assembler.jump_if(Condition::Equal, copied);
+    assembler.move_register(roles.idiom_scratch, word);
+    assembler.shift_left(roles.idiom_scratch, WORD_SHIFT);
+    assembler.move_register(row, address);
+    assembler.subtract(row, roles.idiom_scratch);
+    macro_assembler.move_return_address(row, roles.idiom_scratch);
+    let assembler = macro_assembler.assembler();
     assembler.compare_immediate(argument, small_demand(no_value));
     assembler.jump_if(Condition::NotEqual, copied);
     // The copies lie past the sender's window, where nothing has made sure
     // the stack is committed: only the block's prologue checks its frame's
     // room. So they are made only where they end within the ordinary
-    // end, which never lies past the committed end, and the call declines
-    // otherwise, before anything is written, so that the interpreter's
+    // end, which never lies past the committed end -- the fault room beyond
+    // it takes the return address --, and the call declines
+    // otherwise, with no argument copied, so that the interpreter's
     // push grows the stack.
-    assembler.move_register(roles.idiom_scratch, word);
-    assembler.shift_left(roles.idiom_scratch, WORD_SHIFT);
-    assembler.move_register(row, address);
-    assembler.subtract(row, roles.idiom_scratch);
     macro_assembler.load_machine_words(roles.idiom_scratch);
     let assembler = macro_assembler.assembler();
     assembler.compare_memory(
@@ -1243,7 +1223,7 @@ fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, d
     assembler.move_register(roles.frame, address);
     assembler.shift_left(counted, crate::heap::Heap::machine_call_shift_shift());
     assembler.add_immediate(counted, counted_word);
-    assembler.jump_into_called(entry);
+    assembler.jump_register(entry);
 }
 
 /// A demand as the immediate it is compared with.
@@ -1453,7 +1433,6 @@ fn emit_row_stub(
     let assembler = macro_assembler.assembler();
     let (entry, fallback) = (assembler.label(), assembler.label());
     assembler.bind(entry);
-    assembler.enter_called();
     // A unary row's send has no slot 0, so its stub reads none.
     let float_operation = FloatOperation::of_primitive(MIRROR[row].primitive);
     if MIRROR[row].leaf_arity() > 0 {
@@ -1693,7 +1672,7 @@ mod tests {
         // `program_counter`.
         let mut callee = |program_counter: u32| {
             let body = machine.body(|macro_assembler| {
-                macro_assembler.assembler().enter_called();
+                macro_assembler.begin_called_stub();
                 macro_assembler.exit(ExitKind::Reexecute, program_counter);
             });
             machine.executable_address(body)
@@ -1730,8 +1709,7 @@ mod tests {
             let rows_address = rows.as_ptr().expose_provenance() as u64;
             let entry = machine.body(|macro_assembler| {
                 let roles = macro_assembler.roles();
-                // Entered by the entry stub's call, which saves the return
-                // address as a dispatching entry's `enter_called` leaves it.
+                // Entered by the entry stub's call.
                 let assembler = macro_assembler.assembler();
                 assembler.move_immediate(roles.callee_receiver(), receiver.cast_unsigned());
                 assembler.move_immediate(roles.callee_class(), class.cast_unsigned());

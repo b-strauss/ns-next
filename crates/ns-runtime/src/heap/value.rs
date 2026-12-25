@@ -180,6 +180,14 @@ impl Word {
         self.0 & SMALL_INTEGER_TAG == SMALL_INTEGER_TAG && self.0.cast_signed() >= 0
     }
 
+    /// Whether the word reads as a number the program may have computed, so
+    /// that every bit past the tag is the program's: a `SmallInteger` as one
+    /// is made, by its whole tag, or a `SmallFloat64`.
+    #[cfg(debug_assertions)]
+    pub(super) fn is_tagged_number(self) -> bool {
+        matches!(self.0 & TAG_MASK, SMALL_INTEGER_TAG | SMALL_FLOAT_TAG)
+    }
+
     /// Whether the word is a `SmallInteger`.
     pub(super) fn is_small_integer(self) -> bool {
         self.0 & SMALL_INTEGER_TAG == SMALL_INTEGER_TAG

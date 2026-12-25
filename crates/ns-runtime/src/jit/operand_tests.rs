@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use indoc::formatdoc;
 
+use super::FrameLayout;
 use super::baseline;
 use super::macro_assembler::{Abi, MacroAssembler, Operand};
 use super::optimizing::description::FrameSlot;
@@ -727,9 +728,12 @@ fn run_first_in_machine_code(
         panic!("{}: the zone has room for one instruction", case.name);
     };
     mutator.jit.stand_calls_in_scope(index, shift);
+    let extent = u32::from(shift) + u32::from(super::sends::window_end(code));
+    mutator.jit.bodies[index as usize].layout = FrameLayout::of_registers(extent);
     let entry = ns_memory::CodeOffset(mutator.jit.bodies[index as usize].start + offset);
     let register_base = mutator.heap.activation_register_base(activation);
-    let resumption = enter_machine_code(mutator, activation, register_base, entry);
+    let end = Heap::register_base_position(register_base).register(extent);
+    let resumption = enter_machine_code(mutator, activation, register_base, (entry, end));
 
     let program_counter = match resumption {
         Resumption::Returned { value } => {

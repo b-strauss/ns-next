@@ -4628,11 +4628,8 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   -- so the stack holds at most L + `DEPTH_RESERVE` + E counted
   activations, plus the reserve of an error signalled within the
   evaluation, and the frame bound of "The depth limit" grows by that
-  term. The native stack's need does not: the stop is a safepoint,
-  where no compiled frame holds a return address, so machine code
-  within the evaluation nests at most E + `DEPTH_RESERVE` frames above
-  its base, or as far as L and its reserve allow when the base lies far
-  below L. JDI and pdb give an evaluation no room beyond the program's
+  term. The native stack's need does not, since machine code's frames
+  take none of it. JDI and pdb give an evaluation no room beyond the program's
   limit; their limit's headroom, like ours, is for the error's handler.
 - **Hot conditions.** A breakpoint's condition and a logpoint's message
   are compiled once per breakpoint, body and slot and kept on the
