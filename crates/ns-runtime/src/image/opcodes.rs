@@ -3,10 +3,10 @@
 //!
 //! **A tag is assigned once and never changes.** A new instruction takes the
 //! next free number; a removed one retires its number rather than freeing it
-//! for reuse. This is a stronger promise than the rest of the format makes --
-//! images are disposable and `FORMAT_VERSION` is deliberately never bumped --
-//! and it exists because renumbering fails in the one way the untrusted-input
-//! guarantee does not cover. That guarantee is "no byte sequence may panic",
+//! for reuse. `FORMAT_VERSION` does not stand in for it: it rises only when
+//! an old image's bytes mean something else and no tag tells them apart, not
+//! when an instruction comes or goes. The promise exists because renumbering
+//! fails in the one way the untrusted-input guarantee does not cover. That guarantee is "no byte sequence may panic",
 //! not "no byte sequence may be misread": a stale image whose opcodes were
 //! renumbered decodes into a *different, perfectly valid* program and runs it,
 //! reporting nothing. Retiring numbers instead means the stale bytes hit an

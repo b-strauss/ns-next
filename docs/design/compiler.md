@@ -410,7 +410,7 @@ it passed, the register ceiling first.
 
 ## Registers
 
-Each activation carries its arguments, then the thirteen numbers of its frame
+Each activation carries its arguments, then the fourteen numbers of its frame
 header (`bytecode::HEADER_REGISTERS`, held equal to `frame_header::COUNT`),
 then its temporaries and scratch, as one unified register space addressed by a
 single `u16`: registers `0 .. argument_count` are the arguments,

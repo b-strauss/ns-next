@@ -342,7 +342,7 @@ fn a_caller_s_record_is_stored_once() {
         runs: None,
         protected: Vec::new(),
         retained: None,
-        registers: (13..400)
+        registers: (14..400)
             .step_by(2)
             .map(|register| (register, DescribedPlace::Tagged(FrameSlot(register))))
             .collect(),

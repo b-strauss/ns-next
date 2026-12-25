@@ -341,27 +341,27 @@ fn a_binding_a_merge_does_not_carry_is_stored_on_its_way_in() {
     ));
 }
 
-/// `r13 := self. r13 ifTrue: [r14 := 5] ifFalse: [r20 := r13]. r16 :=
-/// r13 new: r13. ^r16` -- r20 is dead where the arms meet: nothing
+/// `r14 := self. r14 ifTrue: [r15 := 5] ifFalse: [r21 := r14]. r17 :=
+/// r14 new: r14. ^r17` -- r21 is dead where the arms meet: nothing
 /// reads it any more.
 fn a_dead_register_where_two_arms_meet() -> Snapshot {
     test_snapshot(vec![
-        Instruction::LoadSelf { destination: 13 },
+        Instruction::LoadSelf { destination: 14 },
         Instruction::BranchIfTrue {
-            register: 13,
+            register: 14,
             target: 4,
         },
         Instruction::Move {
-            destination: 20,
-            source: 13,
+            destination: 21,
+            source: 14,
         },
         Instruction::Jump { target: 5 },
         Instruction::LoadLiteral {
-            destination: 14,
+            destination: 15,
             literal: Literal::SmallInteger(5),
         },
-        test_send(13, 13, 16),
-        Instruction::Return { register: 16 },
+        test_send(14, 14, 17),
+        Instruction::Return { register: 17 },
     ])
 }
 
@@ -373,7 +373,7 @@ fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
             .dead
             .before(5)
             .iter()
-            .any(|range| range.contains(&20))
+            .any(|range| range.contains(&21))
     );
     let graph = build(&snapshot);
     let stores_of_r20 = |allocation: &super::Allocation| {
@@ -381,7 +381,7 @@ fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
             .moves
             .values()
             .flatten()
-            .filter(|each| matches!(each, Move::Store { register: 20, .. }))
+            .filter(|each| matches!(each, Move::Store { register: 21, .. }))
             .count()
     };
     let (knowing, described) = allocate_and_describe(&graph, &Roles::of_abi(Abi::Windows64));
@@ -804,7 +804,7 @@ fn a_register_bound_again_to_its_earlier_read_is_written_back() {
     }
 }
 
-/// `r13 := 1. r14 := self. r15 := r13 + r13. ^r15`, the sum's fallback
+/// `r14 := 1. r15 := self. r16 := r14 + r14. ^r16`, the sum's fallback
 /// never run: the trap owes the frame both bindings the code holds dirty
 /// there, on its cold path alone.
 #[test]
@@ -819,20 +819,20 @@ fn a_trap_writes_back_every_dirty_binding() {
     }
     let mut snapshot = test_snapshot(vec![
         Instruction::LoadLiteral {
-            destination: 13,
+            destination: 14,
             literal: Literal::SmallInteger(1),
         },
-        Instruction::LoadSelf { destination: 14 },
+        Instruction::LoadSelf { destination: 15 },
         Instruction::IntegerBinary {
             operation: IntegerOperation::Add,
-            destination: 15,
-            left: 13,
-            right: 13,
+            destination: 16,
+            left: 14,
+            right: 14,
             target: 4,
         },
-        Instruction::Return { register: 15 },
-        test_send(13, 13, 15),
-        Instruction::Return { register: 15 },
+        Instruction::Return { register: 16 },
+        test_send(14, 14, 16),
+        Instruction::Return { register: 16 },
     ]);
     unrun_site(&mut snapshot, 2, 0);
     let graph = build(&snapshot);
@@ -850,7 +850,7 @@ fn a_trap_writes_back_every_dirty_binding() {
         .map(|(register, _, _)| *register)
         .collect();
     stored.sort_unstable();
-    assert_eq!(stored, vec![13, 14]);
+    assert_eq!(stored, vec![14, 15]);
     let point = described
         .points
         .iter()
@@ -870,10 +870,10 @@ fn a_trap_writes_back_every_dirty_binding() {
 /// receiver and current class, and none of the header words the exit
 /// writes -- then the root at the send it is inlined at, delivering, its
 /// registers below the send's slots alone, and of those the ones it reads
-/// after the send alone: `r13`, the receiver, where it answers it.
+/// after the send alone: `r14`, the receiver, where it answers it.
 #[test]
 fn every_interrupt_point_names_its_chain_of_scopes() {
-    for answered in [13, 14] {
+    for answered in [14, 15] {
         every_interrupt_point_names_its_chain(answered);
     }
 }
@@ -916,7 +916,7 @@ fn every_interrupt_point_names_its_chain(answered: u16) {
         );
         assert_eq!(
             (callee.program_counter, callee.resumes, callee.offset),
-            (0, Resumes::Reexecute, 20)
+            (0, Resumes::Reexecute, 21)
         );
         let registers: Vec<u16> = callee
             .locations
@@ -925,16 +925,20 @@ fn every_interrupt_point_names_its_chain(answered: u16) {
             .collect();
         // Its argument and its receiver; its current class, which its
         // frame node computes, is the exit's to write.
-        assert!(registers.starts_with(&[0, 1]), "{registers:?}");
-        assert!(registers.iter().all(|register| !(2..14).contains(register)));
+        assert!(registers.starts_with(&[0, 2]), "{registers:?}");
+        assert!(
+            registers[2..]
+                .iter()
+                .all(|register| !(1..15).contains(register))
+        );
         assert_eq!(
             (root.scope, root.program_counter, root.resumes, root.offset),
             (ScopeId::ROOT, 2, Resumes::Deliver, 0)
         );
-        assert!(root.locations.iter().all(|(register, _)| *register < 20));
+        assert!(root.locations.iter().all(|(register, _)| *register < 21));
         assert_eq!(
-            root.locations.iter().any(|(register, _)| *register == 13),
-            answered == 13
+            root.locations.iter().any(|(register, _)| *register == 14),
+            answered == 14
         );
         assert!(
             inside
@@ -1047,69 +1051,69 @@ fn an_unguarded_entry_where_two_ways_meet_allocates_and_verifies() {
     }
 }
 
-/// `r20 := self new: 0. r13 := r20.` then a counting loop over `r13`
-/// whose fallbacks never ran, the send's result held in `r20`, a scratch
+/// `r21 := self new: 0. r14 := r21.` then a counting loop over `r14`
+/// whose fallbacks never ran, the send's result held in `r21`, a scratch
 /// register the frame needs no more at the loop's head: the head
-/// keeps `r20` bound clean to the send's result, a value no code past the
+/// keeps `r21` bound clean to the send's result, a value no code past the
 /// head reads.
 fn a_send_result_kept_in_a_dead_register() -> Snapshot {
     let mut snapshot = test_snapshot(vec![
-        Instruction::LoadSelf { destination: 18 },
+        Instruction::LoadSelf { destination: 19 },
         Instruction::LoadLiteral {
-            destination: 19,
+            destination: 20,
             literal: Literal::SmallInteger(0),
         },
-        test_send(18, 19, 20),
+        test_send(19, 20, 21),
         Instruction::Move {
-            destination: 13,
-            source: 20,
+            destination: 14,
+            source: 21,
         },
         Instruction::LoadLiteral {
-            destination: 15,
+            destination: 16,
             literal: Literal::SmallInteger(1),
         },
         Instruction::IntegerBinary {
             operation: IntegerOperation::Add,
-            destination: 16,
-            left: 13,
-            right: 15,
+            destination: 17,
+            left: 14,
+            right: 16,
             target: 7,
         },
         Instruction::Jump { target: 8 },
-        test_send(13, 15, 16),
+        test_send(14, 16, 17),
         Instruction::Move {
-            destination: 13,
-            source: 16,
+            destination: 14,
+            source: 17,
         },
         Instruction::LoadLiteral {
-            destination: 17,
+            destination: 18,
             literal: Literal::SmallInteger(10),
         },
         Instruction::IntegerBinary {
             operation: IntegerOperation::Less,
-            destination: 14,
-            left: 13,
-            right: 17,
+            destination: 15,
+            left: 14,
+            right: 18,
             target: 12,
         },
         Instruction::Jump { target: 13 },
-        test_send(13, 17, 14),
+        test_send(14, 18, 15),
         Instruction::BranchIfTrue {
-            register: 14,
+            register: 15,
             target: 4,
         },
-        Instruction::Return { register: 13 },
+        Instruction::Return { register: 14 },
     ]);
     // The loop's fallbacks never ran: its addition and comparison trap,
-    // and nothing in it writes `r20`.
+    // and nothing in it writes `r21`.
     unrun_site(&mut snapshot, 5, 1);
     unrun_site(&mut snapshot, 10, 2);
     let count = u32::try_from(snapshot.instructions.len()).expect("a short body");
     let sets = std::sync::Arc::make_mut(&mut snapshot.dead);
     for program_counter in 4..count {
         let mut dead = sets.before(program_counter).to_vec();
-        if !dead.iter().any(|range| range.contains(&20)) {
-            dead.push(20..21);
+        if !dead.iter().any(|range| range.contains(&21)) {
+            dead.push(21..22);
             sets.set_before(program_counter, dead);
         }
     }
@@ -1133,9 +1137,9 @@ fn a_poll_s_re_entry_holds_a_dead_register_to_its_binding_only_while_its_value_i
         .as_ref()
         .expect("the head is in the order");
     assert!(
-        entry.bindings[20].clean && entry.bindings[20].value.is_some(),
+        entry.bindings[21].clean && entry.bindings[21].value.is_some(),
         "{:?}",
-        entry.bindings[20]
+        entry.bindings[21]
     );
     assert_eq!(verified(&graph, &allocation), Ok(()));
     EVERY_VALUE_LIVE_AT_A_HEAD.set(true);

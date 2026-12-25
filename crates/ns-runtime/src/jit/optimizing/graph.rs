@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::bytecode::leftovers::{self, SortedRanges};
 use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
-use crate::heap::{ApplicationIndex, CodeId, Immediate};
+use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
@@ -244,27 +244,30 @@ impl GraphScope {
 
     /// The physical register of the header word `binding` names.
     pub(crate) fn header_register(&self, binding: HeaderBinding) -> u16 {
-        let word = match binding {
-            HeaderBinding::Receiver => 0,
-            HeaderBinding::CurrentClass => 1,
+        let register = match binding {
+            HeaderBinding::Receiver => Heap::receiver_register(self.argument_count),
+            HeaderBinding::CurrentClass => Heap::current_class_register(self.argument_count),
         };
-        self.offset
-            .checked_add(self.argument_count + word)
-            .expect(FRAME_BOUND)
+        self.offset.checked_add(register).expect(FRAME_BOUND)
     }
 
-    /// The physical registers of the header words the exit writes, past
-    /// the receiver, a binding: none for the root, whose header is its
-    /// frame's own. The current class among them is a binding too, but
-    /// only from where a frame node computes it (`GraphScope::class`):
-    /// before that the exit's walk computes and writes it, and nothing
-    /// reads it.
-    pub(crate) fn exit_words(&self) -> Range<u16> {
+    /// The physical registers of the header words the exit writes, those
+    /// before the receiver, a binding, and those past it: none for the
+    /// root, whose header is its frame's own. The current class among them
+    /// is a binding too, but only from where a frame node computes it
+    /// (`GraphScope::class`): before that the exit's walk computes and
+    /// writes it, and nothing reads it.
+    pub(crate) fn exit_words(&self) -> [Range<u16>; 2] {
         if self.parent.is_none() {
-            return 0..0;
+            return [0..0, 0..0];
         }
-        let header = self.header_register(HeaderBinding::Receiver);
-        header + 1..header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND)
+        let header = self
+            .offset
+            .checked_add(self.argument_count)
+            .expect(FRAME_BOUND);
+        let receiver = self.header_register(HeaderBinding::Receiver);
+        let end = header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND);
+        [header..receiver, receiver + 1..end]
     }
 
     /// Whether the scope makes an eliminated block that names registers by
@@ -1892,7 +1895,7 @@ fn registers_at(
         registers.extend(
             chain
                 .iter()
-                .map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
+                .flat_map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
         );
         return SortedRanges::from_ranges(registers);
     }

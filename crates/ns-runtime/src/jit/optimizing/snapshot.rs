@@ -1719,15 +1719,15 @@ mod tests {
         let code = body(
             CodeKind::Method,
             vec![
-                Instruction::LoadSelf { destination: 14 },
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 14,
-                    right: 14,
+                    destination: 15,
+                    left: 15,
+                    right: 15,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -1767,14 +1767,14 @@ mod tests {
         let code = body(
             CodeKind::Method,
             vec![
-                Instruction::LoadSelf { destination: 14 },
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::MakeClosure {
-                    destination: 15,
+                    destination: 16,
                     parameters: Rc::new(vec![Symbol::NEW]),
                     code: block.clone(),
-                    copied: vec![14],
+                    copied: vec![15],
                 },
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
             ],
             0,
         );
@@ -1801,7 +1801,7 @@ mod tests {
             };
             assert_eq!(*block_id, heap.code_id(&block));
             assert_eq!(*parameter_count, 1);
-            assert_eq!(copied, &vec![14]);
+            assert_eq!(copied, &vec![15]);
         });
     }
 
@@ -1811,54 +1811,54 @@ mod tests {
     fn a_body_of_three_speculations() -> Vec<Instruction> {
         use crate::bytecode::CallSite;
         vec![
-            Instruction::LoadSelf { destination: 14 },
+            Instruction::LoadSelf { destination: 15 },
             Instruction::SendPublic {
                 selector: Symbol::intern("count"),
-                receiver_register: 14,
-                argument_base: 15,
+                receiver_register: 15,
+                argument_base: 16,
                 argument_sources: Vec::new(),
-                destination: 15,
+                destination: 16,
                 call_site: CallSite { number: 0 },
             },
             Instruction::IntegerBinary {
                 operation: IntegerOperation::Add,
-                destination: 16,
-                left: 15,
-                right: 15,
+                destination: 17,
+                left: 16,
+                right: 16,
                 target: 4,
             },
             Instruction::Jump { target: 5 },
             Instruction::SendPublic {
                 selector: Symbol::intern("+"),
-                receiver_register: 15,
-                argument_base: 17,
-                argument_sources: vec![15],
-                destination: 16,
+                receiver_register: 16,
+                argument_base: 18,
+                argument_sources: vec![16],
+                destination: 17,
                 call_site: CallSite { number: 1 },
             },
             Instruction::JumpIfNotBoolean {
-                register: 16,
+                register: 17,
                 target: 9,
             },
             Instruction::BranchIfFalse {
-                register: 16,
+                register: 17,
                 target: 8,
             },
             Instruction::Jump { target: 11 },
             Instruction::Jump { target: 11 },
             Instruction::Move {
-                destination: 17,
-                source: 16,
+                destination: 18,
+                source: 17,
             },
             Instruction::SendInlinable {
                 selector: Symbol::intern("ifTrue:ifFalse:"),
-                receiver_register: 17,
-                argument_base: 18,
-                argument_sources: vec![14, 14],
-                destination: 16,
+                receiver_register: 18,
+                argument_base: 19,
+                argument_sources: vec![15, 15],
+                destination: 17,
                 call_site: CallSite { number: 2 },
             },
-            Instruction::Return { register: 16 },
+            Instruction::Return { register: 17 },
         ]
     }
 

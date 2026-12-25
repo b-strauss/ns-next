@@ -53,9 +53,9 @@ use Field::{Nil, Number, Numbers, Text, Texts};
 fn block() -> Rc<CompiledCode> {
     Rc::new(CompiledCode::new(
         CodeKind::Block,
-        vec![Instruction::ImplicitReturn { register: 14 }],
+        vec![Instruction::ImplicitReturn { register: 15 }],
         1,
-        15,
+        16,
         0,
         vec![(0, 0..1)],
         Span::new(0, 1),
@@ -822,7 +822,7 @@ fn each_instruction_is_written_as_the_book_lays_it_out() {
 fn a_body_is_written_as_the_book_lays_it_out() {
     let mut code = CompiledCode::new(
         CodeKind::Method,
-        vec![Instruction::Return { register: 13 }],
+        vec![Instruction::Return { register: 14 }],
         1,
         20,
         0,
@@ -830,7 +830,7 @@ fn a_body_is_written_as_the_book_lays_it_out() {
         Span::new(3, 9),
     );
     code.inlined_lifetimes = vec![crate::bytecode::InlinedLifetime {
-        registers: 14..16,
+        registers: 15..17,
         instructions: 0..1,
     }]
     .into_boxed_slice();
@@ -851,7 +851,7 @@ fn a_body_is_written_as_the_book_lays_it_out() {
             "argument_count:u16" => expected.write_u16(1),
             "register_count:u16" => expected.write_u16(20),
             "copied_count:u16" => expected.write_u16(0),
-            "local_count:u16" => expected.write_u16(14),
+            "local_count:u16" => expected.write_u16(15),
             "source_start:u32" => expected.write_u32(3),
             "source_end:u32" => expected.write_u32(9),
             "statement_map:statements" => {
@@ -862,8 +862,8 @@ fn a_body_is_written_as_the_book_lays_it_out() {
             }
             "inlined_lifetimes:lifetimes" => {
                 expected.write_u32(1);
-                expected.write_u16(14);
-                expected.write_u16(16);
+                expected.write_u16(15);
+                expected.write_u16(17);
                 expected.write_u32(0);
                 expected.write_u32(1);
             }
@@ -871,7 +871,7 @@ fn a_body_is_written_as_the_book_lays_it_out() {
             "instruction_count:u32" => expected.write_u32(1),
             "instructions:instructions" => {
                 expected.write_u8(OPCODE_RETURN);
-                expected.write_u16(13);
+                expected.write_u16(14);
             }
             other => panic!("the body's record has no field `{other}`"),
         }

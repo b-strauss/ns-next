@@ -2556,37 +2556,37 @@ mod tests {
         (exit, held)
     }
 
-    /// `r13 := 0; loop: r13 := r13 + 1; r14 := r13 < 1000; BranchIfTrue
-    /// r14 loop; Return r13`, each fast path's fallback an uncached send.
-    /// Registers 13 on are a method's locals past its header.
+    /// `r14 := 0; loop: r14 := r14 + 1; r15 := r14 < 1000; BranchIfTrue
+    /// r15 loop; Return r14`, each fast path's fallback an uncached send.
+    /// Registers 14 on are a method's locals past its header.
     fn counting_loop() -> Snapshot {
         test_snapshot_with_arguments(
             vec![
-                literal(13, 0),
-                literal(15, 1),
-                literal(16, 1000),
+                literal(14, 0),
+                literal(16, 1),
+                literal(17, 1000),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 13,
-                    left: 13,
-                    right: 15,
+                    destination: 14,
+                    left: 14,
+                    right: 16,
                     target: 7,
                 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
-                    destination: 14,
-                    left: 13,
-                    right: 16,
+                    destination: 15,
+                    left: 14,
+                    right: 17,
                     target: 9,
                 },
                 Instruction::BranchIfTrue {
-                    register: 14,
+                    register: 15,
                     target: 3,
                 },
-                Instruction::Return { register: 13 },
-                test_send(13, 15, 13),
+                Instruction::Return { register: 14 },
+                test_send(14, 16, 14),
                 Instruction::Jump { target: 4 },
-                test_send(13, 16, 14),
+                test_send(14, 17, 15),
                 Instruction::Jump { target: 5 },
             ],
             0,
@@ -2611,36 +2611,36 @@ mod tests {
             run(&counting_loop(), &mut frame, true),
             MachineExit::Safepoint { program_counter: 3 }
         );
-        assert_eq!(frame[13], small_integer(1), "written back");
-        assert_eq!(frame[14], boolean(true), "written back");
+        assert_eq!(frame[14], small_integer(1), "written back");
+        assert_eq!(frame[15], boolean(true), "written back");
     }
 
     #[test]
     fn an_overflow_takes_the_fallback_send_with_the_operands_in_their_frame_words() {
         let snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, SMALL_INTEGER_MAX),
+                literal(14, SMALL_INTEGER_MAX),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 13,
-                    right: 13,
+                    destination: 15,
+                    left: 14,
+                    right: 14,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
         let mut frame = [0u64; 64];
-        frame[14] = 0x5A5A;
+        frame[15] = 0x5A5A;
         assert_eq!(
             run(&snapshot, &mut frame, false),
             MachineExit::Reexecute { program_counter: 3 }
         );
-        assert_eq!(frame[13], small_integer(SMALL_INTEGER_MAX));
-        assert_eq!(frame[14], 0x5A5A, "the fast path wrote nothing");
+        assert_eq!(frame[14], small_integer(SMALL_INTEGER_MAX));
+        assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
     }
 
     /// An operation whose fallback is the way the program takes is its
@@ -2652,29 +2652,29 @@ mod tests {
     fn a_taken_fallback_is_sent_at_its_own_program_counter_without_the_fast_path() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, 1),
+                literal(14, 1),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 13,
-                    right: 13,
+                    destination: 15,
+                    left: 14,
+                    right: 14,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
         snapshot.fallback_taken[1] = true;
         let mut frame = [0u64; 64];
-        frame[14] = 0x5A5A;
+        frame[15] = 0x5A5A;
         assert_eq!(
             run(&snapshot, &mut frame, false),
             MachineExit::Reexecute { program_counter: 3 }
         );
-        assert_eq!(frame[13], small_integer(1), "written back for the send");
-        assert_eq!(frame[14], 0x5A5A, "no fast path wrote it");
+        assert_eq!(frame[14], small_integer(1), "written back for the send");
+        assert_eq!(frame[15], 0x5A5A, "no fast path wrote it");
     }
 
     #[cfg(debug_assertions)]
@@ -2736,14 +2736,14 @@ mod tests {
             let instructions = vec![
                 Instruction::IntegerBinary {
                     operation,
-                    destination: 15,
+                    destination: 16,
                     left: 0,
                     right: 1,
                     target: 2,
                 },
-                Instruction::Return { register: 15 },
-                test_send(0, 1, 15),
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
+                test_send(0, 1, 16),
+                Instruction::Return { register: 16 },
             ];
             let optimized = test_snapshot_with_arguments(instructions.clone(), 2);
             let baseline = crate::bytecode::CompiledCode::new(
@@ -2796,13 +2796,13 @@ mod tests {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 Instruction::ReturnSlotIfFilled { own_index: 1 },
-                Instruction::LoadSelf { destination: 13 },
-                test_send(13, 13, 14),
+                Instruction::LoadSelf { destination: 14 },
+                test_send(14, 14, 15),
                 Instruction::InitializeSlot {
-                    source: 14,
+                    source: 15,
                     own_index: 1,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -2864,7 +2864,7 @@ mod tests {
         );
         let (exit, frame) = run_lazy_getter(Immediate::NIL.bits());
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 2 });
-        assert_eq!(frame[13], 64, "the receiver, written back for the send");
+        assert_eq!(frame[14], 64, "the receiver, written back for the send");
     }
 
     /// Every body of the corpus and of the shipped library that reads an
@@ -3099,30 +3099,30 @@ mod tests {
         assert!(inlined_positions > 0, "the corpus inlines");
     }
 
-    /// `r15 := r0 + r1. r16 := r15 < r2. ^r16`, each operation's fallback
+    /// `r16 := r0 + r1. r17 := r16 < r2. ^r17`, each operation's fallback
     /// an uncached send, whose site `unrun` records as never run.
     fn add_then_compare(unrun: bool) -> Snapshot {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 15,
+                    destination: 16,
                     left: 0,
                     right: 1,
                     target: 3,
                 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
-                    destination: 16,
-                    left: 15,
+                    destination: 17,
+                    left: 16,
                     right: 2,
                     target: 5,
                 },
-                Instruction::Return { register: 16 },
-                test_send(0, 1, 15),
+                Instruction::Return { register: 17 },
+                test_send(0, 1, 16),
                 Instruction::Jump { target: 1 },
-                test_send(15, 2, 16),
-                Instruction::Return { register: 16 },
+                test_send(16, 2, 17),
+                Instruction::Return { register: 17 },
             ],
             3,
         );
@@ -3166,18 +3166,18 @@ mod tests {
     fn an_overflow_whose_fallback_never_ran_traps_with_the_frame_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, SMALL_INTEGER_MAX),
-                Instruction::LoadSelf { destination: 14 },
+                literal(14, SMALL_INTEGER_MAX),
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 15,
-                    left: 13,
-                    right: 13,
+                    destination: 16,
+                    left: 14,
+                    right: 14,
                     target: 4,
                 },
-                Instruction::Return { register: 15 },
-                test_send(13, 13, 15),
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
+                test_send(14, 14, 16),
+                Instruction::Return { register: 16 },
             ],
             0,
         );
@@ -3185,8 +3185,8 @@ mod tests {
         let mut frame = [0u64; 64];
         let receiver = usize::from(crate::heap::Heap::receiver_register(0));
         frame[receiver] = 0x40;
-        frame[15] = 0x5A5A;
-        frame[13] = 0x5A5A;
+        frame[16] = 0x5A5A;
+        frame[14] = 0x5A5A;
         let (exit, held) = run_to_a_trap(&snapshot, &mut frame);
         assert_eq!(
             exit,
@@ -3196,14 +3196,14 @@ mod tests {
             }
         );
         assert!(
-            held.contains(&(13, small_integer(SMALL_INTEGER_MAX))),
+            held.contains(&(14, small_integer(SMALL_INTEGER_MAX))),
             "{held:x?}"
         );
-        assert_eq!(frame[13], 0x5A5A, "the way out stores nothing");
-        assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
+        assert_eq!(frame[14], 0x5A5A, "the way out stores nothing");
+        assert_eq!(frame[16], 0x5A5A, "the fast path wrote nothing");
         // On operands it answers, it answers.
         snapshot.instructions[0] =
-            SnapshotInstruction::of_unclosed(&literal(13, 20)).expect("a literal");
+            SnapshotInstruction::of_unclosed(&literal(14, 20)).expect("a literal");
         let mut frame = [0u64; 64];
         assert_eq!(
             run(&snapshot, &mut frame, false),
@@ -3227,12 +3227,12 @@ mod tests {
                     register: 0,
                     target: 4,
                 },
-                literal(15, 1),
-                Instruction::Return { register: 15 },
-                literal(15, 2),
-                Instruction::Return { register: 15 },
-                test_send(0, 0, 15),
-                Instruction::Return { register: 15 },
+                literal(16, 1),
+                Instruction::Return { register: 16 },
+                literal(16, 2),
+                Instruction::Return { register: 16 },
+                test_send(0, 0, 16),
+                Instruction::Return { register: 16 },
             ],
             1,
         );
@@ -3265,9 +3265,9 @@ mod tests {
     fn a_send_never_executed_traps_with_its_arguments_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, 7),
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                literal(14, 7),
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -3281,7 +3281,7 @@ mod tests {
                 site: 2
             }
         );
-        assert!(held.contains(&(13, small_integer(7))), "{held:x?}");
+        assert!(held.contains(&(14, small_integer(7))), "{held:x?}");
     }
 
     /// Every body of the corpus and of the shipped library, every site
@@ -3318,12 +3318,12 @@ mod tests {
                 Instruction::SendPublic {
                     selector: crate::Symbol::intern(selector),
                     receiver_register: 0,
-                    argument_base: 20,
+                    argument_base: 21,
                     argument_sources: arguments,
-                    destination: 14,
+                    destination: 15,
                     call_site: crate::bytecode::CallSite { number: 0 },
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             2,
         );

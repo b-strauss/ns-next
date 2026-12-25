@@ -554,7 +554,7 @@ impl CodeKind {
 /// is still one addition from the frame's start. The frame header's word
 /// count (`heap::frames::frame_header::COUNT`), which a compile-time
 /// assertion holds it to.
-pub const HEADER_REGISTERS: u16 = 13;
+pub const HEADER_REGISTERS: u16 = 14;
 
 #[derive(Debug, Clone)]
 pub struct CompiledCode {

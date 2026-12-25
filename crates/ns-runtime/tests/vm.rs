@@ -572,33 +572,33 @@ fn a_vector_round_trips_a_value_through_its_slot() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // MakeVector r13, size 1; LoadLiteral r14 <- 42; StoreVector r13[0] <- r14;
-        // LoadVector r15 <- r13[0]; Return r15  =>  42
+        // MakeVector r14, size 1; LoadLiteral r15 <- 42; StoreVector r14[0] <- r15;
+        // LoadVector r16 <- r14[0]; Return r16  =>  42
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::MakeVector {
-                    destination: 13,
+                    destination: 14,
                     size: 1,
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: Literal::SmallInteger(42),
                 },
                 Instruction::StoreVector {
-                    vector: 13,
+                    vector: 14,
                     index: 0,
-                    source: 14,
+                    source: 15,
                 },
                 Instruction::LoadVector {
-                    destination: 15,
-                    vector: 13,
+                    destination: 16,
+                    vector: 14,
                     index: 0,
                 },
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
             ],
             0,
-            16,
+            17,
             0,
             vec![(0, 0..5)],
             Span::new(0, 0),
@@ -626,23 +626,23 @@ fn reading_a_vector_slot_that_is_not_there_is_an_error_not_a_panic() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // LoadLiteral r13 <- 7 (not an Array); LoadVector r14 <- r13[0]; Return r14
+        // LoadLiteral r14 <- 7 (not an Array); LoadVector r15 <- r14[0]; Return r15
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::SmallInteger(7),
                 },
                 Instruction::LoadVector {
-                    destination: 14,
-                    vector: 13,
+                    destination: 15,
+                    vector: 14,
                     index: 0,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
-            15,
+            16,
             0,
             vec![(0, 0..3)],
             Span::new(0, 0),
@@ -684,24 +684,24 @@ fn a_vector_index_past_the_arrays_end_is_the_same_error_not_a_panic() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // MakeVector r13, size 1 (one slot); LoadVector r14 <- r13[5] (out of
-        // range); Return r14
+        // MakeVector r14, size 1 (one slot); LoadVector r15 <- r14[5] (out of
+        // range); Return r15
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::MakeVector {
-                    destination: 13,
+                    destination: 14,
                     size: 1,
                 },
                 Instruction::LoadVector {
-                    destination: 14,
-                    vector: 13,
+                    destination: 15,
+                    vector: 14,
                     index: 5,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
-            15,
+            16,
             0,
             vec![(0, 0..3)],
             Span::new(0, 0),
@@ -734,13 +734,13 @@ fn constant_block(value: i64) -> Rc<CompiledCode> {
         CodeKind::Block,
         vec![
             Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: Literal::SmallInteger(value),
             },
-            Instruction::Return { register: 13 },
+            Instruction::Return { register: 14 },
         ],
         0,
-        14,
+        15,
         0,
         vec![(0, 0..2)],
         Span::new(0, 0),
@@ -760,46 +760,46 @@ fn make_future_load_own_slot_and_resolve_future_run_a_simultaneous_clause_by_han
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // MakeClosure r13 <- the block answering 99;
-        // MakeFuture r14 <- future of r13;
-        // InitSlotProvisionally own 0 <- r14        (n holds the unresolved future)
-        // LoadOwnSlot r15 <- own 0                  (a simultaneous clause's end
+        // MakeClosure r14 <- the block answering 99;
+        // MakeFuture r15 <- future of r14;
+        // InitSlotProvisionally own 0 <- r15        (n holds the unresolved future)
+        // LoadOwnSlot r16 <- own 0                  (a simultaneous clause's end
         //                                            reading its own slot back)
-        // ResolveFuture r16 <- r15                   (unresolved: calls the
+        // ResolveFuture r17 <- r16                   (unresolved: calls the
         //                                            future's `resolve`, which
         //                                            runs the block, and takes
-        //                                            its answer into r16 --
+        //                                            its answer into r17 --
         //                                            `vm::resolve_future`)
-        // Return r16  =>  99
+        // Return r17  =>  99
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::MakeClosure {
-                    destination: 13,
+                    destination: 14,
                     parameters: Rc::new(vec![]),
                     code: constant_block(99),
                     copied: vec![],
                 },
                 Instruction::MakeFuture {
-                    destination: 14,
-                    closure: 13,
+                    destination: 15,
+                    closure: 14,
                 },
                 Instruction::InitializeSlotProvisionally {
-                    source: 14,
+                    source: 15,
                     own_index: 0,
                 },
                 Instruction::LoadOwnSlot {
-                    destination: 15,
+                    destination: 16,
                     own_index: 0,
                 },
                 Instruction::ResolveFuture {
-                    destination: 16,
-                    source: 15,
+                    destination: 17,
+                    source: 16,
                 },
-                Instruction::Return { register: 16 },
+                Instruction::Return { register: 17 },
             ],
             0,
-            17,
+            18,
             0,
             vec![(0, 0..6)],
             Span::new(0, 0),
@@ -855,23 +855,23 @@ fn resolve_future_answers_a_non_future_value_unchanged() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // LoadLiteral r13 <- 5 (not a future); ResolveFuture r14 <- r13
-        // (answers r13 unchanged, no forcing); Return r14
+        // LoadLiteral r14 <- 5 (not a future); ResolveFuture r15 <- r14
+        // (answers r14 unchanged, no forcing); Return r15
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::SmallInteger(5),
                 },
                 Instruction::ResolveFuture {
-                    destination: 14,
-                    source: 13,
+                    destination: 15,
+                    source: 14,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
-            15,
+            16,
             0,
             vec![(0, 0..3)],
             Span::new(0, 0),
@@ -899,18 +899,18 @@ fn load_own_slot_answers_nil_for_an_unfilled_slot() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // LoadOwnSlot r13 <- own 0 (n, never initialized: nil); Return r13
+        // LoadOwnSlot r14 <- own 0 (n, never initialized: nil); Return r14
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::LoadOwnSlot {
-                    destination: 13,
+                    destination: 14,
                     own_index: 0,
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
             0,
-            14,
+            15,
             0,
             vec![(0, 0..2)],
             Span::new(0, 0),
@@ -941,23 +941,23 @@ fn make_future_of_a_non_closure_is_an_error_not_a_panic() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // LoadLiteral r13 <- 5 (not a closure); MakeFuture r14 <- future of r13;
-        // Return r14
+        // LoadLiteral r14 <- 5 (not a closure); MakeFuture r15 <- future of r14;
+        // Return r15
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::SmallInteger(5),
                 },
                 Instruction::MakeFuture {
-                    destination: 14,
-                    closure: 13,
+                    destination: 15,
+                    closure: 14,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
-            15,
+            16,
             0,
             vec![(0, 0..3)],
             Span::new(0, 0),
@@ -1052,23 +1052,23 @@ fn forcing_a_future_with_corrupted_fields_is_an_error_not_a_panic() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // LoadOwnSlot r13 <- own 0 (held, the corrupted future);
-        // ResolveFuture r14 <- r13; Return r14
+        // LoadOwnSlot r14 <- own 0 (held, the corrupted future);
+        // ResolveFuture r15 <- r14; Return r15
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::LoadOwnSlot {
-                    destination: 13,
+                    destination: 14,
                     own_index: 0,
                 },
                 Instruction::ResolveFuture {
-                    destination: 14,
-                    source: 13,
+                    destination: 15,
+                    source: 14,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
-            15,
+            16,
             0,
             vec![(0, 0..3)],
             Span::new(0, 0),
@@ -1426,23 +1426,23 @@ fn a_pass_answers_the_instance_into_its_destination_in_machine_code() {
     let instance = new_instance(&mut interpreter, &class);
     interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
-        // InitializeSuperclass steps 1, `new`, no arguments, into r15;
-        // Return r15  =>  self
+        // InitializeSuperclass steps 1, `new`, no arguments, into r16;
+        // Return r16  =>  self
         let body = CompiledCode::new(
             CodeKind::Method,
             vec![
                 Instruction::InitializeSuperclass {
                     steps: 1,
                     selector: Symbol::intern("new"),
-                    argument_base: 14,
+                    argument_base: 15,
                     argument_sources: Vec::new(),
-                    destination: 15,
+                    destination: 16,
                     call_site: CallSite { number: 0 },
                 },
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
             ],
             0,
-            16,
+            17,
             0,
             vec![(0, 0..2)],
             Span::new(0, 0),

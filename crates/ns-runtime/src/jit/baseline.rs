@@ -2099,14 +2099,14 @@ mod tests {
         method(
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::SmallInteger(3),
                 },
                 Instruction::Move {
-                    destination: 14,
-                    source: 13,
+                    destination: 15,
+                    source: 14,
                 },
-                Instruction::SignalNonBoolean { register: 14 },
+                Instruction::SignalNonBoolean { register: 15 },
             ],
             0,
         )
@@ -2318,8 +2318,8 @@ mod tests {
         let exit = run(&three_instructions(), &mut frame, false);
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 2 });
         let mut expected = [0u64; 16];
-        expected[13] = integer(3);
         expected[14] = integer(3);
+        expected[15] = integer(3);
         assert_eq!(frame, expected);
     }
 
@@ -2711,18 +2711,18 @@ mod tests {
         let code = method(
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::Boolean(false),
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: Literal::SmallInteger(1),
                 },
                 Instruction::BranchIfTrue {
-                    register: 13,
+                    register: 14,
                     target: 1,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -2745,23 +2745,23 @@ mod tests {
         let code = method(
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::Boolean(true),
                 },
                 Instruction::BranchIfTrue {
-                    register: 13,
+                    register: 14,
                     target: 4,
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: Literal::SmallInteger(1),
                 },
                 Instruction::Jump { target: 5 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: Literal::SmallInteger(2),
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -2785,10 +2785,10 @@ mod tests {
         let straight = method(
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::SmallInteger(1),
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
             0,
         );

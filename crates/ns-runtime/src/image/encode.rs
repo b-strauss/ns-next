@@ -24,14 +24,17 @@ mod wire_tests;
 
 pub const MAGIC: &[u8; 4] = b"NSNX";
 /// The format version, refused on load when it does not match and never
-/// migrated. It is not bumped when the layout or the compiler's codegen
-/// changes: the project has no external users, so an image written before
-/// a change is disposable and no migration path is owed to it
-/// (`docs/design/image-format.md`, "Layout"). What has to hold instead is
-/// that an old or corrupt image fails as a `DecodeError`, which comes from
-/// validating every id, tag, count and length before it indexes, allocates
-/// or slices, and from never renumbering or reusing a wire tag
-/// (`opcodes.rs`) -- not from this field.
+/// migrated: the project has no external users, so an image another version
+/// wrote is disposable. It says which register numbers the image's code is
+/// written in: version 2 numbers a body's registers past a frame header of
+/// fourteen words, version 1 past one of thirteen. It rises when a change
+/// gives an old image's bytes another meaning that no tag tells apart, as
+/// the header's size does, and for no other change
+/// (`docs/design/image-format.md`, "Layout"). A corrupt image fails as a
+/// `DecodeError` because every id, tag, count and length is validated
+/// before it indexes, allocates or slices, not because of this field, and a
+/// wire tag is never renumbered or reused whatever the version
+/// (`opcodes.rs`).
 ///
 /// The header's flag byte (`FLAG_HAS_SOURCE`) is what carries variation
 /// *within* the format: the program's source text is optional, and a reader
@@ -43,7 +46,7 @@ pub const MAGIC: &[u8; 4] = b"NSNX";
 /// The flag byte is followed by the 64-bit fingerprint of the shipped world
 /// the writing binary carries (`fingerprint.rs`); a binary with another
 /// refuses the image (`DecodeError::ShippedWorldMismatch`).
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Default)]
 pub struct Writer {

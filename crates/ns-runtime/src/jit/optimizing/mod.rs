@@ -990,7 +990,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
             source: 13,
             own_index: 0,
         },
-        crate::bytecode::Instruction::Return { register: 13 },
+        crate::bytecode::Instruction::Return { register: 14 },
     ]);
     lazy_getter.code_id = CodeId::from_raw(u32::MAX - 1);
     let by_id: HashMap<CodeId, &Snapshot> =
@@ -1420,7 +1420,7 @@ mod tests {
         // before the loop, on its way in, and once in the loop, right where
         // the interpreter's `StoreLocal` writes it, and reloaded only on
         // the way back from the counter's two fallbacks.
-        let floats = 13..=16;
+        let floats = 14..=17;
         let before_the_loop = allocation
             .positions
             .end_definition(super::graph::BlockId::of_index(0));

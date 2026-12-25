@@ -73,15 +73,15 @@ r[bytecode.register.layout]
 A frame's registers are numbered from 0 in this order:
 
 1. the arguments, `0 .. argument count`;
-2. the thirteen numbers of the frame's header,
-   `argument count .. argument count + 13`, which no instruction names;
+2. the fourteen numbers of the frame's header,
+   `argument count .. argument count + 14`, which no instruction names;
 3. a block's copied values, `copied count` of them;
 4. the named temporaries;
 5. one register holding the body's indirection vector, when a block
    writes one of its variables;
 6. the scratch registers, from the local count up to the register count.
 
-The register count is at least the argument count plus 13, but for a body
+The register count is at least the argument count plus 14, but for a body
 past the register ceiling whose arguments leave no room for the header
 ([`bytecode.limit.registers`](#r-bytecode.limit.registers)), whose
 registers are its arguments alone. The local count is at most the
@@ -96,7 +96,7 @@ A send and an initializer invocation pass their arguments in a *window*
 of contiguous registers, `argument base .. argument base + n` for *n*
 arguments, each with its *source* register. Before it decides anything,
 the instruction copies each source into its slot of the window where the
-two differ. The window starts at or above the argument count plus 13 and
+two differ. The window starts at or above the argument count plus 14 and
 at or above the local count, and lies below the register count; no source
 is another slot of the same window. The callee's frame lies on the window:
 its arguments are the window's registers, its header where they end. An
@@ -1363,7 +1363,7 @@ r[bytecode.verify.send-arity]
 
 r[bytecode.verify.inlined-lifetimes]
 13. Every inlined lifetime names a non-empty range of registers at or
-    above the argument count plus 13 plus the copied count and at most
+    above the argument count plus 14 plus the copied count and at most
     the local count -- never an argument, the header's numbers, a copied
     value or a scratch register a callee may lie on -- and a non-empty
     range of instructions within the body, and the lifetimes are in

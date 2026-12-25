@@ -1949,10 +1949,13 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: vec![
-                callee.exit_words(),
-                physical(callee.offset, named_end)..u16::MAX,
-            ],
+            overlay: callee
+                .exit_words()
+                .into_iter()
+                .chain(std::iter::once(
+                    physical(callee.offset, named_end)..u16::MAX,
+                ))
+                .collect(),
         }
     }
 
@@ -2020,10 +2023,13 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: vec![
-                callee.exit_words(),
-                physical(callee.offset, named_end)..u16::MAX,
-            ],
+            overlay: callee
+                .exit_words()
+                .into_iter()
+                .chain(std::iter::once(
+                    physical(callee.offset, named_end)..u16::MAX,
+                ))
+                .collect(),
         }
     }
 }
@@ -5974,7 +5980,7 @@ pub(crate) mod inlining_tests {
             instructions.push(Instruction::Return {
                 register: REGISTERS - 1,
             });
-            let root = test_snapshot_within(REGISTERS - 13, instructions, 0);
+            let root = test_snapshot_within(REGISTERS - 14, instructions, 0);
             let expected = if fits {
                 Ok((usize::from(REGISTERS), steps))
             } else {
@@ -5985,10 +5991,10 @@ pub(crate) mod inlining_tests {
 
         const CALLEE_REGISTERS: u16 = 60_000;
         for (steps, fits) in [(100, true), (200, false)] {
-            let mut instructions = vec![Instruction::LoadSelf { destination: 13 }];
-            instructions.extend((0..steps).map(|_| literal(14, 1)));
-            instructions.push(send("foo", 13, 15, Vec::new(), 15));
-            instructions.push(Instruction::Return { register: 15 });
+            let mut instructions = vec![Instruction::LoadSelf { destination: 14 }];
+            instructions.extend((0..steps).map(|_| literal(15, 1)));
+            instructions.push(send("foo", 14, 16, Vec::new(), 16));
+            instructions.push(Instruction::Return { register: 16 });
             let send_at = instructions.len() - 2;
             let callee = test_snapshot_within(
                 CALLEE_REGISTERS,
@@ -6010,9 +6016,9 @@ pub(crate) mod inlining_tests {
         }
     }
 
-    /// `r14 := 2. r25 := 7. r21 := r13 foo: 5`, the argument laid at
-    /// r20, `r15 := r14. r16 := r25. ^r21`: the callee answers its
-    /// argument. No compiler reads r25 after the send -- the frame no
+    /// `r15 := 2. r26 := 7. r22 := r14 foo: 5`, the argument laid at
+    /// r21, `r16 := r15. r17 := r26. ^r22`: the callee answers its
+    /// argument. No compiler reads r26 after the send -- the frame no
     /// longer needs any register past the send's slots there, and a
     /// send's slots keep the arguments, which the callee never writes -- so
     /// the body is one no lowering makes, written to pin what the builder
@@ -6024,26 +6030,26 @@ pub(crate) mod inlining_tests {
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                literal(14, 2),
-                literal(25, 7),
-                literal(20, 5),
-                send("foo:", 13, 20, vec![20], 21),
-                Instruction::Move {
-                    destination: 15,
-                    source: 14,
-                },
+                Instruction::LoadSelf { destination: 14 },
+                literal(15, 2),
+                literal(26, 7),
+                literal(21, 5),
+                send("foo:", 14, 21, vec![21], 22),
                 Instruction::Move {
                     destination: 16,
-                    source: 25,
+                    source: 15,
                 },
-                Instruction::Return { register: 21 },
+                Instruction::Move {
+                    destination: 17,
+                    source: 26,
+                },
+                Instruction::Return { register: 22 },
             ],
         );
         let callee = method(1, 1, vec![Instruction::Return { register: 0 }]);
         let tree = monomorphic(root, 4, callee, 0);
         let (plan, graph) = built(&tree);
-        assert_eq!(plan.scopes[1].offset, 20);
+        assert_eq!(plan.scopes[1].offset, 21);
         let copied = |register: u16| {
             graph
                 .blocks
@@ -6061,15 +6067,15 @@ pub(crate) mod inlining_tests {
         };
         // Below the send's argument base the caller's binding holds across.
         assert!(matches!(
-            graph.definition(copied(15)),
+            graph.definition(copied(16)),
             Definition::Node(Node::Constant { word, .. })
                 if *word == Immediate::small_integer(2).expect("small").bits()
         ));
         // At or above it the callee's frame lay: the caller's 7 is gone,
         // and its register is read again from its word.
         assert!(matches!(
-            graph.definition(copied(16)),
-            Definition::Node(Node::FrameRead { register: 25, .. })
+            graph.definition(copied(17)),
+            Definition::Node(Node::FrameRead { register: 26, .. })
         ));
         // The callee's argument, which it answers, is the caller's 5.
         assert!(matches!(
@@ -6088,7 +6094,7 @@ pub(crate) mod inlining_tests {
             let Node::Overlay { ranges } = overlay else {
                 unreachable!();
             };
-            assert!(ranges.iter().all(|range| range.start >= 21));
+            assert!(ranges.iter().all(|range| range.start >= 22));
         }
     }
 
@@ -6212,10 +6218,10 @@ pub(crate) mod inlining_tests {
         assert_eq!(graph.block(after).predecessors.len(), 2);
     }
 
-    /// `r13 := self. r20 := 5. r14 := r13 foo: r20. ^r14`, its `foo:` a
+    /// `r14 := self. r21 := 5. r15 := r14 foo: r21. ^r15`, its `foo:` a
     /// callee that makes an array of its argument.
     pub(crate) fn a_callee_with_a_frame_node() -> SnapshotTree {
-        a_callee_with_a_frame_node_answering(14)
+        a_callee_with_a_frame_node_answering(15)
     }
 
     /// `a_callee_with_a_frame_node`, whose root answers `answered`.
@@ -6224,9 +6230,9 @@ pub(crate) mod inlining_tests {
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                literal(20, 5),
-                send("foo:", 13, 20, vec![20], 14),
+                Instruction::LoadSelf { destination: 14 },
+                literal(21, 5),
+                send("foo:", 14, 21, vec![21], 15),
                 Instruction::Return { register: answered },
             ],
         );
@@ -6235,10 +6241,10 @@ pub(crate) mod inlining_tests {
             1,
             vec![
                 Instruction::MakeArray {
-                    destination: 14,
+                    destination: 15,
                     element_registers: vec![0],
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
         );
         monomorphic(root, 2, callee, 0)
@@ -6268,24 +6274,24 @@ pub(crate) mod inlining_tests {
         assert_eq!(block.scope, ScopeId(1));
         assert_eq!(*program_counter, 0);
         // The template's instruction as the callee holds it; the graph's
-        // reads and write in the physical frame, 20 registers up.
+        // reads and write in the physical frame, 21 registers up.
         assert_eq!(
             *instruction,
             SnapshotInstruction::MakeArray {
-                destination: 14,
+                destination: 15,
                 element_registers: vec![0],
             }
         );
         assert_eq!(reads.len(), 1);
-        assert_eq!(reads[0].0, 20);
-        assert_eq!(*written, Some(34));
+        assert_eq!(reads[0].0, 21);
+        assert_eq!(*written, Some(36));
         assert!(matches!(
             graph.definition(reads[0].1),
             Definition::Node(Node::Constant { .. })
         ));
     }
 
-    /// `r13 := self. r14 := r13 slot. ^r14`, its `slot` a method that
+    /// `r14 := self. r15 := r14 slot. ^r15`, its `slot` a method that
     /// reads its receiver's own slot 1.
     #[test]
     fn an_inlined_arm_reads_its_receiver_s_own_slot_at_a_fixed_offset() {
@@ -6293,9 +6299,9 @@ pub(crate) mod inlining_tests {
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                send("slot", 13, 20, Vec::new(), 14),
-                Instruction::Return { register: 14 },
+                Instruction::LoadSelf { destination: 14 },
+                send("slot", 14, 21, Vec::new(), 15),
+                Instruction::Return { register: 15 },
             ],
         );
         let callee = method(
@@ -6303,10 +6309,10 @@ pub(crate) mod inlining_tests {
             0,
             vec![
                 Instruction::LoadOwnSlot {
-                    destination: 13,
+                    destination: 14,
                     own_index: 1,
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
         );
         let tree = monomorphic(root, 1, callee, 5);
@@ -6329,7 +6335,7 @@ pub(crate) mod inlining_tests {
         let header = graph
             .scope(ScopeId(1))
             .header_register(HeaderBinding::Receiver);
-        assert_eq!(header, 20);
+        assert_eq!(header, 22);
         assert!(
             graph
                 .blocks
@@ -6353,12 +6359,12 @@ pub(crate) mod inlining_tests {
         tree
     }
 
-    /// `self foo` into r14, its argument base r20.
+    /// `self foo` into r15, its argument base r21.
     fn send_to_self(destination: u16) -> Instruction {
         Instruction::SendLexical {
             depth: 0,
             selector: Symbol::intern("foo"),
-            argument_base: 20,
+            argument_base: 21,
             argument_sources: Vec::new(),
             destination,
             call_site: CallSite { number: 0 },
@@ -6372,34 +6378,34 @@ pub(crate) mod inlining_tests {
             0,
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::Boolean(true),
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
         )
     }
 
-    /// `r15 := 0. [r14 := self foo. r14] whileFalse. ^r14`, its `foo`
+    /// `r16 := 0. [r15 := self foo. r15] whileFalse. ^r15`, its `foo`
     /// inlined without a test at the loop's head.
     pub(crate) fn a_loop_headed_by_an_unguarded_send() -> SnapshotTree {
         let root = method(
             0,
             0,
             vec![
-                literal(15, 0),
-                send_to_self(14),
+                literal(16, 0),
+                send_to_self(15),
                 Instruction::BranchIfFalse {
-                    register: 14,
+                    register: 15,
                     target: 1,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
         );
         unguarded(root, 1, answers_true())
     }
 
-    /// `flag ifFalse: [r15 := 1]. r14 := self foo. ^r14`, its `foo`
+    /// `flag ifFalse: [r16 := 1]. r15 := self foo. ^r15`, its `foo`
     /// inlined without a test where the two ways meet, which the branch
     /// enters through a block of its own.
     pub(crate) fn an_unguarded_send_where_two_ways_meet() -> SnapshotTree {
@@ -6411,9 +6417,9 @@ pub(crate) mod inlining_tests {
                     register: 0,
                     target: 2,
                 },
-                literal(15, 1),
-                send_to_self(14),
-                Instruction::Return { register: 14 },
+                literal(16, 1),
+                send_to_self(15),
+                Instruction::Return { register: 15 },
             ],
         );
         unguarded(root, 2, answers_true())
@@ -6756,7 +6762,7 @@ pub(crate) mod inlining_tests {
         let mut root = method(
             0,
             0,
-            vec![send_to_self(14), Instruction::Return { register: 14 }],
+            vec![send_to_self(15), Instruction::Return { register: 15 }],
         );
         ran_site(&mut root, 0, 0);
         let code_id = root.code_id;

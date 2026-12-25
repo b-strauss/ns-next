@@ -220,27 +220,30 @@ struct ActivationStack {
                                // against the depth limit
 }
 
-a frame on the stack           // every word tagged, each next one 8 bytes lower
+a frame on the stack           // every word tagged but the return address,
+                               // each next one 8 bytes lower
     the arguments              // registers 0 .. argument_count, below the header;
                                // a send's own callee's are its sender's slots
 the header                     // heap/frames.rs's frame_header, from the frame's offset
-    0 receiver                 // a value
-    1 current class            // the class object; nil at top level
-    2 operand                  // the closure of a block frame, the class of a
+    0 return address           // raw, a value to nobody: every reader passes
+                               // it over; 0 where the caller is interpreted
+    1 receiver                 // a value
+    2 current class            // the class object; nil at top level
+    3 operand                  // the closure of a block frame, the class of a
                                // class-carrying kind, the selector of a method
                                // frame as a SmallInteger; nil otherwise
-    3 reified                  // the married frame object, or nil
-    4 flags                    // SmallInteger: the kind's tag, argument_count,
+    4 reified                  // the married frame object, or nil
+    5 flags                    // SmallInteger: the kind's tag, argument_count,
                                // counted, retains_registers; in a debug
                                // build the generation too
-    5 code  6 program counter  7 feedback base          // SmallIntegers
-    8 caller                   // the frame below's offset; nil in the bottom one
-    9 continuation             // nil for Deliver, else its row in the heap's
+    6 code  7 program counter  8 feedback base          // SmallIntegers
+    9 caller                   // the frame below's offset; nil in the bottom one
+    10 continuation            // nil for Deliver, else its row in the heap's
                                // side table of continuations
-    10 guard  11 entered level // recorded_guard and entered_level, SmallIntegers
-    12 register count          // the registers above the header
+    11 guard  12 entered level // recorded_guard and entered_level, SmallIntegers
+    13 register count          // the registers above the header
     then the registers         // copied values, temporaries, vector, scratch:
-                               // registers argument_count + 13 on
+                               // registers argument_count + 14 on
 
 a frame object                 // heap/object.rs's frame_field; an object of the frame format
     0 sender  1 home  2 receiver  3 current class   // objects or nil
@@ -252,8 +255,8 @@ a frame object                 // heap/object.rs's frame_field; an object of the
                                // side-table row; nil once divorced
     10.. the registers         // the arguments, then the registers above the
                                // header: register r is field 10 + r below
-                               // argument_count, 10 + r - 13 above the header;
-                               // the header's thirteen numbers have none
+                               // argument_count, 10 + r - 14 above the header;
+                               // the header's fourteen numbers have none
 
 pub struct ActivationReference {
     offset: u32,               // the position of the frame's header
@@ -278,7 +281,7 @@ pub struct ActivationReference {
   find more than 4 MiB, and more than twice what they would keep, committed
   above the top, damped over successive collections ([memory.md](memory.md),
   "Giving committed memory back"). A frame is its arguments, the header --
-  `frame_header::COUNT` words, 13 in every build
+  `frame_header::COUNT` words, 14 in every build
   (`r[vm.activation.header-one-size]`), a debug build's generation riding in
   the flags word -- then the rest of its registers, innermost highest; a
   send's own callee lies on its sender's argument slots, which are its
@@ -521,7 +524,7 @@ pub struct ActivationReference {
 (`r[vm.activation.reify-once]`): the first call allocates the frame object —
 receiver, `kind` and its operand, `current_class`, `program_counter`, the code
 id, and `home` when the activation is a closure's, with a field for every
-register of the activation's window but the header's thirteen words -- its
+register of the activation's window but the header's fourteen words -- its
 arguments, then its registers above the header
 (`Heap::frame_field_of_register`;
 `r[vm.activation.frame-object-full-register-file]`) -- all nil — marries it to
@@ -10869,12 +10872,12 @@ below it, so a chain of them descends the lexical nesting — and blocks nest at
 most 128 deep, the parser's ceiling in source and the decoder's, derived from
 it, in an artifact ([image-format.md](image-format.md), "Verification"). So the
 stack holds at most 129 × (L + `DEPTH_RESERVE`) frames, the reserve below
-included, 13.0 million, whose headers alone take about 1.36 GB
-(`frame_header::COUNT`, 13 words, 104 bytes, each, in every build), before
+included, 13.0 million, whose headers alone take about 1.46 GB
+(`frame_header::COUNT`, 14 words, 112 bytes, each, in every build), before
 their registers, a suspended activation's frame object counted in its frame's
 place; while the debugger evaluates an expression at a stop, at most
 129 × (L + 2 × `DEPTH_RESERVE` + `EVALUATION_DEPTH_RESERVE`), 13.3 million
-frames, about 1.38 GB of headers ("Inside an evaluation" below); the
+frames, about 1.49 GB of headers ("Inside an evaluation" below); the
 reservation the frames lie in is the net beneath L (below). Only
 code that carries `SendInlinable` gets there — the reference lowering's, or an
 artifact's — recursing through 128 nested control-flow blocks at every level;
@@ -12697,7 +12700,7 @@ much history a tail call keeps is undecided.
 measured in two stages.** The first makes a send's arguments contiguous slots
 or consecutive sources, read in place through an argument window, the argument
 buffer gone ("What contiguous arguments moved"). The second overlaps the
-windows: the header 13 words in every build, its numbers left out of the
+windows: the header one size in every build, its numbers left out of the
 register numbering, a send's own callee laid on its caller's slots -- the
 caller's outgoing argument registers *are* the callee's first registers, so
 its arguments are copied into no window of the callee's -- the pop restoring
@@ -12770,7 +12773,7 @@ its registers:
 
 ```
 caller   ... live registers | slot 0 .. slot argc-1 | dead above
-callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) ..
+callee                      | r0 .. r(argc-1)       | header (14) | r(argc+14) ..
 ```
 
 - **The callee's register numbering skips the header**: registers `0 ..
@@ -12780,7 +12783,7 @@ callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) .
   "Registers"). Every register is still `base + r`, one addition and no
   branch on an args/temps split; the header sits at `base + argc`, and an
   `ActivationReference` is its offset.
-- **The header is 13 words in every build**
+- **The header is 14 words in every build**
   (`r[vm.activation.header-one-size]`): the debug build's generation rides
   in the flags word, whose argument count is 16 bits -- 8 + 16 + 2 + 31
   bits, inside 61.
@@ -12834,7 +12837,7 @@ callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) .
   leaves the rest nil, so a frame object holds no stale header word, and takes
   no register the trace would drop. A frame object and an image record hold the
   registers without the header's numbers: register `r` is field `r` below the
-  argument count and field `r - 13` above the header, and a number the header
+  argument count and field `r - 14` above the header, and a number the header
   takes has no field (`Heap::frame_field_of_register`), so a frame of a body
   past the register ceiling whose arguments leave no number above the header
   holds its arguments alone, and an image carrying one decodes.
@@ -12921,9 +12924,9 @@ Each step gets its own design when it comes up.
   skipped but kept"), and the decoder refuses every frame not marked
   uncontinuable ([image-format.md](image-format.md), "Suspend
   and resume").
-  **7a**, frames as words with a fixed header, every word tagged, so no
-  stack map is needed, as in Cog, Strongtalk and Primordial Soup, is
-  built ("Representation" above): one contiguous reservation of
+  **7a**, frames as words with a fixed header, every word but the return
+  address tagged, so no stack map is needed, as in Cog, Strongtalk and
+  Primordial Soup, is built ("Representation" above): one contiguous reservation of
   `ns-memory` holds them, as HotSpot's, V8's and Strongtalk's native
   stacks are contiguous, with the depth limit kept as the bound the
   goldens pin and a byte bound added only as a net ("The depth limit").
@@ -13037,7 +13040,7 @@ section are to the generated C under
 
 - **On the activation stack, at the interpreter's positions.** A compiled
   frame occupies the layout "Representation" above describes -- its
-  arguments, the thirteen header places, then its registers -- and
+  arguments, the fourteen header places, then its registers -- and
   baseline code numbers its registers as the interpreter does, so that a
   baseline frame and an interpreted one differ only in which code
   resumes them. The header word that tells them apart is a bit in the
@@ -13086,7 +13089,7 @@ section are to the generated C under
 - **An inlined scope lies at the interpreter's position**
   (`r[vm.machine.optimized-frame-is-interpreters]`; decided with
   the user on 2026-11-07): where the interpreter would push its
-  activation, on its sender's argument slots, its thirteen header
+  activation, on its sender's argument slots, its fourteen header
   places between its arguments and its other registers, so that its
   register `r` is the physical frame's register `offset + r`, `offset`
   its sender's plus the send's `argument_base`. At every interrupt
@@ -14679,7 +14682,7 @@ checked arm are sent, not expressed.
 **An inlined scope lies at the interpreter's position**
 (`r[vm.machine.optimized-frame-is-interpreters]`; decided with the user on
 2026-11-07): its register `r` is the physical register `offset + r`, its
-offset its sender's plus the send's `argument_base`, the header's thirteen
+offset its sender's plus the send's `argument_base`, the header's fourteen
 words part of the numbering as they are of every frame. `build_inlined` lays
 the plan's scopes out as one flat body: at an inlined send the type-case, each
 arm's entry and body, the send itself where the type-case falls through to it,
@@ -16292,8 +16295,10 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for steps 1, 2 and 4 of "The order of building it" and
-step 5's descriptions, by which an exit rebuilds the frames
+**Not built** but for steps 1, 2 and 4 of "The order of building it", the
+return-address word every frame's header begins with, which holds 0 and
+which nothing reads, and step 5's descriptions, by which an exit rebuilds
+the frames
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by
@@ -16511,9 +16516,10 @@ observer simple, and it costs:
   (`r[vm.machine.written-frame-goes-on-interpreted]`), through the same
   exit as invalid code.
 - **Images** hold no machine code and are written when nothing runs. The
-  return-address word makes the header fourteen words, which the code
-  records count in their register numbers, so `FORMAT_VERSION` rises
-  once; nothing else of the format changes. An image of a running program
+  return-address word, which is built, makes the header fourteen words,
+  which the code records count in their register numbers, so
+  `FORMAT_VERSION` is 2; nothing else of the format changes. An image of a
+  running program
   ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md))
   would write each inlined scope as an ordinary frame first, a variable
   past its last read as `nil`.
@@ -20164,7 +20170,7 @@ AArch64's speed is unmeasured.
 - **A send's own callee lies on its sender's argument slots** (decided
   with the user on 2026-10-24, "Overlapping register windows"): Cog's
   layout, the arguments, then the header, then the other registers, the
-  header's numbers left out of the register numbering and 13 words in
+  header's numbers left out of the register numbering and 14 words in
   every build, so that a caller's outgoing arguments are its callee's
   first registers and a debug build's artifact runs in a release one.
 - **Neither a push nor a pop writes a scratch register**

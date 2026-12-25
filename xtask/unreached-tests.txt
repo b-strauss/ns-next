@@ -1297,7 +1297,7 @@ ns-runtime heap::compaction::tests::the_old_segment_keeps_the_bottom_and_the_nur
 ns-runtime heap::frames::tests::a_caller_word_holds_the_caller_and_the_top_the_frame_was_pushed_at
 ns-runtime heap::frames::tests::flags_round_trip_through_a_small_integer_word
 ns-runtime heap::frames::tests::the_flags_word_packs_its_fields_where_the_layout_says
-ns-runtime heap::frames::tests::the_header_is_thirteen_words_in_every_build
+ns-runtime heap::frames::tests::the_header_is_fourteen_words_in_every_build
 ns-runtime heap::frames::tests::the_header_words_are_each_offset_below_count_once
 ns-runtime heap::header::tests::a_format_code_no_format_uses_reads_as_a_free_gap
 ns-runtime heap::header::tests::a_forwarder_keeps_every_field_but_its_format

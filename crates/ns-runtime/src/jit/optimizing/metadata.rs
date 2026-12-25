@@ -421,8 +421,12 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
             let scope = graph.scope(stopped.scope);
             let mut number_of = |block| numbered(&mut objects, block);
             let header = scope.argument_count..scope.argument_count + HEADER_REGISTERS;
-            let receiver = located(stopped, header.start);
-            let receiver = place_of(receiver, scope.offset + header.start, &mut number_of);
+            let receiver = Heap::receiver_register(scope.argument_count);
+            let receiver = place_of(
+                located(stopped, receiver),
+                scope.offset + receiver,
+                &mut number_of,
+            );
             let runs = match scope.block {
                 Some(block) => Some(DescribedPlace::Virtual(number_of(block))),
                 None => (scope.kind == CodeKind::Block).then(|| {
@@ -2728,7 +2732,10 @@ fn description(
             {
                 return disagrees;
             }
-            let receiver = (owner.argument_count, scope.receiver);
+            let receiver = (
+                Heap::receiver_register(owner.argument_count),
+                scope.receiver,
+            );
             for (register, place) in scope.registers.iter().copied().chain([receiver]) {
                 let block = eliminated_in(here, register);
                 let physical = owner.offset + register;

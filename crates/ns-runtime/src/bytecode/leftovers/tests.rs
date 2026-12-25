@@ -1232,37 +1232,37 @@ fn lifetime(registers: Range<u16>, instructions: Range<u32>) -> InlinedLifetime 
 // spec: vm.compiler.inlined-temporaries-fresh
 #[test]
 fn an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs() {
-    // Two blocks: r14..r16 over two stretches, r16 over one.
+    // Two blocks: r15..r17 over two stretches, r17 over one.
     let lifetimes = [
-        lifetime(14..16, 2..5),
-        lifetime(14..16, 8..10),
-        lifetime(16..17, 4..9),
+        lifetime(15..17, 2..5),
+        lifetime(15..17, 8..10),
+        lifetime(17..18, 4..9),
     ];
     // Inside a stretch of each, nothing is added.
     assert_eq!(
-        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 4),
-        spans(&[(20, 22)])
+        with_ended_temporaries(spans(&[(21, 23)]), &lifetimes, 4),
+        spans(&[(21, 23)])
     );
     // Past the first block's first stretch, before its second, inside the
     // second block's: only the first block's registers are dead.
     assert_eq!(
-        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 6),
-        vec![14..16, 20..22]
+        with_ended_temporaries(spans(&[(21, 23)]), &lifetimes, 6),
+        vec![15..17, 21..23]
     );
     // A stretch's end is past it, and both blocks' registers join into
     // one range, as does a leftover that touches them.
     assert_eq!(
-        with_ended_temporaries(spans(&[(17, 18)]), &lifetimes, 10),
-        spans(&[(14, 18)])
+        with_ended_temporaries(spans(&[(18, 19)]), &lifetimes, 10),
+        spans(&[(15, 19)])
     );
     assert_eq!(
         with_ended_temporaries(Vec::new(), &lifetimes, 0),
-        spans(&[(14, 17)])
+        spans(&[(15, 18)])
     );
     // A body without inlined lifetimes keeps its leftovers as they are.
     assert_eq!(
-        with_ended_temporaries(spans(&[(20, 22)]), &[], 6),
-        spans(&[(20, 22)])
+        with_ended_temporaries(spans(&[(21, 23)]), &[], 6),
+        spans(&[(21, 23)])
     );
 }
 
@@ -1276,24 +1276,24 @@ fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
     let mut code = CompiledCode::new(
         crate::bytecode::CodeKind::Method,
         vec![
-            load(14),
-            send(16, vec![14], 16),
             load(15),
-            Instruction::Return { register: 15 },
+            send(17, vec![15], 17),
+            load(16),
+            Instruction::Return { register: 16 },
         ],
         1,
-        18,
+        19,
         0,
         vec![(0, 0..4)],
         ns_syntax::Span::new(0, 0),
     );
-    code.local_count = 16;
-    code.inlined_lifetimes = vec![lifetime(14..15, 0..2)].into_boxed_slice();
+    code.local_count = 17;
+    code.inlined_lifetimes = vec![lifetime(15..16, 0..2)].into_boxed_slice();
     let (code, kept) = (Rc::new(code), KeptSets::default());
     let tainted = |program_counter| {
         kept.registers_at(&code, program_counter, Asked::Tainted)
             .iter()
-            .any(|range| range.contains(&14))
+            .any(|range| range.contains(&15))
     };
     assert!(!tainted(1));
     assert!(tainted(2));
@@ -1802,17 +1802,17 @@ fn dead_sets_agree(code: &CompiledCode, retaining: bool) -> Result<(), String> {
 // spec: bytecode.register-effects
 #[test]
 fn a_named_register_is_needed_up_to_its_last_read() {
-    // One argument, r14 named, scratch from r15.
+    // One argument, r15 named, scratch from r16.
     let code = method(
         1,
         1,
         4,
-        vec![copy(14, 0), send(15, vec![14], 16), load(16), give(16)],
+        vec![copy(15, 0), send(16, vec![15], 17), load(17), give(17)],
     );
     // The argument is last read by the send, as its receiver, and the
     // variable by the send too, but it is written before that.
     assert_eq!(dead_at(&code, false, 0), vec![2, 3]);
-    assert_eq!(dead_at(&code, false, 14), vec![0, 2, 3]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 2, 3]);
     // The header's numbers name no register a body reads, and are no
     // register to drop.
     for register in 1..14 {
@@ -1822,57 +1822,57 @@ fn a_named_register_is_needed_up_to_its_last_read() {
 
 #[test]
 fn a_loops_variable_is_needed_all_round_the_loop() {
-    // r14 is read at the loop's head alone, r15 written in every turn
-    // before it is read, r16 read after the loop.
+    // r15 is read at the loop's head alone, r16 written in every turn
+    // before it is read, r17 read after the loop.
     let code = method(
         1,
         3,
         4,
         vec![
-            load(14),
-            load(16),
-            // 2: the head.
-            copy(18, 14),
             load(15),
-            copy(18, 15),
-            load(18),
+            load(17),
+            // 2: the head.
+            copy(19, 15),
+            load(16),
+            copy(19, 16),
+            load(19),
             // 6: the back edge.
             Instruction::BranchIfTrue {
                 register: 0,
                 target: 2,
             },
-            give(16),
+            give(17),
         ],
     );
-    assert_eq!(dead_at(&code, false, 14), vec![0, 7]);
-    assert_eq!(dead_at(&code, false, 15), vec![0, 1, 2, 3, 5, 6, 7]);
-    assert_eq!(dead_at(&code, false, 16), vec![0, 1]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 7]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 1, 2, 3, 5, 6, 7]);
+    assert_eq!(dead_at(&code, false, 17), vec![0, 1]);
     assert_eq!(dead_at(&code, false, 0), vec![7]);
 }
 
 #[test]
 fn an_outer_loops_variable_is_needed_all_round_an_inner_loop() {
-    // r14 is read at the outer head alone, which the inner loop reaches
+    // r15 is read at the outer head alone, which the inner loop reaches
     // through its own exit and the outer back edge only: a pass that took
     // to the inner back edge what the inner head reads in its first turn
-    // would drop it inside. r15 is read there too, but written between the
+    // would drop it inside. r16 is read there too, but written between the
     // two loops' ends, so the inner loop does not need it.
     let code = method(
         1,
         2,
         3,
         vec![
-            load(14),
             load(15),
+            load(16),
             // 2: the outer head.
-            copy(16, 14),
-            copy(16, 15),
+            copy(17, 15),
+            copy(17, 16),
             // 4: the inner head, and its exit.
             branch_if_false(7),
-            load(16),
+            load(17),
             Instruction::Jump { target: 4 },
             // 7
-            load(15),
+            load(16),
             Instruction::BranchIfTrue {
                 register: 0,
                 target: 2,
@@ -1880,31 +1880,31 @@ fn an_outer_loops_variable_is_needed_all_round_an_inner_loop() {
             give(0),
         ],
     );
-    assert_eq!(dead_at(&code, false, 14), vec![0, 9]);
-    assert_eq!(dead_at(&code, false, 15), vec![0, 1, 4, 5, 6, 7, 9]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 9]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 1, 4, 5, 6, 7, 9]);
     assert_eq!(dead_sets_agree(&code, false), Ok(()));
 }
 
 #[test]
 fn a_setters_value_is_needed_through_the_send_that_answers_nothing_of_it() {
     // An assignment through a setter answers the value it passed, which
-    // stays in the send's slot: r15, read after the send.
+    // stays in the send's slot: r16, read after the send.
     let code = method(
         1,
         0,
         5,
-        vec![copy(15, 0), send(15, vec![15], 16), copy(17, 15), give(17)],
+        vec![copy(16, 0), send(16, vec![16], 17), copy(18, 16), give(18)],
     );
-    assert_eq!(dead_at(&code, false, 15), vec![0, 3]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 3]);
     // The callee writes no slot for certain, so one the body reads after
     // the send is needed before it as well, whatever its source.
     let from_elsewhere = method(
         1,
         0,
         5,
-        vec![copy(15, 0), send(15, vec![0], 16), copy(17, 15), give(17)],
+        vec![copy(16, 0), send(16, vec![0], 17), copy(18, 16), give(18)],
     );
-    assert_eq!(dead_at(&from_elsewhere, false, 15), vec![0, 3]);
+    assert_eq!(dead_at(&from_elsewhere, false, 16), vec![0, 3]);
 }
 
 #[test]
@@ -1914,14 +1914,14 @@ fn a_copied_variable_is_read_where_its_closure_is_made() {
         1,
         4,
         vec![
-            load(14),
-            make_closure(15, block(vec![give(13)]), vec![14]),
-            send(16, vec![15], 16),
-            give(16),
+            load(15),
+            make_closure(16, block(vec![give(14)]), vec![15]),
+            send(17, vec![16], 17),
+            give(17),
         ],
     );
     for retaining in [false, true] {
-        assert_eq!(dead_at(&code, retaining, 14), vec![0, 2, 3]);
+        assert_eq!(dead_at(&code, retaining, 15), vec![0, 2, 3]);
     }
 }
 
@@ -1933,23 +1933,23 @@ fn a_vector_is_needed_as_long_as_one_of_its_variables() {
         4,
         vec![
             Instruction::MakeVector {
-                destination: 14,
+                destination: 15,
                 size: 2,
             },
             Instruction::StoreVector {
-                vector: 14,
+                vector: 15,
                 index: 0,
                 source: 0,
             },
             Instruction::LoadVector {
-                destination: 15,
-                vector: 14,
+                destination: 16,
+                vector: 15,
                 index: 1,
             },
-            give(15),
+            give(16),
         ],
     );
-    assert_eq!(dead_at(&code, false, 14), vec![0, 3]);
+    assert_eq!(dead_at(&code, false, 15), vec![0, 3]);
     assert_eq!(dead_at(&code, false, 0), vec![2, 3]);
 }
 
@@ -1961,28 +1961,28 @@ fn an_inlined_blocks_temporary_is_dead_past_its_read_and_past_its_stretch() {
         1,
         4,
         vec![
-            load(14),
-            send(15, vec![14], 15),
             load(15),
-            load(15),
-            give(15),
+            send(16, vec![15], 16),
+            load(16),
+            load(16),
+            give(16),
         ],
     );
-    code.inlined_lifetimes = vec![lifetime(14..15, 0..3)].into_boxed_slice();
-    assert_eq!(dead_at(&code, false, 14), vec![0, 2, 3, 4]);
+    code.inlined_lifetimes = vec![lifetime(15..16, 0..3)].into_boxed_slice();
+    assert_eq!(dead_at(&code, false, 15), vec![0, 2, 3, 4]);
     assert_eq!(dead_sets_agree(&code, false), Ok(()));
 }
 
 #[test]
 fn an_unwind_marker_keeps_what_the_unwinder_reads() {
-    // Two arguments, r15 the marker's local, r16 another variable, none of
+    // Two arguments, r16 the marker's local, r17 another variable, none of
     // them read by the body.
     let marked = |marker| {
         let mut code = method(
             2,
             2,
             4,
-            vec![load(15), load(16), send(17, Vec::new(), 17), give(17)],
+            vec![load(16), load(17), send(18, Vec::new(), 18), give(18)],
         );
         code.unwind_marker = Some(marker);
         code
@@ -1991,27 +1991,27 @@ fn an_unwind_marker_keeps_what_the_unwinder_reads() {
         UnwindMarker::Handler {
             class_register: 0,
             block_register: 1,
-            active_register: 15,
+            active_register: 16,
         },
         UnwindMarker::Ensure {
             block_register: 0,
-            complete_register: 15,
+            complete_register: 16,
         },
         UnwindMarker::IfCurtailed {
             block_register: 0,
-            complete_register: 15,
+            complete_register: 16,
         },
     ] {
         let code = marked(marker);
         for retaining in [false, true] {
-            for register in [0, 1, 15] {
+            for register in [0, 1, 16] {
                 assert_eq!(
                     dead_at(&code, retaining, register),
                     Vec::<usize>::new(),
                     "r{register} of {marker:?}"
                 );
             }
-            assert_eq!(dead_at(&code, retaining, 16), vec![0, 1, 2, 3]);
+            assert_eq!(dead_at(&code, retaining, 17), vec![0, 1, 2, 3]);
         }
     }
 }
@@ -2027,13 +2027,13 @@ fn a_factory_keeps_its_arguments_until_it_hands_them_on() {
     );
     assert_eq!(dead_at(&code, false, 1), vec![2, 3]);
     // The instance is needed until it is answered.
-    assert_eq!(dead_at(&code, false, 15), vec![0]);
+    assert_eq!(dead_at(&code, false, 16), vec![0]);
 }
 
 #[test]
 fn the_kernels_does_not_understand_keeps_its_message() {
     let marked = |is_kernel_does_not_understand| {
-        let mut code = method(1, 0, 4, vec![copy(14, 0), send(14, vec![14], 14), give(14)]);
+        let mut code = method(1, 0, 4, vec![copy(15, 0), send(15, vec![15], 15), give(15)]);
         code.is_kernel_does_not_understand = is_kernel_does_not_understand;
         code
     };
@@ -2047,46 +2047,46 @@ fn the_kernels_does_not_understand_keeps_its_message() {
 // spec: vm.compiler.fallback-closure-by-reference
 #[test]
 fn a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made() {
-    // r15 and r16 are named by the blocks alone, r16 from two frames in;
-    // r17 by none. r15 is read where the block is made, or the collector
+    // r16 and r17 are named by the blocks alone, r17 from two frames in;
+    // r18 by none. r16 is read where the block is made, or the collector
     // would take it before the block could.
     let inner = block(vec![
         Instruction::StoreOuterLocal {
-            source: 13,
+            source: 14,
             depth: 2,
-            index: 16,
+            index: 17,
         },
-        give(13),
+        give(14),
     ]);
     let outer = block(vec![
         Instruction::LoadOuterLocal {
-            destination: 17,
+            destination: 18,
             depth: 1,
-            index: 15,
+            index: 16,
         },
-        make_closure(18, inner, Vec::new()),
-        give(17),
+        make_closure(19, inner, Vec::new()),
+        give(18),
     ]);
     let code = method(
         2,
         3,
         4,
         vec![
-            load(15),
             load(16),
             load(17),
-            make_closure(18, outer, Vec::new()),
-            send(19, vec![18], 18),
-            give(18),
+            load(18),
+            make_closure(19, outer, Vec::new()),
+            send(20, vec![19], 19),
+            give(19),
         ],
     );
-    assert_eq!(dead_at(&code, false, 15), vec![0, 4, 5]);
-    assert_eq!(dead_at(&code, false, 16), vec![0, 1, 4, 5]);
-    assert_eq!(dead_at(&code, false, 17), vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(dead_at(&code, false, 16), vec![0, 4, 5]);
+    assert_eq!(dead_at(&code, false, 17), vec![0, 1, 4, 5]);
+    assert_eq!(dead_at(&code, false, 18), vec![0, 1, 2, 3, 4, 5]);
     // An activation that made such a block keeps them to its end.
-    assert_eq!(dead_at(&code, true, 15), Vec::<usize>::new());
     assert_eq!(dead_at(&code, true, 16), Vec::<usize>::new());
-    assert_eq!(dead_at(&code, true, 17), vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(dead_at(&code, true, 17), Vec::<usize>::new());
+    assert_eq!(dead_at(&code, true, 18), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -2105,18 +2105,18 @@ fn an_outer_access_that_ends_at_its_own_frame_reads_it() {
             1,
             4,
             vec![
-                load(14),
-                load(16),
+                load(15),
+                load(17),
                 Instruction::LoadOuterLocal {
-                    destination: 15,
+                    destination: 16,
                     depth,
-                    index: 14,
+                    index: 15,
                 },
-                give(15),
+                give(16),
             ],
         );
         let expected = if reads { vec![0, 3] } else { vec![0, 1, 2, 3] };
-        assert_eq!(dead_at(&code, false, 14), expected, "{kind:?} at {depth}");
+        assert_eq!(dead_at(&code, false, 15), expected, "{kind:?} at {depth}");
         assert_eq!(dead_sets_agree(&code, false), Ok(()));
     }
 }
@@ -2239,22 +2239,22 @@ fn crafted_needs(
                 let deeper = any_named(generator);
                 let inner = block(vec![
                     Instruction::LoadOuterLocal {
-                        destination: 13,
+                        destination: 14,
                         depth: 2,
                         index: deeper,
                     },
-                    give(13),
+                    give(14),
                 ]);
                 make_closure(
                     written(generator),
                     block(vec![
                         Instruction::LoadOuterLocal {
-                            destination: 13,
+                            destination: 14,
                             depth: 1,
                             index: named,
                         },
-                        make_closure(14, inner, Vec::new()),
-                        give(13),
+                        make_closure(15, inner, Vec::new()),
+                        give(14),
                     ]),
                     vec![any_named(generator)],
                 )
@@ -2363,17 +2363,17 @@ fn deepest_loops_over_few_registers(generator: &mut Generator) -> CompiledCode {
 
 #[test]
 fn the_equations_find_a_register_dropped_across_a_back_edge() {
-    // r14 is read at the loop's head alone, so what needs it at the back
+    // r15 is read at the loop's head alone, so what needs it at the back
     // edge is the next turn.
     let code = method(
         1,
         1,
         3,
         vec![
-            load(14),
+            load(15),
             // 1: the head.
-            copy(15, 14),
-            load(16),
+            copy(16, 15),
+            load(17),
             Instruction::BranchIfTrue {
                 register: 0,
                 target: 1,
@@ -2385,51 +2385,51 @@ fn the_equations_find_a_register_dropped_across_a_back_edge() {
     assert_eq!(broken_equations(&code, false, &dead), Vec::new());
     // Dropped in the whole of the loop past the read, so that only the edge
     // back tells.
-    dead[2].insert(14);
-    dead[3].insert(14);
+    dead[2].insert(15);
+    dead[3].insert(15);
     assert_eq!(
         broken_equations(&code, false, &dead),
         vec![(
-            14,
-            "retaining false: r14 is dead before 3, and needed before 1".to_string()
+            15,
+            "retaining false: r15 is dead before 3, and needed before 1".to_string()
         )]
     );
 }
 
 #[test]
 fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
-    // r14 is an inlined block's, live at 1 and 2 alone, and a block names it
+    // r15 is an inlined block's, live at 1 and 2 alone, and a block names it
     // by reference. `check` holds only the registers an instruction names in
     // its own frame to the lifetimes, so it accepts the body, but the
-    // collector drops r14 outside the stretch whatever a block may still
+    // collector drops r15 outside the stretch whatever a block may still
     // read. The leftover wins in `answer_all` too, as the frame holds
     // nothing there to keep. So the decoder refuses the name itself.
     let naming = block(vec![
         Instruction::LoadOuterLocal {
-            destination: 13,
+            destination: 14,
             depth: 1,
-            index: 14,
+            index: 15,
         },
-        give(13),
+        give(14),
     ]);
     let mut code = method(
         1,
         1,
         3,
         vec![
+            load(16),
             load(15),
-            load(14),
-            make_closure(15, naming, Vec::new()),
-            give(15),
+            make_closure(16, naming, Vec::new()),
+            give(16),
         ],
     );
-    code.inlined_lifetimes = vec![lifetime(14..15, 1..3)].into_boxed_slice();
+    code.inlined_lifetimes = vec![lifetime(15..16, 1..3)].into_boxed_slice();
     assert_eq!(check_code(&code), Ok(()));
     assert_eq!(
         inlined_temporaries_named_by_reference(&code),
-        BTreeSet::from([14])
+        BTreeSet::from([15])
     );
-    assert_eq!(dead_at(&code, true, 14), vec![0, 3]);
+    assert_eq!(dead_at(&code, true, 15), vec![0, 3]);
     let broken = broken_equations(&code, true, &every_dead_set(&code, true));
     assert_eq!(
         broken,
@@ -2438,7 +2438,7 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
             "0, and needed before the next",
             "3, and is needed throughout",
         ]
-        .map(|how| (14, format!("retaining true: r14 is dead before {how}")))
+        .map(|how| (15, format!("retaining true: r15 is dead before {how}")))
     );
 }
 
@@ -2679,11 +2679,11 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
     let naming = |index: u16| {
         block(vec![
             Instruction::LoadOuterLocal {
-                destination: 13,
+                destination: 14,
                 depth: 1,
                 index,
             },
-            give(13),
+            give(14),
         ])
     };
     // Every other register, so that no two of them join.
@@ -2715,18 +2715,18 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
     // Blocks past what is read of them name every named register, 1,024
     // words each: that is counted, and is past the bound here.
     let long = {
-        let mut instructions = vec![load(13); 1 << 19];
+        let mut instructions = vec![load(14); 1 << 19];
         instructions.push(Instruction::LoadOuterLocal {
-            destination: 13,
+            destination: 14,
             depth: 1,
-            index: 14,
+            index: 15,
         });
-        instructions.push(give(13));
+        instructions.push(give(14));
         block(instructions)
     };
     let mut body = vec![make_closure(u16::MAX - 1, long, Vec::new()); 40_000];
     body.push(give(0));
-    let code = method(1, u16::MAX - 16, 2, body);
+    let code = method(1, u16::MAX - 17, 2, body);
     assert_eq!(check_code(&code), Ok(()));
     assert!(
         answers(&code, Asked::Before { retaining: true }, &[0])
@@ -2742,17 +2742,17 @@ fn blocks_past_the_bound_keep_every_named_register() {
     // and does not take 2^30 steps.
     let mut code = block(vec![
         Instruction::LoadOuterLocal {
-            destination: 13,
+            destination: 14,
             depth: 31,
-            index: 15,
+            index: 16,
         },
-        give(13),
+        give(14),
     ]);
     for _ in 0..30 {
         code = block(vec![
-            make_closure(13, Rc::clone(&code), Vec::new()),
-            make_closure(14, code, Vec::new()),
-            give(13),
+            make_closure(14, Rc::clone(&code), Vec::new()),
+            make_closure(15, code, Vec::new()),
+            give(14),
         ]);
     }
     let body = method(
@@ -2760,15 +2760,15 @@ fn blocks_past_the_bound_keep_every_named_register() {
         2,
         3,
         vec![
-            load(15),
             load(16),
-            make_closure(17, code, Vec::new()),
-            give(17),
+            load(17),
+            make_closure(18, code, Vec::new()),
+            give(18),
         ],
     );
-    assert_eq!(dead_at(&body, false, 15), vec![0, 3]);
-    assert_eq!(dead_at(&body, false, 16), vec![0, 1, 3]);
-    for register in [0, 1, 15, 16] {
+    assert_eq!(dead_at(&body, false, 16), vec![0, 3]);
+    assert_eq!(dead_at(&body, false, 17), vec![0, 1, 3]);
+    for register in [0, 1, 16, 17] {
         assert_eq!(dead_at(&body, true, register), Vec::<usize>::new());
     }
 }

@@ -44,14 +44,14 @@ fn block_reaching_two_frames_out() -> Rc<CompiledCode> {
         CodeKind::Block,
         vec![
             Instruction::LoadOuterLocal {
-                destination: 14,
+                destination: 15,
                 depth: 2,
                 index: 0,
             },
-            Instruction::ImplicitReturn { register: 14 },
+            Instruction::ImplicitReturn { register: 15 },
         ],
         0,
-        15,
+        16,
         0,
         vec![(0, 0..2)],
         Span::new(0, 1),

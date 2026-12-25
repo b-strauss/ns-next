@@ -283,7 +283,7 @@ loop bodies moved").
 
 7a′, 7b and 7a are built. The register windows overlap, in Cog's layout -- the
 arguments, then the header, then the other registers, the header's words left
-out of the register numbering and 13 words in every build -- so a send's own
+out of the register numbering and 14 words in every build -- so a send's own
 callee lies on its caller's slots, which are its first registers, and its
 arguments are copied into no window of its own
 ([execution.md](design/execution.md), "Overlapping register windows"). Built in
@@ -304,10 +304,11 @@ activation is suspended into its frame and resumed from it lazily, the landing
 point of every later deoptimization, and a sixth stress mode runs every golden
 on from suspended frames ([execution.md](design/execution.md), "Suspending and
 resuming"); every running activation is a frame of tagged words in one
-reservation of the heap's, every word of which is traced, with no stack map,
-walked frame by frame (`Heap::trace_stack`), and measured no slower than the
-stack of entries before it -- nineteen of twenty-four programs faster, the rest
-level, with three builds a side that vary the block layout inside `vm::run`
+reservation of the heap's, every word of which but the return addresses is
+traced, with no stack map, walked frame by frame (`Heap::trace_stack`), and
+measured no slower than the stack of entries before it -- nineteen of
+twenty-four programs faster, the rest level, with three builds a side that
+vary the block layout inside `vm::run`
 ([execution.md](design/execution.md), "What frames as words moved"). Road step 6
 and `new` as compiled code are built, so a factory and the initializers are
 compiled code the JIT tiers will compile like any other.

@@ -179,10 +179,16 @@ one is refused (`r[image.verify.started-image-roots]`,
 `DecodeError::StartedImageRootCount`), since it leaves the host nothing, or
 nothing certain, to start.
 
-`FORMAT_VERSION` is 1 and is not bumped. The project has no external users, so
-images predating a change are disposable and no migration path is owed to them.
-The guarantee that still has to hold is the untrusted-input one, and that comes
-from validating ids and lengths, not from a version field. What the version
+`FORMAT_VERSION` is 2, and an image of another version is refused
+(`an_image_of_the_old_version_is_refused`). It says which register numbers
+the image's code is written in: version 2 numbers a body's registers past a
+frame header of fourteen words, version 1 past one of thirteen, and the same
+number under the other names another register, which no tag tells. The version
+rises for such a change, one that gives an old image's bytes another meaning,
+and for no other: a new or retired instruction has its tag, which tells it ("A
+tag is assigned once" below). The project has no external users, so images of
+an older version are disposable and no migration path is owed to them. The untrusted-input guarantee does not rest on the version: it
+comes from validating ids and lengths. What the version
 cannot say -- that the image was written by a binary whose shipped world is
 the loading one's -- the fingerprint says (`r[image.header.fingerprint]`;
 `DecodeError::ShippedWorldMismatch`).
@@ -319,14 +325,14 @@ in memory.
 (`r[bytecode.wire.tag-assigned-once]`, `r[image.tags]`): a new instruction
 takes the next free number, a removed one retires its number.
 
-That is a stronger promise than the rest of this format makes, and it is
-deliberate. Images are disposable and `FORMAT_VERSION` is never bumped, so a
-stale image is not refused for being stale. If a tag changed meaning, the stale
-bytes would not fail — they would decode into a **different, perfectly valid
-program**, and it would run. The untrusted-input guarantee does not cover that
-case: it promises no panic, not no misreading. Retiring numbers instead means
-stale bytes hit an unknown tag and are refused, which is the outcome that can be
-noticed.
+That holds whatever `FORMAT_VERSION` says, and it is deliberate. The version
+does not rise when an instruction comes or goes ("Layout"), so an image
+written before such a change is not refused for being stale. If a tag
+changed meaning, the stale bytes would not fail — they would decode into a
+**different, perfectly valid program**, and it would run. The untrusted-input
+guarantee does not cover that case: it promises no panic, not no misreading.
+Retiring numbers instead means stale bytes hit an unknown tag and are refused,
+which is the outcome that can be noticed.
 
 The instructions are numbered in the order `bytecode::Instruction` declares
 them, and the frame kinds in the order `types::FrameKind` does.
@@ -738,13 +744,8 @@ superclass clause, each of kind `SuperclassClause` taking no argument
 `r[image.verify.initializers]`), a count past the row's clauses refused as
 it is read, before anything is reserved for it. One body per clause
 because each clause is evaluated on its own (decided with the user on
-2026-12-20, issue 430). An image written before the list, disposable by
-the format's rule and not refused by `FORMAT_VERSION`, is refused nowhere
-in particular: its old optional field reads as the first bytes of a
-count, which a row's clauses may or may not bound, and what follows is
-misaligned, so the row is refused wherever its bytes stop making sense,
-or misread as no tag change would be ("A tag is assigned once" above),
-never with a panic.
+2026-12-20, issue 430). An image written before the list is of version 1,
+which its header refuses.
 After the clauses, one boolean says whether the declaration writes a body
 (`Mixin::has_body`): a declaration that ends in a dot is the mixin
 application itself, and its row has clauses and no member, no class side
@@ -1701,10 +1702,9 @@ past the register ceiling whose arguments leave no number above the header
 has frames of its arguments alone, which decode
 (`a_frame_of_a_body_whose_arguments_fill_the_register_ceiling_verifies`).
 
-A frame record with a field for each of the header's numbers, as a stale
-image written while frame objects held them carries, is refused by the same
-check, never read with its registers shifted: it holds thirteen fields more
-than its body's register file, whatever the body
+A frame record with a field for each of the header's numbers is refused by
+the same check, never read with its registers shifted: it holds fourteen
+fields more than its body's register file, whatever the body
 (`a_frame_with_fields_for_the_header_numbers_is_refused`). That is why the
 frame record's tag (`OBJECT_FRAME`) needs no new number for the layout
 ("A wire tag is assigned once" in `image/opcodes.rs`).
@@ -2852,8 +2852,7 @@ application built under the reference lowering carries its own code. A mismatch 
 `ShippedWorldMismatch` (`an_image_of_another_shipped_world_is_refused`). It
 replaced retiring a builtin tag per removed class, and it closes a coupling
 nothing else checks: a frame of a kernel method is reconciled against the
-loading binary's body of that method. `FORMAT_VERSION` stays 1; images are
-disposable ("Layout"). `inspect` prints it (`shipped world …`).
+loading binary's body of that method. `inspect` prints it (`shipped world …`).
 
 **What may be named where** (`r[image.shipped.positions]`) is a static rule,
 computed from the declarations
@@ -3250,8 +3249,10 @@ shipped world.
   register list read as a base and a shorter list would be a different,
   valid program; under the retired numbers it meets an unknown tag
   ([execution.md](execution.md), "Overlapping register windows").
-- **`FORMAT_VERSION` is not bumped**, because there are no external users and the
-  safety property does not depend on it.
+- **`FORMAT_VERSION` rises only where an old image's bytes would mean something
+  else and no tag tells**: to 2 when a frame's header grew to fourteen words,
+  which every register number counts. A change a tag tells leaves it, because
+  there are no external users and the safety property does not depend on it.
 - **Artifacts are readable but not writable as text.** A dump serves inspection;
   a loadable text format would be a second codec to keep in step, and the need
   that would justify it is already met by corrupting real images.
@@ -3367,10 +3368,10 @@ shipped world.
   scope, so that only those records grow and the amplification bound does
   not move. The clause messages' bodies are gone: code kind 4 and frame
   kinds 5 and 6 are retired, and the five instructions took 41 to 45, the
-  three initializer frame kinds 3, 7 and 8 and the factory's 9. Images stay
-  at `FORMAT_VERSION` 1, being disposable; the embedded shipped code's own
-  format version moved, so a stale artifact falls back to compiling the
-  source.
+  three initializer frame kinds 3, 7 and 8 and the factory's 9. The
+  tags tell the change, so `FORMAT_VERSION` did not rise for it; the
+  embedded shipped code's own format version moved, so a stale artifact
+  falls back to compiling the source.
 
 ## Open questions
 

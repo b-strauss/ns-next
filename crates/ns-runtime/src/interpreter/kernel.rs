@@ -2310,21 +2310,21 @@ mod tests {
             UnwindMarker::Handler {
                 class_register: 0,
                 block_register: 1,
-                active_register: 15,
+                active_register: 16,
             },
         ),
         (
             "ensure:",
             UnwindMarker::Ensure {
                 block_register: 0,
-                complete_register: 14,
+                complete_register: 15,
             },
         ),
         (
             "ifCurtailed:",
             UnwindMarker::IfCurtailed {
                 block_register: 0,
-                complete_register: 14,
+                complete_register: 15,
             },
         ),
     ];

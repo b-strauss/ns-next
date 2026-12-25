@@ -283,12 +283,12 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 r[vm.heap.roots-complete]
 Every place outside the object space that holds a handle or a stored
 word is enumerated to the collector and rewritten by every move: the
-bootstrap roots, the depth reserve's frame, every word of the activation
-stack below its top, the side tables of continuations and of suspended
-activations, the host's root table, the frame class, the remembered set
-(for a scavenge), the literal table's rows (for a scavenge, the rows
-naming a young object, recorded as each is filled) and the weak tables
-(forwarded, not marked); marking,
+bootstrap roots, the depth reserve's frame, every tagged word of the
+activation stack below its top, the side tables of continuations and of
+suspended activations, the host's root table, the frame class, the
+remembered set (for a scavenge), the literal table's rows (for a
+scavenge, the rows naming a young object, recorded as each is filled) and
+the weak tables (forwarded, not marked); marking,
 forwarding and the scavenge reach the mutator's roots through one
 enumeration. A continuation's row is freed only by the pop of its
 activation or moved into a suspension's row and back, or into a wrapper
@@ -1020,10 +1020,14 @@ Protects:
 
 r[vm.activation.frame-words-tagged]
 Every word of every frame on the activation stack -- header and
-registers alike -- is a valid tagged value, a number as a small integer
-and an absent reference as nil, so the collector traces every word below
-the stack's top, and every row of the side tables beside it, with no
-stack map.
+registers alike -- but the header's first, the frame's return address, is
+a valid tagged value, a number as a small integer and an absent reference
+as nil, so the collector traces every other word below the stack's top,
+and every row of the side tables beside it, with no stack map. The return
+address is raw: every trace passes it over by its place, whatever it
+holds, and neither a frame object nor an image record keeps it. Wherever
+anything observes a frame whose caller is interpreted, the word is 0,
+whether the frame was pushed, resumed or written by an exit.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -1427,7 +1431,7 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.slot.simultaneous`](language/semantics.md#r-semantics.slot.simultaneous)
 
 r[vm.activation.header-one-size]
-A frame's header is the same thirteen words in every build -- a debug
+A frame's header is the same fourteen words in every build -- a debug
 build's generation rides in the flags word -- because the header's size
 is part of compiled code and of image records, so code and images one
 build wrote run in another.
@@ -1818,9 +1822,10 @@ r[vm.compiler.argument-slots-top-live-registers]
 A send's argument slots are allocated after its receiver at the top of
 the sender's live registers, scratch registers never stay live across a
 statement, and every register numbered above a send's slots is dead when
-the send executes, since the callee's header and window go over them;
-an initializer invocation's slots are dead too once it executed; the one value kept across a send is a setter assignment's, in its slot
-or a named local below it.
+the send executes, since the callee's header and window go over them. An
+initializer invocation's slots are dead too once it executed. The one
+value kept across a send is a setter assignment's, in its slot or a named
+local below it.
 
 Protects:
 [`bytecode.register.argument-window`](bytecode.md#r-bytecode.register.argument-window),

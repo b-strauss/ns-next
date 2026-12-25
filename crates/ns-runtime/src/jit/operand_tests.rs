@@ -2160,7 +2160,7 @@ fn an_inlined_scopes_operands_are_its_own_registers() {
 #[test]
 fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
     const ROUNDS: usize = 30_000;
-    const POISONED: usize = 14;
+    const POISONED: usize = 15;
     let keywords = |argument: &dyn Fn(usize) -> String| {
         (0..POISONED)
             .map(|index| format!("p: {}", argument(index)))
@@ -2256,7 +2256,7 @@ fn an_inlined_scopes_own_slot_store_takes_the_level_its_entry_wrote() {
 #[test]
 fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
     const ROUNDS: usize = 40;
-    const LAID_OVER: usize = 14;
+    const LAID_OVER: usize = 15;
     let keywords = |argument: &dyn Fn(usize) -> String| {
         (0..LAID_OVER)
             .map(|index| format!("p: {}", argument(index)))

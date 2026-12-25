@@ -742,10 +742,10 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             // destination, which it writes first; and the leftover analysis
             // taints every register from the slots' first on after an
             // invocation (`leftovers::taint_start`), so that the decoder
-            // refuses a body that reads one. What the header leaves there -- the instance,
-            // its level, a frame object the initializer reified -- the
-            // pre-pass may trace until a later statement writes them, as it
-            // traces the arguments the interpreter's push leaves there.
+            // refuses a body that reads one and the collector's pre-pass
+            // drops what the header leaves there -- the instance, its
+            // level, a frame object the initializer reified -- as it drops
+            // the arguments the interpreter's push leaves there.
             let taken = match &arguments {
                 StepArguments::Send => placed,
                 StepArguments::Owned(values) if values.is_empty() => 0,

@@ -911,8 +911,8 @@ check").
   own (`fill_missing_sets`), so a collection analyses a body once however
   many frames run it. The look holds 16 bytes for
   each run of frames that ask the same missing question, freed before the
-  walk goes on: at most 1.6 MB for 101,000 frames, less than a sixth of the
-  13 header words each of them has on the stack. Last, as a net, a word
+  walk goes on: at most 1.6 MB for 101,000 frames, a seventh of the
+  14 header words each of them has on the stack. Last, as a net, a word
   below the top in no frame's window would be traced as it lies; none is,
   since the bottom frame starts at 0 and the top is always some live
   frame's window end -- a push raises it to its frame's, a pop gives back
@@ -2532,8 +2532,11 @@ a temporary `Vec`.
 The activation stack is a root, and nothing there is reclaimed: a frame is
 popped when its activation returns, so the stack is bounded by the deepest the
 program has been. Marking traces every word of every live frame, frame by
-frame as `Heap::trace_stack` walks the stack -- the header's receiver, `current_class`, operand and `reified` words among
-them, every other header word a `SmallInteger` or nil, then the registers --
+frame as `Heap::trace_stack` walks the stack, but the header's first, the
+return address, which is raw and passed over by its place
+(`frame_header::FIRST_TAGGED`) -- the header's receiver, `current_class`,
+operand and `reified` words among them, every other header word a
+`SmallInteger` or nil, then the registers --
 and every row of the side table of continuations, which a frame whose
 continuation is not `Deliver` names by row.
 
@@ -2603,10 +2606,11 @@ Pinned by `heap.rs`'s
 `the_reclaim_keeps_the_entered_level_of_a_suspended_activation`.
 
 The stack is frames of tagged words in one reservation, every word of
-`[0, top)` of which the collector traces, with no stack map, walked
-frame by frame (`Heap::trace_stack`; [execution.md](execution.md),
-"Representation"), pinned by `heap.rs`'s
-`every_word_of_the_stack_is_a_tagged_value` and
+`[0, top)` of which but the frames' return addresses the collector traces,
+with no stack map, walked frame by frame (`Heap::trace_stack`;
+[execution.md](execution.md), "Representation"), pinned by `heap.rs`'s
+`every_word_of_the_stack_is_a_tagged_value`,
+`the_trace_skips_the_return_word` and
 `a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
 
 What keeps a frame alive past its return is a closure's captured frame, or

@@ -9,11 +9,13 @@
 //! of its registers, innermost highest; a callee a send pushes lies on its
 //! sender's argument slots, which are its own arguments, every other frame
 //! above its sender's whole window. Every word a frame writes is a valid
-//! tagged `Word` -- a number a `SmallInteger`, an absent handle nil -- and
-//! the collector's trace of the stack drops every register no frame reads
-//! before it writes it as it walks the frames, before it traces each
-//! frame's words (`Heap::trace_stack`), so that the trace takes every word
-//! below the top as a value, with no stack map.
+//! tagged `Word` -- a number a `SmallInteger`, an absent handle nil -- but
+//! its header's first, a raw return address
+//! (`frame_header::RETURN_ADDRESS`), and the collector's trace of the
+//! stack drops every register no frame reads before it writes it as it
+//! walks the frames, before it traces each frame's words
+//! (`Heap::trace_stack`), so that the trace takes every other word below
+//! the top as a value, with no stack map.
 
 use super::machine_words::{MachineWord, MachineWords};
 use super::space::reserve_falling_back;
@@ -91,53 +93,66 @@ const MAXIMUM_GROWTH: usize = 16 << 20;
 
 /// The word offsets of a frame's header from the header's start, which a
 /// frame's arguments precede and the rest of its registers follow from
-/// `COUNT` on. Every word holds a tagged value (`docs/design/execution.md`,
-/// the table of header words).
+/// `COUNT` on. Every word but the first, `RETURN_ADDRESS`, holds a tagged
+/// value (`docs/design/execution.md`, the table of header words).
 pub(super) mod frame_header {
+    /// The word for the address the frame returns to, directly past its
+    /// last argument, where x64's `call` writes one: the one word of a
+    /// frame that is raw, a value to nobody, whatever it holds. A frame
+    /// whose caller is interpreted holds `NO_RETURN_ADDRESS`.
+    pub const RETURN_ADDRESS: usize = 0;
     /// The receiver, a value.
-    pub const RECEIVER: usize = 0;
+    pub const RECEIVER: usize = 1;
     /// The class object, or nil for a top-level activation.
-    pub const CURRENT_CLASS: usize = 1;
+    pub const CURRENT_CLASS: usize = 2;
     /// The closure object of a block frame, the class of a class-carrying
     /// kind, its current class again
     /// (`kind_tag::runs_for_its_current_class`), the selector as a
     /// `SmallInteger` of a method frame, nil otherwise.
-    pub const OPERAND: usize = 2;
+    pub const OPERAND: usize = 3;
     /// The married frame object, or nil.
-    pub const REIFIED: usize = 3;
+    pub const REIFIED: usize = 4;
     /// The `FrameFlags`, a `SmallInteger`.
-    pub const FLAGS: usize = 4;
+    pub const FLAGS: usize = 5;
     /// The `CodeId` of the body the frame runs, a `SmallInteger`.
-    pub const CODE: usize = 5;
+    pub const CODE: usize = 6;
     /// The program counter, a `SmallInteger`, stored at the observable
     /// points only.
-    pub const PROGRAM_COUNTER: usize = 6;
+    pub const PROGRAM_COUNTER: usize = 7;
     /// The feedback base, a `SmallInteger`.
-    pub const FEEDBACK_BASE: usize = 7;
+    pub const FEEDBACK_BASE: usize = 8;
     /// The word offset of the frame below and how far the top stood
     /// above this frame's start when it was pushed -- the caller's window
     /// end, which its pop gives back -- packed into one `SmallInteger`
     /// (`caller_link_word`); nil in the bottom frame.
-    pub const CALLER: usize = 8;
+    pub const CALLER: usize = 9;
     /// Nil for `Deliver`, otherwise the continuation's row in the heap's
     /// side table, a `SmallInteger`.
-    pub const CONTINUATION: usize = 9;
+    pub const CONTINUATION: usize = 10;
     /// The recorded guard, a `SmallInteger`.
-    pub const GUARD: usize = 10;
+    pub const GUARD: usize = 11;
     /// The entered level, a `SmallInteger`.
-    pub const ENTERED_LEVEL: usize = 11;
+    pub const ENTERED_LEVEL: usize = 12;
     /// How many registers follow the header, a `SmallInteger`: the frame's
     /// window less its arguments, which lie below the header -- copied
     /// values, temporaries and scratch -- so that the window ends at
     /// `offset + COUNT + REGISTER_COUNT`. A word of its own, since a body's
     /// registers can pass the 16 bits the flags give the argument count.
-    pub const REGISTER_COUNT: usize = 12;
+    pub const REGISTER_COUNT: usize = 13;
     /// The header's size, and how many register numbers it takes between a
     /// frame's arguments and the rest of its registers
     /// (`bytecode::HEADER_REGISTERS`). The same in every build, a debug
     /// build's generation riding in the flags word, so that the register
     /// numbering the compiler decides around the header holds in both.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
+
+    /// The return word of a frame whose caller is interpreted.
+    pub const NO_RETURN_ADDRESS: u64 = 0;
+
+    /// The first header word that holds a value: the return address is
+    /// the one before it, so that whoever reads a frame's words by
+    /// position skips it by starting here.
+    pub const FIRST_TAGGED: usize = RETURN_ADDRESS + 1;
 }
 
 /// The kind of activation a frame runs, as `FrameFlags` records it: one
@@ -1369,13 +1384,14 @@ mod tests {
 
     // spec: vm.activation.header-one-size
     #[test]
-    fn the_header_is_thirteen_words_in_every_build() {
-        assert_eq!(frame_header::COUNT, 13);
+    fn the_header_is_fourteen_words_in_every_build() {
+        assert_eq!(frame_header::COUNT, 14);
     }
 
     #[test]
     fn the_header_words_are_each_offset_below_count_once() {
         let mut offsets = vec![
+            frame_header::RETURN_ADDRESS,
             frame_header::RECEIVER,
             frame_header::CURRENT_CLASS,
             frame_header::OPERAND,

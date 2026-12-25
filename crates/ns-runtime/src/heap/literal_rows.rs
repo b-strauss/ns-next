@@ -432,7 +432,7 @@ mod tests {
                 literal: Literal::String(format!("text {index}")),
             })
             .collect();
-        instructions.push(Instruction::Return { register: 13 });
+        instructions.push(Instruction::Return { register: 14 });
         Rc::new(CompiledCode::new(
             CodeKind::Method,
             instructions,

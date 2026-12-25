@@ -12535,13 +12535,13 @@ mod tests {
                 CodeKind::Method,
                 vec![
                     Instruction::LoadLiteral {
-                        destination: 13,
+                        destination: 14,
                         literal: Literal::SmallInteger(3),
                     },
-                    Instruction::Return { register: 13 },
+                    Instruction::Return { register: 14 },
                 ],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
@@ -12553,9 +12553,9 @@ mod tests {
         fn body_exiting_at_once() -> Rc<CompiledCode> {
             Rc::new(CompiledCode::new(
                 CodeKind::Method,
-                vec![Instruction::SignalNonBoolean { register: 13 }],
+                vec![Instruction::SignalNonBoolean { register: 14 }],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
@@ -12568,13 +12568,13 @@ mod tests {
                 CodeKind::Method,
                 vec![
                     Instruction::LoadLiteral {
-                        destination: 13,
+                        destination: 14,
                         literal: Literal::SmallInteger(3),
                     },
-                    Instruction::SignalNonBoolean { register: 13 },
+                    Instruction::SignalNonBoolean { register: 14 },
                 ],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
@@ -12609,17 +12609,17 @@ mod tests {
                 CodeKind::Method,
                 vec![
                     Instruction::LoadLiteral {
-                        destination: 13,
+                        destination: 14,
                         literal: Literal::Boolean(false),
                     },
                     Instruction::BranchIfTrue {
-                        register: 13,
+                        register: 14,
                         target: 0,
                     },
-                    Instruction::Return { register: 13 },
+                    Instruction::Return { register: 14 },
                 ],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
@@ -12875,7 +12875,7 @@ mod tests {
                     value: Immediate::boolean(false).bits()
                 }
             );
-            assert_eq!(frame[13], Immediate::boolean(false).bits());
+            assert_eq!(frame[14], Immediate::boolean(false).bits());
         }
 
         #[test]
@@ -14722,14 +14722,14 @@ mod tests {
                 CodeKind::Block,
                 vec![
                     Instruction::LoadOuterLocal {
-                        destination: 13,
+                        destination: 14,
                         depth: 1,
-                        index: 13,
+                        index: 14,
                     },
-                    Instruction::ImplicitReturn { register: 13 },
+                    Instruction::ImplicitReturn { register: 14 },
                 ],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
@@ -14738,27 +14738,27 @@ mod tests {
                 CodeKind::Method,
                 vec![
                     Instruction::LoadLiteral {
-                        destination: 13,
+                        destination: 14,
                         literal: Literal::SmallInteger(7),
                     },
-                    Instruction::Return { register: 13 },
+                    Instruction::Return { register: 14 },
                     Instruction::MakeClosure {
-                        destination: 13,
+                        destination: 14,
                         parameters: Rc::new(Vec::new()),
                         code: block,
                         copied: Vec::new(),
                     },
-                    Instruction::Return { register: 13 },
+                    Instruction::Return { register: 14 },
                 ],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),
             );
-            // Register 13 is a named local the block names by reference,
+            // Register 14 is a named local the block names by reference,
             // which a retained frame keeps.
-            code.local_count = 14;
+            code.local_count = 15;
             Rc::new(code)
         }
 
@@ -14777,7 +14777,7 @@ mod tests {
                     CodeKind::SuperclassClause,
                     instructions[2..].to_vec(),
                     0,
-                    14,
+                    15,
                     0,
                     Vec::new(),
                     ns_syntax::Span::new(0, 0),
@@ -14818,7 +14818,7 @@ mod tests {
                     panic!("the body makes its block and returns in machine code");
                 };
                 let base = mutator.heap.activation_register_base(activation);
-                let block = mutator.heap.register(base, 13).as_object();
+                let block = mutator.heap.register(base, 14).as_object();
                 let block = block.expect("the block the body made");
                 let frame = mutator.heap.closure_captured_frame(block);
                 let frame = frame.expect("the block's home");
@@ -14926,7 +14926,7 @@ mod tests {
                 1,
                 "the program counter the frame stored"
             );
-            let local = mutator.heap.frame_local(frame, 13).as_small_integer();
+            let local = mutator.heap.frame_local(frame, 14).as_small_integer();
             if retains_registers {
                 assert_eq!(local, Some(7), "the registers were copied out");
             } else {
@@ -15528,9 +15528,9 @@ mod tests {
             interpreter.set_jit_enabled(true);
             let block = Rc::new(CompiledCode::new(
                 CodeKind::Block,
-                vec![Instruction::ImplicitReturn { register: 13 }],
+                vec![Instruction::ImplicitReturn { register: 14 }],
                 0,
-                14,
+                15,
                 0,
                 Vec::new(),
                 ns_syntax::Span::new(0, 0),

@@ -47,9 +47,11 @@ it.
 
 r[image.header]
 An image begins with its header, in this order: the four bytes `NSNX`,
-the magic; the format version, a `u32`, which is 1; the flag byte, a
+the magic; the format version, a `u32`, which is 2; the flag byte, a
 `u8`; and the fingerprint, a `u64`. An image whose magic is not `NSNX`,
-or whose format version is not 1, is refused.
+or whose format version is not 2, is refused: the registers of version 1's
+code are numbered past a frame header one word shorter
+([`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout)).
 
 r[image.header.flags]
 The flags are the bits the table of tags gives in the space
