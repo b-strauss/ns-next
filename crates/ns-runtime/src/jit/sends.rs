@@ -31,8 +31,8 @@ use crate::trace_events::Annotation;
 use super::baseline::{BodyAssembler, BodyRole, Lowering, TemplateRegisters, leaf_arguments};
 use super::leaves::Leaf;
 use super::macro_assembler::{
-    HandedOperand, InstructionLeaf, KnownLevel, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE,
-    Operand, ROW_DECLINED_IMMEDIATE, register_count, register_displacement,
+    KnownLevel, LeafArgument, MacroAssembler, NO_VALUE_IMMEDIATE, Operand, ROW_DECLINED_IMMEDIATE,
+    register_count, register_displacement,
 };
 use super::optimizing::description::FrameSlot;
 use super::optimizing::snapshot::{BodyFacts, Callee, SnapshotInstruction};
@@ -1148,45 +1148,25 @@ pub(super) fn initialize(
         }
         _ => None,
     };
-    let labels = start.map(|(start, cell)| initializer_hit(body, start, cell));
+    let leaf = Leaf::Initializer.index();
+    let Some((start, cell)) = start else {
+        body.macro_assembler
+            .call_deciding_leaf(leaf, handed, program_counter);
+        call_decided(body, argument_base, count, destination, INITIALIZER_CALLEE);
+        return Lowering::Transfer;
+    };
+    // The hit falls into the call, and the call returns into the code after
+    // the instruction: the leaf's call and a pass's store lie out of line.
+    let InitializerMisses { missed, passes } = initializer_hit(body, start, cell);
     let macro_assembler = &mut body.macro_assembler;
-    let roles = macro_assembler.roles();
-    let (first, second) = (roles.callee_receiver(), roles.callee_class());
-    let [receiver, class] = handed;
-    let handed = [
-        macro_assembler.operand_in_register(receiver, first),
-        macro_assembler.operand_in_register(class, second),
-    ];
-    macro_assembler.call_instruction_leaf(InstructionLeaf {
-        leaf: Leaf::Initializer.index(),
-        arguments: [
-            LeafArgument::Unread,
-            LeafArgument::Immediate(u64::from(program_counter)),
-            LeafArgument::CodeAddress,
-        ],
-        handed: handed.map(|register| Some(HandedOperand::Register(register))),
-    });
-    call_decided(
-        body,
-        argument_base,
-        count,
-        destination,
-        INITIALIZER_CALLEE,
-        labels.map(|(call, _)| call),
-    );
-    if let Some((_, passes)) = labels {
-        let macro_assembler = &mut body.macro_assembler;
-        let roles = macro_assembler.roles();
-        let assembler = macro_assembler.assembler();
-        let done = assembler.label();
-        assembler.jump(done);
-        assembler.bind(passes);
-        macro_assembler.store_operand(destination, roles.callee_receiver());
-        if above_the_window {
-            macro_assembler.stand_at_extent();
-        }
-        macro_assembler.assembler().bind(done);
-    }
+    let assembler = macro_assembler.assembler();
+    let (call, done) = (assembler.label(), assembler.label());
+    macro_assembler.call_deciding_leaf_out_of_line(missed, leaf, handed, program_counter, call);
+    macro_assembler.assembler().bind(call);
+    call_loaded(body, argument_base, count, destination, INITIALIZER_CALLEE);
+    let macro_assembler = &mut body.macro_assembler;
+    macro_assembler.answer_callee_receiver_out_of_line(passes, destination, above_the_window, done);
+    macro_assembler.assembler().bind(done);
     Lowering::Transfer
 }
 
@@ -1234,14 +1214,26 @@ impl InitializerStart {
     }
 }
 
-/// The initializer cell's hit, laid out before the leaf's call: the
+/// Where the straight line of an initializer cell's hit leaves it, each a
+/// label of code out of line.
+struct InitializerMisses {
+    /// The cell holds nothing machine code may take: the leaf decides.
+    missed: Label,
+    /// The record answers the instance and runs no code.
+    passes: Label,
+}
+
+/// The initializer cell's hit, laid out before the callee's call: the
 /// start found, the cell whose guard is its application word selected
 /// (`MacroAssembler::select_initializer_cell`), its walk read again, the
 /// level found the cell's steps above the start, the cell's entry checked
 /// to be one, then the callee's receiver, level and kind set as the leaf
-/// sets them and a jump to the call; every miss falls through to the
-/// leaf. Answers the label of the call and that of a pass's store.
-fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> (Label, Label) {
+/// sets them, falling through to the call.
+fn initializer_hit(
+    body: &mut BodyAssembler,
+    start: InitializerStart,
+    cell: i32,
+) -> InitializerMisses {
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
@@ -1258,7 +1250,7 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
         displacement,
     };
     let assembler = macro_assembler.assembler();
-    let (call, passes, missed) = (assembler.label(), assembler.label(), assembler.label());
+    let (passes, missed) = (assembler.label(), assembler.label());
     match start {
         InitializerStart::Receiver {
             instance,
@@ -1315,10 +1307,7 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
         level,
     );
     macro_assembler.count_compiled_call();
-    let assembler = macro_assembler.assembler();
-    assembler.jump(call);
-    assembler.bind(missed);
-    (call, passes)
+    InitializerMisses { missed, passes }
 }
 
 /// The call of the callee a leaf decided and answered in `leaf_result`
@@ -1327,49 +1316,39 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
 /// `count` arguments lie, and its value stored into `destination`; or, for
 /// 0, an exit before anything is written but what the instruction placed
 /// for its callee, so that the interpreter decides the instruction again.
-/// The tail of an initializer invocation's call and of a future's forcing
-/// (`closures::resolve_future`), whose callee a listing names `callee`.
+/// The tail of a future's forcing (`closures::resolve_future`) and of an
+/// initializer invocation without a cell, whose callee a listing names
+/// `callee`.
 pub(super) fn call_decided(
     body: &mut BodyAssembler,
     argument_base: u16,
     count: u16,
     destination: Operand,
     callee: &'static str,
-    hit: Option<Label>,
 ) {
-    let program_counter = body.program_counter;
-    let macro_assembler = &mut body.macro_assembler;
-    let roles = macro_assembler.roles();
-    let entry = roles.send_entry;
-    let assembler = macro_assembler.assembler();
-    assembler.compare_immediate(roles.leaf_result, 0);
-    macro_assembler.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
-    let machine_words = roles.idiom_scratch;
-    macro_assembler.load_machine_words(machine_words);
-    let assembler = macro_assembler.assembler();
-    assembler.move_register(entry, roles.leaf_result);
-    assembler.load(
-        Width::Word64,
-        roles.callee_receiver(),
-        MacroAssembler::machine_word(machine_words, MachineWord::CalleeReceiver),
-    );
-    assembler.load(
-        Width::Word64,
-        roles.callee_class(),
-        MacroAssembler::machine_word(machine_words, MachineWord::CalleeClass),
-    );
-    // An initializer cell's hit joins here, its callee, receiver and
-    // level in the same registers.
-    if let Some(hit) = hit {
-        assembler.bind(hit);
-    }
+    body.macro_assembler
+        .load_decided_callee(body.program_counter);
+    call_loaded(body, argument_base, count, destination, callee);
+}
+
+/// `call_decided`'s call, once the callee's entry, receiver and class are in
+/// their roles, from the leaf (`MacroAssembler::load_decided_callee`) or from
+/// an initializer cell's hit.
+fn call_loaded(
+    body: &mut BodyAssembler,
+    argument_base: u16,
+    count: u16,
+    destination: Operand,
+    callee: &'static str,
+) {
+    let roles = body.macro_assembler.roles();
     // After the last exit, as every template's store into its frame: the
     // leaf decided without reading it.
     store_program_counter(body);
     call_on_slots(
         body,
         (argument_base, count),
-        entry,
+        roles.send_entry,
         Annotation::Target(callee),
     );
     body.macro_assembler

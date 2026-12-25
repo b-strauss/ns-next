@@ -905,6 +905,27 @@ enum ColdPath {
         program_counter: u32,
         rejoin: Label,
     },
+    /// The call of a leaf that decides a callee
+    /// (`call_deciding_leaf_out_of_line`), handed `operands` besides, then
+    /// back into the straight line at `rejoin` with the callee it decided
+    /// (`load_decided_callee`); the exit that re-executes the instruction
+    /// at `program_counter` when it decided none.
+    DecidingLeafCall {
+        label: Label,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+        rejoin: Label,
+    },
+    /// The store of the receiver of an initializer that runs no code
+    /// (`answer_callee_receiver_out_of_line`), then back into the straight
+    /// line at `rejoin`.
+    CalleeReceiverAnswer {
+        label: Label,
+        destination: Operand,
+        stands_at_extent: bool,
+        rejoin: Label,
+    },
     /// A prologue's growth of the activation stack (`grow_stack_if`): the
     /// call's handover kept in the entry block across the growth leaf's
     /// call, then back into the straight line at `rejoin` when it made the
@@ -2801,6 +2822,99 @@ impl MacroAssembler {
             call,
             answer,
             program_counter,
+            rejoin,
+        });
+    }
+
+    /// Calls `leaf`, which decides the callee of the instruction at
+    /// `program_counter` and answers its entry, handed `operands` besides.
+    pub(crate) fn call_deciding_leaf(
+        &mut self,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+    ) {
+        let through = [self.roles.callee_receiver(), self.roles.callee_class()];
+        let [first, second] = operands;
+        let handed = [
+            self.operand_in_register(first, through[0]),
+            self.operand_in_register(second, through[1]),
+        ];
+        self.call_instruction_leaf(InstructionLeaf {
+            leaf,
+            arguments: [
+                LeafArgument::Unread,
+                LeafArgument::Immediate(u64::from(program_counter)),
+                LeafArgument::CodeAddress,
+            ],
+            handed: handed.map(|register| Some(HandedOperand::Register(register))),
+        });
+    }
+
+    /// `call_deciding_leaf` out of line at `label`, then back at `rejoin`
+    /// with the callee decided (`load_decided_callee`), or, where the leaf
+    /// decided none, the exit that re-executes the instruction: the slow
+    /// path of a decision a call site's cell records, whose call the
+    /// straight line falls into on a hit, no jump before it.
+    pub(crate) fn call_deciding_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::DecidingLeafCall {
+            label,
+            leaf,
+            operands,
+            program_counter,
+            rejoin,
+        });
+    }
+
+    /// The callee a leaf decided and answered the entry of: the entry in
+    /// `send_entry`, its receiver and its class, which the leaf left in the
+    /// machine words, in the callee's roles; or, where it answered 0, the
+    /// exit that re-executes the instruction at `program_counter`.
+    pub(crate) fn load_decided_callee(&mut self, program_counter: u32) {
+        self.assembler.compare_immediate(self.roles.leaf_result, 0);
+        self.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
+        let machine_words = self.roles.idiom_scratch;
+        self.load_machine_words(machine_words);
+        self.assembler
+            .move_register(self.roles.send_entry, self.roles.leaf_result);
+        self.assembler.load(
+            Width::Word64,
+            self.roles.callee_receiver(),
+            Self::machine_word(machine_words, MachineWord::CalleeReceiver),
+        );
+        self.assembler.load(
+            Width::Word64,
+            self.roles.callee_class(),
+            Self::machine_word(machine_words, MachineWord::CalleeClass),
+        );
+    }
+
+    /// At `label`, out of line, answers the callee's receiver into
+    /// `destination` without a call and goes on at `rejoin`, the stack
+    /// pointer put back at the frame's extent first where
+    /// `stands_at_extent`, for a call that was to be laid above it. Out of
+    /// line so that a call that is made returns into the code after it with
+    /// no jump over this store: a jump there costs a chain of initializers
+    /// up to a tenth of its time, by where the code happens to lie
+    /// (`docs/design/execution.md`, "The one stack, measured 2026-12-25").
+    pub(crate) fn answer_callee_receiver_out_of_line(
+        &mut self,
+        label: Label,
+        destination: Operand,
+        stands_at_extent: bool,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::CalleeReceiverAnswer {
+            label,
+            destination,
+            stands_at_extent,
             rejoin,
         });
     }
@@ -6004,24 +6118,21 @@ impl MacroAssembler {
         if !self.cold_paths.is_empty() {
             self.mark_out_of_line();
         }
-        #[cfg(debug_assertions)]
-        let mut holds = std::mem::take(&mut self.cold_path_holds).into_iter();
-        let mut sites = std::mem::take(&mut self.cold_path_sites).into_iter();
-        for cold_path in std::mem::take(&mut self.cold_paths) {
+        // A cold path may queue others -- its own exits, a debug build's
+        // checks of the registers it reads --, which are laid out after it.
+        let mut index = 0;
+        while let Some(&cold_path) = self.cold_paths.get(index) {
             // A cold path's addresses are those of the site it was queued
             // in, and its exits leave the frame register standing where it
             // stood there.
-            (self.site, self.frame_shift) = sites
-                .next()
-                .expect("internal: every cold path records where it was queued");
+            (self.site, self.frame_shift) = self.cold_path_sites[index];
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]
             {
-                (self.values_held, self.floats_held) = holds
-                    .next()
-                    .expect("internal: every cold path records what was held");
+                (self.values_held, self.floats_held) = self.cold_path_holds[index].clone();
             }
+            index += 1;
             match cold_path {
                 ColdPath::Exit {
                     label,
@@ -6082,6 +6193,31 @@ impl MacroAssembler {
                     self.assembler.jump(rejoin);
                     self.assembler.bind(refused);
                     self.exit(ExitKind::Reexecute, program_counter);
+                }
+                ColdPath::DecidingLeafCall {
+                    label,
+                    leaf,
+                    operands,
+                    program_counter,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.call_deciding_leaf(leaf, operands, program_counter);
+                    self.load_decided_callee(program_counter);
+                    self.assembler.jump(rejoin);
+                }
+                ColdPath::CalleeReceiverAnswer {
+                    label,
+                    destination,
+                    stands_at_extent,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.store_operand(destination, self.roles.callee_receiver());
+                    if stands_at_extent {
+                        self.stand_at_extent();
+                    }
+                    self.assembler.jump(rejoin);
                 }
                 ColdPath::StackGrowth {
                     label,

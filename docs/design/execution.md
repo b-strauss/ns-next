@@ -18099,7 +18099,14 @@ sends and the inline caches in machine code.
   in the machine words (`Heap::hand_machine_initializer`, `CalleeKind`), the
   stub answering its receiver for a decision that runs no code, or 0, at
   which the invocation exits so that the interpreter raises the error or
-  pushes the body. A passed
+  pushes the body. The hit falls into the call and the call returns into the
+  code after the invocation: the leaf's call
+  (`MacroAssembler::call_deciding_leaf_out_of_line`) and the store of a
+  decision that runs no code
+  (`MacroAssembler::answer_callee_receiver_out_of_line`) lie out of line,
+  since a jump over that store, right after the call's return, made chains of
+  initializers up to a tenth slower at some places of their code ("What is
+  measured, and what is not"). A passed
   level's initializer takes no arguments and lies on the slots all the same.
   `CheckAppliedClause` runs through `Leaf::Step`, but where the cell's
   record or the leaf, deciding afresh, verified every check of the body's opening

@@ -934,7 +934,6 @@ pub(super) fn resolve_future(body: &mut BodyAssembler, operands: Operands<'_>) -
         0,
         operands.destination(),
         super::sends::FORCING_CALLEE,
-        None,
     );
     body.macro_assembler.assembler().bind(done);
     Lowering::Transfer

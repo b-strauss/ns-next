@@ -16688,6 +16688,80 @@ mod cross_assembly_tests {
         }
     }
 
+    /// An initializer invocation jumps over nothing: the hit of its cell
+    /// falls into the callee's call and the call returns into the code
+    /// after the instruction, the deciding leaf's call and the store of a
+    /// record that runs no code out of line. A jump right after the return
+    /// made a chain of initializers a tenth slower at some places of its
+    /// code (`execution.md`, "The one stack, measured 2026-12-25"). Read
+    /// off the AArch64 code, whose instructions are words of one size.
+    #[test]
+    fn an_initializer_call_has_no_jump_beside_it() {
+        use crate::trace_events::{Annotation, Position};
+        /// `b`, an unconditional branch without a link, by its top six bits.
+        const BRANCH: u32 = 0b00_0101;
+        let mut calls = 0usize;
+        for (code, method) in golden_bodies(Lowering::Optimized) {
+            let settings = CompileSettings {
+                counting: false,
+                futures_exit: false,
+                annotate: true,
+                literal_base: None,
+            };
+            let Ok(listed) = assemble(
+                Abi::Aapcs64,
+                settings,
+                &code,
+                FeedbackBase::from_raw(0),
+                method.as_ref(),
+                baseline::BodyCopy::Lean,
+            ) else {
+                continue;
+            };
+            let ends = |from: u32| {
+                listed
+                    .positions
+                    .iter()
+                    .map(|&(offset, _)| offset)
+                    .find(|&offset| offset > from)
+                    .expect("a body with a call has a position after it")
+            };
+            let out_of_line = listed
+                .positions
+                .iter()
+                .find(|(_, position)| *position == Position::OutOfLine)
+                .map(|&(offset, _)| offset);
+            for &(offset, annotation) in &listed.annotations {
+                match annotation {
+                    Annotation::Leaf("initializer") => assert!(
+                        out_of_line.is_some_and(|start| offset >= start),
+                        "the leaf at {offset} lies in the straight line\n{}",
+                        crate::bytecode::disassemble(&code, "body")
+                    ),
+                    Annotation::Target("initializer-callee") => {
+                        let after = offset as usize..ends(offset) as usize;
+                        let jumps = listed.code.bytes[after]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|word| u32::from_le_bytes(*word))
+                            .filter(|word| word >> 26 == BRANCH)
+                            .count();
+                        assert_eq!(
+                            jumps,
+                            0,
+                            "after the call at {offset}\n{}",
+                            crate::bytecode::disassemble(&code, "body")
+                        );
+                        calls += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(calls > 100, "only {calls} calls");
+    }
+
     #[test]
     fn every_golden_body_compiles_for_aapcs64() {
         let mut compiled = 0usize;
