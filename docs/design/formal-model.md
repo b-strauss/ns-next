@@ -3296,7 +3296,9 @@ generated-text steps 5.4 GB, `GenerateProofs.lean` 3.2 GB, the lexical
 model's examples 2.5 GB and `SiteCheck.lean` 2.3 GB.
 
 Locally it is required for a commit touching the model or what it is
-held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, the
+held to -- `docs/spec/language/grammar.md` and
+`docs/spec/language/lexical-structure.md`, the only chapters of the book
+the group reads, `crates/ns-syntax`, the token dump, the
 syntax dump, the runtime's reader of number literals and the
 arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`,
 `crates/ns-runtime/src/arbitrary_integer/`), whose values the syntax

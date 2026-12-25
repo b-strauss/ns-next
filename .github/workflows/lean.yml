@@ -9,7 +9,8 @@
 # source, its fixtures and generated programs, over which generated
 # texts and programs the plugin's lexer is compared with `ns-syntax`'s
 # too. A pull request runs it when it changes the
-# model, what the model is held to -- the book, the parser, the token
+# model, what the model is held to -- the book's grammar and lexical
+# chapters, the only ones it reads, the parser, the token
 # and syntax dumps the differential runs read, the runtime's reader of
 # number literals and its arithmetic, whose values the syntax dump
 # writes, the sources they compare
@@ -30,7 +31,8 @@ on:
   pull_request:
     paths:
       - "formal-model/**"
-      - "docs/spec/**"
+      - "docs/spec/language/grammar.md"
+      - "docs/spec/language/lexical-structure.md"
       - "crates/ns-syntax/**"
       - "crates/ns-analyzer/src/token_dump.rs"
       - "crates/ns-analyzer/src/commands/dump_tokens.rs"

@@ -672,7 +672,9 @@ once, and a broken build reached `master`.
 - **A pull request that changes `editors/jetbrains/`**:
   `plugin-verification`.
 - **A pull request that changes the formal model or what it is held to**
-  -- `formal-model/`, `docs/spec/`, `crates/ns-syntax/`,
+  -- `formal-model/`, the book's two chapters it checks
+  (`docs/spec/language/grammar.md`,
+  `docs/spec/language/lexical-structure.md`), `crates/ns-syntax/`,
   `crates/ns-analyzer/src/token_dump.rs`,
   `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`
   and `commands/dump_syntax.rs`, the runtime's reader of number
