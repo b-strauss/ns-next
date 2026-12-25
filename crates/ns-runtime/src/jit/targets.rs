@@ -1056,11 +1056,14 @@ fn emit_closure_stub_entry(
 /// Anything else -- no
 /// closure, a body without machine code here, an arity the interpreter
 /// refuses, a closure an image decoded, whose feedback base is assigned at
-/// its first activation -- declines at `decline` before any argument is
-/// copied and before the return address is moved, which still lies where
-/// the send's call left it, right past the send's slots or in the register
-/// the architecture's call leaves it in, so that the caller re-executes the
-/// send and the interpreter decides it.
+/// its first activation -- declines at `decline` with the return address
+/// where the send's call left it, right past the send's slots or in the
+/// register the architecture's call leaves it in. Copies without room for
+/// them decline with the address moved past the block's arguments, where
+/// calls push it. No argument is copied either way, and the exit takes the
+/// address out wherever it lies and gives the send's sources their values
+/// back (`materialize::give_back_the_sources`), so that the caller
+/// re-executes the send and the interpreter decides it.
 fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, decline: Label) {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();

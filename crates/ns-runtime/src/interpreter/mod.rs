@@ -3248,7 +3248,8 @@ impl<'gc> Mutator<'gc> {
     /// feedback base resolved as the push places and resolves them, and
     /// the body called (`jit::called`). A call the JIT refuses -- the body
     /// compiled into another zone or against another feedback base, too
-    /// little native stack, its prologue's refusal -- is the push's, which
+    /// little room on the thread's stack or on the activation stack, its
+    /// prologue's refusal -- is the push's, which
     /// raises the overflow or grows the stack as for any push; so is every
     /// send that does not name the slots and arguments a call needs.
     /// `Call::Push` names where the push takes the arguments from. A

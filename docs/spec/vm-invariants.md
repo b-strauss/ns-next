@@ -1433,7 +1433,9 @@ send, its own argument slots, which nothing reads after the send but the
 send run again. A refused call wrote its return address over the word
 past the slots as well: the refusal takes the address out, leaving nil
 there, and gives back each argument the send's instruction names as a
-source in that word, so that the send run again reads what it read.
+source in that word, so that the send run again reads what it read. So
+does a call a closure stub declines after it moved the address past the
+arguments of a block it was about to call.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order),
@@ -3455,8 +3457,12 @@ A block frame a closure stub lays past the send's slots may reach
 further than the interpreter's push of the same block, so its prologue
 checks the stack's room where the frame lies; the stub copies the block's
 arguments only where they end within the ordinary end and declines
-otherwise before writing anything, and a call the prologue refuses has
-written only registers dead after any send.
+otherwise with none copied. Where a call pushes its return address, the
+stub has moved it past the block's arguments by then and left nil where
+it lay, which the exit makes good
+([`vm.activation.reexecuted-instruction-wrote-nothing`](#r-vm.activation.reexecuted-instruction-wrote-nothing)).
+A call the prologue refuses has written, besides that, only registers
+dead after any send.
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
