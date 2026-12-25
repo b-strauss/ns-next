@@ -3053,7 +3053,9 @@ both ways again at every level ([frontend.md](frontend.md), "Grammar").
 
 Open: [issue 441](../issues/0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md),
 the differential runs do not hold the runner's file count to the names
-handed in.
+handed in;
+[issue 453](../issues/0453-the-lean-gate-writes-every-generated-input-as-a-file-of-its-own.md),
+the lean gate writes every generated input as a file of its own.
 
 ## The book
 
