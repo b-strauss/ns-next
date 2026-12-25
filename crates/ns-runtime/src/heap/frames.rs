@@ -230,6 +230,21 @@ const TRAPPED_BIT: u64 = 1 << 27;
 /// returns to the send.
 #[cfg(ns_jit)]
 pub(crate) const CALL_SHIFT_BITS: u64 = 0b11 << 58;
+/// A release build's return brings the call shift down to bytes in one
+/// shift of the flags word (`jit::sends::load_call_shift`), which leaves
+/// the three bits below it in the result: no field may reach them, or a
+/// block's return lands in another frame.
+#[cfg(all(ns_jit, not(debug_assertions)))]
+const _: () = assert!(
+    (KIND_TAG_MASK
+        | (ARGUMENT_COUNT_MASK << ARGUMENT_COUNT_SHIFT)
+        | COUNTED_BIT
+        | RETAINS_REGISTERS_BIT
+        | COMPILED_BIT
+        | TRAPPED_BIT)
+        < 1 << (CALL_SHIFT_BITS.trailing_zeros() - size_of::<Word>().trailing_zeros()),
+    "a field of the flags word reaches the bits a block's return takes for its shift"
+);
 #[cfg(debug_assertions)]
 pub(crate) const GENERATION_SHIFT: u32 = 28;
 #[cfg(debug_assertions)]

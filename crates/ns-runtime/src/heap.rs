@@ -10232,6 +10232,12 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn note_entered_frame(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
+        // Another frame's words still here are a pop or an exit that never
+        // took them.
+        debug_assert!(
+            self.stack.entered.is_none(),
+            "internal: the frame of the entry before was popped or forgotten"
+        );
         self.stack.entered = Some(self.stack.as_returned(activation.offset));
     }
 

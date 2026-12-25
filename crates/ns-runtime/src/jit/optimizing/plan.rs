@@ -3374,7 +3374,6 @@ mod tests {
     /// own send alone: gathered there, all of them would be asked about at
     /// every instruction after them, and a body that hands on 800 blocks
     /// was planned for minutes.
-    // spec: vm.compiler.argument-slots-top-live-registers
     #[test]
     fn a_slot_nothing_reads_past_its_send_gathers_no_blocks() {
         let mut body = String::new();
