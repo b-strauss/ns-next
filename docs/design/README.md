@@ -542,7 +542,12 @@ of the gate's seven where the model is built
 ([formal-model.md](formal-model.md), "The differential run";
 `xtask/src/generated_texts.rs`, `xtask/src/generated_programs.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit
-touching the model or what it is held to. The stress modes run the suite again, each with one of the
+touching the model or what it is held to. The group `lean-sources` is
+`lean` without the long inputs and the generated ones, which are made from
+the model and read by the lexers, the parser and the dumps, never from a
+source or a chapter of the book: a commit that touches, of what `lean` is
+held to, only sources the differential runs compare or the grammar and
+lexical chapters runs it instead. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more
 with the JIT off, the one run in which the interpreter runs every body:
 
@@ -686,12 +691,20 @@ once, and a broken build reached `master`.
   `syntax-round-trip` reads, the sources the differential runs
   compare (`corpus/`, `goldens/`, `benchmarks/`, the core library),
   the plugin's lexer, `NewspeakDocComments.kt`, `LexerComparisonTest`
-  and Gradle build, `xtask/` or the workflow itself -- **and
+  and Gradle build, `xtask/`, `.github/lean-paths.txt` or the workflow
+  itself -- **and
   every push to `master`** (`.github/workflows/lean.yml`): `lean` on
   Linux, the pinned elan and Lean toolchain and cargo-nextest
   installed, a JDK 21 and Gradle set up as for the commit gate, and
   Lake's directory cached,
-  saved on `master` only.
+  saved on `master` only. A pull request that changes, of these, only
+  sources or the two chapters runs `lean-sources`: the workflow matches
+  every changed path against `.github/lean-paths.txt`, which names the
+  sources, what asks for the whole group and what no step of it reads, and
+  which `xtask/src/lean_paths.rs` holds to the workflow's triggers and to
+  what the differential runs read. It never skips on doubt: a path the
+  list does not name, a diff or a list it cannot read, a push and a run by
+  hand run the whole group.
 - **Every push to `master`**: the commit gate, and `release-checks` and
   `codegen`, which build their profiles into the cache there. Every cache
   is saved on `master` only and only read on a pull request (decided with

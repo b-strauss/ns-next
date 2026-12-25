@@ -29,6 +29,7 @@ mod generated_texts;
 mod grammar_blocks;
 mod issues;
 mod lean_memory;
+mod lean_paths;
 mod lexer_differential;
 mod long_inputs;
 mod mcp;
@@ -67,6 +68,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
   lean                 the formal model: its proofs built (lake build), each module's peak memory held to 3 GB as it builds, then every constant held to the standard axioms and its own compiled code, every module to the root's imports (lake exe check-axioms), then the book's grammar and lexical blocks held to the model's, then the compiled lexer and parser over long inputs, the lexer against ns-syntax's over every source, the parser and the abstract syntax against ns-syntax's over every source and the syntax fixtures, the editor's recovery held to its two properties, the lexer over generated texts and the parser over generated programs, which the plugin's lexer comparison reads too
+  lean-sources         the lean group without the long and the generated inputs, for a change to nothing but the sources the differential runs compare or the book's two chapters
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -849,6 +851,14 @@ fn group(name: &str) -> Option<Vec<Part>> {
             Part::SyntaxDifferential,
             Part::GeneratedInputs,
         ],
+        // The whole group but for the two parts whose inputs no source and
+        // no chapter of the book changes, taken from it so that a part
+        // added there is run here too unless it is named here.
+        "lean-sources" => group("lean")
+            .expect("a group")
+            .into_iter()
+            .filter(|part| !matches!(part, Part::LongInputs | Part::GeneratedInputs))
+            .collect(),
         "plugin-verification" => steps(vec![Step::gradle(
             "plugin verification",
             &["-p", "editors/jetbrains", "verifyPlugin", "buildPlugin"],
@@ -2096,6 +2106,30 @@ mod tests {
                 || label == "syntax differential"
                 || label == "generated inputs"
         }));
+    }
+
+    /// The short extent of the formal model's gate runs every part of the
+    /// whole one, in its order, but the long and the generated inputs.
+    #[test]
+    fn the_lean_sources_group_leaves_out_the_long_and_the_generated_inputs_alone() {
+        let short = group("lean-sources").expect("a group");
+        assert_eq!(
+            labels_of(&short),
+            [
+                "lean build",
+                "axiom check",
+                "grammar blocks",
+                "lexer differential",
+                "syntax differential"
+            ]
+        );
+        let whole = group("lean").expect("a group");
+        let left_out: Vec<Part> = whole
+            .iter()
+            .filter(|part| !short.contains(part))
+            .cloned()
+            .collect();
+        assert_eq!(left_out, [Part::LongInputs, Part::GeneratedInputs]);
     }
 
     /// The end of a batch runs no Docker group: `linux` and `aarch64` run

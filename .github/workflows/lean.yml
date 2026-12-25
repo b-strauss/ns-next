@@ -1,5 +1,5 @@
-# Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
-# gates") on Linux: the proofs built, each module's peak memory held to
+# Runs the formal model's gate (`cargo xtask gates lean`, or its shorter
+# extent `lean-sources`; CLAUDE.md, "The gates") on Linux: the proofs built, each module's peak memory held to
 # 3 GB as it builds, and every constant of the model held to Lean's
 # standard axioms (`docs/design/formal-model.md`, "The project and its
 # gate", "Trust"), the book's grammar blocks held to what the
@@ -19,7 +19,12 @@
 # plugin's lexer and its comparison, or the tasks that run the
 # gate and read the model's references to the book (xtask/); every push
 # to master runs it, so that a change that reached master another way is
-# checked and master's caches are written. The commit gate needs no Lean,
+# checked and master's caches are written. A pull request that changes
+# only sources the differential runs compare or those two chapters, and
+# beside them nothing the group reads, runs `lean-sources`, without the
+# long and the generated inputs, which are made from neither
+# (`.github/lean-paths.txt`); any other, a push to master and a run by
+# hand run the whole group. The commit gate needs no Lean,
 # so a contributor without it passes `tests.yml`; this job is where Lean
 # is required.
 
@@ -54,6 +59,7 @@ on:
       - "editors/jetbrains/gradle/**"
       - "xtask/**"
       - ".github/workflows/lean.yml"
+      - ".github/lean-paths.txt"
   workflow_dispatch:
 
 # The same as every workflow's, so that the builds share the caches.
@@ -87,7 +93,56 @@ jobs:
     # minutes; the timeout is three times that, rounded.
     timeout-minutes: 65
     steps:
+      # The whole history, which the extent's diff finds the merge base in.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The whole group unless every changed path is known to
+      # `.github/lean-paths.txt`, none is one the long or the generated
+      # inputs depend on, and one is a source or a chapter. Whatever cannot
+      # be read or decided -- no base, a failing diff, a missing list, a
+      # path no line matches -- leaves it at the whole group, never
+      # skipping on doubt. The diff is read as `tests.yml`'s job `changes`
+      # reads its own: `--no-renames`, so that a moved file counts by its
+      # old path too, and `-z`, so that a path comes unquoted.
+      - name: Decide the extent
+        id: extent
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          only_sources() {
+            if [ "$EVENT" != pull_request ]; then
+              echo "not a pull request"
+              return 1
+            fi
+            git diff -z --name-only --no-renames "$BASE"...HEAD > "$RUNNER_TEMP/changed" || return 1
+            mapfile -d '' -t changed < "$RUNNER_TEMP/changed" || return 1
+            mapfile -t lines < .github/lean-paths.txt || return 1
+            local sources=false file line class
+            for file in "${changed[@]}"; do
+              class=unlisted
+              for line in "${lines[@]}"; do
+                case "$line" in ''|'#'*) continue ;; esac
+                # Unquoted, so that the pattern's `*` matches.
+                case "$file" in ${line#* }) class=${line%% *}; break ;; esac
+              done
+              case "$class" in
+                sources) sources=true ;;
+                outside) ;;
+                *) echo "$file: $class"; return 1 ;;
+              esac
+            done
+            [ "$sources" = true ]
+          }
+          group=lean
+          if only_sources; then
+            group=lean-sources
+          fi
+          echo "group=$group"
+          echo "group=$group" >> "$GITHUB_OUTPUT"
 
       # rust-toolchain.toml pins the toolchain; rustup installs it here.
       - name: Install the pinned toolchain
@@ -135,19 +190,22 @@ jobs:
           restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('formal-model/lean-toolchain', 'formal-model/lake-manifest.json', 'formal-model/lakefile.toml') }}-
 
-      # The gate runs the plugin's lexer comparison over the generated
+      # The whole group runs the plugin's lexer comparison over the generated
       # texts; the plugin's Gradle build asks for a JDK 21 toolchain.
       - uses: actions/setup-java@v6
+        if: ${{ steps.extent.outputs.group != 'lean-sources' }}
         with:
           distribution: temurin
           java-version: "21"
 
       # v5, for the reason `tests.yml`'s commit gate says.
       - uses: gradle/actions/setup-gradle@v5
+        if: ${{ steps.extent.outputs.group != 'lean-sources' }}
 
-      # The group's placement step runs `ns-syntax`'s check on the generated
+      # The whole group's placement step runs `ns-syntax`'s check on the generated
       # programs through nextest (`xtask/src/generated_programs.rs`).
       - uses: taiki-e/install-action@v2
+        if: ${{ steps.extent.outputs.group != 'lean-sources' }}
         with:
           tool: cargo-nextest
 
@@ -155,7 +213,9 @@ jobs:
         run: cargo build --package xtask
 
       - name: Formal model
-        run: cargo xtask gates lean
+        env:
+          GROUP: ${{ steps.extent.outputs.group }}
+        run: cargo xtask gates "$GROUP"
 
       - name: Save Lake's directory
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.lake.outputs.cache-hit != 'true' }}

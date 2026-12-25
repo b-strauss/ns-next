@@ -3209,6 +3209,17 @@ run"). On the development machine the group takes about seven minutes
 where the model is built, six of them the generated
 inputs, and about two minutes more where `lake build` builds it from a
 clean library.
+
+The group `cargo xtask gates lean-sources` is the same without the long
+inputs and the generated texts and programs. Those are written from the
+model and by xtask and read by the lexers, the parser, the dumps and the
+model, so that a changed source or chapter of the book cannot change what
+they answer; what it can change, the book's blocks and the differential
+runs over the sources, the shorter group checks. The plugin's lexer over
+the changed sources is the commit gate's, whose `lexerComparisonTest`
+compares every directory of them but `corpus/reference`, which the
+plugin's comparison reads in neither gate.
+
 The memory check (`xtask/src/lean_memory.rs`) holds every module of
 the model, the executables' roots among them, to 3 GB of private
 resident memory, the user's decision of 2026-12-21: the CI's runner has
@@ -3305,10 +3316,14 @@ arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`,
 dump writes, a source the differential runs compare, the plugin's
 lexer, its comparison test or its Gradle build, or the code in
 `xtask/` that defines the group -- as `analyzer` and `memory` are;
-the `commit` group needs no Lean (decision 10). A CI job,
-`.github/workflows/lean.yml`, runs it on Linux at every pull request
-touching those paths, any file under `xtask/` or the workflow, and at
-every push to `master`; its timeout is 65 minutes, three times the
+the `commit` group needs no Lean (decision 10). A commit that touches,
+of these, only sources outside `formal-model/` or the two chapters runs
+`lean-sources` instead. A CI job,
+`.github/workflows/lean.yml`, runs `lean` on Linux at every pull request
+touching those paths, any file under `xtask/`, the workflow or its list of
+paths, and at every push to `master`, and `lean-sources` at a pull request
+whose changed paths `.github/lean-paths.txt` shows to ask for no more
+([README.md](README.md), "The gates in the CI"); its timeout is 65 minutes, three times the
 21.5-minute run measured on the batch's pull request with a cold Lake
 directory, rounded.
 
