@@ -3329,9 +3329,9 @@ of these, only sources outside `formal-model/` or the two chapters runs
 touching those paths, any file under `xtask/`, the workflow or its list of
 paths, and at every push to `master`, and `lean-sources` at a pull request
 whose changed paths `.github/lean-paths.txt` shows to ask for no more
-([README.md](README.md), "The gates in the CI"); its timeout is 65 minutes, three times the
-21.5-minute run measured on the batch's pull request with a cold Lake
-directory, rounded.
+([README.md](README.md), "The gates in the CI"); its timeout is 65
+minutes, three times the 21.5-minute run measured on the batch's pull
+request with a cold Lake directory, rounded.
 
 The model is about 50,500 lines of Lean: 13,950 in the lexical model's
 16 modules, 34,500 in the grammar's 37 -- a fifth of them the alphabet,

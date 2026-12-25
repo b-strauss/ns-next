@@ -9,14 +9,14 @@
 #   made from it, so a change to nothing else runs `lean-sources`.
 # - `whole`: what the long and the generated inputs are written or read by,
 #   which runs the whole group, `lean`.
-# - `outside`: what no step of the group reads. It asks for nothing, and
-#   stands here so that a source changed beside the runtime's code or a
-#   document is still a change to sources.
+# - `outside`: what no step of the group reads, named so that the path is
+#   known and not doubted.
 #
-# A path no line matches runs the whole group, as does a change without a
-# `sources` path: a line is missing here at the cost of time, never of a
-# check. `xtask/src/lean_paths.rs` holds the list to the workflow's
-# triggers and to the directories the differential runs read.
+# A change whose every path is `sources` or `outside` runs
+# `lean-sources`. A path no line matches runs the whole group: a line is
+# missing here at the cost of time, never of a check.
+# `xtask/src/lean_paths.rs` holds the list to the workflow's triggers
+# and to the directories the differential runs read.
 
 # The model, its fixtures among it, and the two chapters it checks.
 whole formal-model/*
@@ -63,8 +63,9 @@ outside docs/*
 outside CLAUDE.md
 outside .claude/*
 
-# The runtime past the reader of number literals above, which is all of it
-# a dump runs, and `ns-next`, which the gate does not start.
+# The runtime past the reader of number literals above, which is all of
+# it a dump runs -- a test holds the dumps and the reader to that --,
+# and `ns-next`, which the gate does not start.
 outside crates/ns-runtime/src/*
 outside crates/ns-runtime/tests/*
 outside crates/ns-assembler/src/*

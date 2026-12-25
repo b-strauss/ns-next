@@ -547,9 +547,10 @@ touching the model or what it is held to. The group `lean-sources` is
 the model and read by the lexers, the parser and the dumps, never from a
 source or a chapter of the book: a commit that touches, of what `lean` is
 held to, only sources the differential runs compare or the grammar and
-lexical chapters runs it instead. The stress modes run the suite again, each with one of the
-runtime's own stress switches set, and the stress gate runs it once more
-with the JIT off, the one run in which the interpreter runs every body:
+lexical chapters runs it instead. The stress modes run the suite again,
+each with one of the runtime's own stress switches set, and the stress
+gate runs it once more with the JIT off, the one run in which the
+interpreter runs every body:
 
 ```bash
 NS_NEXT_STRESS_MOVES=1 cargo nextest run --workspace    # moving everything at the run loop's safepoints
@@ -697,14 +698,16 @@ once, and a broken build reached `master`.
   Linux, the pinned elan and Lean toolchain and cargo-nextest
   installed, a JDK 21 and Gradle set up as for the commit gate, and
   Lake's directory cached,
-  saved on `master` only. A pull request that changes, of these, only
-  sources or the two chapters runs `lean-sources`: the workflow matches
-  every changed path against `.github/lean-paths.txt`, which names the
-  sources, what asks for the whole group and what no step of it reads, and
-  which `xtask/src/lean_paths.rs` holds to the workflow's triggers and to
-  what the differential runs read. It never skips on doubt: a path the
-  list does not name, a diff or a list it cannot read, a push and a run by
-  hand run the whole group.
+  saved on `master` only. The workflow matches every changed path against
+  `.github/lean-paths.txt`, which names the sources and the two chapters,
+  what asks for the whole group and what no step of it reads: a pull
+  request whose every path is of the first or the last kind runs
+  `lean-sources`. It never skips on doubt: a path the list does not name,
+  an empty diff, a diff or a list it cannot read, a push and a run by hand
+  run the whole group. `xtask/src/lean_paths.rs` holds the list to the
+  workflow's triggers, to what the differential runs read and to what the
+  dumps name of the runtime, and runs the workflow's own script over a
+  scratch repository on Linux and macOS.
 - **Every push to `master`**: the commit gate, and `release-checks` and
   `codegen`, which build their profiles into the cache there. Every cache
   is saved on `master` only and only read on a pull request (decided with
