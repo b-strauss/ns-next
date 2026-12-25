@@ -2773,16 +2773,20 @@ to the test as system properties, declares the directories' names inputs
 and the run never up to date nor cached, so that every fresh draw is
 compared -- not each text an input, whose fingerprints took longer than
 the comparison and exhausted Gradle's heap: the Kotlin lexer meets every
-text and every program the model met. The texts are written at every run
-and never committed; without the variable, as in the commit gate, the
-test compares the sources and the fixtures alone.
+text and every program the model met. `NS_NEXT_BUILT_LANGUAGE_SERVER`
+names the analyzer the gate has built to the same build, which then runs
+no Cargo build of the workspace; the gate asks Cargo for it again right
+before, so that a stale binary is never compared. The texts are written
+at every run and never committed; without the variables, as in the commit
+gate, the test builds the analyzer as the suite does and compares the
+sources and the fixtures alone.
 
-The last run, on 2026-12-19: the sources and the fixtures, 1,514 files,
-867,035 tokens, 24,223 comments and 96 refusals; the generated texts of
-both dialects, 742,665 files, 3,575,272 tokens, 283,264 comments and
-304,209 refusals, the counts of the random ones varying with the seed;
-no disagreement. The generated texts took 127 seconds on the
-development machine, their writing 81 and the model's comparison 46.
+The last run, on 2026-12-25: the sources and the fixtures, 1,545 files,
+874,618 tokens, 24,541 comments and 96 refusals; the generated texts of
+both dialects, 742,665 files, 3,566,857 tokens, 283,568 comments and
+304,409 refusals, the counts of the random ones varying with the seed;
+no disagreement. The generated texts took 124 seconds on the
+development machine, their writing 78 and the model's comparison 46.
 
 The grammar's comparison is built over the sources and fixtures of its
 own (decision 20). `cargo xtask gates lean` runs `ns-next-analyzer
@@ -2983,13 +2987,13 @@ the texts, by the plugin's `lexerComparisonTest`, to which
 `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` names their directory as
 `NS_NEXT_GENERATED_LEXER_TEXTS` names the texts'.
 
-The last run, on 2026-12-19: 10,000 programs from 16,241 drafts, 3,375
-headed by `Newspeak3`, 3,273 by `NewspeakNext` and 3,352 by none, and
-60,000 near misses, the 696,493 sequences, 865,992 compared, 58,640
-accepted and 807,352 refused, the counts varying with the seed; no
-disagreement. The programs' writing took 101 seconds on the development
-machine, their comparison 80, and the plugin's one run over the texts
-and the programs 71.
+The last run, on 2026-12-25: 10,000 programs from 16,257 drafts, 3,227
+headed by `Newspeak3`, 3,469 by `NewspeakNext` and 3,304 by none, and
+60,000 near misses, the 696,493 sequences, 865,992 compared, 58,760
+accepted and 807,232 refused, the counts varying with the seed; no
+disagreement. The programs' writing took 107 seconds on the development
+machine, their comparison 81, the placement check 30, and the plugin's one
+run over the texts and the programs 40.
 The runs before it
 found the defects of `ns-syntax` the book's grammar named -- a refusal
 under another rule than the one its PEG meets first, a text accepted

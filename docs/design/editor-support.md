@@ -2653,7 +2653,9 @@ library.
   lexer comparison and for the DAP session and debug process tests:
   `cargo build -p` of one binary resolves the dependencies' features
   without the dev-dependencies' and rebuilt the runtime after the suite had
-  built it, minutes of every commit gate on Windows and macOS.
+  built it, minutes of every commit gate on Windows and macOS. The `lean`
+  gate, which builds the analyzer itself, names it to the comparison by
+  `NS_NEXT_BUILT_LANGUAGE_SERVER`, and Gradle then builds none.
   `buildLanguageServerRelease` runs `cargo build -p ns-analyzer --release`. Every sandbox an IDE starts from depends on the
   release build and gets the binary in `bin/<os>-<arch>/` for the host it
   runs on, the directory `platform-directories.properties` names for it (a

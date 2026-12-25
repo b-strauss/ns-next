@@ -202,10 +202,25 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
     description = "Compares the Kotlin lexer with ns-syntax's, through ns-next-analyzer dump-tokens."
     runsLikeUnitTests(LEXER_COMPARISON_TEST)
 
-    dependsOn(buildLanguageServerDebug)
+    // The `lean` gate names the server it has just built by this variable,
+    // and no Cargo build runs here: `buildLanguageServerDebug` would build
+    // the whole workspace's test targets for the one binary that is there.
+    // The server is named, never inferred from a file that exists, which may
+    // be stale. A run over a named one is neither up to date nor cached, and
+    // the name is an input, so that no later run without it takes this
+    // run's result for its own.
+    val builtLanguageServer = providers.environmentVariable("NS_NEXT_BUILT_LANGUAGE_SERVER").orNull
+    if (builtLanguageServer == null) {
+        dependsOn(buildLanguageServerDebug)
+    } else {
+        inputs.property("builtLanguageServer", builtLanguageServer)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
     systemProperty(
         "nsNext.languageServer",
-        repositoryRoot.resolve("target/debug/ns-next-analyzer$executableSuffix").absolutePath,
+        builtLanguageServer
+            ?: repositoryRoot.resolve("target/debug/ns-next-analyzer$executableSuffix").absolutePath,
     )
     // `dump-tokens` runs `main` -- its processor check, which records the
     // platform's reach -- and the command's dispatch, then lexes each file
