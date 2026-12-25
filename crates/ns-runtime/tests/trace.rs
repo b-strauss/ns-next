@@ -1381,10 +1381,12 @@ fn a_compaction_is_traced() {
         TraceFilter::everything(),
         |interpreter| {
             // The room past the stubs, not the zone's size, is what the
-            // test fixes, since the stubs' size is the architecture's.
+            // test fixes, since the stubs' size is the architecture's: two
+            // of the program's methods, 704 bytes each on x64 with debug
+            // assertions, so that one can be freed while the other is kept.
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
-            interpreter.set_jit_zone_bytes(stubs + 1_344);
+            interpreter.set_jit_zone_bytes(stubs + 1_472);
             interpreter.set_jit_stress(true);
         },
     );

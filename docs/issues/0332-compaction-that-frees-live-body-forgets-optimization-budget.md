@@ -20,11 +20,18 @@ over (`jit::budgets_before_collection`).
 ### What should happen
 
 Carrying the budget over a compaction as a full collection does would close it.
-`a_full_collection_keeps_what_is_left_of_a_budget` and
-`a_hot_loop_requests_its_body_s_optimization` (`crates/ns-runtime/tests/jit.rs`)
-are exempt under `NS_NEXT_STRESS_ZONE` for it, and the exemption's comment names
-this item, so that it is removed, and the tests hold under the zone stress mode
-again, with the fix.
+`a_full_collection_keeps_what_is_left_of_a_budget`,
+`a_hot_loop_requests_its_body_s_optimization` and
+`a_frame_returned_to_resumes_in_baseline_code`
+(`crates/ns-runtime/tests/jit.rs`) are exempt under `NS_NEXT_STRESS_ZONE` for
+it, and the exemption's comment names this item, so that it is removed, and the
+tests hold under the zone stress mode again, with the fix.
+
+The third needs an optimized copy of its program's body, which it got under the
+zone stress mode only while enough turns lay between two compactions. A bisect
+found `7c0d4a65`, which made every frame one word longer for its return address:
+the run then has 75,000 compactions where it had 79,976, and none of its bodies
+is optimized where 12 were, each compaction having cleared the budgets.
 
 ### Where
 

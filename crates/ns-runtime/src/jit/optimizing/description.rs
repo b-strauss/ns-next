@@ -45,8 +45,8 @@ impl FrameSlot {
 }
 
 /// A word of a frame's raw area, counted as `Location::RawSlot` counts it.
-/// It lies below the frame's return address on the native stack
-/// (`r[vm.machine.raw-area]`), where no `StackPosition` names it.
+/// It lies in the frame past every register of it and of its inlined scopes
+/// (`r[vm.machine.raw-area]`), where no `FrameSlot` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RawSlot(pub(crate) u16);
 

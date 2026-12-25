@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use indoc::{formatdoc, indoc};
 use ns_runtime::{
-    CallSiteState, HostResult, HostSignal, Interpreter, JitStatistics, Lowering, MethodSide,
-    Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    CallSiteState, EntryCounts, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
+    MethodSide, Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
     TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
 };
 
@@ -192,6 +192,27 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
         switch_back_armings: after.switch_back_armings - before.switch_back_armings,
+        raw_area_frames_materialized: after.raw_area_frames_materialized
+            - before.raw_area_frames_materialized,
+        raw_area_frames_refused: after.raw_area_frames_refused - before.raw_area_frames_refused,
+        entries_without_room: entries_since(
+            after.entries_without_room,
+            before.entries_without_room,
+        ),
+        entries_returned: entries_since(after.entries_returned, before.entries_returned),
+        folding_entries_returned: after.folding_entries_returned - before.folding_entries_returned,
+    }
+}
+
+/// `since`, for a count of each way into machine code.
+fn entries_since(after: EntryCounts, before: EntryCounts) -> EntryCounts {
+    EntryCounts {
+        at_a_push: after.at_a_push - before.at_a_push,
+        after_a_send: after.after_a_send - before.after_a_send,
+        at_a_loop_head: after.at_a_loop_head - before.at_a_loop_head,
+        at_a_poll: after.at_a_poll - before.at_a_poll,
+        by_a_call: after.by_a_call - before.by_a_call,
+        by_a_closure_call: after.by_a_closure_call - before.by_a_closure_call,
     }
 }
 
@@ -345,11 +366,11 @@ ns_runtime::for_each_lowering! {
         "};
         let (mut interpreter, class) = load_with(&source, lowering);
         // The room past the stubs, not the zone's size, is what the test
-        // fixes, since the stubs' size is the architecture's: 1,344 bytes,
-        // which on x64 makes a zone of three pages.
+        // fixes, since the stubs' size is the architecture's: two of the
+        // program's methods, 704 bytes each on x64 with debug assertions.
         interpreter.set_jit_zone_bytes(1 << 20);
         let stubs = interpreter.table_sizes().zone_used_bytes;
-        interpreter.set_jit_zone_bytes(stubs + 1_344);
+        interpreter.set_jit_zone_bytes(stubs + 1_472);
         interpreter.set_jit_stress(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), count * (count - 1));

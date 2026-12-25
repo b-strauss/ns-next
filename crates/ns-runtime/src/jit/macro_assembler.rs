@@ -1721,9 +1721,11 @@ impl MacroAssembler {
     /// at the frame's extent. Where a call pushes, the address lies in its
     /// word already, unless the call was laid `on_other_slots`, on more
     /// arguments than the body takes: an initializer the decision passed on
-    /// to from a level that takes some. It is then moved, and the word it
-    /// lay in, one of the body's own, holds `nil`. Clobbers `scratch`; keeps
-    /// the flags.
+    /// to from a level that takes some. It is then moved, and `nil` written
+    /// over the word it lay in, which nothing of the frame is in yet: one of
+    /// its header's or of its registers', or one past its extent, where the
+    /// frame is shorter than the arguments it was called with. Clobbers
+    /// `scratch`; keeps the flags.
     pub(crate) fn begin_frame(
         &mut self,
         argument_count: u16,
@@ -6765,23 +6767,23 @@ mod encoding_tests {
         }
     }
 
-    /// Every convention's entry stub frame -- its return address, the
-    /// registers it pushes, the float registers' room and its call's
-    /// return address -- fits the room an entry asks for it
-    /// (`jit::ENTRY_STUB_BYTES`).
+    /// Every convention's entry stub frame -- its return address into Rust,
+    /// the registers it pushes, the float registers' room, the padding and
+    /// the leaf frame -- fits the room an entry asks for it
+    /// (`jit::ENTRY_STUB_BYTES`). The body it calls keeps its own return
+    /// address in its frame on the activation stack.
     #[test]
     fn every_entry_stub_frame_fits_its_room() {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let macro_assembler = super::MacroAssembler::new(abi);
-            let slots = 1 + abi.callee_saved().len() + 1;
+            let slots = 1 + abi.callee_saved().len();
             let slot = usize::try_from(abi.stack_slot_bytes()).expect("a slot's size is positive");
             let (_, room) = macro_assembler.host_preserved_floats_room();
             let room = usize::try_from(room).expect("a room's size is positive");
-            assert!(
-                slots * slot + room <= crate::jit::ENTRY_STUB_BYTES,
-                "{abi:?}: {}",
-                slots * slot + room
-            );
+            let leaf_frame = super::LeafCallLayout::of_abi(abi).frame_bytes;
+            let leaf_frame = usize::try_from(leaf_frame).expect("a frame's size is positive");
+            let taken = (slots * slot + room).next_multiple_of(16) + leaf_frame;
+            assert!(taken <= crate::jit::ENTRY_STUB_BYTES, "{abi:?}: {taken}");
         }
     }
 

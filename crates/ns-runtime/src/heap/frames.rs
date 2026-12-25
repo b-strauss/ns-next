@@ -1,8 +1,9 @@
 //! The stack of running activations as frames of tagged words in one
 //! reservation (`docs/design/execution.md`, "Representation"). A word is
 //! named by its position, counted from the stack's outermost end, and the
-//! stack grows downwards: position 0 is the reservation's highest word and
-//! each next one lies 8 bytes lower. This file alone turns a position into
+//! stack grows downwards: position 0 lies `ZERO_WORDS` words below the
+//! reservation's end, those staying zero, and each next one lies 8 bytes
+//! lower. This file alone turns a position into
 //! a place (`StackWords`, `FrameStack::address_of`); everywhere else
 //! *above* and *below* compare positions. Each frame
 //! is its arguments, a header of `frame_header::COUNT` words, then the rest
@@ -654,15 +655,18 @@ impl FrameHeader<'_> {
 /// The top never stands below the innermost frame's window end, nor below
 /// the window end of a frame a callee lies on the slots of.
 pub(super) struct FrameStack {
+    /// Its last `ZERO_WORDS` words belong to no position
+    /// (`Reservation::keep_past_suffix`).
     reservation: Reservation,
     /// The first word past the innermost frame.
     top: usize,
-    /// The end of the committed range, in words: a whole number of pages,
-    /// never below `top`.
+    /// The end of the committed range, as a position: the words before it
+    /// and the zero words fill a whole number of pages (`committed_bytes`).
+    /// Never below `top`.
     committed: usize,
     /// `fault_room` in words.
     fault_room: usize,
-    /// The reservation's size, in words: no frame ends past it.
+    /// The reservation's low end, as a position: no frame ends past it.
     limit: usize,
     /// Where an ordinary frame must end by, in words: `limit` less the
     /// reserve. Only a reserved push (`push_reserved`) ends past it.
@@ -712,7 +716,47 @@ const SEAT_SENTINEL: u64 = 0x5EA7_5EA7_5EA7_5EA7;
 #[cfg(test)]
 const SEAT_SENTINEL_WORDS: usize = 4;
 
+/// How many words lie between position 0 and the reservation's end, which
+/// are committed with the first frame's and stay zero
+/// (`r[vm.machine.zero-words-above-outermost-frame]`): where a sampling
+/// profiler that takes the words of the stack for return addresses, one after
+/// another, ends, rather than read past the reservation. A multiple of the
+/// 64 bytes of a cache line, so that position 0 is aligned as the
+/// reservation's end is.
+const ZERO_WORDS: usize = 8;
+
+/// What `FrameStack::overwrite_past` writes: a word with neither a number's
+/// tag nor an object's, and no address of machine code.
+#[cfg(all(ns_jit, debug_assertions))]
+pub(super) const OVERWRITTEN: u64 = 0x5A5A_5A5A_5A5A_5A5A;
+
 impl FrameStack {
+    /// The bytes committed: the words before the committed end and the zero
+    /// words above position 0, or none where nothing is.
+    pub(super) fn committed_bytes(&self) -> usize {
+        match self.committed {
+            0 => 0,
+            end => Self::bytes_down_to(end),
+        }
+    }
+
+    /// The bytes from the reservation's end down to the position `end`.
+    fn bytes_down_to(end: usize) -> usize {
+        (end + ZERO_WORDS) * 8
+    }
+
+    /// The position `bytes` bytes below the reservation's end, the inverse of
+    /// `bytes_down_to` for as many as the zero words fill.
+    fn position_below(bytes: usize) -> usize {
+        (bytes / 8).saturating_sub(ZERO_WORDS)
+    }
+
+    /// The words above the outermost frame, zero and no position's; none
+    /// before the first frame's page is committed.
+    pub(super) fn zero_words(&self) -> &[u64] {
+        self.reservation.words_past_suffix()
+    }
+
     /// Reserves `reservation_bytes` of address space -- less when the
     /// operating system refuses that much, falling back as the object
     /// space does -- committing none of it.
@@ -721,12 +765,13 @@ impl FrameStack {
         reservation_bytes: usize,
         machine_words: MachineWords,
     ) -> Result<FrameStack, MemoryError> {
-        let reservation = layout.reserve(
+        let mut reservation = layout.reserve(
             super::layout::Region::ActivationStack,
             reservation_bytes,
             |bytes| reserve_falling_back(bytes, Reservation::reserve),
         )?;
-        let limit = reservation.size() / 8;
+        reservation.keep_past_suffix(ZERO_WORDS);
+        let limit = reservation.size() / 8 - ZERO_WORDS;
         debug_assert!(
             limit <= MAXIMUM_STACK_WORDS,
             "internal: a stack's reservation keeps every frame offset inside 32 bits"
@@ -938,6 +983,28 @@ impl FrameStack {
         }
     }
 
+    /// Writes a word that is no value over every word from position `start`
+    /// on, as far as the fault room past it reaches, whatever the top
+    /// (`Heap::overwrite_returned_frame`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(super) fn overwrite_past(&mut self, start: usize) {
+        // What machine code stored is judged first, and the sentinel, no
+        // word of a frame, stands again afterwards.
+        #[cfg(test)]
+        let seated = self.seat_sentinel;
+        #[cfg(test)]
+        self.check_seat_sentinel();
+        let end = (start + self.fault_room).min(self.committed);
+        self.lent_mut(end).window(start..end).fill(OVERWRITTEN);
+        #[cfg(test)]
+        if let Some(sentinel) = seated {
+            self.lent_mut(sentinel + SEAT_SENTINEL_WORDS)
+                .window(sentinel..sentinel + SEAT_SENTINEL_WORDS)
+                .fill(SEAT_SENTINEL);
+            self.seat_sentinel = seated;
+        }
+    }
+
     /// Lowers the top to `top`, which must not lie above it: a pop, which
     /// gives back the top its frame was pushed at. The words above the new
     /// top keep whatever they held, and so do the words below it a callee
@@ -1045,18 +1112,18 @@ impl FrameStack {
         }
         let page = Reservation::page_size();
         let size = self.reservation.size();
-        let committed_bytes = self.committed * 8;
+        let committed_bytes = self.committed_bytes();
         // The reservation's size is a whole number of pages, so rounding an
         // end inside it up to a page stays inside it.
-        let needed_bytes = (needed * 8).div_ceil(page) * page;
+        let needed_bytes = Self::bytes_down_to(needed).div_ceil(page) * page;
         let growth = committed_bytes.clamp(MINIMUM_GROWTH, MAXIMUM_GROWTH);
         let generous = (committed_bytes + growth)
-            .min((ceiling + self.fault_room) * 8)
+            .min(Self::bytes_down_to(ceiling + self.fault_room))
             .div_ceil(page)
             .saturating_mul(page)
             .min(size);
         let target = needed_bytes.max(generous);
-        // Counted from the high end, as the positions are.
+        // Counted from the reservation's end.
         let below = |bytes: usize| size - bytes..size - committed_bytes;
         let end = if self.reservation.commit(below(target)).is_ok() {
             target
@@ -1065,7 +1132,7 @@ impl FrameStack {
         } else {
             out_of_memory(needed_bytes - committed_bytes)
         };
-        self.committed = self.committed.max(end / 8);
+        self.committed = self.committed.max(Self::position_below(end));
         self.set_ordinary_end(self.committed_ordinary_end());
         Ok(())
     }
@@ -1082,7 +1149,7 @@ impl FrameStack {
     /// it is (`grow_to`), and otherwise to what is committed, less the fault
     /// room.
     pub(super) fn shrink(&mut self, shrink: super::limits::Shrink, damped: bool) -> usize {
-        let committed_bytes = self.committed * 8;
+        let committed_bytes = self.committed_bytes();
         // The headroom holds the fault room and a page before it at the
         // least, or the next frames would each be refused as past the
         // ordinary end: the stress modes' pair is smaller.
@@ -1095,16 +1162,18 @@ impl FrameStack {
             &mut self.damping,
             damped,
             std::mem::take(&mut self.grew),
+            // The zero words are no use of the stack: the headroom holds them,
+            // whose page before the fault room has room for them.
             self.top * 8,
             committed_bytes,
         );
         if let Some(end) = decision.kept_end {
-            self.committed = end / 8;
+            self.committed = Self::position_below(end);
         }
         let committed_end = self.committed_ordinary_end();
-        let ordinary_end = decision
-            .band_end
-            .map_or(committed_end, |end| (end / 8).min(committed_end));
+        let ordinary_end = decision.band_end.map_or(committed_end, |end| {
+            Self::position_below(end).min(committed_end)
+        });
         self.set_ordinary_end(ordinary_end);
         let Some(end) = decision.kept_end else {
             return 0;
@@ -1180,7 +1249,7 @@ impl FrameStack {
     /// (`Reservation::base_address`).
     #[inline(always)]
     pub(super) fn address_of(&self, position: usize) -> u64 {
-        // A position past the reservation's end, which only a comparison
+        // A position past the reservation's low end, which only a comparison
         // with the ordinary end asks for, may lie below it.
         self.reservation
             .high_end_address()
@@ -1586,6 +1655,49 @@ mod tests {
         stack.push(page / 8).expect("room");
         assert!(stack.has_fault_room());
         assert_eq!(stack.committed, committed, "within the page");
+    }
+
+    /// The words above position 0 are committed with the first frame's page
+    /// and read as zero whatever the frames held and however far the stack
+    /// grew, shrank and grew again, and position 0 lies right below them.
+    // spec: vm.machine.zero-words-above-outermost-frame
+    #[test]
+    fn the_words_above_the_outermost_frame_stay_zero() {
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            4 << 20,
+            MachineWords::new(),
+        )
+        .expect("reserve");
+        let end = (stack.reservation.base_address() + stack.reservation.size()) as u64;
+        assert_eq!(stack.address_of(0), end - 8 * (8 + 1));
+        assert_eq!(stack.address_of(0) % 64, 56, "position 0 ends a cache line");
+        assert!(stack.zero_words().is_empty(), "nothing is committed");
+        let page = Reservation::page_size();
+        let one_page = crate::Shrink {
+            threshold: page,
+            headroom: page,
+        };
+        let mut most = 0;
+        for round in 0..3 {
+            while stack.top() * 8 < 2 << 20 {
+                let (_, _, mut frame) = stack.push(frame_header::COUNT + 100).expect("room");
+                frame.fill(!0);
+            }
+            assert_eq!(stack.zero_words(), [0; 8], "grown, round {round}");
+            assert_eq!(stack.committed_bytes() % page, 0);
+            most = stack.committed_bytes().max(most);
+            stack.lower_top(0);
+            stack.shrink(one_page, false);
+            assert!(stack.shrink(one_page, false) > 0, "in the band");
+            assert!(stack.committed_bytes() < most, "round {round}");
+            assert_eq!(stack.committed_bytes() % page, 0);
+            assert_eq!(stack.zero_words(), [0; 8], "shrunk, round {round}");
+        }
+        // The reservation full, no word of it is left out but these.
+        while stack.push_reserved(frame_header::COUNT).is_ok() {}
+        assert_eq!(stack.committed_bytes(), stack.reservation.size());
+        assert_eq!(stack.zero_words(), [0; 8]);
     }
 
     /// Past every frame an ordinary push makes, the last one that fits

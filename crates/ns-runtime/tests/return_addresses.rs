@@ -11,10 +11,15 @@
 
 mod support;
 
-use indoc::indoc;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use indoc::{formatdoc, indoc};
+use ns_runtime::trace_events::{DeclinedStub, ProfileKind};
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, SourceOrigin, Symbol,
-    ValueKind,
+    HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Printing, Root, SourceOrigin,
+    Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter, TraceSettings,
+    TraceSink, ValueKind,
 };
 
 /// How often each program is sent `run`: its bodies compiled at the second
@@ -88,6 +93,24 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
     }
 }
 
+/// The calls refused, by what refused them, one entry a call site.
+type Refusals = Rc<RefCell<Vec<DeclinedStub>>>;
+
+/// A trace sink that keeps what refused a call.
+struct RefusalSink(Refusals);
+
+impl TraceSink for RefusalSink {
+    fn event(&mut self, event: &TraceEvent) {
+        if let TraceEventKind::Counted {
+            kind: ProfileKind::PushRefused(stub),
+            ..
+        } = event.kind
+        {
+            self.0.borrow_mut().push(stub);
+        }
+    }
+}
+
 /// What each of `RUNS` sends of `run`, and of `limited` but where
 /// collections come often, each of which walks the whole stack, at the depth
 /// limit `limited` runs into, to one instance of `source`'s class answers,
@@ -98,6 +121,18 @@ fn answers(
     lowering: Lowering,
     setting: Option<Setting>,
     selectors: &[&str],
+) -> (Vec<String>, JitStatistics) {
+    answers_noting(source, lowering, setting, selectors, None)
+}
+
+/// `answers`, and into `refusals`, if there are any to fill, what refused
+/// calls, as the profile counts it.
+fn answers_noting(
+    source: &str,
+    lowering: Lowering,
+    setting: Option<Setting>,
+    selectors: &[&str],
+    refusals: Option<&Refusals>,
 ) -> (Vec<String>, JitStatistics) {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
@@ -141,6 +176,18 @@ fn answers(
     }
     #[cfg(debug_assertions)]
     let _attached = (setting == Some(Setting::Attached)).then(|| interpreter.attach_debugger());
+    if let Some(refusals) = refusals {
+        interpreter.set_trace(
+            TraceSettings {
+                categories: TraceCategories::default().with(TraceCategory::Profile),
+                filter: TraceFilter::everything(),
+                printing: Printing::default(),
+                print_filter: TraceFilter::everything(),
+                describe_bodies: false,
+            },
+            Box::new(RefusalSink(Rc::clone(refusals))),
+        );
+    }
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let answers = (0..RUNS)
@@ -181,14 +228,19 @@ fn answers_as_the_interpreter(
         let (expected, _) = answers(source, lowering, None, selectors);
         let (answered, statistics) = answers(source, lowering, Some(*setting), selectors);
         assert_eq!(answered, expected, "{setting:?}");
-        // The reference lowering's sends are uncached and leave machine
-        // code; a stress mode of the environment's moves every count.
-        let stressed = std::env::vars_os()
-            .any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_"));
-        if lowering == Lowering::Optimized && !stressed {
+        if counts_are_the_program_s(lowering) {
             check(*setting, &statistics);
         }
     }
+}
+
+/// Whether a run counts what its program does: the reference lowering's
+/// sends are uncached and leave machine code, and a stress mode of the
+/// environment's moves every count.
+fn counts_are_the_program_s(lowering: Lowering) -> bool {
+    let stressed =
+        std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_"));
+    lowering == Lowering::Optimized && !stressed
 }
 
 /// `run` loops: entered at a push, switched into at a loop's head, gone
@@ -250,6 +302,110 @@ ns_runtime::for_each_lowering! {
                     assert!(statistics.poll_reentries > 0, "{setting:?}: {statistics:?}");
                     assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
                 }
+                _ => {}
+            }
+        });
+    }
+}
+
+/// A frame machine code was entered at, by each way in, returns from
+/// machine code: pushed (`quiet:`), returned to after its callee left
+/// machine code (`leaving:`), at a loop's head and at a poll of a loop that
+/// allocates (`allocating:`), at a loop's head in the copy of the loop's
+/// sender (`folding:`, whose copy inlines `count:`), and called by an
+/// interpreted send, of a method and of a block (`called:`, whose body
+/// machine code leaves at `missing` before it sends them).
+const RETURNED: &str = indoc! {"
+    class Subject = Object new () (
+      public doesNotUnderstand: message = (
+        ^message selector size
+      )
+      quiet: value = (
+        ^value + 1
+      )
+      leaving: value = (
+        ^value + self missing
+      )
+      allocating: limit = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          sum:: sum + index printString size.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      count: limit = (
+        |
+          total ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          total:: total + index.
+          index:: index + 1.
+        ].
+        ^total
+      )
+      folding: limit = (
+        |
+          sum ::= 0.
+          round ::= 0.
+        |
+        [round < limit] whileTrue: [
+          sum:: sum + (count: 12).
+          round:: round + 1.
+        ].
+        ^sum
+      )
+      called: block = (
+        |
+          left = self missing.
+        |
+        ^(quiet: left) + (block value: left) + (quiet: left) + (block value: left)
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          block = [:value | value + 2].
+        |
+        [index < 10] whileTrue: [
+          sum:: sum + (quiet: index) + (leaving: index) + (called: block).
+          sum:: sum + (allocating: 100) + (folding: 40).
+          index:: index + 1.
+        ].
+        ^sum printString
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The run loop pops a frame machine code has returned from, whichever
+    /// way it entered it, and delivers its value to its caller without
+    /// reading a word of the frame, which a debug build has written over by
+    /// then down to the end of the fault room.
+    // spec: vm.machine.returned-frame-never-read
+    fn every_way_in_has_its_frame_popped_unread(lowering) {
+        answers_as_the_interpreter(RETURNED, lowering, |setting, statistics| {
+            let returned = statistics.entries_returned;
+            assert!(returned.at_a_push > 0, "{setting:?}: {statistics:?}");
+            assert!(returned.at_a_loop_head > 0, "{setting:?}: {statistics:?}");
+            assert!(returned.by_a_call > 0, "{setting:?}: {statistics:?}");
+            assert!(returned.by_a_closure_call > 0, "{setting:?}: {statistics:?}");
+            match setting {
+                Setting::Baseline | Setting::Optimized => {
+                    assert!(returned.after_a_send > 0, "{setting:?}: {statistics:?}");
+                }
+                Setting::Deoptimizing => {
+                    assert!(statistics.folding_entries_returned > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
+                Setting::OptimizedScavenging => {
+                    assert!(returned.at_a_poll > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
                 _ => {}
             }
         });
@@ -339,6 +495,32 @@ ns_runtime::for_each_lowering! {
             assert!(statistics.pushes_refused > 0, "{setting:?}: {statistics:?}");
             assert!(statistics.send_exits > 0, "{setting:?}: {statistics:?}");
         });
+        // Each of what refuses a call does: the callee's prologue, the miss
+        // leaf, the refusing stub, the closure stub, and the mirror method
+        // stub a row's stub leaves its case to, for an Array's and a
+        // number's.
+        for setting in [Setting::Baseline, Setting::Optimized] {
+            let selectors = ["run", "limited"];
+            let refusals = Refusals::default();
+            let (expected, _) = answers(REFUSED, lowering, None, &selectors);
+            let (answered, _) =
+                answers_noting(REFUSED, lowering, Some(setting), &selectors, Some(&refusals));
+            assert_eq!(answered, expected, "{setting:?}");
+            if !counts_are_the_program_s(lowering) {
+                continue;
+            }
+            let refusals = refusals.borrow();
+            for stub in [
+                DeclinedStub::Prologue,
+                DeclinedStub::Miss,
+                DeclinedStub::Refusing,
+                DeclinedStub::Closure,
+                DeclinedStub::Row,
+                DeclinedStub::Float,
+            ] {
+                assert!(refusals.contains(&stub), "{setting:?}, {stub:?}: {refusals:?}");
+            }
+        }
     }
 }
 
@@ -406,73 +588,70 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// Blocks of none to three arguments sent through each closure stub --
-/// `value` to `value:value:value:`, and `cull:` of a block of none and of
-/// one -- each returning, leaving machine code at `missing`, and returning
-/// non-locally past `apply`.
-const BLOCKS: &str = indoc! {"
-    class Subject = Object new () (
-      public doesNotUnderstand: message = (
-        ^message selector size
-      )
-      none: block = (
-        ^block value + 1
-      )
-      one: block = (
-        ^(block value: 2) + 1
-      )
-      two: block = (
-        ^(block value: 2 value: 3) + 1
-      )
-      three: block = (
-        ^(block value: 2 value: 3 value: 4) + 1
-      )
-      culled: block = (
-        ^(block cull: 5) + 1
-      )
-      returning: index = (
-        |
-          copied = index + 1.
-        |
-        ^(none: [copied]) + (one: [:first | first + copied])
-            + (two: [:first :second | first * second + copied])
-            + (three: [:first :second :third | first * second * third + copied])
-            + (culled: [copied]) + (culled: [:first | first + copied])
-      )
-      leaving: index = (
-        |
-          copied = index + 1.
-        |
-        ^(none: [copied + self missing]) + (one: [:first | first + self missing + copied])
-            + (two: [:first :second | first * second + self missing + copied])
-            + (three: [:first :second :third | first * second * third + self missing + copied])
-            + (culled: [copied + self missing]) + (culled: [:first | first + self missing])
-      )
-      cut: index = (
-        |
-          text = index printString.
-          kind = index \\\\ 6.
-        |
-        kind = 0 ifTrue: [none: [^text size]].
-        kind = 1 ifTrue: [one: [:first | ^first + text size]].
-        kind = 2 ifTrue: [two: [:first :second | ^first * second + text size]].
-        kind = 3 ifTrue: [three: [:first :second :third | ^first * second * third + text size]].
-        kind = 4 ifTrue: [culled: [^text size + 9]].
-        ^culled: [:first | ^first + text size]
-      )
-      public run = (
-        |
-          sum ::= 0.
-          index ::= 0.
-        |
-        [index < 120] whileTrue: [
-          sum:: sum + (returning: index) + (leaving: index) + (cut: index).
-          index:: index + 1.
-        ].
-        ^sum printString
-      )
-    ) : ()
-"};
+/// How a block comes to its end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ending {
+    Returns,
+    /// It leaves machine code at `missing`, which nothing understands.
+    Leaves,
+    /// It returns non-locally past `apply:`.
+    IsCut,
+}
+
+/// Each closure stub, by a send of it to `block`, and the parameters of a
+/// block it takes: `value` to `value:value:value:`, and `cull:` of a block
+/// of none and of one.
+const CLOSURE_SENDS: [(&str, &str); 6] = [
+    ("value", ""),
+    ("value: 2", ":first |"),
+    ("value: 2 value: 3", ":first :second |"),
+    ("value: 2 value: 3 value: 4", ":first :second :third |"),
+    ("cull: 5", ""),
+    ("cull: 5", ":first |"),
+];
+
+/// A program whose one block, sent by `send` alone, takes `parameters`, reads
+/// them and a copied value, and ends as `ending` says.
+fn block_program(send: &str, parameters: &str, ending: Ending) -> String {
+    let sum = [":first", ":second", ":third"]
+        .into_iter()
+        .filter(|parameter| parameters.contains(parameter))
+        .fold(String::from("copied"), |sum, parameter| {
+            sum + " + " + &parameter[1..]
+        });
+    let body = match ending {
+        Ending::Returns => sum,
+        Ending::Leaves => format!("{sum} + self missing"),
+        Ending::IsCut => format!("^{sum}"),
+    };
+    formatdoc! {"
+        class Subject = Object new () (
+          public doesNotUnderstand: message = (
+            ^message selector size
+          )
+          apply: block = (
+            ^(block {send}) + 1
+          )
+          sent: index = (
+            |
+              copied = index + 1.
+            |
+            ^(apply: [{parameters} {body}]) + 100
+          )
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 60] whileTrue: [
+              sum:: sum + (sent: index).
+              index:: index + 1.
+            ].
+            ^sum printString
+          )
+        ) : ()
+    "}
+}
 
 ns_runtime::for_each_lowering! {
     /// A block called through each closure stub, whose frame the stub lays
@@ -482,13 +661,22 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.return-address-slot
     // spec: vm.machine.cut-pops-as-returns-pop
     fn a_block_of_none_to_three_arguments_returns_exits_and_is_cut(lowering) {
-        answers_as_the_interpreter(BLOCKS, lowering, |setting, statistics| {
-            assert!(statistics.compiled_calls > 0, "{setting:?}: {statistics:?}");
-            assert!(statistics.exits > 0, "{setting:?}: {statistics:?}");
-            if setting == Setting::Baseline {
-                assert!(statistics.cuts > 0, "{setting:?}: {statistics:?}");
+        for (send, parameters) in CLOSURE_SENDS {
+            for ending in [Ending::Returns, Ending::Leaves, Ending::IsCut] {
+                let source = block_program(send, parameters, ending);
+                answers_as_the_interpreter(&source, lowering, |setting, statistics| {
+                    if setting != Setting::Baseline {
+                        return;
+                    }
+                    let what = format!("{send} of [{parameters}] {ending:?}: {statistics:?}");
+                    // `sent:`, `apply:` and the block, a turn.
+                    let calls = 3 * 60 * (RUNS as u64 - 2);
+                    assert!(statistics.compiled_calls >= calls, "{what}");
+                    assert_eq!(statistics.cuts > 0, ending == Ending::IsCut, "{what}");
+                    assert_eq!(statistics.exits > 60, ending == Ending::Leaves, "{what}");
+                });
             }
-        });
+        }
     }
 }
 
@@ -578,8 +766,73 @@ ns_runtime::for_each_lowering! {
             if setting.optimizes_and_stays() {
                 assert!(statistics.optimized_bodies > 0, "{setting:?}: {statistics:?}");
                 assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
+                assert!(statistics.raw_area_frames_materialized > 0, "{setting:?}: {statistics:?}");
             }
         });
+    }
+}
+
+/// `floats:` keeps three doubles across the one send of its loop, `send`,
+/// whose value it adds and takes away again.
+fn doubles_across(send: &str) -> String {
+    formatdoc! {"
+        class Subject = Object new () (
+          public doesNotUnderstand: message = (
+            ^message selector size
+          )
+          deep: depth = (
+            ^depth = 0 ifTrue: [0] ifFalse: [1 + (deep: depth - 1)]
+          )
+          limited: value = (
+            value < 10 ifTrue: [^value].
+            ^[deep: 1000000] on: Error do: [:error | value]
+          )
+          floats: turns = (
+            |
+              first ::= 0.1.
+              second ::= 1.7.
+              third ::= -3.25.
+              index ::= 0.
+              kept ::= 0.
+            |
+            [index < turns] whileTrue: [
+              first:: first * 1.0000001 + third.
+              second:: second - first * 0.5.
+              third:: third * 0.75 + second * 0.001.
+              kept:: {send}.
+              index:: index + 1.
+            ].
+            ^first printString , ' ' , second printString , ' ' , third printString
+                , kept printString
+          )
+          public run = (
+            ^floats: 12
+          )
+        ) : ()
+    "}
+}
+
+ns_runtime::for_each_lowering! {
+    /// A frame whose doubles lie in its raw area makes a call that is
+    /// refused, and one whose callees run into the depth limit, on the last
+    /// two turns, once the frame runs optimized code: the exit
+    /// reads the doubles from there, and the printed digits name each.
+    // spec: vm.machine.raw-area
+    fn doubles_in_a_raw_area_survive_a_refused_call_and_the_depth_limit(lowering) {
+        for (send, is_refused) in [("self missing: index", true), ("limited: index", false)] {
+            let source = doubles_across(send);
+            let (expected, _) = answers(&source, lowering, None, &["run"]);
+            for setting in [Setting::Baseline, Setting::Optimized, Setting::Deoptimizing] {
+                let (answered, statistics) = answers(&source, lowering, Some(setting), &["run"]);
+                assert_eq!(answered, expected, "{send}, {setting:?}");
+                if setting == Setting::Optimized && counts_are_the_program_s(lowering) {
+                    let left = statistics.raw_area_frames_materialized;
+                    let refused = statistics.raw_area_frames_refused;
+                    assert!(left > 0, "{send}: {statistics:?}");
+                    assert_eq!(refused > 0, is_refused, "{send}: {statistics:?}");
+                }
+            }
+        }
     }
 }
 

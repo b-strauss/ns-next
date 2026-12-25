@@ -2955,7 +2955,9 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `prior-art/strongtalk/vm/runtime/os_nt.cpp:403-414`).
   The heap's activation stack is the second: 16 GiB on a 64-bit target
   and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`),
-  committed from its high end down as the stack deepens and given back past
+  committed from its end down as the stack deepens, the last eight words
+  zero and no frame's (`r[vm.machine.zero-words-above-outermost-frame]`,
+  `Reservation::keep_past_suffix`), and given back past
   its top and a headroom after a full collection ("Giving committed memory
   back"). Where the operating system limits address
   space, either reservation falls back, halving the request down to no
@@ -2970,7 +2972,8 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   as a field, refreshed whenever its page map changes, so lending it is one
   comparison rather than a walk of the map. `suffix`, `suffix_mut`,
   `suffix_word`, `set_suffix_word` and `suffix_array` do the same for the
-  committed read-write range that ends at the reservation's high end,
+  committed read-write range that ends at the reservation's high end, or
+  as many words below it as `keep_past_suffix` leaves out,
   their words counted down from there, its length kept as a field
   likewise -- in words, so that comparing an index with it takes no
   shift -- and `accessible_suffix` lends the whole of it.
@@ -3000,7 +3003,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   The old space lies above the nursery, so the one slice covers all four
   regions and the object space needs no other; `split_words_mut` is unused
   by the heap. The activation stack reads a word by its offset from the
-  reservation's high end (`FrameStack::word`, `word_at_place`)
+  suffix's end (`FrameStack::word`, `word_at_place`)
   and re-borrows the suffix up to its top to copy, fill and trace
   (`FrameStack::words`), so
   only an offset at or past the committed end finds no word; that an

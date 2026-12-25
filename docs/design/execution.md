@@ -290,23 +290,23 @@ pub struct ActivationReference {
   married frame object's married word holds the same offset.
 - **The stack grows downwards, and a word is named by its position**
   (`r[vm.activation.offset-fixed]`), how many words lie between it and the
-  stack's outermost end: position 0 is the reservation's highest word, and
-  position *p* lies `8p` bytes below it, so register *n* of a frame lies
-  `8n` bytes below its register 0. Every offset here -- a handle's, a
-  married word's, the caller word's, the register base -- is a position,
-  so *above*, *highest* and `[0, top)` compare positions, a deeper frame
-  above the one that called it. One place in Rust turns a position into an
-  address or a slice's index (`heap/frames.rs`: `FrameStack::address_of`,
-  `position_at`, and `StackWords`, `StackWordsMut` and
-  `FrameHeader`, the words of a run by position), and one in machine code turns a register into a
-  displacement (`macro_assembler::register_displacement`);
-  `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds
-  the two to each other. Whoever copies or traces a run of words goes by
-  position, since a frame object's fields and a list of arguments ascend
-  where the stack's words descend. Machine code holds a frame by the
-  address of its register 0 and compares the end of the frame a push
-  makes, a lower address, with that of the ordinary end
-  (`MachineWord::OrdinaryStackEnd`).
+  stack's outermost end: position 0 lies eight zero words below the
+  reservation's end (`r[vm.machine.zero-words-above-outermost-frame]`), and
+  position *p* lies `8p` bytes below it, so register *n* of a frame lies `8n`
+  bytes below its register 0. Every offset here -- a handle's, a married
+  word's, the caller word's, the register base -- is a position, so *above*,
+  *highest* and `[0, top)` compare positions, a deeper frame above the one that
+  called it. One place in Rust turns a position into an address or a slice's
+  index (`heap/frames.rs`: `FrameStack::address_of`, `position_at`, and
+  `StackWords`, `StackWordsMut` and `FrameHeader`, the words of a run by
+  position), and one in machine code turns a register into a displacement
+  (`macro_assembler::register_displacement`);
+  `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds the two
+  to each other. Whoever copies or traces a run of words goes by position,
+  since a frame object's fields and a list of arguments ascend where the
+  stack's words descend. Machine code holds a frame by the address of its
+  register 0 and compares the end of the frame a push makes, a lower address,
+  with that of the ordinary end (`MachineWord::OrdinaryStackEnd`).
 - **Every word of a frame but its return address is a valid tagged value**
   (`r[vm.activation.frame-words-tagged]`): a number a
   `SmallInteger`, an absent handle nil. Cog's and Primordial Soup's frames
@@ -12120,7 +12120,7 @@ activation's window start once per switch, and `Heap::register(base, index)`
 and `Heap::set_register(base, index, value)` reach the frame stack's words
 with one subtraction and one bounds check. The stack grows downwards, so
 what it holds is the complement of register 0's position, the place in
-words from the stack's high end, read as a signed number, from which
+words from position 0, read as a signed number, from which
 register *n*'s place is `n` less: one number both the check and the
 processor's scaled addressing take (`Reservation::suffix_word_at`). Held as
 the position itself, each access complemented the sum after its check, and
@@ -14944,22 +14944,22 @@ point its code belongs to, and optimized code between two points is marked as
 having none (`macro_assembler::Site`): an address handed over there fails the
 compile, and so does a call whose return address no point describes. Not
 described are the prologue's addresses, where the frame is not there yet, the
-return's divorce, where it ends, and the return address of a `^`'s call of the
-cut stub, which is no safepoint: the cut runs no Newspeak code and never
-collects, it is handed the frame in a register and walks the frames from there
-outwards, and it returns there only for the exit, whose own address is
-described. `metadata::verify_allocation` reads every description back at its
-point and holds it to the replayed frame: the scopes, exactly the registers the
-rule keeps in either part, each place against the value the interpreter would
-hold there, the closures, the blocks and the maps, and the noted words, which
-every way to the point must have written. What it expects it takes from each
-body's own code (`BodyEvidence`): the leftover analysis asked of the body
-itself, the register each instruction writes, the header words each reads and
-the blocks it makes, none of it through what the passes read, so that an
-omission of theirs is not repeated in the check. Which instructions call a
-callee, and where it lies, is one `match` (`SnapshotInstruction::callee`), which
-the descriptions, the calls' slots and the dead registers of a waiting frame are
-all read off.
+return's divorce, where it ends, and the address a `^` hands the cut stub,
+which it jumps to rather than calls and which comes back there only for the
+exit, whose own address is described. It is no safepoint: the cut runs no
+Newspeak code and never collects, and it is handed the frame in a register and
+walks the frames from there outwards. `metadata::verify_allocation` reads every
+description back at its point and holds it to the replayed frame: the scopes,
+exactly the registers the rule keeps in either part, each place against the
+value the interpreter would hold there, the closures, the blocks and the maps,
+and the noted words, which every way to the point must have written. What it
+expects it takes from each body's own code (`BodyEvidence`): the leftover
+analysis asked of the body itself, the register each instruction writes, the
+header words each reads and the blocks it makes, none of it through what the
+passes read, so that an omission of theirs is not repeated in the check. Which
+instructions call a callee, and where it lies, is one `match`
+(`SnapshotInstruction::callee`), which the descriptions, the calls' slots and
+the dead registers of a waiting frame are all read off.
 
 ### The recompilee walk
 
@@ -15912,11 +15912,11 @@ solves for every node after such a merge (below, and
    raw into its code's raw area and loads it after: its frame word is
    not written, and the send's description names the raw slot. A poll's
    does so too, and a trap's, which stores nothing, the raw slot or the
-   float register the value is in. The exit's walk, while the native
-   stack stands, finds every compiled frame's return address past the
-   raw areas below it and copies the exiting frame's area
-   (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
-   with the area's words above the kind and the frame register), finding each frame's call once
+   float register the value is in. The exit's walk, before any frame is
+   written, finds every compiled frame from its callee's, whose return
+   address says where the caller lies and whether past a raw area
+   (`Leaf::WalkExit`, `materialize::walk_exit`, handed the frame
+   register), finding each frame's call once
    and handing it on to the frame's materialization
    (`JitState::return_call`), since an exit walks every compiled frame
    of its stretch -- a run that signals walks many of baseline code at
@@ -16279,10 +16279,10 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for steps 1, 2 and 4 of "The order of building it", the
-return-address word every frame's header begins with, which holds 0 and
-which nothing reads, and step 5's descriptions, by which an exit rebuilds
-the frames
+**Not built** but for steps 1, 2 and 4 of "The order of building it", of
+step 3 the one stack the frames of every tier and machine code's return
+addresses lie on ("The return addresses lie in the frames"), and of step 5
+the descriptions, by which an exit rebuilds the frames
 ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by
@@ -16674,7 +16674,10 @@ What a program observes stays as it is but for decision 8.
   the processor has wider registers. The entry's check counts this room.
 - **The own stack keeps zero words above its outermost frame**, where a
   walker that knows nothing of it ends: necessary for such a walk, not
-  sufficient ("A sampling profiler" above).
+  sufficient ("A sampling profiler" above). Eight of them
+  (`frames::ZERO_WORDS`,
+  `r[vm.machine.zero-words-above-outermost-frame]`), a cache line, so that
+  position 0 stays aligned as the reservation's end is.
 - **An entry checks the room of both stacks.** The code's frames take
   the own stack's and its leaf calls the thread's, so neither check
   stands for the other.
@@ -16854,7 +16857,10 @@ step is measured before the next.
    optimized code".
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
 3. The one stack, and calls into callees without machine code that leave
-   the caller standing.
+   the caller standing. The one stack is built: every compiled frame keeps
+   its return address in its header's first word, and on x64 the stack
+   pointer stands in the activation stack ("The return addresses lie in
+   the frames"). Such a call is still a full exit.
 4. How long a variable keeps its object, in every tier. Built and
    measured, before step 3, since it needs nothing of it and decides what
    a description lists.
@@ -18515,6 +18521,24 @@ frames" says, decision 3.
   stands at the stack's top until its first call, which is as good, since
   no word past the top is any frame's. In a debug build every exit
   compares the stack pointer with the extent (`jit::verify_stands_at_extent`).
+- **Nothing reads a frame after its return**
+  (`r[vm.machine.returned-frame-never-read]`). From the moment the stack
+  pointer goes to the returning frame's word until the entry stub has
+  loaded the thread's again, or the caller stands at its extent, the
+  frame's header and registers lie past the stack pointer, where Windows
+  writes an exception's or an asynchronous procedure call's record; Linux
+  and macOS leave 128 bytes there alone, the red zone, and no more. The
+  caller's code reads nothing of its callee. The run loop's pop of a frame
+  it entered needs four things of it: `Heap::note_entered_frame` takes them
+  before the entry, `Resumption::Returned` hands them over as a
+  `ReturnedFrame`, and `Heap::pop_returned` pops by them. The caller, the
+  argument count and the counted mark are written at the push and by
+  nothing after it. The continuation changes in one way, by the budget's
+  leaf, which wraps it to withhold an arming
+  (`Heap::withhold_arming_until_return`) and writes the note with it. A debug build writes over everything from the returned
+  frame's word to the fault room's end before anything is read, compares
+  the note with the header at every exit, and traps in machine code before
+  a reified frame returns.
 - **On AArch64 `sp` stays on the thread's stack**, lowered once at the
   entry. The architecture requires every access through `sp` to be
   aligned to 16 bytes, which a frame of 8-byte words cannot promise. A
@@ -18567,14 +18591,14 @@ frames" says, decision 3.
   where the walk gives it back (`materialize::give_back_the_sources`), and
   a send whose receiver lies past the slots is never a call.
 - **Where an address ends.** No frame holds one at a safepoint
-  (`r[vm.machine.no-return-address-at-safepoint]`): a return, the cut and
-  an unwind pop the frame, whose words then lie in registers of its caller
-  that a send leaves dead, which the collector's pre-pass drops before it
-  traces them; an exit writes 0 into the word of every frame it leaves;
-  and a refused call's is taken out. A frame that is divorced alone, at its
-  own return, keeps its word, since it still returns through it. A debug
-  build's trace refuses a word inside the code zone's range unless its low
-  bits are a number's tag, since a program may have computed that number
+  (`r[vm.machine.no-return-address-at-safepoint]`): a return, the cut and an
+  unwind pop the frame, whose words then lie in registers of its caller that a
+  send leaves dead, which the collector's pre-pass drops before it traces them;
+  an exit writes 0 into the word of every frame it leaves; and a refused call's
+  is taken out. A frame that is divorced alone, at its own return, keeps its
+  word, since it still returns through it. A debug build's trace refuses a
+  frame whose word is not 0, and a word inside the code zone's range unless its
+  low bits are a number's tag, since a program may have computed that number
   (`CodeAddresses`).
 - **Every leaf runs at one place of the thread's stack**
   (`BlockWord::LeafFrame`), which the entry stub fixes below its own frame,
@@ -18585,15 +18609,21 @@ frames" says, decision 3.
   (`r[vm.machine.leaf-contract]`) and no entry is made while another is in
   progress (`JitState::entries_in_progress`).
 - **An entry checks both stacks** (`r[vm.machine.native-stack-room]`,
-  `jit::stacks_have_room`). The thread's has to have the entry stub's
-  frame and 64 KiB for the deepest leaf (`jit::NATIVE_STACK_NEED`),
-  however deep the frames nest, so a small thread runs machine code to the
-  depth limit. The activation stack has to be committed for the *fault
-  room* past its top (`FrameStack::fault_room`), 64 KiB, or on Linux on
-  x64 what the kernel publishes as `AT_MINSIGSTKSZ` with the red zone and
-  16 KiB for the handler where that is more; the ordinary end a prologue
-  compares with lies that much below the committed end, so that the room
-  is there at every depth. Only past a push into the reserve, near the
+  `jit::stacks_have_room`). The thread's has to have the entry stub's frame and
+  64 KiB for the deepest leaf (`jit::NATIVE_STACK_NEED`), however deep the
+  frames nest, so a small thread runs machine code to the depth limit. The
+  deepest leaves found compile a body: the miss, the initializer, the forcing
+  and the twin leaf take 9 to 12 KiB, counted from the entry's check, in a
+  build with debug assertions and in one without, the same for a body of one
+  send as for one of 8,000, 5.7 MB of code, and for a frame of 20,000
+  registers, since a baseline compile recurses over nothing
+  (`a_leaf_that_compiles_fits_the_room_an_entry_checks_for`, on Windows on x64;
+  it holds every platform to half the room). The activation stack has to be
+  committed for the *fault room* past its top (`FrameStack::fault_room`), 64
+  KiB, or on Linux on x64 what the kernel publishes as `AT_MINSIGSTKSZ` with
+  the red zone and 16 KiB for the handler where that is more; the ordinary end
+  a prologue compares with lies that much below the committed end, so that the
+  room is there at every depth. Only past a push into the reserve, near the
   reservation's end, may it be missing, and there the entry is refused.
 - **The exit stub stands on the thread's stack** from its first leaf on
   and returns to the run loop as the entry was made. No Rust frame lies

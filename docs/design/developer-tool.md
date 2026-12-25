@@ -782,7 +782,8 @@ it had not received; no category and no printing is no tracing.
   it meanwhile. **A leaf of machine code only records**
   (`r[vm.machine.tracing-changes-nothing]`;
   `jit::after_compile_trigger_in_leaf`): a flush runs the host's sink,
-  which must not run with machine code's frames on the native stack, so
+  which must not run while machine code waits for a leaf, across whose
+  shim a sink's panic would unwind, so
   the sink is called outside machine code only. A leaf's events wait
   for the next safepoint or host return the run reaches on its own, and
   no safepoint is requested for them: tracing must not change what it

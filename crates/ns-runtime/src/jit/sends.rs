@@ -618,17 +618,46 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
     assembler.add_immediate(count, -1);
     assembler.store(Width::Word64, depth, count);
     // Every word of the frame is read before its return address is taken
-    // out: the frame's words lie past the stack pointer from there on.
+    // out: on an architecture whose calls push, the stack pointer stands at
+    // that word from there on and past it after the return, so that the
+    // operating system may write over the header's other words at once and
+    // over all of them after the return. Nothing reads them again, here or
+    // in Rust (`r[vm.machine.returned-frame-never-read]`).
     let shift = roles.stack_end;
     if block {
         load_call_shift(macro_assembler, argument_count, shift);
     }
+    #[cfg(debug_assertions)]
+    trap_if_reified(macro_assembler, argument_count);
     macro_assembler.restore_return_address(argument_count);
     let assembler = macro_assembler.assembler();
     if block {
         assembler.add(roles.frame, shift);
     }
     assembler.return_();
+}
+
+/// A trap where a frame about to return is still reified: every return
+/// divorces its frame before (`divorce_if_reified`), and nothing may look at
+/// it afterwards, so a debug build holds each to it here. Clobbers the flags
+/// and the idiom scratch register.
+#[cfg(debug_assertions)]
+fn trap_if_reified(macro_assembler: &mut MacroAssembler, argument_count: u16) {
+    let divorce = Heap::machine_divorce(argument_count);
+    let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
+    let roles = macro_assembler.roles();
+    let word = roles.idiom_scratch;
+    let assembler = macro_assembler.assembler();
+    let unreified = assembler.label();
+    assembler.load(
+        Width::Word64,
+        word,
+        frame_slot(roles.frame, divorce.reified_register),
+    );
+    assembler.compare_immediate(word, nil);
+    assembler.jump_if(Condition::Equal, unreified);
+    assembler.trap();
+    assembler.bind(unreified);
 }
 
 /// `shift :=` the bytes the call of a block's frame taking

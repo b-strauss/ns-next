@@ -851,6 +851,7 @@ pub(super) mod testing {
         assemble_entry_stub, assemble_exit_stub, decode_exit,
     };
     use crate::heap::machine_words::{MachineWord, MachineWords};
+    use crate::heap::{Heap, Immediate};
     use crate::jit::macro_assembler::{Abi, MacroAssembler};
 
     /// Every piece of code starts at a multiple of this.
@@ -1043,7 +1044,8 @@ pub(super) mod testing {
     /// register by its index, with room past them for the calls the code
     /// makes and for what the operating system writes there; the entered
     /// frame's return address lies as `Machine::lay_frames` says, and its
-    /// word in `frame` stays as it was.
+    /// word in `frame` stays as it was, but for a zero in its reified word's
+    /// place, which comes back as the `nil` it ran with.
     #[expect(
         clippy::too_many_arguments,
         reason = "a test's one way to run code; each argument is a part of the fake frame"
@@ -1070,6 +1072,16 @@ pub(super) mod testing {
         let address_of = |position: u64| origin.wrapping_sub(position.wrapping_mul(8));
         set(BlockWord::StackOrigin, origin);
         set(BlockWord::RegisterBase, register_base);
+        // A frame a test leaves zero is not reified all the same, which a
+        // debug build's return holds it to.
+        if let Some((arguments, _)) = laid_out {
+            let reified = u64::from(Heap::machine_divorce(arguments).reified_register);
+            let position = usize::try_from(register_base + reified).expect("a small frame");
+            let word = &mut stack[ROOM_PAST_THE_FRAME + frame.len() - 1 - position];
+            if *word == 0 {
+                *word = Immediate::NIL.bits();
+            }
+        }
         let past_the_frame = frame.len() as u64;
         let (return_address, end) = laid_out.map_or(
             (past_the_frame, past_the_frame + 1),

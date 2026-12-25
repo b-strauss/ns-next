@@ -201,10 +201,14 @@ pub struct Reservation {
     size: usize,
     pages: PageMap,
     accessible_prefix: usize,
-    /// The first word past the reservation's last, which `suffix_word`
-    /// counts down from: kept rather than computed, since the activation
-    /// stack's every register access starts from it.
+    /// The first word past the last the suffix lends, which `suffix_word`
+    /// counts down from -- the reservation's end but for the words kept out
+    /// of the suffix (`keep_past_suffix`): kept rather than computed, since
+    /// the activation stack's every register access starts from it.
     high_end: NonNull<u64>,
+    /// The words between `high_end` and the reservation's end, which no
+    /// suffix lends.
+    past_suffix: usize,
     /// The length of the committed read-write range that ends at the high
     /// end, in words, so that `suffix_word` compares without a shift.
     suffix_words: usize,
@@ -250,6 +254,7 @@ impl Reservation {
             pages: PageMap::new(),
             accessible_prefix: 0,
             high_end: high_end_of(base, size),
+            past_suffix: 0,
             suffix_words: 0,
             suffix_floor: !0,
             cursor: SharedCursor::new(),
@@ -266,6 +271,7 @@ impl Reservation {
             pages: PageMap::new(),
             accessible_prefix: 0,
             high_end: high_end_of(base, size),
+            past_suffix: 0,
             suffix_words: 0,
             suffix_floor: !0,
             cursor: SharedCursor::new(),
@@ -427,7 +433,8 @@ impl Reservation {
     fn record(&mut self, range: Range<usize>, state: Option<Protection>) {
         self.pages.set(range, state);
         self.accessible_prefix = self.pages.accessible_prefix();
-        self.suffix_words = self.pages.accessible_suffix(self.size) / 8;
+        self.suffix_words =
+            (self.pages.accessible_suffix(self.size) / 8).saturating_sub(self.past_suffix);
         self.suffix_floor = !self.suffix_words;
         // A shrunken prefix takes the cursor's limit with it, so no bump
         // lends memory that is no longer committed.
@@ -566,6 +573,39 @@ impl Reservation {
     #[inline]
     fn check_prefix(&self, end: usize) -> Option<()> {
         (end.is_multiple_of(8) && end <= self.accessible_prefix).then_some(())
+    }
+
+    /// Keeps the reservation's last `words` words out of the suffix, whose
+    /// numbering begins below them from now on: nothing the suffix lends
+    /// reaches them, so that they read as the zero their page was committed
+    /// with for as long as it stays committed. For a reservation of which
+    /// nothing is committed yet, and for less than a page.
+    ///
+    /// # Panics
+    ///
+    /// For a reservation of which something is committed, and for `words`
+    /// that fill a page.
+    pub fn keep_past_suffix(&mut self, words: usize) {
+        assert!(
+            self.pages.accessible_suffix(self.size) == 0 && words < Reservation::page_size() / 8,
+            "words are kept out of a suffix before it is committed, and less than a page of them"
+        );
+        self.past_suffix = words;
+        // SAFETY: a reservation holds a page at least, and `words` fill less
+        // than one, so the address lies inside it.
+        self.high_end = unsafe { high_end_of(self.base, self.size).sub(words) };
+    }
+
+    /// The words `keep_past_suffix` kept out of the suffix, in address
+    /// order; none while their page is not committed.
+    pub fn words_past_suffix(&self) -> &[u64] {
+        if self.pages.accessible_suffix(self.size) == 0 {
+            return &[];
+        }
+        // SAFETY: the words are the reservation's last `past_suffix`, less
+        // than a page of them, and the last page is committed read-write;
+        // `&self` keeps `protect` and `decommit` away while the slice lives.
+        unsafe { std::slice::from_raw_parts(self.high_end.as_ptr(), self.past_suffix) }
     }
 
     /// The words of the whole committed read-write range that ends at the
@@ -752,8 +792,8 @@ impl Reservation {
         self.high_end.as_ptr().wrapping_offset(place.cast_signed())
     }
 
-    /// The address of the reservation's high end, the first past its last
-    /// byte, its provenance exposed as `base_address` exposes the base's and
+    /// The address of the high end the suffix is counted from, the first past
+    /// the last byte it lends (`keep_past_suffix`), its provenance exposed as `base_address` exposes the base's and
     /// under the same rule of aliasing: machine code addresses the
     /// activation stack's frames down from it.
     pub fn high_end_address(&self) -> usize {
@@ -947,6 +987,33 @@ mod tests {
             reservation.high_end_address(),
             reservation.base_address() + size
         );
+    }
+
+    /// Words kept past the suffix are lent by none of its accessors and read
+    /// as zero while their page stays committed.
+    #[test]
+    fn words_kept_past_the_suffix_stay_zero() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.keep_past_suffix(8);
+        assert!(reservation.words_past_suffix().is_empty());
+        assert_eq!(
+            reservation.high_end_address(),
+            reservation.base_address() + size - 64
+        );
+        reservation.commit(size - 2 * page..size).expect("commit");
+        let words = 2 * page / 8 - 8;
+        assert_eq!(reservation.accessible_suffix().len(), words);
+        assert!(reservation.suffix(words + 1).is_none());
+        reservation.suffix_mut(words).expect("committed").fill(!0);
+        assert_eq!(reservation.words_past_suffix(), [0; 8]);
+        reservation
+            .decommit(size - 2 * page..size - page)
+            .expect("decommit");
+        assert_eq!(reservation.accessible_suffix().len(), page / 8 - 8);
+        assert_eq!(reservation.suffix_word(0), !0);
+        assert_eq!(reservation.words_past_suffix(), [0; 8]);
     }
 
     #[test]

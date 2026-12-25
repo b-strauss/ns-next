@@ -324,11 +324,15 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
         let Some(entry) = mutator.heap.top_activation() else {
             unreachable!("internal: machine code runs above its entry's frame");
         };
-        // The entry's frame has its header; its return divorces it inline,
-        // and the run loop's pop then finds it unreified.
+        // The entry's frame has its header, whose return divorces it
+        // inline: the run loop's pop after it reads nothing of the frame.
         if mutator.heap.activation_reified(entry).is_some() {
             mutator.heap.divorce_at_machine_return(entry);
         }
+        debug_assert!(
+            mutator.heap.activation_reified(entry).is_none(),
+            "internal: the run loop's pop of a returned frame divorces nothing"
+        );
     }
     // The frames are bounded by the depth limit and its reserve.
     let Ok(popped) = i64::try_from(passed.len()) else {

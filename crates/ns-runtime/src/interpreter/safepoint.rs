@@ -376,7 +376,7 @@ impl Interpreter {
         // event check (`cointerp.c:17223-17226`). Here, between two
         // stretches, machine code is not running and no return address
         // into the zone exists, so a body moves without a walk of the
-        // native stack (`jit::zone`).
+        // compiled frames (`jit::zone`).
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }

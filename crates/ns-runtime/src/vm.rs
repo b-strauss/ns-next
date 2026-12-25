@@ -3411,12 +3411,7 @@ fn machine_code_switch<'gc>(
                     arrived_at,
                     floor,
                 ) {
-                    // The frame entered: its own, or a caller's whose
-                    // optimized copy took the activations above it in.
-                    Some((entered, resumption)) => {
-                        activation = entered;
-                        resumption
-                    }
+                    Some(resumption) => resumption,
                     None => Resumption::Interpreted {
                         activation,
                         program_counter: arrived_at,
@@ -3446,20 +3441,17 @@ fn machine_code_switch<'gc>(
                     program_counter as usize,
                 ));
             }
-            Resumption::Returned { value } => {
-                // Every return machine code makes divorces a reified frame
-                // itself, so that a frame it returns from anywhere -- a
-                // called one, which no run loop pops, among them -- is
-                // divorced as the interpreter's pop divorces it. Held here
-                // for the frame the run loop entered machine code at, and
-                // in `jit::call_through` for one an interpreter's send
-                // called.
-                debug_assert!(
-                    mutator.heap.activation_reified(activation).is_none(),
-                    "internal: machine code returned from a frame it left reified"
-                );
+            Resumption::Returned { value, frame } => {
+                mutator.jit.count_returned(|counts| match arrives {
+                    Arrival::Pushed => &mut counts.at_a_push,
+                    Arrival::ReturnedTo => &mut counts.after_a_send,
+                    Arrival::BackEdge => &mut counts.at_a_loop_head,
+                    Arrival::AtPoll => &mut counts.at_a_poll,
+                });
                 let value = mutator.heap.machine_value(value);
-                match finish(mutator, activation, value, floor, handoff) {
+                let popped = mutator.heap.pop_returned(frame);
+                let (then, counted) = (popped.then, popped.counted);
+                match apply_continuation(mutator, then, counted, value, floor, handoff) {
                     Transfer::Switched => {
                         activation = handoff.activation;
                         code = handoff

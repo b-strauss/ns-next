@@ -638,7 +638,8 @@ impl HoldReason {
 /// at a backward jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsrRefusal {
-    /// The native stack has no room for machine code's frames.
+    /// The thread's stack has no room for the entry and machine code's
+    /// leaves.
     NativeStackFull,
     /// The activation stack has too little room left past the frame, which
     /// the depth limit's reserve pushed at the stack's end.
@@ -686,8 +687,9 @@ pub enum OptimizedSwitchRefusal {
     Constant,
     /// Two words of one value of the copy's hold different values.
     SharedValue,
-    /// The room the copy's frame needs -- on the stack, within the depth
-    /// limit or on the native stack -- is not there.
+    /// The room the copy's frame needs on the activation stack and within
+    /// the depth limit is not there, or the room its leaves need on the
+    /// thread's stack.
     NoRoom,
     /// The frame runs against another feedback base than its copy.
     FeedbackBase,

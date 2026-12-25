@@ -736,11 +736,11 @@ fn run_first_in_machine_code(
     let resumption = enter_machine_code(mutator, activation, register_base, (entry, end));
 
     let program_counter = match resumption {
-        Resumption::Returned { value } => {
+        Resumption::Returned { value, frame } => {
             assert!(!case.declines, "{}: the instruction declines", case.name);
             // The return took the count back, which the pop takes too.
             mutator.heap.adjust_counted_depth(1);
-            mutator.heap.pop_activation(activation);
+            mutator.heap.pop_returned(frame);
             let value = mutator.heap.machine_value(value);
             return Ran::Returned(rendered(mutator, value));
         }

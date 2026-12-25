@@ -3377,8 +3377,10 @@ frame, and what is left of it lies in registers its caller's code never
 reads and every trace drops; an exit writes 0 over the address of every
 frame it leaves to the interpreter; and a refused call's is taken out of
 its caller's window before anything reads it. A build with debug
-assertions refuses, in every trace of the stack, a word inside the code
-zone's range.
+assertions refuses, in every trace of the stack, a frame whose return
+address word is not 0, and in every word the trace reads as a value one
+inside the code zone's range, unless its low bits are the tag of a
+number, which a program may have computed.
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`runtime.send`](runtime.md#r-runtime.send)
@@ -3614,12 +3616,49 @@ registers, its inlined scopes' and its raw area, wherever the frame's
 code runs but between a call and its return -- but in a frame the run
 loop pushed, at the activation stack's top until its first call -- so
 that nothing the operating system writes below it reaches a word of the
-frame. So the exit's walk, the cut and the lookup by return address read
+frame. A return on x86_64 first puts the stack pointer at the frame's
+word and then executes `ret`, so from there until the entry's code stands
+on the thread's stack again, or the caller's at its own extent, the frame
+lies past the stack pointer but for its arguments, and the operating
+system may write over it: whatever the return needs of the frame, the
+divorce of a reified one among it, comes before
+([`vm.machine.returned-frame-never-read`](#r-vm.machine.returned-frame-never-read)).
+So the exit's walk, the cut and the lookup by return address read
 one word per compiled frame, at a place its register 0 and its argument
 count give.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
+
+r[vm.machine.returned-frame-never-read]
+Nothing reads a word of a frame's header, registers or raw area once
+machine code has returned from the frame. Its caller's code takes the
+value from a register and reads only its own frame, whose live words all
+lie before the returned one's; and the run loop, which pops a frame it
+entered machine code at, takes the frame's caller, its continuation, the
+count of its arguments and whether it counts from what it noted before
+the entry. While machine code runs, only one of these changes, the
+continuation, which the budget's leaf wraps to withhold an arming, and
+that leaf writes the note with it. A reified frame is divorced before its
+return. An exception, an asynchronous procedure call or a signal that
+arrives between the return and the entry's end may so write over the
+frame, past the arguments.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
+[`runtime.unwind`](runtime.md#r-runtime.unwind)
+
+r[vm.machine.zero-words-above-outermost-frame]
+Eight committed words lie between the activation stack's position 0 and
+the end of its reservation. No position names them, nothing writes them,
+and they stay 0 from the first frame's push on, however far the stack
+grows and is given back. A sampling profiler that finds no unwind data
+for machine code and takes one word of the stack after another for a
+return address, none of them an address of code with unwind data, ends
+there, at an address of 0, rather than read past the reservation and end
+the process.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.machine.cut-pops-as-returns-pop]
 Machine code's non-local return changes nothing before it has found the
@@ -3971,7 +4010,11 @@ rules whose breach it finds.
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
 | optimized twin pair check | debug | After every compaction, slide and invalidation, every live optimized twin is checked to name a live copy that names it back, and every copy to name no freed twin and none of another copy. | `vm.machine.reify-only-in-twin`, `vm.machine.stale-copies-freed` |
 | lean transfer check | debug | As lean code transfers its frame into the body's twin, it traps on a frame that is reified already. | `vm.machine.reify-only-in-twin` |
-| machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
+| machine return check | debug | Machine code traps before it returns from a frame that is still reified, whatever it returns into, and the divorce of every frame the cut pops, the stretch's entry frame among them, asserts that the frame is unreified after it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
+| returned frame overwriting | debug | After every return of machine code to Rust, before anything else is read, every word from the returned frame's return address on is written over with one that is no value, as far as the fault room reaches, on every architecture. | `vm.machine.returned-frame-never-read` |
+| entered frame check | debug | At every exit from machine code, the caller, the continuation, the argument count and the counted mark noted of the entered frame before the entry are compared with its header's. | `vm.machine.returned-frame-never-read` |
+| zero word check | debug | Every trace of the activation stack asserts that the words above the outermost frame are 0. | `vm.machine.zero-words-above-outermost-frame` |
+| return address word check | debug | Every trace of the activation stack asserts that each frame's word for its return address is 0. | `vm.machine.no-return-address-at-safepoint` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
 | frame extent check | debug | At every exit from machine code but a refused push's, on an architecture whose calls push, the stack pointer the code left with is compared with the extent its frame's layout gives. | `vm.machine.return-address-slot` |

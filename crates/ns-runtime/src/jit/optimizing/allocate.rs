@@ -43,7 +43,7 @@
 //!
 //! **A `Float64`** (`r[vm.machine.raw-area]`). A raw double never lies in
 //! a frame word: it is in one of `Roles::float_allocatable`, or in its
-//! raw slot, a word of the frame's raw area on the native stack, which
+//! raw slot, a word of the frame's raw area past its registers, which
 //! the collector never reads. A value gets its slot the first time it is
 //! stored, one no value it is live beside holds -- a phi's none a value
 //! live where its merge's ways leave holds either. It is stored where its

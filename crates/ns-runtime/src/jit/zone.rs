@@ -7,7 +7,7 @@
 //! back to counting (`compile_into_slot`); the run loop's next safepoint
 //! serves the request (`Interpreter::safepoint`), where machine code is
 //! not running and so no return address into the zone exists: moving a
-//! body needs no walk of the native stack. The compaction marks the
+//! body needs no walk of the compiled frames. The compaction marks the
 //! bodies activations run, frees what is always freed and then the least
 //! used until a quarter of the bodies' room past the stubs is free, and
 //! at least what the compile that found no room needed, plans each
@@ -1971,13 +1971,13 @@ mod tests {
             mutator.heap.pop_activation(stopped);
             let running = push(mutator, &moved);
             let register_base = mutator.heap.activation_register_base(running);
-            let Resumption::Returned { value } =
+            let Resumption::Returned { value, frame } =
                 resumed(mutator, running, &moved, register_base, 0)
             else {
                 panic!("a frame of a moved body resumes in its machine code");
             };
             assert_eq!(value, crate::heap::Immediate::boolean(false).bits());
-            mutator.heap.pop_activation(running);
+            mutator.heap.pop_returned(frame);
         });
     }
 

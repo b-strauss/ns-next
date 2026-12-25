@@ -20,8 +20,10 @@
 //! were.
 //!
 //! Both are entered as the callee is -- the frame register at the
-//! callee's register 0 on the send's slots, the send's return address on
-//! top of the native stack -- and with what the send found in the roles
+//! callee's register 0 on the send's slots, the send's return address
+//! where the call left it, in the callee's frame past the arguments or in
+//! the register the architecture's call leaves it in -- and with what the
+//! send found in the roles
 //! (`jit::sends`): `send_cells` the site's cell's address, `send_guard`
 //! the word the send compared with it, `send_key` the selector's index
 //! above the rule's tag (`inline_cache::rule_tag`), `callee_receiver` the
@@ -284,8 +286,10 @@ pub(crate) fn assemble_megamorphic_stub(abi: Abi) -> Assembled {
 /// cell names once the body has optimized copies (`jit::cell_entry`): such
 /// a cell's guard is S's or N's application word, which tells nothing of
 /// the receiver, so the cell cannot name the copy customized for it.
-/// Entered by the entry's jump, the call's return address already saved
-/// as a callee's prologue expects it, the receiver in `callee_receiver`,
+/// Entered by the entry's jump with the send's return address where the
+/// call left it, in the callee's frame past the arguments or in the
+/// register the architecture's call leaves it in, where the prologue it
+/// goes on at takes it from; the receiver in `callee_receiver`,
 /// the current class the send found in `callee_class`, the body's rows in
 /// `Roles::dispatching_rows` and its machine entry in
 /// `Roles::dispatching_baseline`: compares the receiver's dispatch id and
@@ -1053,9 +1057,10 @@ fn emit_closure_stub_entry(
 /// closure, a body without machine code here, an arity the interpreter
 /// refuses, a closure an image decoded, whose feedback base is assigned at
 /// its first activation -- declines at `decline` before any argument is
-/// copied, the return address still past what lies at the stack pointer, so
-/// that the caller re-executes the send and the interpreter
-/// decides it.
+/// copied and before the return address is moved, which still lies where
+/// the send's call left it, right past the send's slots or in the register
+/// the architecture's call leaves it in, so that the caller re-executes the
+/// send and the interpreter decides it.
 fn emit_closure_stub_body(macro_assembler: &mut MacroAssembler, shared: Label, decline: Label) {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();

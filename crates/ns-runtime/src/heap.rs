@@ -871,8 +871,36 @@ struct ActivationStack {
     /// code (`Heap::keep_for_blocks`).
     #[cfg(ns_jit)]
     kept_for_blocks: Vec<KeptForBlock>,
+    /// What the pop of the frame the run loop entered machine code at works
+    /// from, while that code runs (`Heap::note_entered_frame`).
+    #[cfg(ns_jit)]
+    entered: Option<ReturnedFrame>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
+}
+
+/// A frame the run loop entered machine code at and that code returned from,
+/// by the words of its header its pop needs (`Heap::pop_returned`), taken
+/// before the entry: once the code has returned, the frame lies past the
+/// stack pointer it returned with on an architecture whose calls push, where
+/// an exception, an asynchronous procedure call or a signal may have written
+/// over it (`r[vm.machine.returned-frame-never-read]`). None of them names an
+/// object, and no safepoint lies between the entry and the pop.
+#[derive(Clone, Copy)]
+pub(crate) struct ReturnedFrame {
+    offset: u32,
+    /// How many arguments it takes and whether it counted against the depth
+    /// limit: written at the push and never again. What a twin's
+    /// `MakeClosure` writes into the flags word meanwhile, that the frame
+    /// retains its registers, only a divorce reads, which machine code makes
+    /// before it returns.
+    argument_count: u16,
+    counted: bool,
+    /// Its caller word: written at the push and never again.
+    caller: Word,
+    /// Its continuation word, which one leaf changes while machine code
+    /// runs, here as in the header (`Heap::withhold_arming_until_return`).
+    continuation: Word,
 }
 
 /// The stack's top and innermost frame as `Heap::stack_extent` read them,
@@ -2162,6 +2190,8 @@ impl ActivationStack {
             evaluation_runs: false,
             #[cfg(ns_jit)]
             kept_for_blocks: Vec::new(),
+            #[cfg(ns_jit)]
+            entered: None,
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -2286,13 +2316,14 @@ impl ActivationStack {
     /// lowers the top --, below the frame's start where its caller's raw
     /// area lies between (`r[vm.machine.raw-area]`), and its caller word
     /// records it as a distance from its start, so that the pop reads nothing
-    /// of the caller's header (`frames::caller_link_word`). `flags` and
-    /// `caller` are the frame's flags and caller words, which the pop has
-    /// already read: taken rather than read again, since a read after the pop's
+    /// of the caller's header (`frames::caller_link_word`).
+    /// `argument_count` and `caller` are of the frame's flags and caller words,
+    /// which the pop has already read, or took before machine code ran on the
+    /// frame (`ReturnedFrame`): taken rather than read again, since a read after the pop's
     /// own stores is one the compiler cannot fold into the first.
     #[inline(always)]
-    fn top_without(&self, offset: u32, flags: FrameFlags, caller: Word) -> usize {
-        let start = offset as usize - usize::from(flags.argument_count);
+    fn top_without(&self, offset: u32, argument_count: usize, caller: Word) -> usize {
+        let start = offset as usize - argument_count;
         if !caller.is_small_integer() {
             return start;
         }
@@ -2304,21 +2335,16 @@ impl ActivationStack {
         top
     }
 
-    /// Takes the innermost frame, at `offset`, whose flags and caller words
-    /// are `flags` and `caller`, off the stack's words: the top goes back
+    /// Takes the innermost frame, at `offset`, which takes `argument_count`
+    /// arguments and whose caller word is `caller`, off the stack's words: the top goes back
     /// to `top_without`'s, and nothing is written. A caller's
     /// registers a callee that lay on its slots gives back -- from the
     /// callee's header up -- are dead, and the collector's pre-pass drops
     /// them before any trace (`Heap::trace_stack`); a debug build writes
     /// `Word::DEAD_REGISTER` there, so that a read of one is refused.
     #[inline(always)]
-    fn take_off_words(&mut self, offset: u32, flags: FrameFlags, caller: Word) {
-        debug_assert!(
-            flags == self.flags(offset)
-                && caller.bits() == self.header_word(offset, frame_header::CALLER).bits(),
-            "internal: a pop takes off the frame by its own header's words"
-        );
-        let top = self.top_without(offset, flags, caller);
+    fn take_off_words(&mut self, offset: u32, argument_count: usize, caller: Word) {
+        let top = self.top_without(offset, argument_count, caller);
         #[cfg(debug_assertions)]
         if (offset as usize) < top {
             self.frames
@@ -2326,6 +2352,20 @@ impl ActivationStack {
             return;
         }
         self.frames.lower_top(top);
+    }
+
+    /// The words of the frame at `offset` its pop needs once machine code has
+    /// returned from it.
+    #[cfg(ns_jit)]
+    fn as_returned(&self, offset: u32) -> ReturnedFrame {
+        let flags = self.flags(offset);
+        ReturnedFrame {
+            offset,
+            argument_count: flags.argument_count,
+            counted: flags.counted,
+            caller: self.header_word(offset, frame_header::CALLER),
+            continuation: self.header_word(offset, frame_header::CONTINUATION),
+        }
     }
 
     /// The offset of the frame below the one at `offset`, `None` for the
@@ -10131,12 +10171,33 @@ impl<'gc> Heap<'gc> {
         if let Some(frame) = reified {
             self.divorce(frame, offset, flags, program_counter);
         }
+        self.pop_words(
+            activation.offset,
+            usize::from(flags.argument_count),
+            flags.counted,
+            caller,
+            continuation,
+        )
+    }
+
+    /// The pop of the innermost frame, at `offset`, once it is divorced: by
+    /// the words of its header handed in, never by its header, which
+    /// may be gone (`pop_returned`).
+    #[inline(always)]
+    fn pop_words(
+        &mut self,
+        offset: u32,
+        argument_count: usize,
+        counted: bool,
+        caller: Word,
+        continuation: Word,
+    ) -> Popped<'gc> {
         // A sender's registers from its slots' end to its window's --
         // where a callee that lay on its slots had its header and window --
         // are dead, and every lowering writes them before it reads them
         // again (`compiler::reference::check_leftovers`), so the pop
         // writes none of them: the pre-pass drops them before a trace.
-        self.stack.take_off_words(activation.offset, flags, caller);
+        self.stack.take_off_words(offset, argument_count, caller);
         // An offset is below 2^31, so the conversion is exact.
         self.stack.innermost = if caller.is_small_integer() {
             frames::caller_offset_of(caller)
@@ -10147,7 +10208,7 @@ impl<'gc> Heap<'gc> {
         // A branch, not a subtraction of the flag: the two counts lie side
         // by side, and subtracting both at once is one 16-byte load over
         // the push's two narrower stores, which no store forwards.
-        if flags.counted {
+        if counted {
             let count = self.stack.machine_words.get(MachineWord::DepthCount);
             self.stack
                 .machine_words
@@ -10161,10 +10222,64 @@ impl<'gc> Heap<'gc> {
         } else {
             Continuation::Deliver
         };
-        Popped {
-            then,
-            counted: flags.counted,
+        Popped { then, counted }
+    }
+
+    /// Takes what the pop of `activation`'s frame needs of its header, before
+    /// the run loop enters machine code on it (`ReturnedFrame`).
+    #[cfg(ns_jit)]
+    pub(crate) fn note_entered_frame(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        self.stack.entered = Some(self.stack.as_returned(activation.offset));
+    }
+
+    /// The frame `note_entered_frame` took the words of, which machine code
+    /// has returned from: nothing here reads the frame.
+    #[cfg(ns_jit)]
+    pub(crate) fn take_returned_frame(&mut self) -> ReturnedFrame {
+        let Some(returned) = self.stack.entered.take() else {
+            unreachable!("internal: the frame an entry returned from was noted before it");
+        };
+        returned
+    }
+
+    /// Forgets the frame `note_entered_frame` took the words of, which left
+    /// its machine code by an exit and stands. A debug build holds the words
+    /// taken to the ones its header has now, so that one something changed
+    /// while machine code ran is found.
+    #[cfg(ns_jit)]
+    pub(crate) fn forget_entered_frame(&mut self) {
+        let taken = self.take_returned_frame();
+        #[cfg(debug_assertions)]
+        {
+            let now = self.stack.as_returned(taken.offset);
+            assert!(
+                taken.argument_count == now.argument_count
+                    && taken.counted == now.counted
+                    && taken.caller.bits() == now.caller.bits()
+                    && taken.continuation.bits() == now.continuation.bits(),
+                "internal: a word the pop of a returned frame needs changed while machine code ran"
+            );
         }
+        #[cfg(not(debug_assertions))]
+        let _ = taken;
+    }
+
+    /// `pop_activation` of a frame machine code returned from, by what was
+    /// taken of its header before the entry. Its code divorced it, if it was
+    /// reified, before it returned.
+    pub(crate) fn pop_returned(&mut self, returned: ReturnedFrame) -> Popped<'gc> {
+        debug_assert_eq!(
+            returned.offset, self.stack.innermost,
+            "only the top activation can be popped"
+        );
+        self.pop_words(
+            returned.offset,
+            usize::from(returned.argument_count),
+            returned.counted,
+            returned.caller,
+            returned.continuation,
+        )
     }
 
     /// The divorce of the frame object at `frame` from the popped frame at
@@ -10515,7 +10630,8 @@ impl<'gc> Heap<'gc> {
             if !space::is_young(frame.offset) && (holds_young || sender_is_young) {
                 self.remember(frame.offset);
             }
-            self.stack.take_off_words(offset, flags, caller_word);
+            self.stack
+                .take_off_words(offset, usize::from(flags.argument_count), caller_word);
             self.stack.innermost = caller.unwrap_or(NO_FRAME);
             self.stack.live -= 1;
         }
@@ -11267,7 +11383,9 @@ impl<'gc> Heap<'gc> {
 
     /// Has `activation`, which runs machine code, make the arming of its
     /// body's budget it took again when it returns, before its own
-    /// continuation is applied (`Continuation::ArmingWithheld`).
+    /// continuation is applied (`Continuation::ArmingWithheld`). The one word
+    /// of an entry's frame its pop needs that changes while machine code runs:
+    /// the pop reads what `note_entered_frame` took, so it changes there too.
     #[cfg(ns_jit)]
     pub(crate) fn withhold_arming_until_return(&mut self, activation: ActivationReference) {
         let code = self.activation_code(activation);
@@ -11275,6 +11393,38 @@ impl<'gc> Heap<'gc> {
         let withheld = Continuation::ArmingWithheld(Box::new(ArmingWithheld { code, then }));
         let row = self.continuations.store(withheld);
         self.stack.set_continuation(activation.offset, row);
+        let word = self
+            .stack
+            .header_word(activation.offset, frame_header::CONTINUATION);
+        match &mut self.stack.entered {
+            Some(entered) if entered.offset == activation.offset => entered.continuation = word,
+            _ => unreachable!("internal: only the frame an entry was made at withholds an arming"),
+        }
+    }
+
+    /// Writes over the stack from the word at the address `return_address`
+    /// on, which kept the address machine code just returned to, down to the
+    /// end of the fault room past it, before Rust reads anything: what the
+    /// operating system may do below the stack pointer the code returned with
+    /// on an architecture whose calls push. A debug build does it after every
+    /// return, on every architecture, so that a read of a frame machine code
+    /// has returned from is found (`r[vm.machine.returned-frame-never-read]`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn overwrite_returned_frame(&mut self, return_address: u64) {
+        let Some(place) = self.position_of_machine_address(return_address) else {
+            unreachable!("internal: a return address lies in a frame");
+        };
+        self.stack.frames.overwrite_past(place.words());
+    }
+
+    /// Whether every header word of the frame `returned` was taken from is
+    /// written over (`overwrite_returned_frame`).
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    pub(crate) fn is_overwritten(&self, returned: ReturnedFrame) -> bool {
+        (0..frame_header::COUNT).all(|field| {
+            let word = returned.offset as usize + field;
+            self.stack.frames.committed_word(word) == frames::OVERWRITTEN
+        })
     }
 
     /// Gives `activation` its own continuation back, an exit having ended
@@ -12931,7 +13081,9 @@ impl<'gc> Heap<'gc> {
         for _ in 0..inlined {
             let flags = self.stack.flags(offset);
             let caller = self.stack.header_word(offset, frame_header::CALLER);
-            top = self.stack.top_without(offset, flags, caller);
+            top = self
+                .stack
+                .top_without(offset, usize::from(flags.argument_count), caller);
             counted += i64::from(flags.counted);
             offset = frames::caller_offset_of(caller);
         }
@@ -13521,6 +13673,10 @@ impl<'gc> Heap<'gc> {
         tables: &Tables,
         tracer: &mut T,
     ) {
+        debug_assert!(
+            stack.frames.zero_words().iter().all(|word| *word == 0),
+            "internal: a word above the outermost frame was written"
+        );
         if stack.innermost == NO_FRAME {
             trace_words(stack.frames.words_mut().iter_mut(), tracer);
             return;
@@ -13555,6 +13711,13 @@ impl<'gc> Heap<'gc> {
                             .header_word(offset, frame_header::CURRENT_CLASS)
                             .bits(),
                 "internal: a frame that runs for a class names another in its operand"
+            );
+            debug_assert_eq!(
+                stack
+                    .header_word(offset, frame_header::RETURN_ADDRESS)
+                    .bits(),
+                frame_header::NO_RETURN_ADDRESS,
+                "internal: a frame keeps a return address at a safepoint"
             );
             let end = stack.window_end(offset);
             let (code_index, program_counter) = stack.stands_at(offset);
@@ -13628,7 +13791,7 @@ impl<'gc> Heap<'gc> {
             }
             let pushed_at = stack.top_without(
                 offset,
-                stack.flags(offset),
+                usize::from(stack.flags(offset).argument_count),
                 stack.header_word(offset, frame_header::CALLER),
             );
             if pushed_at < start {
@@ -13886,7 +14049,7 @@ impl<'gc> Heap<'gc> {
             application_rows: self.tables.applications.len(),
             dispatch_id_rows: self.tables.dispatch_id_applications.len(),
             program_symbols: self.program_symbols.len(),
-            stack_committed_bytes: self.stack.frames.committed_words() * 8,
+            stack_committed_bytes: self.stack.frames.committed_bytes(),
             stack_used_bytes: self.stack.frames.top() * 8,
             machine_entry_rows_committed,
             application_id_rows_committed: self.application_ids.committed_rows(),
@@ -23632,15 +23795,19 @@ mod tests {
 
         for (activation, is_base) in [(delivers, false), (evaluates, true)] {
             let code = heap.activation_code(activation);
+            heap.note_entered_frame(activation);
             heap.withhold_arming_until_return(activation);
+            heap.forget_entered_frame();
             assert_eq!(heap.activation_is_evaluation_base(activation), is_base);
             let withheld = heap.end_withholding_continuation(activation);
             assert!(Rc::ptr_eq(&withheld, &code));
         }
         assert_eq!(heap.continuation_count(), 1, "the one of its own");
 
+        heap.note_entered_frame(evaluates);
         heap.withhold_arming_until_return(evaluates);
-        let Continuation::ArmingWithheld(withheld) = heap.pop_activation(evaluates).then else {
+        let returned = heap.take_returned_frame();
+        let Continuation::ArmingWithheld(withheld) = heap.pop_returned(returned).then else {
             panic!("the return finds the arming")
         };
         assert!(matches!(withheld.then, Continuation::Evaluated));
@@ -23676,7 +23843,9 @@ mod tests {
         let top = heap.resume_activation(top_frame, FeedbackBase::NOT_ASSIGNED);
 
         for activation in [below, top] {
+            heap.note_entered_frame(activation);
             heap.withhold_arming_until_return(activation);
+            heap.forget_entered_frame();
         }
 
         assert!(
@@ -24551,7 +24720,10 @@ mod tests {
         /// stack passes it over by its place, whatever it holds. A scavenge,
         /// a full collection and a move keep nothing for a word there that
         /// would name an object, and leave its bits as they were, in the
-        /// frame on top, in a sender and in the callee on its slots.
+        /// frame on top, in a sender and in the callee on its slots. A debug
+        /// build refuses such a word instead
+        /// (`a_return_address_left_at_a_safepoint_is_found`).
+        #[cfg(not(debug_assertions))]
         // spec: vm.activation.frame-words-tagged
         #[test]
         fn the_trace_skips_the_return_word() {
@@ -24608,15 +24780,38 @@ mod tests {
 
             heap.collect_for_test(&mut [&mut weak]);
             assert_eq!(return_words(&heap), words, "a full collection");
-            #[cfg(debug_assertions)]
-            {
-                use crate::trace::Tracer;
-                let mut forwarder = heap.move_everything();
-                forwarder.value(&mut weak);
-                assert_eq!(return_words(&heap), words, "a move");
-            }
             for activation in frames.into_iter().rev() {
                 heap.pop_activation(activation);
+            }
+        }
+
+        /// A frame that still keeps a return address when the stack is
+        /// traced -- one whose exit missed clearing it -- is found there in a
+        /// debug build, a sender's as well as the top's.
+        #[cfg(debug_assertions)]
+        // spec: vm.machine.no-return-address-at-safepoint
+        #[test]
+        fn a_return_address_left_at_a_safepoint_is_found() {
+            for left_in in 0..2 {
+                let found = std::panic::catch_unwind(|| {
+                    let mut heap = Heap::new();
+                    let code = body(vec![Instruction::Return { register: 0 }], 0, 0, 1 + FIRST);
+                    let frames = [0, 1].map(|_| pushed(&mut heap, Rc::clone(&code), &[]));
+                    // The bits of an address in the zone, as machine code's
+                    // call stores one.
+                    heap.stack.set_header_word(
+                        frames[left_in].offset,
+                        frame_header::RETURN_ADDRESS,
+                        Word::from_bits(0x1000_1234),
+                    );
+                    scavenge_bare(&mut heap, false, &mut []);
+                })
+                .expect_err("the trace finds the word");
+                let message = found.downcast_ref::<String>().expect("a formatted message");
+                assert!(
+                    message.contains("keeps a return address at a safepoint"),
+                    "{message}"
+                );
             }
         }
 

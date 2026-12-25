@@ -62,9 +62,93 @@ fn current_position() -> usize {
     std::ptr::from_ref(std::hint::black_box(&marker)).addr()
 }
 
+/// The bytes of the painted part of a thread's stack a write is always let
+/// out of: `paint_below`'s own frame and those of what it calls lie there.
+const PAINTER_BYTES: usize = 1 << 10;
+
+/// What `paint_below` writes.
+const PAINT: u64 = 0x9A17_9A17_9A17_9A17;
+
+/// A stretch of the running thread's stack below a caller, painted, by which
+/// a test measures how deep what the caller calls next goes.
+pub struct PaintedStack {
+    low: usize,
+    words: usize,
+    /// The address it was painted below, and another thread's stack is not
+    /// this one's.
+    below: usize,
+    thread: std::marker::PhantomData<*const u8>,
+}
+
+/// Paints the `bytes` of the running thread's stack below the caller's frame,
+/// which must be left there: for a test's measurement alone.
+///
+/// # Panics
+///
+/// Where the thread has fewer left, or the platform does not say.
+#[inline(never)]
+pub fn paint_below(bytes: usize) -> PaintedStack {
+    let below = current_position();
+    let remaining = remaining_bytes().expect("the platform says what is left of a stack");
+    assert!(remaining > bytes + 2 * PAINTER_BYTES, "{remaining} left");
+    // Windows commits a stack's pages one after another from the guard page
+    // down, so each is touched by a frame that lies on it first.
+    touch(below, bytes + PAINTER_BYTES);
+    let words = (bytes - PAINTER_BYTES) / 8;
+    let low = (below - bytes).next_multiple_of(8);
+    for word in 0..words {
+        let place = std::ptr::with_exposed_provenance_mut::<u64>(low + word * 8);
+        // SAFETY: the word lies on this thread's own stack, above its lowest
+        // usable address and on a page `touch` committed, and at least
+        // `PAINTER_BYTES` less a word below this frame, where no live frame
+        // stands: this loop's callee takes less.
+        unsafe { place.write_volatile(PAINT) };
+    }
+    PaintedStack {
+        low,
+        words,
+        below,
+        thread: std::marker::PhantomData,
+    }
+}
+
+/// Has a frame lie on every page of the stack from the caller's down to
+/// `bytes` below `from`.
+#[inline(never)]
+fn touch(from: usize, bytes: usize) {
+    let padding = std::hint::black_box([0u8; 1 << 10]);
+    if from - current_position() < bytes {
+        touch(from, bytes);
+    }
+    std::hint::black_box(&padding);
+}
+
+impl PaintedStack {
+    /// How many bytes below the painter's caller the deepest word lies that
+    /// was written over since, no less than the unpainted part's.
+    ///
+    /// # Panics
+    ///
+    /// Where the lowest painted word was written over, so that how deep it
+    /// went is unknown.
+    #[inline(never)]
+    pub fn deepest_use(&self) -> usize {
+        let written = (0..self.words).find(|word| {
+            let place = std::ptr::with_exposed_provenance::<u64>(self.low + word * 8);
+            // SAFETY: the word lies on this thread's own stack, on a page
+            // `paint_below` committed, and `u64` holds any bits; a frame that
+            // lies there now makes it no less readable.
+            let bits = unsafe { place.read_volatile() };
+            bits != PAINT
+        });
+        assert_ne!(written, Some(0), "the painted stretch is too short");
+        self.below - (self.low + written.unwrap_or(self.words) * 8)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::remaining_bytes;
+    use super::{PAINTER_BYTES, paint_below, remaining_bytes};
 
     /// The bytes `remaining_bytes` answers `depth` frames of at least 256
     /// bytes each below the caller.
@@ -86,6 +170,17 @@ mod tests {
         let deeper = remaining_at_depth(16);
         assert!(deeper < here, "{deeper} below {here}");
         assert!(here - deeper >= 16 * 256, "each frame holds its padding");
+    }
+
+    #[test]
+    fn a_painted_stack_says_how_deep_a_call_went() {
+        let painted = paint_below(256 << 10);
+        let shallow = painted.deepest_use();
+        assert!(shallow < 4 * PAINTER_BYTES, "{shallow}");
+        remaining_at_depth(200);
+        let deep = painted.deepest_use();
+        assert!(deep >= 200 * 256, "each frame holds its padding: {deep}");
+        assert!(deep < 200 << 10, "{deep}");
     }
 
     #[test]

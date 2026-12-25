@@ -116,7 +116,7 @@ pub use interpreter::{
 };
 #[doc(hidden)]
 pub use jit::LAST_VERSION;
-pub use jit::{HAS_A_JIT, JitStatistics};
+pub use jit::{EntryCounts, HAS_A_JIT, JitStatistics};
 pub use mixin::{DispatchId, DispatchIds, Mixin, MixinApplication};
 /// The record of what a test's process reaches (`ns_memory::reach`),
 /// re-exported so that the crates above the runtime record their own

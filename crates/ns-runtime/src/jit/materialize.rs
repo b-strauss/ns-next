@@ -1382,6 +1382,10 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
         let address = return_address_of(return_address);
         give_back_the_sources(mutator, &installed, (address, &call), registers);
     }
+    if installed.layout.callee_past_the_raw_area().is_some() {
+        mutator.jit.statistics.raw_area_frames_materialized += 1;
+        mutator.jit.statistics.raw_area_frames_refused += u64::from(refused);
+    }
     let callee = mutator.jit.walk.callee.take();
     if installed.optimized {
         rebuild_walked(
@@ -1656,6 +1660,12 @@ pub(crate) fn divorce_machine_frame(
             heap.mark_stopped_in_machine_code(activation, program_counter);
         }
         heap.divorce_at_machine_return(activation);
+        // Nothing reads the frame once it is popped, so what a missed
+        // divorce leaves is found here.
+        debug_assert!(
+            heap.activation_reified(activation).is_none(),
+            "internal: a divorced frame is unreified"
+        );
     }
     heap.restore_stack_extent(extent);
 }

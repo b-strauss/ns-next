@@ -1331,6 +1331,7 @@ ns-runtime heap::space::tests::young_means_below_the_nursery_end
 ns-runtime heap::tests::a_register_maps_to_its_frame_field_past_the_header_numbers
 ns-runtime heap::tests::nil_leftovers::a_missing_set_is_16_bytes
 ns-runtime heap::tests::no_template_past_254_words
+ns-runtime heap::tests::the_trace_takes_a_number_for_no_code_address
 ns-runtime heap::value::tests::a_small_integer_has_sixty_one_bits
 ns-runtime heap::value::tests::a_small_integer_outside_61_bits_is_refused_in_every_build
 ns-runtime heap::value::tests::a_value_is_copied_whole_and_unchanged
@@ -3213,12 +3214,12 @@ ns-runtime heap::tests::nil_leftovers::a_frame_in_flight_keeps_its_registers_bel
 ns-runtime heap::tests::nil_leftovers::a_frame_without_a_set_below_a_claiming_frame_is_nilled_as_one_with_it
 ns-runtime heap::tests::nil_leftovers::a_loop_head_keeps_what_it_reads
 ns-runtime heap::tests::nil_leftovers::a_rerun_instruction_takes_the_set_before_it
+ns-runtime heap::tests::nil_leftovers::a_return_address_left_at_a_safepoint_is_found
 ns-runtime heap::tests::nil_leftovers::a_walk_past_the_room_for_sets_fills_it_afresh_as_it_goes
 ns-runtime heap::tests::nil_leftovers::crafted_bodies_share_one_room_for_their_sets
 ns-runtime heap::tests::nil_leftovers::marking_traces_no_tainted_register_and_keeps_a_claimed_one
 ns-runtime heap::tests::nil_leftovers::repeated_and_interleaved_frames_take_their_own_sets
 ns-runtime heap::tests::nil_leftovers::the_scavenge_traces_no_tainted_register_and_keeps_a_claimed_one
-ns-runtime heap::tests::nil_leftovers::the_trace_skips_the_return_word
 ns-runtime heap::tests::popping_a_reified_activation_divorces_its_frame
 ns-runtime heap::tests::popping_an_activation_that_is_not_on_top_panics
 ns-runtime heap::tests::reading_an_activation_handle_through_a_foreign_heap_panics
@@ -3430,9 +3431,11 @@ ns-cli::target_runner without_a_runner_the_binary_runs_itself
 ns-runtime heap::frames::tests::a_push_past_the_committed_end_commits_the_words_it_answers
 ns-runtime heap::frames::tests::a_push_the_reservation_cannot_hold_is_refused_and_leaves_the_top
 ns-runtime heap::frames::tests::a_reserved_push_may_use_the_room_an_ordinary_push_leaves
+ns-runtime heap::frames::tests::a_shrink_leaves_the_fault_room_and_a_page
 ns-runtime heap::frames::tests::lowering_the_top_then_pushing_reuses_the_offset
 ns-runtime heap::frames::tests::the_fault_room_stays_committed_past_every_ordinary_frame
 ns-runtime heap::frames::tests::the_stack_reservation_is_reserved_and_commits_nothing_until_a_push
+ns-runtime heap::frames::tests::the_words_above_the_outermost_frame_stay_zero
 ns-runtime heap::layout::tests::a_layout_places_each_region_at_its_offset_from_an_aligned_base
 ns-runtime heap::limits::tests::a_shrink_is_damped_zero_ten_forty_then_all
 ns-runtime heap::limits::tests::the_band_is_past_the_threshold_and_twice_the_kept_end
