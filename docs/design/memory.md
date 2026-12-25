@@ -3222,17 +3222,22 @@ writes that the cage does not fix; no measurement has pointed at it.
 
 **T9 has two speeds**, the slow one 16 to 20% slower, a process keeping
 the one it starts with; D40 and D20 have one. It is not the slowness the
-words page ended, which was 38 to 48% and which no process has shown since.
+words page ended, which was 38 to 48% and came and went from process to
+process. T9 is as slow as that, by 46%, where its bodies lie 2,048 bytes
+apart, but there every process is ([execution.md](execution.md), "What is
+measured, and what is not").
 Two things changed with the one stack, and they are apart:
 
-- *How often a process is slow.* 11 of 160 processes before and 52 of 160
-  with the return addresses in the frames; in later sittings, over every
-  place of the code measured, 12 of 195 before and about a quarter of 900
-  after. A dozen processes do not show it: among as many of the same
-  machine code anything from none to two thirds were slow.
-- *How fast the fast ones are*, which goes by where the code lies: 77.2 ms
-  before and 82.0 now as the code lies, 78.8 and 77.0 over sixteen shifts of
-  it ([execution.md](execution.md), "What is measured, and what is not").
+- *How often a process is slow.* 11 of 160 processes before and 52 of 160 with
+  the return addresses in the frames; in later sittings, over every place of
+  the code measured, 12 of 195 before, 36 of 225 at the earlier commits of the
+  one stack and 115 of 445 in the form it was built in; with the jump beside an
+  initializer's call gone, 29 of 101. A dozen processes do not show it: among
+  as many of the same machine code anything from none to two thirds were slow.
+- *How fast the fast ones are*, which went by where the code lies: 77.2 ms
+  before and 82.0 with the one stack, until a jump beside each initializer's
+  call was gone, and 74.9 since ([execution.md](execution.md), "What is
+  measured, and what is not").
 
 Where the frames lie has a part in the first: with sixteen locals more at a
 time in the method below, at fifteen positions and sixteen processes each, 7

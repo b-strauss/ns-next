@@ -3195,10 +3195,14 @@ a padding of their own, two environment variables read at build time
 body, each a multiple of 16 up to 4,096): build a sets neither, build b
 `208` and `32`, build c `96` and `176`: the stubs' offsets (0, 208, 96) and
 the bodies' (the sum of the two paddings: 0, 240, 272) are pairwise
-distinct modulo 64, so the stubs and the bodies fall on other cache-line
-phases in each build (pinned by a test of `jit`) (`jit::ZONE_STUB_PADDING`; the first body starts at the
+distinct modulo 64 (pinned by a test of `jit`) (`jit::ZONE_STUB_PADDING`; the first body starts at the
 stubs' end plus the body padding after a compaction and in a replaced zone
-as well). Machine code identical byte for byte measured 2% to 17% apart by
+as well). The stubs so fall on another cache-line phase in each build; the
+bodies do not: a baseline body with data words begins and ends on a line
+(`macro_assembler::BODY_WORDS_ALIGNMENT`), which takes the padding up, so
+that the bodies of all three builds begin alike in their lines and only their
+higher address bits differ. Three builds that agree say nothing about a
+body's phase. Machine code identical byte for byte measured 2% to 17% apart by
 its place in the zone alone. A tree from before the paddings takes none,
 and a report says so. Before timing, check in a disassembly of a
 build with debug information (`CARGO_PROFILE_RELEASE_DEBUG=limited`, the
@@ -16905,8 +16909,13 @@ paddings the builds differ by.
   below, by up to +3.8%.
 - **`bench_loop` and `bench_recursion`** are level over sixteen shifts of the
   optimized code, three builds a side.
-- **`DeltaBlueTon80`** is 1.2% slower over the same shifts; the cause was not
-  found.
+- **`DeltaBlueTon80`** is 1.6% slower over eight shifts, standard error 0.4,
+  three builds a side. It separates where the return addresses came into the
+  frames, by 1.0%, standard error 0.4, and at no other step. Each compiled
+  call sets the stack pointer three times more since -- in the callee's
+  prologue, before the call and after it --, which is 0.6% more instructions
+  an iteration, about 45,000 calls, and 0.9% more cycles; branches and
+  mispredictions are the same. It is what the addresses in the frames cost.
 - **`bench_signal`** is the interpreter's. A register's place is its
   frame's less its number, and x86 subtracts no index in an address, so
   each access of the interpreter takes a move and a subtraction where one
@@ -16930,7 +16939,7 @@ the same protocol, their geometric mean 0.0%:
 | Recursion to the depth limit, 20 times | 178.66 ms | 176.78 ms | -1.1%, not separated |
 | Two million calls with two raw floats held across each | 10.40 ms | 10.44 ms | +0.3%, not separated |
 | A million instances of a class of three levels through one site | 16.35 ms | 15.88 ms | -2.8% |
-| Instances of classes of 9, 20 and 40 mixin levels | 77.2, 18.6 and 50.0 ms | 81.9, 19.8 and 51.5 ms | +6.1%, +6.0% and +3.0%, by where the code lies (below) |
+| Instances of classes of 9, 20 and 40 mixin levels | 77.2, 18.6 and 50.0 ms | 81.9, 19.8 and 51.5 ms | +6.1%, +6.0% and +3.0%, by where the code lies; since then 74.9, 18.5 and 48.5 ms, -3.1%, -1.0% and -3.2% (below) |
 | Optimizer, all 25 programs, one build | 93.9 ms | 94.6 ms | +0.8% |
 | Baseline compiler, all 25 programs, one build | 24.9 ms | 25.4 ms | +2.1% |
 | Optimized code, the goldens / the benchmark programs | 447,758 / 1,055,038 bytes | 459,240 / 1,063,021 bytes | +2.6% / +0.8% |
@@ -16939,27 +16948,43 @@ the same protocol, their geometric mean 0.0%:
 | 300,000 lists of ten instances | 36.40 ms | 37.25 ms | +2.3%; +0.6% over sixteen shifts of the code |
 | Start to end of a program that prints one line | 6.75 to 6.91 ms | 6.80 to 6.84 ms | not separated |
 
-**Chains of initializers go by where their code lies**, before and after.
-One level's initializer calls the next, every one the same instructions a
-fixed distance on, and that distance, the place in the line and the place
-within the body move them by up to a quarter with no instruction changed.
-Three builds a side, sixteen shifts of the optimized code by no-ops of 8 to
-68 bytes behind each prologue:
+**Chains of initializers go by where their code lies.** One level's
+initializer calls the next, every one the same instructions a fixed distance
+on. Two effects are apart, each measured with nothing else varied, three
+builds a side:
 
-- The chains of 9, 20 and 40 levels take 78.8, 19.0 and 52.6 ms before and
-  77.0, 19.2 and 52.3 ms now, means over the shifts -- before, without the
-  four that put the bodies 2,048 bytes apart, where they took about 1.5, 1.3
-  and 1.8 times as long. Bodies of the tree before begun at multiples of 64
-  bytes are 2,048 bytes apart as well and take 113, 24 and 91 ms; those of now,
-  a little longer, 76, 20 and 49.
-- The chain of 40 is slower than before where its bodies begin and faster 16
-  bytes on: 51.6 against 48.3 ms, the same instructions, and 50.0 before.
-- The chains of 9 and 20 are slow by three bytes: a prologue one instruction
-  shorter, at the check of the frame's end, moved all behind it. Wherever the bodies begin
-  they stay slow, and nine bytes or more of no-ops, that instruction kept,
-  take the chain of 9 from 82 to 77 ms. Over the sixteen shifts the two
-  prologues are level, 19.2 against 19.3 and 77.0 against 76.7 ms. Which of
-  the processor's tables the bodies meet in was not found.
+- **A jump beside the call**, the VM's own and gone. The one stack's prologue
+  is three bytes shorter, and the chains of 9 and 20 levels ran 6% slower as
+  their code lay; three bytes of no-op behind it, no other instruction moved
+  against another, took the first from 82.3 to 76.0 ms and the second from
+  19.9 to 19.3, and the same prologue encoded as long as the old one took
+  them to 75.3 and 18.5. Moving the no-op through the body found the place:
+  the callee's return and, three instructions on, a jump over the store of an
+  initializer that runs no code. With that store out of line, and the
+  deciding leaf's call with it, the chain of 9 takes 75.0 to 76.0 ms at
+  sixteen places a byte apart, where it took 75.5 to 82.1; the chains of 20
+  and 40 take 18.1 and 47.5 ms, means over the sixteen, one process a build
+  and place, where they took 19.6 and 50.6, and still go by their place, the
+  first by up to a quarter.
+- **The distance between the bodies**, before and after. Free bytes after
+  each body, no instruction touched, put them 2,048, 3,072 or 4,096 bytes
+  apart, and each tree is slow there: the chain of 9 takes 112 to 116 ms,
+  before the one stack and with it, and 102 with the jump gone; the chain of
+  20 24 ms at the first two and 45 at 4,096. Begun at multiples of 64 the
+  bodies of the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
+  those of the one stack, a little longer, 2,112 and 76, 20 and 49. The chain
+  of 20 was slow, 20 ms, with the frames growing downwards alone as well,
+  its bodies 1,984 bytes apart: the same instructions 2,016 apart take 18.2.
+
+What the bodies meet in was narrowed, not found. The processor's counters
+show the same instructions, branches and mispredicted branches in the slow
+runs and the fast, so neither the return predictor nor a branch's direction;
+only code moved, so no two frames' words 4 KB apart; and nine bodies fit the
+sixteen ways of the instruction cache, whose sets repeat every 4,096 bytes,
+and are as slow 2,048 bytes apart, so not its sets for the chain of 9. The
+branch target buffer, the micro-op cache and a predictor of loads indexed by
+their address are left. That a taken jump less ends the first effect points at
+the first of them.
 
 The policy that would settle where a body begins is
 [issue 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md);
@@ -16976,7 +17001,8 @@ block passed through them ("Blocks with their home"). One operation where two
 did, at a call's check of its frame's end and at its return, makes CD 1.1%
 faster where its code lies and 0.3% over eight shifts, and leaves small calls
 level over sixteen; where their code lies it cost calls of one and three
-arguments 2 to 3% and the loop of lists 4%.
+arguments 2 to 3% and the loop of lists 4%. Against the groundwork CD is 0.6%
+slower over the same eight shifts, 234.4 against 233.0 ms.
 
 **A long body is optimized in time quadratic in its length**, on `master` as
 here. A body of 1,000, 2,000, 4,000 and 8,000 statements `sum:: sum + (value
