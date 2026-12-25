@@ -10224,7 +10224,7 @@ which stays open.
   (execution.md, "The return addresses lie in the frames").
 - **Measured** against the groundwork (execution.md, "What is measured, and
   what is not"): the benchmark programs 0.4% faster in the mean, a
-  non-local return past ten frames 9% faster, deep calls 3%. Interpreted
+  non-local return past ten frames 8% faster, deep calls 2.5%. Interpreted
   code is 0.6 to 2.4% slower, since a register's place is subtracted and
   no longer added; baseline code is 4% larger.
 - **What measuring found and fixed**: a returned frame's words carried

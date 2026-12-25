@@ -16852,46 +16852,61 @@ otherwise:
 
 **The one stack, measured 2026-12-25**: step 3 below, the frames growing
 downwards and the return addresses in them, the branch
-`feature/standing-frames` at `bb3d6811` against `af651fb8`, the end of the
+`feature/standing-frames` at `6e7129aa` against `af651fb8`, the end of the
 groundwork. By the same protocol: three pinned release builds a side, the
 shipped code current in every one, twelve rounds in one sitting,
 `--iterations 3` for the same five programs and 8 for the rest.
 
 | Program | groundwork (ms) | builds | one stack (ms) | builds | vs groundwork | 95% interval | separated |
 |---|---|---|---|---|---|---|---|
-| `Bounce` | 0.079 | 0.079–0.079 | 0.080 | 0.079–0.081 | +1.2% | -1.3 to +3.4% | no |
-| `CD` | 230.396 | 229.874–231.313 | 230.217 | 229.738–230.823 | -0.1% | -0.3 to +0.1% | no |
-| `DeltaBlue` | 36.418 | 36.259–36.531 | 36.551 | 36.420–36.757 | +0.4% | -0.5 to +1.3% | no |
-| `DeltaBlueTon80` | 1.174 | 1.162–1.192 | 1.188 | 1.183–1.192 | +1.2% | -0.3 to +3.1% | no |
-| `Havlak` | 263.298 | 262.721–263.963 | 263.909 | 263.564–264.333 | +0.2% | -0.1 to +0.8% | no |
-| `Json` | 1.092 | 1.089–1.098 | 1.086 | 1.079–1.095 | -0.5% | -2.5 to +1.4% | no |
-| `List` | 0.059 | 0.059–0.059 | 0.059 | 0.058–0.059 | +0.3% | -1.6 to +2.3% | no |
-| `Mandelbrot` | 108.878 | 108.691–109.043 | 108.954 | 108.623–109.388 | +0.1% | -0.3 to +0.3% | no |
-| `NBody` | 124.460 | 123.940–125.072 | 122.160 | 121.486–122.785 | -1.8% | -2.1 to -1.6% | faster |
-| `Permute` | 0.068 | 0.067–0.068 | 0.068 | 0.067–0.068 | +0.5% | -2.1 to +3.1% | no |
-| `Queens` | 0.071 | 0.070–0.072 | 0.072 | 0.071–0.074 | +1.7% | -0.2 to +4.6% | no |
-| `Richards` | 3.048 | 3.021–3.083 | 2.995 | 2.978–3.004 | -1.8% | -2.9 to -0.4% | faster |
-| `RichardsTon80` | 0.440 | 0.431–0.445 | 0.444 | 0.439–0.448 | +1.0% | -1.0 to +2.9% | no |
-| `Sieve` | 0.096 | 0.095–0.097 | 0.094 | 0.093–0.095 | -2.0% | -4.4 to -0.1% | faster |
-| `Storage` | 0.147 | 0.145–0.150 | 0.143 | 0.143–0.144 | -2.4% | -6.6 to +1.9% | faster |
-| `Towers` | 0.094 | 0.094–0.095 | 0.093 | 0.093–0.094 | -0.9% | -3.1 to +0.8% | faster |
-| `bench_block` | 0.279 | 0.279–0.280 | 0.286 | 0.285–0.287 | +2.4% | +1.7 to +3.0% | slower |
-| `bench_block_loop` | 1.487 | 1.487–1.488 | 1.517 | 1.506–1.530 | +2.0% | +0.5 to +3.9% | slower |
-| `bench_loop` | 0.079 | 0.079–0.080 | 0.079 | 0.078–0.081 | +0.3% | -1.9 to +2.0% | no |
-| `bench_megamorphic` | 0.254 | 0.253–0.256 | 0.251 | 0.248–0.256 | -1.2% | -1.7 to -0.8% | no |
-| `bench_recursion` | 0.496 | 0.472–0.509 | 0.511 | 0.507–0.513 | +2.9% | -5.8 to +6.1% | no |
-| `bench_running_maximum` | 4.050 | 4.027–4.086 | 3.710 | 3.675–3.760 | -8.4% | -9.5 to -7.0% | faster |
-| `bench_send` | 0.079 | 0.078–0.080 | 0.080 | 0.079–0.081 | +1.6% | -0.6 to +4.4% | no |
-| `bench_signal` | 17.669 | 17.638–17.688 | 17.867 | 17.841–17.904 | +1.1% | +0.8 to +1.6% | slower |
-| `bench_while` | 3.237 | 3.040–3.341 | 3.001 | 2.968–3.019 | -7.3% | -8.2 to -6.3% | faster |
+| `Bounce` | 0.079 | 0.079–0.080 | 0.078 | 0.077–0.080 | -1.2% | -3.6 to +1.5% | no |
+| `CD` | 230.222 | 229.857–230.903 | 230.110 | 229.922–230.469 | -0.0% | -0.3 to +0.1% | no |
+| `DeltaBlue` | 36.736 | 36.620–36.838 | 36.812 | 36.631–36.916 | +0.2% | -1.2 to +1.1% | no |
+| `DeltaBlueTon80` | 1.169 | 1.162–1.178 | 1.201 | 1.193–1.211 | +2.8% | +1.5 to +4.4% | slower |
+| `Havlak` | 264.035 | 263.354–264.547 | 263.779 | 262.970–264.190 | -0.1% | -0.5 to +0.3% | no |
+| `Json` | 1.109 | 1.092–1.129 | 1.113 | 1.080–1.134 | +0.4% | -0.9 to +2.3% | no |
+| `List` | 0.059 | 0.059–0.060 | 0.059 | 0.058–0.059 | -1.0% | -2.4 to +1.5% | no |
+| `Mandelbrot` | 108.987 | 108.717–109.298 | 108.795 | 108.724–108.903 | -0.2% | -0.5 to +0.1% | no |
+| `NBody` | 123.507 | 121.570–124.937 | 122.247 | 122.073–122.491 | -1.0% | -1.4 to -0.9% | no |
+| `Permute` | 0.068 | 0.068–0.069 | 0.068 | 0.068–0.069 | -0.6% | -2.8 to +1.0% | no |
+| `Queens` | 0.071 | 0.070–0.072 | 0.072 | 0.072–0.072 | +0.9% | -2.1 to +3.1% | no |
+| `Richards` | 3.029 | 2.961–3.077 | 2.970 | 2.953–3.005 | -1.9% | -3.6 to -0.9% | no |
+| `RichardsTon80` | 0.439 | 0.435–0.445 | 0.436 | 0.430–0.444 | -0.6% | -2.4 to +2.1% | no |
+| `Sieve` | 0.097 | 0.096–0.097 | 0.094 | 0.093–0.094 | -3.1% | -5.3 to -0.2% | faster |
+| `Storage` | 0.150 | 0.149–0.151 | 0.146 | 0.144–0.147 | -2.8% | -5.7 to +2.2% | faster |
+| `Towers` | 0.094 | 0.094–0.094 | 0.094 | 0.093–0.096 | +0.0% | -1.9 to +2.9% | no |
+| `bench_block` | 0.280 | 0.280–0.281 | 0.288 | 0.286–0.289 | +2.5% | +2.0 to +3.5% | slower |
+| `bench_block_loop` | 1.470 | 1.457–1.489 | 1.524 | 1.512–1.533 | +3.7% | +0.8 to +5.8% | slower |
+| `bench_loop` | 0.079 | 0.078–0.079 | 0.080 | 0.080–0.081 | +1.8% | -0.6 to +3.1% | slower |
+| `bench_megamorphic` | 0.257 | 0.254–0.258 | 0.252 | 0.249–0.256 | -1.7% | -3.4 to +1.3% | no |
+| `bench_recursion` | 0.483 | 0.480–0.484 | 0.508 | 0.506–0.509 | +5.2% | -1.0 to +8.5% | slower |
+| `bench_running_maximum` | 4.033 | 4.007–4.079 | 3.707 | 3.680–3.744 | -8.1% | -9.3 to -6.8% | faster |
+| `bench_send` | 0.079 | 0.078–0.081 | 0.080 | 0.078–0.081 | +0.6% | -1.6 to +2.5% | no |
+| `bench_signal` | 17.620 | 17.564–17.663 | 17.860 | 17.785–17.986 | +1.4% | +1.0 to +1.8% | slower |
+| `bench_while` | 3.208 | 3.032–3.306 | 2.996 | 2.974–3.010 | -6.6% | -7.2 to -5.5% | faster |
 
-The geometric mean of the 25 ratios is -0.4%. Three are separated as
-slower:
+The geometric mean of the 25 ratios is -0.4%. Six are separated as
+slower. That the builds separate rules out the run loop's layout, not where
+machine code lies: the bodies of all three begin alike in their cache lines,
+since a baseline body with data words ends on a line and takes up the
+paddings the builds differ by.
 
-- **`bench_block` and `bench_block_loop`** are placement. Over 128
-  placements a side, sixteen of the code by no-ops after the prologue of
-  every optimized body and eight of the frame by unused locals, they are
-  0.1% slower and 0.4% faster.
+- **`bench_block` and `bench_block_loop`** follow their frames' place in the
+  cache line. Where the frames lie they are 2.7 and 1.9% slower, means over
+  sixteen shifts of the optimized code, three builds a side, and at no shift
+  is `bench_block` as fast as before. With unused locals moving the frames by
+  one to seven words the difference runs from -2.5 to +2.4% and from -4.7 to
+  +4.2%, over four shifts each. The zero words above the outermost frame,
+  eight of them, decide the place: with a multiple of eight `bench_block`
+  takes 0.284 to 0.287 ms, with five more 0.279 to 0.282, whichever line it
+  is, and 0.279 before. Eight they stay, since no count serves all programs:
+  over all 49, two, four, five and seven more change the two means by -0.3 to
+  +0.4%, `bench_loop` by +1.8 to +4.8% and `call_deep`, the deep recursion
+  below, by up to +3.8%.
+- **`bench_loop` and `bench_recursion`** are level over sixteen shifts of the
+  optimized code, three builds a side.
+- **`DeltaBlueTon80`** is 1.2% slower over the same shifts; the cause was not
+  found.
 - **`bench_signal`** is the interpreter's. A register's place is its
   frame's less its number, and x86 subtracts no index in an address, so
   each access of the interpreter takes a move and a subtraction where one
@@ -16901,37 +16916,67 @@ slower:
   Machine code pays nothing, its displacements being constants.
 
 What the parts cost and save, 24 programs written for it, seven rounds by
-the same protocol, their geometric mean -0.1%:
+the same protocol, their geometric mean 0.0%:
 
 | What | groundwork | one stack | difference |
 |---|---|---|---|
-| Recursion 20,000 deep, 200 times | 8.69 ms | 8.44 ms | -2.9% |
-| Two million sends to eight classes in turn, of one argument and of three | 9.68 and 10.03 ms | 9.59 and 10.00 ms | -1.0%, separated; -0.3%, not |
-| Two million `value:` of eight blocks in turn | 10.04 ms | 10.19 ms | not separated; level over sixteen placements |
-| Calls of a small compiled method from interpreted code | 60.0 ms | 58.6 ms | -2.3% |
-| A caught signal 100 deep, 10,000 times, and the returns after it | 56.9 ms | 57.6 ms | +1.1%, the interpreter's |
-| 200,000 non-local returns past ten frames each | 95.6 ms | 87.0 ms | -9.0% |
-| 4,000 signals out of 30 activations, and 80,000 calls that signal nothing | 81.5 ms | 83.5 ms | +2.4%, the interpreter's |
-| Recursion to the depth limit, 20 times | 178.8 ms | 177.4 ms | not separated |
-| Two million calls with two raw floats held across each | 10.45 ms | 10.41 ms | not separated |
-| A million instances of a class of three levels through one site | 16.4 ms | 15.9 ms | -2.9% |
-| Instances of classes of 9, 20 and 40 mixin levels | 77.3, 18.7 and 50.1 ms | 82.1, 19.8 and 51.5 ms | +6.3, +6.2 and +2.9%, which is placement: over sixteen of the code -5.3, -2.4 and -8.6%, one build a side; the chain of 9 also has two speeds ([memory.md](memory.md), "The words page") |
+| Recursion 20,000 deep, 200 times | 8.68 ms | 8.46 ms | -2.5% |
+| Two million sends to eight classes in turn, of one argument and of three | 9.68 and 10.01 ms | 9.57 and 10.00 ms | -1.1% and -0.1%; over sixteen shifts of the code -0.2 and -0.6% |
+| Two million `value:` of eight blocks in turn | 10.03 ms | 10.18 ms | +1.5%, not separated; -1.3% over sixteen shifts of the code |
+| Calls of a small compiled method from interpreted code | 60.24 ms | 58.90 ms | -2.2% |
+| A caught signal 100 deep, 10,000 times, and the returns after it | 56.88 ms | 57.38 ms | +0.9%, the interpreter's |
+| 200,000 non-local returns past ten frames each | 94.77 ms | 87.08 ms | -8.1% |
+| 4,000 signals out of 30 activations, and 80,000 calls that signal nothing | 81.65 ms | 83.45 ms | +2.2%, the interpreter's |
+| Recursion to the depth limit, 20 times | 178.66 ms | 176.78 ms | -1.1%, not separated |
+| Two million calls with two raw floats held across each | 10.40 ms | 10.44 ms | +0.3%, not separated |
+| A million instances of a class of three levels through one site | 16.35 ms | 15.88 ms | -2.8% |
+| Instances of classes of 9, 20 and 40 mixin levels | 77.2, 18.6 and 50.0 ms | 81.9, 19.8 and 51.5 ms | +6.1%, +6.0% and +3.0%, by where the code lies (below) |
 | Optimizer, all 25 programs, one build | 93.9 ms | 94.6 ms | +0.8% |
 | Baseline compiler, all 25 programs, one build | 24.9 ms | 25.4 ms | +2.1% |
 | Optimized code, the goldens / the benchmark programs | 447,758 / 1,055,038 bytes | 459,240 / 1,063,021 bytes | +2.6% / +0.8% |
 | Baseline code, the goldens, every body compiled at its first entry | 6,416,768 bytes | 6,691,648 bytes | +4.3% |
 | Scavenges and full collections, all 25 programs; words kept and promoted, CD, DeltaBlue and Havlak | | | the same |
-| 300,000 lists of ten instances | 36.4 ms | 37.2 ms | +2.1%, which is placement: -0.6% over sixteen of the code, one build a side |
+| 300,000 lists of ten instances | 36.40 ms | 37.25 ms | +2.3%; +0.6% over sixteen shifts of the code |
 | Start to end of a program that prints one line | 6.75 to 6.91 ms | 6.80 to 6.84 ms | not separated |
 
-Four costs measuring found are gone from these figures: a returned
+**Chains of initializers go by where their code lies**, before and after.
+One level's initializer calls the next, every one the same instructions a
+fixed distance on, and that distance, the place in the line and the place
+within the body move them by up to a quarter with no instruction changed.
+Three builds a side, sixteen shifts of the optimized code by no-ops of 8 to
+68 bytes behind each prologue:
+
+- The chains of 9, 20 and 40 levels take 78.8, 19.0 and 52.6 ms before and
+  77.0, 19.2 and 52.3 ms now, means over the shifts -- before, without the
+  four that put the bodies 2,048 bytes apart, where they took about 1.5, 1.3
+  and 1.8 times as long. Bodies of the tree before begun at multiples of 64
+  bytes are 2,048 bytes apart as well and take 113, 24 and 91 ms; those of now,
+  a little longer, 76, 20 and 49.
+- The chain of 40 is slower than before where its bodies begin and faster 16
+  bytes on: 51.6 against 48.3 ms, the same instructions, and 50.0 before.
+- The chains of 9 and 20 are slow by three bytes: a prologue one instruction
+  shorter, at the check of the frame's end, moved all behind it. Wherever the bodies begin
+  they stay slow, and nine bytes or more of no-ops, that instruction kept,
+  take the chain of 9 from 82 to 77 ms. Over the sixteen shifts the two
+  prologues are level, 19.2 against 19.3 and 77.0 against 76.7 ms. Which of
+  the processor's tables the bodies meet in was not found.
+
+The policy that would settle where a body begins is
+[issue 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md);
+aligning to 64 bytes alone can bring the distance of 2,048 about as well as
+avoid it. The chain of 9 also has two speeds ([memory.md](memory.md), "The
+words page").
+
+Three costs measuring found are gone from these figures: a returned
 frame's words, carried in the run loop's result, 4.5 ns a call from the
-interpreter ("The return addresses lie in the frames"); two operations
-where one does at a call's check of its frame's end and at its return,
-without which the stack pointer's moves made CD 1.3% slower; two more at a
-block's call and return, 2.6% of the loop of block calls above; and the
-plan's slots that gathered every block passed through them ("Blocks
-with their home").
+interpreter ("The return addresses lie in the frames"); two operations more
+at a block's call and return, 1.8% of the loop of block calls above where its
+code lies, the builds not separated; and the plan's slots that gathered every
+block passed through them ("Blocks with their home"). One operation where two
+did, at a call's check of its frame's end and at its return, makes CD 1.1%
+faster where its code lies and 0.3% over eight shifts, and leaves small calls
+level over sixteen; where their code lies it cost calls of one and three
+arguments 2 to 3% and the loop of lists 4%.
 
 **A long body is optimized in time quadratic in its length**, on `master` as
 here. A body of 1,000, 2,000, 4,000 and 8,000 statements `sum:: sum + (value

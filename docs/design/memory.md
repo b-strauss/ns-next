@@ -3221,17 +3221,29 @@ processes each). The native stack is the one place machine code
 writes that the cage does not fix; no measurement has pointed at it.
 
 **T9 has two speeds**, the slow one 16 to 20% slower, a process keeping
-the one it starts with; D40 and D20 have one. With the return addresses
-in the frames 52 of 160 processes ran slow, before the one stack 11 of
-160. The cage's base does not decide it: at each of five forced bases,
-28 processes each, 7 to 10 were slow. The frame's position does: with
-sixteen locals more at a time in the method below, at fifteen positions
-and sixteen processes each, only the first two were ever slow, 7 of 240
-processes, and before the one stack the first and the ninth, 5 of 240.
-So the one stack moved the frames onto such a position; it did not make
-them more frequent. What a slow process meets there is not known; the
-core it runs on, the heap's and the native stack's addresses and the
-counts of compiles, exits and collections do not tell the two apart.
+the one it starts with; D40 and D20 have one. It is not the slowness the
+words page ended, which was 38 to 48% and which no process has shown since.
+Two things changed with the one stack, and they are apart:
+
+- *How often a process is slow.* 11 of 160 processes before and 52 of 160
+  with the return addresses in the frames; in later sittings, over every
+  place of the code measured, 12 of 195 before and about a quarter of 900
+  after. A dozen processes do not show it: among as many of the same
+  machine code anything from none to two thirds were slow.
+- *How fast the fast ones are*, which goes by where the code lies: 77.2 ms
+  before and 82.0 now as the code lies, 78.8 and 77.0 over sixteen shifts of
+  it ([execution.md](execution.md), "What is measured, and what is not").
+
+Where the frames lie has a part in the first: with sixteen locals more at a
+time in the method below, at fifteen positions and sixteen processes each, 7
+of 240 processes were slow, all at the first two, and before the one stack 5
+of 240, at the first and the ninth. The first is where the program's frames
+lie as it is written, and it was a slow one before as well; so the one
+stack did not move the frames onto such a position. Why more processes are
+slow there now is not known, nor what a slow one meets: the cage's base -- at
+each of five forced ones, 28 processes each, 7 to 10 were slow --, the core it
+runs on, the heap's and the native stack's addresses and the counts of
+compiles, exits and collections do not tell the two apart.
 
 The hash's width beyond bit 46 was not measured; another processor's
 predictor may fold other bits, which a layout fixed once is still the
