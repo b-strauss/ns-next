@@ -26,7 +26,7 @@
 //! created after all is sent: its inlined scope is dropped, with every
 //! scope below it, and the decision made again until nothing changes.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::Symbol;
@@ -553,6 +553,8 @@ struct Scope<'tree> {
     block: Option<BlockKey>,
     /// The blocks each register may hold before each instruction.
     holdings: Vec<Holdings>,
+    /// The registers a block the body makes copies (`copied_registers`).
+    copied: BTreeSet<u16>,
     /// Each instruction's number of enclosing loops.
     loop_depths: Vec<u32>,
     /// What the graph makes of each instruction: a way the feedback says
@@ -780,30 +782,51 @@ fn loop_depths(instructions: &[SnapshotInstruction]) -> Vec<u32> {
 /// The blocks each register of `scope`'s body may hold before each
 /// instruction, from `entry`, what the registers hold on entry: a
 /// forward analysis to its fixpoint, the blocks at a merge the union of
-/// its ways'.
-fn holdings_of(snapshot: &Snapshot, scope: ScopeId, entry: Holdings) -> Vec<Holdings> {
+/// its ways'. `copied` is `copied_registers`'s answer for the body.
+fn holdings_of(
+    snapshot: &Snapshot,
+    copied: &BTreeSet<u16>,
+    scope: ScopeId,
+    entry: Holdings,
+) -> Vec<Holdings> {
     let instructions = &snapshot.instructions;
     let mut states: Vec<Option<Holdings>> = vec![None; instructions.len()];
     if instructions.is_empty() {
         return Vec::new();
     }
     states[0] = Some(entry);
-    let mut work = vec![0_usize];
-    while let Some(program_counter) = work.pop() {
+    // The least program counter first, so that a merge past a branch has met
+    // both its ways before what follows it is looked at: taken in the order
+    // found, one way would run to the body's end and the other send all of
+    // it round again, at every branch.
+    let mut work = BinaryHeap::from([Reverse(0_usize)]);
+    while let Some(Reverse(program_counter)) = work.pop() {
+        if work.peek() == Some(&Reverse(program_counter)) {
+            continue;
+        }
         let Some(before) = states[program_counter].clone() else {
             continue;
         };
-        let after = transfer(snapshot, scope, program_counter, before);
-        for successor in successors(instructions, program_counter) {
+        let mut after = transfer(snapshot, copied, scope, program_counter, before);
+        let mut successors = successors(instructions, program_counter)
+            .into_iter()
+            .peekable();
+        while let Some(successor) = successors.next() {
             let changed = match &mut states[successor] {
                 Some(state) => merge(state, &after),
                 slot @ None => {
-                    *slot = Some(after.clone());
+                    // Most instructions have one successor, met here for the
+                    // first time, which takes the state as it is.
+                    *slot = Some(if successors.peek().is_some() {
+                        after.clone()
+                    } else {
+                        std::mem::take(&mut after)
+                    });
                     true
                 }
             };
             if changed {
-                work.push(successor);
+                work.push(Reverse(successor));
             }
         }
     }
@@ -836,6 +859,7 @@ fn merge(into: &mut Holdings, from: &Holdings) -> bool {
 /// What the registers hold after the instruction at `program_counter`.
 fn transfer(
     snapshot: &Snapshot,
+    copied: &BTreeSet<u16>,
     scope: ScopeId,
     program_counter: usize,
     mut state: Holdings,
@@ -867,6 +891,8 @@ fn transfer(
             let blocks = state.get(source).cloned();
             set(&mut state, *slot, blocks);
         }
+        // No register holds a block, so no slot takes one.
+        _ if state.is_empty() => {}
         _ => {
             if let Some((base, sources)) = instruction.argument_slots() {
                 // A slot keeps what it held or takes its source's value: a
@@ -879,12 +905,22 @@ fn transfer(
                 // slot of the same send (`place_arguments`), which the
                 // decoder holds a body to as well
                 // (`r[bytecode.register.argument-window]`).
+                //
+                // A slot nothing reads past the send holds nothing: kept,
+                // a slot many sends use would gather every block any of
+                // them was passed, at each instruction after them.
                 for (slot, source) in (base..).zip(sources) {
-                    if slot == *source {
+                    let mut held = state.remove(&slot);
+                    let passed = if slot == *source {
+                        held.clone()
+                    } else {
+                        state.get(source).cloned()
+                    };
+                    if held.is_none() && passed.is_none()
+                        || dead_at(snapshot, copied, program_counter + 1, slot)
+                    {
                         continue;
                     }
-                    let passed = state.get(source).cloned();
-                    let mut held = state.remove(&slot);
                     if held != passed {
                         let either = held.get_or_insert_default();
                         either.extend(passed.into_iter().flatten());
@@ -930,20 +966,34 @@ pub(super) fn callee_covers_from(
     }
 }
 
+/// The registers of `snapshot`'s body a block it makes copies: found once
+/// for a body, since `dead_at` asks for them at every instruction.
+fn copied_registers(snapshot: &Snapshot) -> BTreeSet<u16> {
+    snapshot
+        .instructions
+        .iter()
+        .filter_map(|instruction| match instruction {
+            SnapshotInstruction::MakeClosure { copied, .. } => Some(copied),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// Whether nothing needs `register` of `snapshot`'s body before its
 /// instruction at `program_counter`, whose word an exit leaves to the
-/// collector's pre-pass (`graph::dead_at`): not one whose value a block of
-/// the body copies, which is needed as long as that block lives where the
-/// compile eliminates it.
-fn dead_at(snapshot: &Snapshot, program_counter: usize, register: u16) -> bool {
+/// collector's pre-pass (`graph::dead_at`): not one among `copied`, those
+/// a block of the body copies (`copied_registers`), which are needed as
+/// long as that block lives where the compile eliminates it.
+fn dead_at(
+    snapshot: &Snapshot,
+    copied: &BTreeSet<u16>,
+    program_counter: usize,
+    register: u16,
+) -> bool {
     let dead = snapshot.dead.before(program_counter_u32(program_counter));
-    leftovers::holds(dead, register)
-        && !snapshot.instructions.iter().any(|instruction| {
-            matches!(
-                instruction,
-                SnapshotInstruction::MakeClosure { copied, .. } if copied.contains(&register)
-            )
-        })
+    leftovers::holds(dead, register) && !copied.contains(&register)
 }
 
 fn program_counter_u32(program_counter: usize) -> u32 {
@@ -1228,7 +1278,8 @@ impl<'tree> Planner<'tree> {
         let depth = plan
             .parent
             .map_or(0, |(parent, _)| self.scopes[parent.index()].depth + 1);
-        let holdings = holdings_of(snapshot, id, entry);
+        let copied = copied_registers(snapshot);
+        let holdings = holdings_of(snapshot, &copied, id, entry);
         self.scopes.push(Scope {
             plan,
             snapshot,
@@ -1237,6 +1288,7 @@ impl<'tree> Planner<'tree> {
             depth,
             block,
             holdings,
+            copied,
             loop_depths: loop_depths(&snapshot.instructions),
             ways: compiled_ways(snapshot, id != ScopeId::ROOT, self.speculation),
             alive: true,
@@ -2016,7 +2068,8 @@ impl<'tree> Planner<'tree> {
                         // would be where an exit finds it only on some ways
                         // there: its register's word, which the exit leaves
                         // to the frame, is the interpreter's on every one.
-                        if blocks.len() > 1 && !dead_at(scope.snapshot, program_counter, *register)
+                        if blocks.len() > 1
+                            && !dead_at(scope.snapshot, &scope.copied, program_counter, *register)
                         {
                             return true;
                         }
@@ -2381,7 +2434,7 @@ fn reach_backward(predecessors: &[Vec<usize>], starts: &[usize], barrier: usize)
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::{
         ArmPlan, BLOCK_ARGUMENT_BONUS, BlockPlan, Declined, EliminatedId, FallThrough,
@@ -3314,6 +3367,52 @@ mod tests {
             scope(&plan, ScopeId::ROOT).eliminated_before[setter + 1],
             [(local, EliminatedId(0))]
         );
+    }
+
+    /// Blocks handed to one send after another pass through the same
+    /// argument slot, which nothing reads after them. It holds each at its
+    /// own send alone: gathered there, all of them would be asked about at
+    /// every instruction after them, and a body that hands on 800 blocks
+    /// was planned for minutes.
+    // spec: vm.compiler.argument-slots-top-live-registers
+    #[test]
+    fn a_slot_nothing_reads_past_its_send_gathers_no_blocks() {
+        let mut body = String::new();
+        for number in 0..12 {
+            body.push_str(&format!(
+                "    value > {number} ifTrue: [self apply: [:each | each + {number}] to: value].\n"
+            ));
+        }
+        let source = formatdoc! {"
+            class Handed = () (
+              public apply: aBlock to: value = (
+                ^aBlock value: value
+              )
+              public hand: value = (
+            {body}    ^value
+              )
+              public run = (
+                ^self hand: 7
+              )
+            )
+        "};
+        let (mut interpreter, class) = run(&source);
+        let tree = tree_of(&mut interpreter, &class, "hand:", &Limits::STANDARD);
+        let planner = super::Planner::new(&tree, Limits::STANDARD, Speculation::Traps);
+        let root = &planner.scopes[ScopeId::ROOT.index()];
+        assert!(closures_of(root.snapshot).len() >= 12, "a block a send");
+        for (program_counter, held) in root.holdings.iter().enumerate() {
+            for (register, blocks) in held {
+                let known = blocks
+                    .iter()
+                    .filter(|block| **block != super::SOMETHING_ELSE)
+                    .count();
+                assert!(
+                    known <= 1,
+                    "register {register} before instruction {program_counter} gathers {known}"
+                );
+            }
+        }
     }
 
     /// Limits that inline no block: the block is created, the callee it
