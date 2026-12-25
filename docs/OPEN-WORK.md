@@ -35,6 +35,14 @@ it" there). The eighth waits for its count.
 rules that hold always stay in it, a crate's details go into a file of the
 crate's own, and descriptions into the design documents, no rule lost.
 
+**Placing machine code in the code zone**, right after that branch too (the
+user, 2026-12-25; [issue
+409](issues/0409-machine-code-lands-in-the-code-zone-wherever.md)): the
+policy decided on 2026-12-06 aligns starts and loop heads to 64 bytes, which
+does not keep alike bodies from lying 2,048, 3,072 or 4,096 bytes apart,
+where they run far slower, and can put them there. The design is amended for
+that and put to the user before a plan is written.
+
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue

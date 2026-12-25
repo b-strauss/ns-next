@@ -49,11 +49,11 @@ side, processes interleaved, medians, "before" the tree without it
 - **The distance between bodies does that, not their start.** Bodies of 1,990
   bytes come to lie 2,048 apart. Free bytes after each body, no instruction
   touched, make the chain of 9 take 112 to 116 ms at 2,048, 3,072 and 4,096
-  bytes on either tree, the chain of 20 24, 24 and 45, and the chain of 40 74
-  to 96 at the first two and 138 to 173 at 4,096, against 50. Rounding starts to
-  64 makes such a distance likelier for bodies of one length, which a chain
-  of alike callees has; a policy that aligns starts has to be measured on
-  these three programs besides those below.
+  bytes on either tree, the chain of 20 24, 24 and 45, and the chain of 40
+  74 to 96 at the first two and 138 to 173 at 4,096, against 50. Rounding
+  starts to 64 makes such a distance likelier for bodies of one length, which
+  a chain of alike callees has; a policy that aligns starts has to be measured
+  on these three programs besides those below.
 - **One sensitivity was no matter of placement**: a jump right after an
   initializer's call returned, over a store hardly run, cost the chain of 9
   up to 9% at some places three bytes apart. With the store out of line it
@@ -65,7 +65,11 @@ side, processes interleaved, medians, "before" the tree without it
 
 ### Proposal
 
-Decided with the user on 2026-12-06, four decisions; not built.
+Decided with the user on 2026-12-06, four decisions; not built. Scheduled by
+the user on 2026-12-25 for right after the branch `feature/standing-frames`,
+once that branch's code, which the policy places, is final. The design is
+amended first and put to the user: the four decisions align starts, and
+nothing in them keeps alike bodies from the distances measured above.
 
 1. **Processor-independent, at 64 bytes.** The policy aligns to the cache
    line, 64 bytes, on x64 and AArch64 alike, with no switch by vendor, model or

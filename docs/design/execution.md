@@ -3205,8 +3205,9 @@ address bits can differ and need not: 240 and 272 bytes can round up to the
 same line, as they do on the tree before the one stack, whose builds b and c
 begin the bodies of three programs at the same places modulo 2,048. Three
 builds that agree say nothing about a body's phase, and may be two placements.
-Machine code identical byte for byte measured 2% to 17% apart by its place in the zone alone. A tree from before the paddings takes none,
-and a report says so. Before timing, check in a disassembly of a
+Machine code identical byte for byte measured 2% to 17% apart by its place
+in the zone alone. A tree from before the paddings takes none, and a report
+says so. Before timing, check in a disassembly of a
 build with debug information (`CARGO_PROFILE_RELEASE_DEBUG=limited`, the
 build's flags) that the three give `vm::run` three different layouts; if
 two coincide, take another alignment and say so. The runtime's data layout (which symbol ids,
@@ -16978,7 +16979,8 @@ builds a side:
   chain of 9 takes 112 to 116 ms, the chain of 20 24 at the first two and 45
   at 4,096, the chain of 40 74 to 96 at the first two and 138 to 173 at
   4,096, where it takes 50 otherwise. With the jump gone, measured at 4,096
-  alone, they take 102, 39 and 130. Begun at multiples of 64 the bodies of the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
+  alone, they take 102, 39 and 130. Begun at multiples of 64 the bodies of
+  the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
   those of the one stack, a little longer, 2,112 and 76, 20 and 49. The chain
   of 20 was slow, 20 ms, with the frames growing downwards alone as well,
   its bodies 1,984 bytes apart: the same instructions 2,016 apart take 18.2.
@@ -19569,7 +19571,8 @@ before them makes it ([issue
 holds the measurements).
 
 A placement policy is decided, not built (with the user on 2026-12-06,
-in four decisions; [issue
+in four decisions, to be amended for the distance between alike bodies
+before it is built; [issue
 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md)):
 
 1. **Processor-independent, at 64 bytes**, the cache line, on x64 and
