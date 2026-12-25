@@ -774,7 +774,10 @@ fn assert_names_no_header_word(snapshot: &snapshot::Snapshot) {
     let first = snapshot.facts.argument_count;
     let header = first..first.saturating_add(crate::bytecode::HEADER_REGISTERS);
     for (index, instruction) in snapshot.instructions.iter().enumerate() {
-        let slots = instruction.argument_slots().map(|(base, _)| base);
+        let slots = instruction
+            .argument_slots()
+            .into_iter()
+            .flat_map(|(base, sources)| (base..).take(sources.len().max(1)));
         for register in instruction
             .registers_read()
             .into_iter()

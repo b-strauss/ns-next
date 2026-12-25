@@ -13146,8 +13146,10 @@ fn the_superclass_clause_frame_kind_decodes() {
     fixture.codes = vec![code_with(
         CodeKind::SuperclassClause,
         0,
-        1,
-        vec![Instruction::Return { register: 0 }],
+        HEADER_REGISTERS + 1,
+        vec![Instruction::Return {
+            register: HEADER_REGISTERS,
+        }],
     )];
     fixture.decoded(&bytes, "a superclass clause frame", |heap, decoded| {
         let frame = decoded.frames.first().expect("the one frame");
@@ -16062,8 +16064,10 @@ fn a_snapshot_taken_while_an_activation_is_running_is_refused() {
                     code: code_with(
                         CodeKind::Method,
                         0,
-                        1,
-                        vec![Instruction::Return { register: 0 }],
+                        HEADER_REGISTERS + 1,
+                        vec![Instruction::Return {
+                            register: HEADER_REGISTERS,
+                        }],
                     ),
                     then: ns_runtime::Continuation::Deliver,
                     counted: true,

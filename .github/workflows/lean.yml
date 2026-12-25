@@ -22,9 +22,9 @@
 # reads, nothing but sources the differential runs compare or those two
 # chapters runs `lean-sources`, without the long and the generated
 # inputs, which are made from neither (`.github/lean-paths.txt`); any
-# other, a push to master and a run by hand run the whole group. The commit gate needs no Lean, so a
-# contributor without it passes `tests.yml`; this job is where Lean is
-# required.
+# other, a push to master and a run by hand run the whole group. The
+# commit gate needs no Lean, so a contributor without it passes
+# `tests.yml`; this job is where Lean is required.
 
 name: Lean
 

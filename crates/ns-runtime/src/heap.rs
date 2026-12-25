@@ -12419,10 +12419,10 @@ impl<'gc> Heap<'gc> {
     /// write alike -- no return address, since a frame an exit materializes
     /// returns into the interpreter, and one machine code pops and divorces
     /// (`jit::materialize`) returns by the native stack and leaves its
-    /// header to the frame object, which keeps none; its operand, the selector or the current
-    /// class; its code; its feedback base; its caller link; no
-    /// continuation; its register count -- with the `reified` word, the
-    /// flags word and the program counter each decided.
+    /// header to the frame object, which keeps none; its operand, the
+    /// selector or the current class; its code; its feedback base; its
+    /// caller link; no continuation; its register count -- with the
+    /// `reified` word, the flags word and the program counter each decided.
     #[cfg(ns_jit)]
     #[inline(always)]
     fn write_machine_header_words(
@@ -13347,17 +13347,17 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Traces the activation stack, every word below the top but each
-    /// frame's return address, which is no value, through `tracer`, and writes `Word::DEAD_REGISTER` first into every
-    /// register of every frame that nothing needs any more -- a variable
-    /// past its last read, what a callee left above a send's slots, a word
-    /// a popped frame left in scratch -- so that the trace keeps nothing
-    /// alive through a dead register, and meets no handle to an object a
-    /// collection moved or reclaimed while the word lay above the top
-    /// (`docs/design/memory.md`, "What the collector traces";
-    /// `r[runtime.memory.variable-lifetime]`). Every trace of the stack is
-    /// this one: the scavenge's, marking's, and every forward's
-    /// (`forward_everything`). An associated function over the heap's
-    /// fields, since a tracer borrows others of them.
+    /// frame's return address, which is no value, through `tracer`, and
+    /// writes `Word::DEAD_REGISTER` first into every register of every
+    /// frame that nothing needs any more -- a variable past its last read,
+    /// what a callee left above a send's slots, a word a popped frame left
+    /// in scratch -- so that the trace keeps nothing alive through a dead
+    /// register, and meets no handle to an object a collection moved or
+    /// reclaimed while the word lay above the top (`docs/design/memory.md`,
+    /// "What the collector traces"; `r[runtime.memory.variable-lifetime]`).
+    /// Every trace of the stack is this one: the scavenge's, marking's, and
+    /// every forward's (`forward_everything`). An associated function over
+    /// the heap's fields, since a tracer borrows others of them.
     ///
     /// It walks the frames from the top by their caller words. Each frame
     /// loses the registers its body says it needs no more at the program
@@ -14299,14 +14299,13 @@ impl<'gc> Heap<'gc> {
     /// Forwards every handle the heap itself holds through `forwarder`:
     /// every object, the `Activation` class, every tagged word of the
     /// stack, every row of the tables of suspended activations and of
-    /// continuations,
-    /// every surviving canonical symbol table entry, and every host root.
-    /// Shared by `move_everything`, `compact` and `forward_identity` -- each
-    /// builds its own `Forwarder` first, over its own `Relocation`, and then
-    /// walks the same roots through it -- so that a field any of them must
-    /// reach is named here once, rather than in copies a later change can
-    /// update in one and miss in another (`trace.rs`'s reason for existing,
-    /// one level up).
+    /// continuations, every surviving canonical symbol table entry, and
+    /// every host root. Shared by `move_everything`, `compact` and
+    /// `forward_identity` -- each builds its own `Forwarder` first, over its
+    /// own `Relocation`, and then walks the same roots through it -- so that
+    /// a field any of them must reach is named here once, rather than in
+    /// copies a later change can update in one and miss in another
+    /// (`trace.rs`'s reason for existing, one level up).
     ///
     /// With `slide`, a full collection's, every closure's feedback base is
     /// rewritten in the same walk, and every stack frame header's after it

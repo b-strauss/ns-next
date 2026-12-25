@@ -323,11 +323,11 @@ pub struct ActivationReference {
   the return address, the header's first, which every trace passes over
   by its place, so no word is turned around a collection: **the collector
   traces every tagged word of the stack**, `[0, top)`, as Soup scans
-  `[sp_, stack_base_)`, and the table of continuations beside it, with no stack map: it walks the frames by their caller words and
-  traces each frame's words as it meets the frame, once it has dropped
-  the registers the frame does not read before writing them
-  (`Heap::trace_stack`; [memory.md](memory.md), "What the collector
-  traces"). A married frame
+  `[sp_, stack_base_)`, and the table of continuations beside it, with no
+  stack map: it walks the frames by their caller words and traces each
+  frame's words as it meets the frame, once it has dropped the registers
+  the frame does not read before writing them (`Heap::trace_stack`;
+  [memory.md](memory.md), "What the collector traces"). A married frame
   object still skips its own registers, which are nil while the stack
   holds the live ones. The flags word packs the kind's tag in bits 0-7,
   the argument count in bits 8-23 -- every argument is a register, so the
@@ -14908,11 +14908,11 @@ the frame object machine code makes of it -- and an exit writes the
 operand from it, in the header it writes whole and in the one the run
 loop's push wrote (`Heap::restore_class_operand`), since from there on
 the collector traces every word but the return address; a debug build
-holds the two equal at each push and each trace. An inlined scope's current class is computed
-before each instruction that reads it. A test fills every such word the
-description leaves out as each call returns, in the lean copy and the
-twin of every kind of body that gets one, and the program answers what
-the interpreter does
+holds the two equal at each push and each trace. An inlined scope's
+current class is computed before each instruction that reads it. A test
+fills every such word the description leaves out as each call returns, in
+the lean copy and the twin of every kind of body that gets one, and the
+program answers what the interpreter does
 (`a_header_word_no_description_lists_is_read_by_no_one`).
 
 One address can be met in two ways. A call returns to it, and the value is
