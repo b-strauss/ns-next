@@ -3200,10 +3200,12 @@ stubs' end plus the body padding after a compaction and in a replaced zone
 as well). The stubs so fall on another cache-line phase in each build; the
 bodies do not: a baseline body with data words begins and ends on a line
 (`macro_assembler::BODY_WORDS_ALIGNMENT`), which takes the padding up, so
-that the bodies of all three builds begin alike in their lines and only their
-higher address bits differ. Three builds that agree say nothing about a
-body's phase. Machine code identical byte for byte measured 2% to 17% apart by
-its place in the zone alone. A tree from before the paddings takes none,
+that the bodies of all three builds begin alike in their lines. Their higher
+address bits can differ and need not: 240 and 272 bytes can round up to the
+same line, as they do on the tree before the one stack, whose builds b and c
+begin the bodies of three programs at the same places modulo 2,048. Three
+builds that agree say nothing about a body's phase, and may be two placements.
+Machine code identical byte for byte measured 2% to 17% apart by its place in the zone alone. A tree from before the paddings takes none,
 and a report says so. Before timing, check in a disassembly of a
 build with debug information (`CARGO_PROFILE_RELEASE_DEBUG=limited`, the
 build's flags) that the three give `vm::run` three different layouts; if
@@ -16909,13 +16911,17 @@ paddings the builds differ by.
   below, by up to +3.8%.
 - **`bench_loop` and `bench_recursion`** are level over sixteen shifts of the
   optimized code, three builds a side.
-- **`DeltaBlueTon80`** is 1.6% slower over eight shifts, standard error 0.4,
-  three builds a side. It separates where the return addresses came into the
-  frames, by 1.0%, standard error 0.4, and at no other step. Each compiled
-  call sets the stack pointer three times more since -- in the callee's
-  prologue, before the call and after it --, which is 0.6% more instructions
-  an iteration, about 45,000 calls, and 0.9% more cycles; branches and
-  mispredictions are the same. It is what the addresses in the frames cost.
+- **`DeltaBlueTon80`** is 1.6% slower over eight shifts, standard error 0.6,
+  three builds a side. By steps: +0.6% (standard error 0.4) with the frames
+  growing downwards, -1.0% (0.4) with what followed on them, +0.9% (0.3) by
+  the commits that gave the header its word for the return address, +1.0%
+  (0.2) with the addresses in the frames, 0.0% (0.3) since. The cause is
+  shown for the last 1.0% alone: a compiled call sets the stack pointer four
+  times more -- in the callee's prologue, before the call, after it and
+  before the return --, and an iteration takes 0.6% more instructions and,
+  counted on one build, 0.9% more cycles, its branches and mispredictions the
+  same. What the 0.9% before it follows was not looked for; its three builds
+  give 2.1, 0.7 and 0.0%.
 - **`bench_signal`** is the interpreter's. A register's place is its
   frame's less its number, and x86 subtracts no index in an address, so
   each access of the interpreter takes a move and a subtraction where one
@@ -16968,10 +16974,11 @@ builds a side:
   first by up to a quarter.
 - **The distance between the bodies**, before and after. Free bytes after
   each body, no instruction touched, put them 2,048, 3,072 or 4,096 bytes
-  apart, and each tree is slow there: the chain of 9 takes 112 to 116 ms,
-  before the one stack and with it, and 102 with the jump gone; the chain of
-  20 24 ms at the first two and 45 at 4,096. Begun at multiples of 64 the
-  bodies of the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
+  apart, and each tree is slow there, before the one stack and with it: the
+  chain of 9 takes 112 to 116 ms, the chain of 20 24 at the first two and 45
+  at 4,096, the chain of 40 74 to 96 at the first two and 138 to 173 at
+  4,096, where it takes 50 otherwise. With the jump gone, measured at 4,096
+  alone, they take 102, 39 and 130. Begun at multiples of 64 the bodies of the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
   those of the one stack, a little longer, 2,112 and 76, 20 and 49. The chain
   of 20 was slow, 20 ms, with the frames growing downwards alone as well,
   its bodies 1,984 bytes apart: the same instructions 2,016 apart take 18.2.

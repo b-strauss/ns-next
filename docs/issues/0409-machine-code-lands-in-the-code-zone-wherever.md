@@ -38,7 +38,9 @@ side, processes interleaved, medians, "before" the tree without it
 - **The baseline's bodies start on a line already.** One with data words
   begins and ends at a multiple of 64, so it takes up today's paddings, and
   the bodies of the three builds begin alike in their lines. The protocol's
-  builds have not sampled a body's phase since the data words were aligned.
+  builds have not sampled a body's phase since the data words were aligned,
+  and builds b and c can place the bodies alike altogether: on the tree before
+  they begin at the same places modulo 2,048 in all three programs below.
 - **64-byte starts can make things worse.** Classes of 9, 20 and 40 mixin
   levels instantiated, each level's initializer the same code a fixed distance
   on: with every optimized body at a multiple of 64 the tree before takes
@@ -47,7 +49,8 @@ side, processes interleaved, medians, "before" the tree without it
 - **The distance between bodies does that, not their start.** Bodies of 1,990
   bytes come to lie 2,048 apart. Free bytes after each body, no instruction
   touched, make the chain of 9 take 112 to 116 ms at 2,048, 3,072 and 4,096
-  bytes on either tree, and the chain of 20 24, 24 and 45. Rounding starts to
+  bytes on either tree, the chain of 20 24, 24 and 45, and the chain of 40 74
+  to 96 at the first two and 138 to 173 at 4,096, against 50. Rounding starts to
   64 makes such a distance likelier for bodies of one length, which a chain
   of alike callees has; a policy that aligns starts has to be measured on
   these three programs besides those below.
