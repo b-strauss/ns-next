@@ -139,8 +139,11 @@ pub(super) fn prologue(
         );
     }
     let assembler = macro_assembler.assembler();
-    assembler.move_register(scratch, roles.frame);
-    assembler.add_immediate(scratch, register_displacement(frame_end));
+    let end = Memory {
+        base: roles.frame,
+        displacement: register_displacement(frame_end),
+    };
+    assembler.load_address(scratch, end);
     assembler.compare_memory(scratch, word(MachineWord::OrdinaryStackEnd));
     // Past the ordinary end, at a lower address, the growth leaf makes the
     // room the interpreter's push would, and only a frame the ordinary room cannot
@@ -613,10 +616,7 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
     macro_assembler.load_machine_words(machine_words);
     let depth = MacroAssembler::machine_word(machine_words, MachineWord::DepthCount);
     let assembler = macro_assembler.assembler();
-    let count = roles.depth_count;
-    assembler.load(Width::Word64, count, depth);
-    assembler.add_immediate(count, -1);
-    assembler.store(Width::Word64, depth, count);
+    assembler.subtract_from_memory(depth, 1);
     // Every word of the frame is read before its return address is taken
     // out: on an architecture whose calls push, the stack pointer stands at
     // that word from there on and past it after the return, so that the
