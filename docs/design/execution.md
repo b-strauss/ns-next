@@ -18535,10 +18535,11 @@ frames" says, decision 3.
   argument count and the counted mark are written at the push and by
   nothing after it. The continuation changes in one way, by the budget's
   leaf, which wraps it to withhold an arming
-  (`Heap::withhold_arming_until_return`) and writes the note with it. A debug build writes over everything from the returned
-  frame's word to the fault room's end before anything is read, compares
-  the note with the header at every exit, and traps in machine code before
-  a reified frame returns.
+  (`Heap::withhold_arming_until_return`) and writes the note with it. A
+  debug build writes over everything from the returned frame's word to the
+  fault room's end before anything is read, compares the note with the
+  header at every exit, and traps in machine code before a reified frame
+  returns.
 - **On AArch64 `sp` stays on the thread's stack**, lowered once at the
   entry. The architecture requires every access through `sp` to be
   aligned to 16 bytes, which a frame of 8-byte words cannot promise. A
@@ -18612,17 +18613,26 @@ frames" says, decision 3.
   `jit::stacks_have_room`). The thread's has to have the entry stub's frame and
   64 KiB for the deepest leaf (`jit::NATIVE_STACK_NEED`), however deep the
   frames nest, so a small thread runs machine code to the depth limit. The
-  deepest leaves found compile a body: the miss, the initializer, the forcing
-  and the twin leaf take 9 to 12 KiB, counted from the entry's check, in a
-  build with debug assertions and in one without, the same for a body of one
-  send as for one of 8,000, 5.7 MB of code, and for a frame of 20,000
-  registers, since a baseline compile recurses over nothing
-  (`a_leaf_that_compiles_fits_the_room_an_entry_checks_for`, on Windows on x64;
-  it holds every platform to half the room). The activation stack has to be
-  committed for the *fault room* past its top (`FrameStack::fault_room`), 64
-  KiB, or on Linux on x64 what the kernel publishes as `AT_MINSIGSTKSZ` with
-  the red zone and 16 KiB for the handler where that is more; the ordinary end
-  a prologue compares with lies that much below the committed end, so that the
+  leaves that compile a body -- the miss, the initializer, the forcing and the
+  twin leaf -- take 9 to 12 KiB, counted from the entry's check, in a build with
+  debug assertions and in one without, the same for a body of one send as for
+  one of 8,000, 5.7 MB of code, and for a frame of 20,000 registers, since a
+  baseline compile recurses over nothing. The deepest leaves are mirror methods'
+  of a `LargeInteger`: `ArbitraryInteger` divides, multiplies and parses by
+  divide and conquer, so they go one level deeper each time an operand doubles
+  in length, never with the length itself. A division, or a gcd by its first
+  remainder, takes about 1 KiB a doubling of the divisor, 22 KiB for one of
+  262,145 digits of 64 bits; a multiplication 0.8 KiB a doubling of the longer
+  operand, 18 KiB for 300 digits by 1,048,576. The object space, 64 GiB, ends
+  both: carried on to a divisor of 2^32 digits, half of it, a division takes
+  some 36 KiB. Every other leaf loops over its input or walks it with a
+  worklist. Measured on Windows on x64 by
+  `the_deepest_leaves_fit_the_room_an_entry_checks_for`, which holds every
+  platform to half the room for the operands named. The activation stack has to
+  be committed for the *fault room* past its top (`FrameStack::fault_room`), 64
+  KiB, or on Linux on x64 what the kernel publishes as `AT_MINSIGSTKSZ` with the
+  red zone and 16 KiB for the handler where that is more; the ordinary end a
+  prologue compares with lies that much below the committed end, so that the
   room is there at every depth. Only past a push into the reserve, near the
   reservation's end, may it be missing, and there the entry is refused.
 - **The exit stub stands on the thread's stack** from its first leaf on

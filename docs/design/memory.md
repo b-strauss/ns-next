@@ -2615,7 +2615,8 @@ The stack is frames of tagged words in one reservation, every word of
 with no stack map, walked frame by frame (`Heap::trace_stack`;
 [execution.md](execution.md), "Representation"), pinned by `heap.rs`'s
 `every_word_of_the_stack_is_a_tagged_value`,
-`the_trace_skips_the_return_word` and
+`the_trace_skips_the_return_word`, without debug assertions, and
+`a_return_address_left_at_a_safepoint_is_found`, with them, and
 `a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
 
 What keeps a frame alive past its return is a closure's captured frame, or

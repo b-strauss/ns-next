@@ -1051,7 +1051,8 @@ impl FrameStack {
     /// included: the push of an activation the depth limit's reserve is
     /// held for. The fault room is committed past it as far as the
     /// reservation reaches; past that no machine code runs on the frame
-    /// (`has_fault_room`). Cold, since only the unwinding of an overflow makes it.
+    /// (`has_fault_room`). Cold, since only the unwinding of an overflow
+    /// makes it.
     #[cold]
     #[inline(never)]
     pub(super) fn push_reserved(

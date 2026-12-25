@@ -3371,16 +3371,17 @@ enum Switched {
 
 /// The loop's way into machine code at a switch to `activation`, which runs
 /// `code` from `program_counter`, as it `arrives` there: a push -- the JIT
-/// counts the body's entry and runs its machine code, if any
-/// (`jit::entered`) -- a frame returned to that stopped in machine code
-/// (`jit::resumed`), or an interpreted backward jump to the loop's head
-/// (`jit::at_back_edge`), which goes on interpreted there when the body has
-/// no machine code to switch to. When the machine code returns the frame it
-/// was entered at, the frame is finished here as a return the loop ran is
-/// (`finish`), and the frame that switches to, if it is one machine code
-/// takes again, is entered in turn: a loop, never a recursion, however many
-/// frames an exit materialized. Out of line, so that a switch to a frame
-/// without machine code pays only the tests before the call.
+/// counts the body's entry and runs its machine code, if any (`jit::entered`)
+/// -- a frame returned to that stopped in machine code (`jit::resumed`), or
+/// an interpreted backward jump to the loop's head (`jit::at_back_edge`),
+/// which goes on interpreted there when the body has no machine code to
+/// switch to. When the machine code returns the frame it was entered at, the
+/// frame is popped here by what was taken of it before the entry
+/// (`Heap::pop_returned`) and its continuation applied
+/// (`apply_continuation`), and the frame that switches to, if it is one
+/// machine code takes again, is entered in turn: a loop, never a recursion,
+/// however many frames an exit materialized. Out of line, so that a switch to
+/// a frame without machine code pays only the tests before the call.
 #[cold]
 #[inline(never)]
 fn machine_code_switch<'gc>(

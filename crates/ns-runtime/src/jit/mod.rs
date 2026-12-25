@@ -535,9 +535,10 @@ pub struct JitStatistics {
     /// back in -- the copy freed or another installed in its place, its
     /// feedback base slid, a frame among its scopes reified, the stack
     /// rebuilt, the room gone that an entry needs of either stack or its
-    /// scopes need within the depth limit and the stack's end, or the exit forced by a stress mode -- so
-    /// that the blocks its code eliminated were made and every scope went
-    /// on in baseline code (`resumed_at_poll`): of `safepoint_exits`.
+    /// scopes need within the depth limit and the stack's end, or the exit
+    /// forced by a stress mode -- so that the blocks its code eliminated
+    /// were made and every scope went on in baseline code
+    /// (`resumed_at_poll`): of `safepoint_exits`.
     pub poll_deoptimizations: u64,
     /// Exits of optimized code at a poll its compile gave no entry -- one
     /// past which it reads a value no restore rebuilds
@@ -1592,7 +1593,8 @@ pub(crate) struct ReturnCall {
     pub(crate) callee_register: u32,
     pub(crate) argument_count: u16,
     /// How many arguments the calling frame's own body takes, past which
-    /// the frame keeps its own return address (`materialize::return_address_place`).
+    /// the frame keeps its own return address
+    /// (`materialize::return_address_place`).
     pub(crate) frame_arguments: u16,
     /// Whether the calling frame is itself a block's, which a call from
     /// machine code laid past its send's slots (`InstalledBody::is_block`).
@@ -9400,12 +9402,12 @@ fn record_osr_refusal(
 /// inlined their bodies -- is switched into an optimized copy at the poll
 /// of the loop's head where the copy's facts hold
 /// (`switch_into_optimized`): the frame entered, and so the one that may
-/// return, is the copy's then, the caller's or its own; `floor` is the run's base, below which
-/// no frame is the run's to switch. A frame a trap threw out of its copy
-/// is not switched (`held_out_of`); it goes on in baseline code, where it
-/// spends the budget it waits for, and an arming it takes from the row
-/// meanwhile is withheld until its stretch of machine code ends
-/// (`withhold_until_the_stretch_ends`).
+/// return, is the copy's then, the caller's or its own; `floor` is the
+/// run's base, below which no frame is the run's to switch. A frame a trap
+/// threw out of its copy is not switched (`held_out_of`); it goes on in
+/// baseline code, where it spends the budget it waits for, and an arming it
+/// takes from the row meanwhile is withheld until its stretch of machine
+/// code ends (`withhold_until_the_stretch_ends`).
 #[cold]
 #[inline(never)]
 pub(crate) fn at_back_edge(
@@ -10691,12 +10693,21 @@ mod leaf_stack {
     const PAINTED: usize = 1 << 20;
 
     thread_local! {
-        /// The deepest use found below the check of an entry's room, by an
-        /// entry in which a leaf compiled a body; `None` while nothing is
-        /// measured.
+        /// The deepest use found below the check of an entry's room; `None`
+        /// while nothing is measured.
         static DEEPEST: Cell<Option<usize>> = const { Cell::new(None) };
+        /// The entries `DEEPEST` is taken over.
+        static OVER: Cell<Over> = const { Cell::new(Over::EveryEntry) };
         /// What was left of the stack at the last check.
         static LEFT_AT_THE_CHECK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The entries a measurement is taken over.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Over {
+        EveryEntry,
+        /// Those in which a leaf compiled a body or a twin.
+        CompilingEntries,
     }
 
     /// An entry about to be made: what was left at its check and is left
@@ -10729,16 +10740,17 @@ mod leaf_stack {
 
     pub(super) fn after_entry(entry: Option<Entry>, statistics: &JitStatistics) {
         if let Some(entry) = entry
-            && compiled(statistics) > entry.compiled
+            && (OVER.get() == Over::EveryEntry || compiled(statistics) > entry.compiled)
         {
             let used = entry.above + entry.painted.deepest_use();
             DEEPEST.set(DEEPEST.get().max(Some(used)));
         }
     }
 
-    /// The deepest use of the thread's stack below its check by an entry
-    /// `action` makes in which a leaf compiles; 0 where none does.
-    pub(super) fn deepest_over(action: impl FnOnce()) -> usize {
+    /// The deepest use of the thread's stack below its check by those of the
+    /// entries `action` makes that `over` names; 0 where it makes none.
+    pub(super) fn deepest_over(over: Over, action: impl FnOnce()) -> usize {
+        OVER.set(over);
         DEEPEST.set(Some(0));
         action();
         DEEPEST.take().unwrap_or(0)
@@ -15772,8 +15784,8 @@ mod tests {
         }
 
         /// A program whose `run` has machine code before `isLast` has it
-        /// evaluate `last`, thrice, each time in a method of its own that
-        /// nothing else sends, whose leaf compiles what `members` declare.
+        /// evaluate `last`, in a method nothing else sends, whose leaf
+        /// compiles what `members` declare.
         fn compiling_in_a_leaf(members: &str, last: &str) -> String {
             indoc::formatdoc! {"
                 class Subject = Object new (
@@ -15806,15 +15818,55 @@ mod tests {
             "}
         }
 
+        /// A program whose `run` has machine code that sends `operator` to
+        /// `LargeInteger`s of two digits, and once `isLast` to those of
+        /// `left` and `right` digits, none of them zero, which `prepare`
+        /// makes: one third and one seventh of a power of two.
+        fn calculating_in_a_leaf(operator: &str, left: usize, right: usize) -> String {
+            indoc::formatdoc! {"
+                class Subject = Object new (
+                  |
+                    public isLast ::= false.
+                    left
+                    right
+                  |
+                ) (
+                  apply: receiver to: argument = (
+                    ^receiver {operator} argument
+                  )
+                  public prepare = (
+                    left:: (1 << {left_bits}) // 3.
+                    right:: (1 << {right_bits}) // 7.
+                  )
+                  public run = (
+                    |
+                      small = (1 << 100) // 3.
+                      index ::= 0.
+                    |
+                    [index < 50] whileTrue: [
+                      apply: small to: small.
+                      index:: index + 1.
+                    ].
+                    isLast ifTrue: [
+                      apply: left to: right.
+                    ].
+                    ^index
+                  )
+                ) : ()
+            ", left_bits = left * 64, right_bits = right * 64}
+        }
+
         /// The room an entry checks for on the thread's stack holds the
-        /// deepest leaf there is, one that compiles -- the miss leaf, the
-        /// initializer leaf, the forcing leaf and the twin leaf --, with as
-        /// much to spare as it takes, whatever the body's length and its frame's
-        /// width: nothing in a baseline compile recurses over a body. The use
-        /// is counted from the check, on a painted stack.
+        /// deepest leaves with as much to spare as they take. A leaf that
+        /// compiles -- the miss, the initializer, the forcing and the twin
+        /// leaf -- takes the same whatever the body's length and its
+        /// frame's width, since a baseline compile recurses over nothing. A
+        /// mirror method's leaf recurses only in `ArbitraryInteger`'s
+        /// multiplication and division, once a halving of an operand. The
+        /// use is counted from the check, on a painted stack.
         // spec: vm.machine.native-stack-room
         #[test]
-        fn a_leaf_that_compiles_fits_the_room_an_entry_checks_for() {
+        fn the_deepest_leaves_fit_the_room_an_entry_checks_for() {
             /// Of a body near the largest a zone takes, and of one whose twin
             /// it takes beside it.
             const LONGEST: usize = 8_000;
@@ -15859,15 +15911,23 @@ mod tests {
                     "keeping: value",
                 ),
             ];
-            for (what, members, last) in programs {
-                let source = compiling_in_a_leaf(&members, last);
-                let (used, compiled) = std::thread::Builder::new()
+            fn on_a_thread<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+                std::thread::Builder::new()
                     .stack_size(64 << 20)
-                    .spawn(move || deepest_compiling_leaf(&source))
+                    .spawn(run)
                     .expect("a thread")
                     .join()
-                    .expect("the run finished");
-                let (bodies, twins) = compiled;
+                    .expect("the run finished")
+            }
+            let fits = |what: &str, used: usize| {
+                assert!(
+                    used <= crate::jit::NATIVE_STACK_NEED / 2,
+                    "{what}: {used} bytes leave no margin"
+                );
+            };
+            for (what, members, last) in programs {
+                let source = compiling_in_a_leaf(&members, last);
+                let (used, (bodies, twins)) = on_a_thread(move || deepest_compiling_leaf(&source));
                 eprintln!("{what}: {used} bytes, {bodies} bodies and {twins} twins compiled");
                 assert!(used > 0, "{what}: no leaf compiled");
                 // `last:` and the body itself, besides what `long` sends.
@@ -15875,28 +15935,60 @@ mod tests {
                 if what.starts_with("twin") {
                     assert!(twins > 0, "{what}: no leaf compiled the twin");
                 }
-                assert!(
-                    used <= crate::jit::NATIVE_STACK_NEED / 2,
-                    "{what}: {used} bytes leave no margin"
-                );
+                fits(what, used);
             }
+            for (operator, left, right) in [("*", 300, 1 << 20), ("\\\\", 524_293, 262_145)] {
+                let source = calculating_in_a_leaf(operator, left, right);
+                let (small, used) = on_a_thread(move || deepest_calculating_leaf(&source));
+                let what = format!("{left} digits {operator} {right}");
+                eprintln!("{what}: {used} bytes, of two digits {small}");
+                assert!(used > small + (2 << 10), "{what}: no leaf calculated it");
+                fits(&what, used);
+            }
+        }
+
+        /// Sends `selector` to `subject`, which raises nothing.
+        fn send_quietly(
+            interpreter: &mut Interpreter,
+            subject: &crate::Root,
+            selector: &str,
+            arguments: &[crate::Root],
+        ) {
+            let sent = crate::Symbol::intern(selector);
+            if interpreter.send(subject, sent, arguments).is_err() {
+                panic!("{selector} raised");
+            }
+        }
+
+        /// How deep the leaves went on the thread's stack in a run of
+        /// `source` (`calculating_in_a_leaf`) over small operands, and in
+        /// one that ends with the large ones.
+        fn deepest_calculating_leaf(source: &str) -> (usize, usize) {
+            use super::super::leaf_stack::{Over, deepest_over};
+            let (mut interpreter, subject) = loaded(source);
+            interpreter.set_jit_enabled(true);
+            interpreter.set_optimization_budget(i64::MAX);
+            unstressed(&mut interpreter);
+            send_quietly(&mut interpreter, &subject, "prepare", &[]);
+            for _ in 0..3 {
+                send_quietly(&mut interpreter, &subject, "run", &[]);
+            }
+            let small = deepest_over(Over::EveryEntry, || {
+                send_quietly(&mut interpreter, &subject, "run", &[]);
+            });
+            let is_last = interpreter.stash(crate::Value::boolean(true));
+            send_quietly(&mut interpreter, &subject, "isLast:", &[is_last]);
+            let used = deepest_over(Over::EveryEntry, || {
+                send_quietly(&mut interpreter, &subject, "run", &[]);
+            });
+            (small, used)
         }
 
         /// How deep the leaves went on the thread's stack in the run of
         /// `source` that evaluates `last` first (`compiling_in_a_leaf`), and
         /// the bodies and the twins compiled in it.
         fn deepest_compiling_leaf(source: &str) -> (usize, (u64, u64)) {
-            fn send(
-                interpreter: &mut Interpreter,
-                subject: &crate::Root,
-                selector: &str,
-                arguments: &[crate::Root],
-            ) {
-                let sent = crate::Symbol::intern(selector);
-                if interpreter.send(subject, sent, arguments).is_err() {
-                    panic!("{selector} raised");
-                }
-            }
+            use super::super::leaf_stack::{Over, deepest_over};
             let (mut interpreter, subject) = loaded(source);
             interpreter.set_jit_enabled(true);
             // Nothing is optimized: that compile runs at a safepoint, not in
@@ -15905,13 +15997,13 @@ mod tests {
             interpreter.set_optimization_budget(i64::MAX);
             unstressed(&mut interpreter);
             for _ in 0..2 {
-                send(&mut interpreter, &subject, "run", &[]);
+                send_quietly(&mut interpreter, &subject, "run", &[]);
             }
             let is_last = interpreter.stash(crate::Value::boolean(true));
-            send(&mut interpreter, &subject, "isLast:", &[is_last]);
+            send_quietly(&mut interpreter, &subject, "isLast:", &[is_last]);
             let before = interpreter.jit_statistics();
-            let used = super::super::leaf_stack::deepest_over(|| {
-                send(&mut interpreter, &subject, "run", &[]);
+            let used = deepest_over(Over::CompilingEntries, || {
+                send_quietly(&mut interpreter, &subject, "run", &[]);
             });
             let after = interpreter.jit_statistics();
             let bodies = after.compiled_bodies - before.compiled_bodies;
@@ -15954,7 +16046,8 @@ mod tests {
         }
 
         /// The entries `EVERY_WAY_IN` had refused for lack of room: at a
-        /// push, at a loop's head, by a call and by a call of a block, each counted alone, while the run entered no machine code.
+        /// push, at a loop's head, by a call and by a call of a block, each
+        /// counted alone, while the run entered no machine code.
         fn all_refused(interpreter: &mut Interpreter, subject: &crate::Root, what: &str) {
             let (before, after) = over_a_run(interpreter, subject);
             assert_eq!(

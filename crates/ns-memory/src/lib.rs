@@ -22,9 +22,9 @@
 //! it, and it calls Rust back through the zone's leaf shim. Before it
 //! enters, the JIT asks `native_stack::remaining_bytes` whether the
 //! running thread's stack has room for the leaves the code calls, whose
-//! frames lie on the activation stack, and before it makes a zone at all, it asks
-//! `shadow_stack::refuses_rewritten_returns` whether the process may leave
-//! frames otherwise than by their returns.
+//! frames lie on the activation stack, and before it makes a zone at all,
+//! it asks `shadow_stack::refuses_rewritten_returns` whether the process
+//! may leave frames otherwise than by their returns.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -793,9 +793,10 @@ impl Reservation {
     }
 
     /// The address of the high end the suffix is counted from, the first past
-    /// the last byte it lends (`keep_past_suffix`), its provenance exposed as `base_address` exposes the base's and
-    /// under the same rule of aliasing: machine code addresses the
-    /// activation stack's frames down from it.
+    /// the last byte it lends (`keep_past_suffix`), its provenance exposed
+    /// as `base_address` exposes the base's and under the same rule of
+    /// aliasing: machine code addresses the activation stack's frames down
+    /// from it.
     pub fn high_end_address(&self) -> usize {
         self.high_end.as_ptr().expose_provenance()
     }

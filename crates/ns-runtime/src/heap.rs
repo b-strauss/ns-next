@@ -2315,12 +2315,13 @@ impl ActivationStack {
     /// below lies longer than the caller on its slots, since a push never
     /// lowers the top --, below the frame's start where its caller's raw
     /// area lies between (`r[vm.machine.raw-area]`), and its caller word
-    /// records it as a distance from its start, so that the pop reads nothing
-    /// of the caller's header (`frames::caller_link_word`).
-    /// `argument_count` and `caller` are of the frame's flags and caller words,
-    /// which the pop has already read, or took before machine code ran on the
-    /// frame (`ReturnedFrame`): taken rather than read again, since a read after the pop's
-    /// own stores is one the compiler cannot fold into the first.
+    /// records it as a distance from its start, so that the pop reads
+    /// nothing of the caller's header (`frames::caller_link_word`).
+    /// `argument_count` and `caller` are of the frame's flags and caller
+    /// words, which the pop has already read, or took before machine code
+    /// ran on the frame (`ReturnedFrame`): taken rather than read again,
+    /// since a read after the pop's own stores is one the compiler cannot
+    /// fold into the first.
     #[inline(always)]
     fn top_without(&self, offset: u32, argument_count: usize, caller: Word) -> usize {
         let start = offset as usize - argument_count;
@@ -2336,12 +2337,12 @@ impl ActivationStack {
     }
 
     /// Takes the innermost frame, at `offset`, which takes `argument_count`
-    /// arguments and whose caller word is `caller`, off the stack's words: the top goes back
-    /// to `top_without`'s, and nothing is written. A caller's
-    /// registers a callee that lay on its slots gives back -- from the
-    /// callee's header up -- are dead, and the collector's pre-pass drops
-    /// them before any trace (`Heap::trace_stack`); a debug build writes
-    /// `Word::DEAD_REGISTER` there, so that a read of one is refused.
+    /// arguments and whose caller word is `caller`, off the stack's words:
+    /// the top goes back to `top_without`'s, and nothing is written. A
+    /// caller's registers a callee that lay on its slots gives back -- from
+    /// the callee's header up -- are dead, and the collector's pre-pass
+    /// drops them before any trace (`Heap::trace_stack`); a debug build
+    /// writes `Word::DEAD_REGISTER` there, so that a read of one is refused.
     #[inline(always)]
     fn take_off_words(&mut self, offset: u32, argument_count: usize, caller: Word) {
         let top = self.top_without(offset, argument_count, caller);
@@ -12896,9 +12897,9 @@ impl<'gc> Heap<'gc> {
     /// `Leaf::Divorce`: the divorce of `activation`'s frame object as its
     /// pop divorces it (`pop_activation`), at the return of machine code
     /// whose frame was reified and retains its registers, which the
-    /// return's inline divorce leaves to the copy here; then the frame
-    /// reads as unreified, so that the pop of a frame the run loop entered
-    /// machine code at divorces nothing again.
+    /// return's inline divorce leaves to the copy here; then the reified
+    /// word is nil, which a debug build's code checks before it returns.
+    /// The pop after it reads no word of the frame (`pop_returned`).
     #[cfg(ns_jit)]
     pub(crate) fn divorce_at_machine_return(&mut self, activation: ActivationReference) {
         self.check_activation(activation);

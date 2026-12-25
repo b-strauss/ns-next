@@ -681,11 +681,12 @@ fn load_call_shift(macro_assembler: &mut MacroAssembler, argument_count: u16, sh
 /// the divorce leaf, which copies them and remembers the frame object as
 /// `Heap::divorce` does (`Leaf::Divorce`); otherwise, inline, the frame
 /// object's program counter the one its header holds, its sender nil,
-/// `uncontinuable` true and married nil. Then the reified word is nil, so
-/// that the pop of a frame the run loop entered machine code at divorces
-/// nothing again. Every word stored into the frame object is an
-/// immediate, which the write barrier passes over at its first early
-/// out, so none takes it. Clobbers the flags and every scratch register.
+/// `uncontinuable` true and married nil. Then the reified word is nil,
+/// which a debug build checks before the return; the pop after it reads no
+/// word of the frame (`Heap::pop_returned`). Every word stored into the
+/// frame object is an immediate, which the write barrier passes over at its
+/// first early out, so none takes it. Clobbers the flags and every scratch
+/// register.
 fn divorce_if_reified(body: &mut BodyAssembler) {
     let program_counter = body.program_counter;
     let divorce = Heap::machine_divorce(body.argument_count);
@@ -951,7 +952,8 @@ enum Receiver {
 /// placed without a register to spare, and one a placement of whose
 /// arguments, or whose call past them, writes the receiver's register, which
 /// the interpreter reads again after a refused call. No send compiled from
-/// source has its receiver there (`r[vm.compiler.argument-slots-top-live-registers]`).
+/// source has its receiver there
+/// (`r[vm.compiler.argument-slots-top-live-registers]`).
 pub(super) fn send_public(
     body: &mut BodyAssembler,
     selector: Symbol,

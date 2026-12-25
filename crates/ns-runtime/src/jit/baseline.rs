@@ -1171,14 +1171,14 @@ impl BodyAssembler {
 
     /// `NonLocalReturn`: a jump to the cut stub
     /// (`stubs::assemble_cut_stub`), handed the program counter and where it
-    /// comes back to, which it does only when the cut cannot carry the return out, having
-    /// changed nothing, and then an exit that re-executes the instruction,
-    /// so that the interpreter's unwinder carries it. In a block the
-    /// operands are the closure the frame runs and the value returned, both
-    /// handed over in the machine words, so that the cut reads neither from
-    /// the frame. Nothing is stored into the frame: the cut records the
-    /// program counter of a frame it divorces. A jump, since a call would
-    /// push past the frame; the address it comes back to is
+    /// comes back to, which it does only when the cut cannot carry the
+    /// return out, having changed nothing, and then an exit that re-executes
+    /// the instruction, so that the interpreter's unwinder carries it. In a
+    /// block the operands are the closure the frame runs and the value
+    /// returned, both handed over in the machine words, so that the cut reads
+    /// neither from the frame. Nothing is stored into the frame: the cut
+    /// records the program counter of a frame it divorces. A jump, since a
+    /// call would push past the frame; the address it comes back to is
     /// recorded nowhere: the stub hands its leaves this frame in a register
     /// and they walk from its own return address outwards, no leaf of
     /// it runs Newspeak code or can collect, and it comes back only for
