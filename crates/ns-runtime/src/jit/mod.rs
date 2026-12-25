@@ -16694,12 +16694,24 @@ mod cross_assembly_tests {
     /// record that runs no code out of line. A jump right after the return
     /// made a chain of initializers a tenth slower at some places of its
     /// code (`execution.md`, "The one stack, measured 2026-12-25"). Read
-    /// off the AArch64 code, whose instructions are words of one size.
+    /// off the AArch64 code, whose instructions are words of one size: the
+    /// hit's own walk jumps, but nothing in the straight line jumps to where
+    /// the leaf's path joins it before the call.
     #[test]
     fn an_initializer_call_has_no_jump_beside_it() {
         use crate::trace_events::{Annotation, Position};
         /// `b`, an unconditional branch without a link, by its top six bits.
         const BRANCH: u32 = 0b00_0101;
+        /// The target of the `b` at `offset`: its low 26 bits, signed,
+        /// count words from it.
+        fn target_of(word: u32, offset: usize) -> Option<usize> {
+            let words = (word << 6).cast_signed() >> 6;
+            (word >> 26 == BRANCH).then(|| {
+                offset
+                    .checked_add_signed(words as isize * 4)
+                    .expect("a branch within the body")
+            })
+        }
         let mut calls = 0usize;
         for (code, method) in golden_bodies(Lowering::Optimized) {
             let settings = CompileSettings {
@@ -16718,45 +16730,76 @@ mod cross_assembly_tests {
             ) else {
                 continue;
             };
-            let ends = |from: u32| {
+            let annotated = |wanted: Annotation| -> Vec<usize> {
+                listed
+                    .annotations
+                    .iter()
+                    .filter(|(_, annotation)| *annotation == wanted)
+                    .map(|&(offset, _)| offset as usize)
+                    .collect()
+            };
+            // The targets of the unconditional branches from `start` to `end`.
+            let jumps = |start: usize, end: usize| {
+                listed.code.bytes[start..end]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, word)| {
+                        target_of(u32::from_le_bytes(*word), start + index * 4)
+                    })
+                    .collect::<Vec<usize>>()
+            };
+            let positions = || {
                 listed
                     .positions
                     .iter()
-                    .map(|&(offset, _)| offset)
-                    .find(|&offset| offset > from)
-                    .expect("a body with a call has a position after it")
+                    .map(|&(offset, position)| (offset as usize, position))
             };
-            let out_of_line = listed
-                .positions
-                .iter()
-                .find(|(_, position)| *position == Position::OutOfLine)
-                .map(|&(offset, _)| offset);
-            for &(offset, annotation) in &listed.annotations {
-                match annotation {
-                    Annotation::Leaf("initializer") => assert!(
-                        out_of_line.is_some_and(|start| offset >= start),
-                        "the leaf at {offset} lies in the straight line\n{}",
-                        crate::bytecode::disassemble(&code, "body")
-                    ),
-                    Annotation::Target("initializer-callee") => {
-                        let after = offset as usize..ends(offset) as usize;
-                        let jumps = listed.code.bytes[after]
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|word| u32::from_le_bytes(*word))
-                            .filter(|word| word >> 26 == BRANCH)
-                            .count();
-                        assert_eq!(
-                            jumps,
-                            0,
-                            "after the call at {offset}\n{}",
-                            crate::bytecode::disassemble(&code, "body")
-                        );
-                        calls += 1;
-                    }
-                    _ => {}
-                }
+            let body = || crate::bytecode::disassemble(&code, "body");
+            let leaves = annotated(Annotation::Leaf("initializer"));
+            let callees = annotated(Annotation::Target("initializer-callee"));
+            assert_eq!(leaves.len(), callees.len(), "a leaf a call\n{}", body());
+            // The paths out of line are laid out in the order of their
+            // instructions.
+            for (leaf, callee) in leaves.into_iter().zip(callees) {
+                assert!(
+                    positions().any(|(offset, position)| {
+                        position == Position::OutOfLine && offset <= leaf
+                    }),
+                    "the leaf at {leaf} lies in the straight line\n{}",
+                    body()
+                );
+                let start = positions()
+                    .map(|(offset, _)| offset)
+                    .take_while(|&offset| offset <= callee)
+                    .last()
+                    .expect("a call lies in an instruction");
+                let end = positions()
+                    .map(|(offset, _)| offset)
+                    .find(|&offset| offset > callee)
+                    .expect("a body with a call has a position after it");
+                let join = *jumps(leaf, listed.code.bytes.len() / 4 * 4)
+                    .first()
+                    .expect("the leaf's path goes back");
+                assert!(
+                    start < join && join <= callee,
+                    "the leaf at {leaf} joins at {join}, the call at {callee}\n{}",
+                    body()
+                );
+                assert!(
+                    jumps(start, callee)
+                        .iter()
+                        .all(|target| !(join..=callee).contains(target)),
+                    "a jump to the call at {callee}\n{}",
+                    body()
+                );
+                assert!(
+                    jumps(callee, end).is_empty(),
+                    "a jump after the call at {callee}\n{}",
+                    body()
+                );
+                calls += 1;
             }
         }
         assert!(calls > 100, "only {calls} calls");
