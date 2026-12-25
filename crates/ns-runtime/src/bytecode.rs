@@ -2425,6 +2425,8 @@ fn format_literal(literal: &Literal) -> String {
 
 #[cfg(test)]
 mod tests {
+    // The bodies here are encoded, compared and listed and never run, so
+    // their registers are numbers alone, the header's among them.
     use super::*;
 
     #[test]

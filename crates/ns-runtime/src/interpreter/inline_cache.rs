@@ -4415,6 +4415,8 @@ mod tests {
         assert!(!slide.moves(not_assigned));
     }
 
+    /// A body of `family_size` sites, which nothing runs: the register it
+    /// returns is a number of its header.
     fn body(family_size: u32) -> Rc<CompiledCode> {
         let mut code = CompiledCode::new(
             CodeKind::Method,

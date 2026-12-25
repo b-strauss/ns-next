@@ -151,7 +151,7 @@ impl Word {
 
     /// The offset of the object this word names, for the collector. An
     /// object's word is its offset itself, which is never 0, so the zero
-    /// word -- never stored -- answers `None` like an immediate.
+    /// word, which is no value, answers `None` like an immediate.
     pub(super) fn object_offset(self) -> Option<NonZeroU64> {
         (self.0 & TAG_MASK == OBJECT_TAG)
             .then(|| NonZeroU64::new(self.0))
@@ -787,8 +787,8 @@ mod tests {
         }
     }
 
-    /// The zero word is never stored, so it names no object: an object word
-    /// is its offset, which is never 0.
+    /// The zero word is no value and names no object: an object's word is
+    /// its offset, which is never 0.
     #[test]
     fn the_zero_word_names_no_object() {
         assert!(super::Word::from_bits(0).object_offset().is_none());

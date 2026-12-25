@@ -1995,6 +1995,7 @@ mod tests {
             machine.executable_address(twin),
             machine.executable_address(lost),
         );
+        // A body nothing runs, its one register a number of its header.
         let code = CompiledCode::new(
             CodeKind::Method,
             vec![Instruction::Return { register: 0 }],

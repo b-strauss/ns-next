@@ -1153,15 +1153,15 @@ A body's bytecode, as `disasm` prints it, its blocks nested under their
 
 ```
 --- bytecode {Demo>>total}
-method Demo>>total (args 0, registers 20)
-   0        -  MakeVector r15, size 1
-   1   stmt 0  SendLexical r16 <- depth 0 #Account () @0
+method Demo>>total (args 0, registers 21)
+   0        -  MakeVector r16, size 1
+   1   stmt 0  SendLexical r17 <- depth 0 #Account () @0
    …
-   8   stmt 2  MakeClosure r18, [:index] -> copying r15 r13
-        block block (args 1, registers 19)
-           0   stmt 0  LoadVector r16 <- r14[0]
+   8   stmt 2  MakeClosure r19, [:index] -> copying r16 r14
+        block block (args 1, registers 20)
+           0   stmt 0  LoadVector r17 <- r15[0]
            …
-  11   stmt 3  Return r16
+  11   stmt 3  Return r17
 --- end
 ```
 
@@ -1204,13 +1204,13 @@ bytes a line. Last, `data:` and a line per data word,
 scopes:
   s0 {Demo>>total}
     s1 {Demo/Account>>balance} at s0@14
-  s0 {Demo>>total} @0  stmt 0  SendLexical r16 <- depth 0 #Account () @0
+  s0 {Demo>>total} @0  stmt 0  SendLexical r17 <- depth 0 #Account () @0
     …
     +0x0263  mov rcx,[r14+80h]  ; stub polymorphic-stub
     …
     +0x0271  call rcx  ; cell site 0
     …
-  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r15 <- r13, r14 else -> 4
+  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r16 <- r14, r15 else -> 4
     …
     +0x073a  jmp r11  ; exit trap @2
   out of line

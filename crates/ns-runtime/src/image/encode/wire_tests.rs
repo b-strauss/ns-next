@@ -822,7 +822,7 @@ fn each_instruction_is_written_as_the_book_lays_it_out() {
 fn a_body_is_written_as_the_book_lays_it_out() {
     let mut code = CompiledCode::new(
         CodeKind::Method,
-        vec![Instruction::Return { register: 14 }],
+        vec![Instruction::Return { register: 15 }],
         1,
         20,
         0,
@@ -871,7 +871,7 @@ fn a_body_is_written_as_the_book_lays_it_out() {
             "instruction_count:u32" => expected.write_u32(1),
             "instructions:instructions" => {
                 expected.write_u8(OPCODE_RETURN);
-                expected.write_u16(14);
+                expected.write_u16(15);
             }
             other => panic!("the body's record has no field `{other}`"),
         }

@@ -577,6 +577,9 @@ const RICH: &str = indoc! {"
     ) : ()
 "};
 
+/// A body holding each instruction, which is encoded and decoded and never
+/// run or verified: its registers are numbers alone, the header's among
+/// them.
 fn every_instruction_once() -> CompiledCode {
     let block = Rc::new(CompiledCode::new(
         CodeKind::Block,
@@ -7996,7 +7999,8 @@ fn a_frame_body_its_kind_does_not_spell_is_refused() {
 
 /// A block `CompiledCode` taking `argument_count` arguments and
 /// `copied_count` copied values, in one register more than the two together
-/// -- enough for the graph decoder, which never runs it.
+/// -- enough for the graph decoder, which never runs it, so that the register
+/// it returns may be a number of its header.
 fn block_code(argument_count: u16, copied_count: u16) -> Rc<CompiledCode> {
     Rc::new(CompiledCode::new(
         CodeKind::Block,
@@ -9239,7 +9243,9 @@ fn a_module_record_s_unknown_tags_are_refused() {
 // ---------------------------------------------------------------------------
 
 /// A `CompiledCode` the compiler would never emit: the verification tests
-/// craft bodies directly rather than round-tripping a module.
+/// craft bodies directly rather than round-tripping a module. A register the
+/// header takes is refused too (`DecodeError::HeaderRegister`), so a body
+/// that names one is about another refusal, met before it, or about that.
 fn code_with(
     kind: CodeKind,
     argument_count: u16,

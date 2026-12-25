@@ -10,8 +10,8 @@
 //! frame's registers are the interpreter's at every send, and the callee
 //! lies on the send's argument slots as the interpreter's push lays it:
 //! its arguments are those slots, its header follows them, and the call
-//! writes the header's first two words, the receiver and the current
-//! class, which nothing can derive later, and the callee's prologue the
+//! writes the header's receiver and current class, which nothing can
+//! derive later, and the callee's prologue the
 //! guard and the entered level of code that addresses its own slots,
 //! which its own-slot instructions update. Every other header word is
 //! written when an exit materializes the frame (`jit::materialize`).

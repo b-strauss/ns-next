@@ -4350,7 +4350,8 @@ mod tests {
     use crate::mixin::DispatchId;
 
     /// The snapshot of a method of `instructions`, none of which makes a
-    /// closure, with registers to spare.
+    /// closure, with registers to spare. Nothing runs it, so its registers
+    /// are numbers alone, the header's among them.
     fn snapshot_of(instructions: Vec<Instruction>) -> Snapshot {
         let code = CompiledCode::new(
             CodeKind::Method,

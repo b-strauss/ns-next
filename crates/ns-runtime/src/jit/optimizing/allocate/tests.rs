@@ -376,7 +376,7 @@ fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
             .any(|range| range.contains(&21))
     );
     let graph = build(&snapshot);
-    let stores_of_r20 = |allocation: &super::Allocation| {
+    let stores_of_r21 = |allocation: &super::Allocation| {
         allocation
             .moves
             .values()
@@ -385,10 +385,10 @@ fn a_binding_of_a_register_dead_at_a_merge_is_not_stored() {
             .count()
     };
     let (knowing, described) = allocate_and_describe(&graph, &Roles::of_abi(Abi::Windows64));
-    assert_eq!(stores_of_r20(&knowing), 0);
+    assert_eq!(stores_of_r21(&knowing), 0);
     assert_eq!(verify_allocation(&graph, &knowing, &described), Ok(()));
     let (_, unknowing) = allocated(&snapshot, Abi::Windows64);
-    assert_eq!(stores_of_r20(&unknowing), 1);
+    assert_eq!(stores_of_r21(&unknowing), 1);
     assert_eq!(verified(&graph, &unknowing), Ok(()));
 }
 

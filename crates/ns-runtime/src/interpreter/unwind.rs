@@ -898,7 +898,8 @@ mod tests {
     use crate::interpreter::FeedbackBase;
     use crate::types::*;
 
-    /// A body that returns its first register: nothing here runs it.
+    /// A body that returns register 0, a number of its header: nothing
+    /// here runs it.
     fn trivial_code() -> Rc<CompiledCode> {
         Rc::new(CompiledCode::new(
             CodeKind::Method,

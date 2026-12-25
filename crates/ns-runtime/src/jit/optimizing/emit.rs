@@ -3099,30 +3099,30 @@ mod tests {
         assert!(inlined_positions > 0, "the corpus inlines");
     }
 
-    /// `r16 := r0 + r1. r17 := r16 < r2. ^r17`, each operation's fallback
+    /// `r17 := r0 + r1. r18 := r17 < r2. ^r18`, each operation's fallback
     /// an uncached send, whose site `unrun` records as never run.
     fn add_then_compare(unrun: bool) -> Snapshot {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 16,
+                    destination: 17,
                     left: 0,
                     right: 1,
                     target: 3,
                 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
-                    destination: 17,
-                    left: 16,
+                    destination: 18,
+                    left: 17,
                     right: 2,
                     target: 5,
                 },
-                Instruction::Return { register: 17 },
-                test_send(0, 1, 16),
+                Instruction::Return { register: 18 },
+                test_send(0, 1, 17),
                 Instruction::Jump { target: 1 },
-                test_send(16, 2, 17),
-                Instruction::Return { register: 17 },
+                test_send(17, 2, 18),
+                Instruction::Return { register: 18 },
             ],
             3,
         );
@@ -3320,10 +3320,10 @@ mod tests {
                     receiver_register: 0,
                     argument_base: 21,
                     argument_sources: arguments,
-                    destination: 15,
+                    destination: 16,
                     call_site: crate::bytecode::CallSite { number: 0 },
                 },
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
             ],
             2,
         );

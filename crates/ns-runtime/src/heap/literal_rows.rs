@@ -422,22 +422,24 @@ impl LiteralRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::{CodeKind, Instruction, Literal};
+    use crate::bytecode::{CodeKind, HEADER_REGISTERS, Instruction, Literal};
 
     /// A body that loads `count` String literals and answers the last.
     fn body_of_strings(count: u16) -> Rc<CompiledCode> {
         let mut instructions: Vec<Instruction> = (0..count)
             .map(|index| Instruction::LoadLiteral {
-                destination: 13,
+                destination: HEADER_REGISTERS,
                 literal: Literal::String(format!("text {index}")),
             })
             .collect();
-        instructions.push(Instruction::Return { register: 14 });
+        instructions.push(Instruction::Return {
+            register: HEADER_REGISTERS,
+        });
         Rc::new(CompiledCode::new(
             CodeKind::Method,
             instructions,
             0,
-            14,
+            HEADER_REGISTERS + 1,
             0,
             Vec::new(),
             ns_syntax::Span::new(0, 0),

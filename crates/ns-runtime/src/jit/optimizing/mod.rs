@@ -702,7 +702,8 @@ fn relied_on(
 
 /// The snapshot of a method of `instructions`, none of which makes a
 /// closure, with registers to spare: the hand-written bodies the passes'
-/// tests compile.
+/// tests compile. A body that no test runs may name the header's numbers
+/// too, which a pass takes as it takes any other register.
 #[cfg(test)]
 pub(crate) fn test_snapshot(instructions: Vec<crate::bytecode::Instruction>) -> snapshot::Snapshot {
     test_snapshot_with_arguments(instructions, 0)
@@ -761,6 +762,31 @@ pub(crate) fn test_snapshot_within(
         sites: vec![None; code.instructions().len()],
         customization: None,
         literal_rows: Vec::new(),
+    }
+}
+
+/// Fails where an instruction of `snapshot` names a register its frame's
+/// header takes (`bytecode::HEADER_REGISTERS`), as no lowering makes one:
+/// what holds a hand-written body among the sweeps' to a body a compiler
+/// could have made.
+#[cfg(test)]
+fn assert_names_no_header_word(snapshot: &snapshot::Snapshot) {
+    let first = snapshot.facts.argument_count;
+    let header = first..first.saturating_add(crate::bytecode::HEADER_REGISTERS);
+    for (index, instruction) in snapshot.instructions.iter().enumerate() {
+        let slots = instruction.argument_slots().map(|(base, _)| base);
+        for register in instruction
+            .registers_read()
+            .into_iter()
+            .chain(instruction.register_written())
+            .chain(slots)
+        {
+            assert!(
+                !header.contains(&register),
+                "instruction {index} of the body {:?} names r{register}, a word of its header",
+                snapshot.code_id
+            );
+        }
     }
 }
 
@@ -983,16 +1009,21 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
     let mut lazy_getter = test_snapshot(vec![
         crate::bytecode::Instruction::ReturnSlotIfFilled { own_index: 0 },
         crate::bytecode::Instruction::LoadLiteral {
-            destination: 13,
+            destination: crate::bytecode::HEADER_REGISTERS,
             literal: crate::bytecode::Literal::SmallInteger(1),
         },
         crate::bytecode::Instruction::InitializeSlot {
-            source: 13,
+            source: crate::bytecode::HEADER_REGISTERS,
             own_index: 0,
         },
-        crate::bytecode::Instruction::Return { register: 14 },
+        crate::bytecode::Instruction::Return {
+            register: crate::bytecode::HEADER_REGISTERS,
+        },
     ]);
     lazy_getter.code_id = CodeId::from_raw(u32::MAX - 1);
+    for body in bodies.iter().chain([&lazy_getter]) {
+        assert_names_no_header_word(body);
+    }
     let by_id: HashMap<CodeId, &Snapshot> =
         bodies.iter().map(|body| (body.code_id, body)).collect();
     let mut methods: HashMap<u16, Vec<CodeId>> = HashMap::new();

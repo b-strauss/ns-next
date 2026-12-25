@@ -1696,6 +1696,8 @@ mod tests {
     use crate::interpreter::inline_cache::FeedbackBase;
     use crate::{Lowering, Symbol};
 
+    /// A body of `instructions`, which nothing runs: its registers are
+    /// numbers alone, the header's among them.
     fn body(kind: CodeKind, instructions: Vec<Instruction>, arguments: u16) -> Rc<CompiledCode> {
         Rc::new(CompiledCode::new(
             kind,

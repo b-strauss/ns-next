@@ -8,8 +8,9 @@
 //! Without it the failure is silent and late. `FORMAT_VERSION` does not rise
 //! when an instruction comes or goes, so an image written before such a change
 //! is not refused for being stale; if a tag changed meaning, its bytes would
-//! decode into a *different, perfectly valid* instruction and run. The untrusted-input guarantee does not cover that --
-//! it promises no panic, not no misreading.
+//! decode into a *different, perfectly valid* instruction and run. The
+//! untrusted-input guarantee does not cover that -- it promises no panic, not
+//! no misreading.
 //!
 //! Adding an instruction is expected to add a line here with the next free
 //! number. Changing a line that already exists is the thing being prevented.

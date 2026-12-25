@@ -307,7 +307,7 @@ pub struct ActivationReference {
   address of its register 0 and compares the end of the frame a push
   makes, a lower address, with that of the ordinary end
   (`MachineWord::OrdinaryStackEnd`).
-- **Every word of a frame is a valid tagged value**
+- **Every word of a frame but its return address is a valid tagged value**
   (`r[vm.activation.frame-words-tagged]`): a number a
   `SmallInteger`, an absent handle nil. Cog's and Primordial Soup's frames
   are the model: a flags word that reads as a `SmallInteger` (Cog's
@@ -319,10 +319,11 @@ pub struct ActivationReference {
   words -- a saved frame pointer and a bytecode pointer -- which Cog's scan
   skips by offset (`interp.c:61544-61583`) and Soup turns into indexes
   around every collection (`interpreter.cc:1875-1905`). Here every link is
-  an index, since `ns-runtime` forbids `unsafe`, so nothing needs either:
-  **the collector traces every tagged word of the stack**, `[0, top)`, as
-  Soup scans `[sp_, stack_base_)`, and the table of continuations beside
-  it, with no stack map: it walks the frames by their caller words and
+  an index, since `ns-runtime` forbids `unsafe`, and the one raw word is
+  the return address, the header's first, which every trace passes over
+  by its place, so no word is turned around a collection: **the collector
+  traces every tagged word of the stack**, `[0, top)`, as Soup scans
+  `[sp_, stack_base_)`, and the table of continuations beside it, with no stack map: it walks the frames by their caller words and
   traces each frame's words as it meets the frame, once it has dropped
   the registers the frame does not read before writing them
   (`Heap::trace_stack`; [memory.md](memory.md), "What the collector
@@ -14906,8 +14907,8 @@ it runs reads the current class -- its kind (`Heap::activation_kind`),
 the frame object machine code makes of it -- and an exit writes the
 operand from it, in the header it writes whole and in the one the run
 loop's push wrote (`Heap::restore_class_operand`), since from there on
-the collector traces every word; a debug build holds the two equal at
-each push and each trace. An inlined scope's current class is computed
+the collector traces every word but the return address; a debug build
+holds the two equal at each push and each trace. An inlined scope's current class is computed
 before each instruction that reads it. A test fills every such word the
 description leaves out as each call returns, in the lean copy and the
 twin of every kind of body that gets one, and the program answers what

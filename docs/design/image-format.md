@@ -187,10 +187,11 @@ number under the other names another register, which no tag tells. The version
 rises for such a change, one that gives an old image's bytes another meaning,
 and for no other: a new or retired instruction has its tag, which tells it ("A
 tag is assigned once" below). The project has no external users, so images of
-an older version are disposable and no migration path is owed to them. The untrusted-input guarantee does not rest on the version: it
-comes from validating ids and lengths. What the version
-cannot say -- that the image was written by a binary whose shipped world is
-the loading one's -- the fingerprint says (`r[image.header.fingerprint]`;
+an older version are disposable and no migration path is owed to them. The
+untrusted-input guarantee does not rest on the version: it comes from
+validating ids and lengths. What the version cannot say -- that the image was
+written by a binary whose shipped world is the loading one's -- the
+fingerprint says (`r[image.header.fingerprint]`;
 `DecodeError::ShippedWorldMismatch`).
 
 ## What is *not* serialized

@@ -12416,8 +12416,10 @@ impl<'gc> Heap<'gc> {
     }
 
     /// The header words of machine code's frame `frame` its two writers
-    /// write alike -- no return address, since the exit lets it return
-    /// into the interpreter; its operand, the selector or the current
+    /// write alike -- no return address, since a frame an exit materializes
+    /// returns into the interpreter, and one machine code pops and divorces
+    /// (`jit::materialize`) returns by the native stack and leaves its
+    /// header to the frame object, which keeps none; its operand, the selector or the current
     /// class; its code; its feedback base; its caller link; no
     /// continuation; its register count -- with the `reified` word, the
     /// flags word and the program counter each decided.
@@ -13344,8 +13346,8 @@ impl<'gc> Heap<'gc> {
         old.top - old.start
     }
 
-    /// Traces the activation stack, every word below the top, through
-    /// `tracer`, and writes `Word::DEAD_REGISTER` first into every
+    /// Traces the activation stack, every word below the top but each
+    /// frame's return address, which is no value, through `tracer`, and writes `Word::DEAD_REGISTER` first into every
     /// register of every frame that nothing needs any more -- a variable
     /// past its last read, what a callee left above a send's slots, a word
     /// a popped frame left in scratch -- so that the trace keeps nothing
@@ -14295,8 +14297,9 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Forwards every handle the heap itself holds through `forwarder`:
-    /// every object, the `Activation` class, every tagged word of the stack, every
-    /// row of the tables of suspended activations and of continuations,
+    /// every object, the `Activation` class, every tagged word of the
+    /// stack, every row of the tables of suspended activations and of
+    /// continuations,
     /// every surviving canonical symbol table entry, and every host root.
     /// Shared by `move_everything`, `compact` and `forward_identity` -- each
     /// builds its own `Forwarder` first, over its own `Relocation`, and then
@@ -15399,7 +15402,9 @@ mod tests {
     /// still need each of `needed`: they run on to a `MakeClosure` that
     /// copies every one and whose block names every one by reference. So a
     /// collection keeps what a test writes there, a suspension copies it,
-    /// and so does the divorce of a frame that retains its registers.
+    /// and so does the divorce of a frame that retains its registers. No
+    /// test runs them, so that the closure's register 0 may be a number of
+    /// the header.
     fn instructions_needing(needed: Vec<u16>) -> Vec<crate::bytecode::Instruction> {
         use crate::bytecode::{CodeKind, CompiledCode, HEADER_REGISTERS, Instruction};
         let mut reads: Vec<Instruction> = needed
@@ -17436,7 +17441,8 @@ mod tests {
 
     /// A body of `register_count` registers taking `argument_count`
     /// arguments, whose first `named` registers above the header are
-    /// named temporaries and the rest scratch: no test here runs it.
+    /// named temporaries and the rest scratch: no test here runs it, so
+    /// that the register it returns may be a number of the header.
     fn scratch_code(
         argument_count: u16,
         named: u16,
@@ -19073,6 +19079,7 @@ mod tests {
             heap.allocate_closure(
                 class,
                 NewClosure {
+                    // Nothing runs it: register 0 is a number of its header.
                     code: std::rc::Rc::new(crate::bytecode::CompiledCode::new(
                         crate::bytecode::CodeKind::Block,
                         vec![crate::bytecode::Instruction::ImplicitReturn { register: 0 }],

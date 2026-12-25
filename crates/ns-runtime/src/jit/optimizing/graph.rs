@@ -117,10 +117,10 @@ pub(crate) struct Graph {
 /// (`docs/design/execution.md`, "Inlining"): its register `r` is the
 /// physical frame's register `offset + r`, so that every frame word is the
 /// one the interpreter's activation of it would hold, its header among
-/// them. An inlined scope's receiver and current class are the bindings of
-/// its header's first two words (`HeaderBinding`), which every interrupt
-/// point inside it writes back like any register's; its other header
-/// words are the exit's to write, and no node reads or writes them.
+/// them. An inlined scope's receiver and current class are bindings of
+/// their two header words (`HeaderBinding`), which every interrupt point
+/// inside it writes back like any register's; its other header words are
+/// the exit's to write, and no node reads or writes them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GraphScope {
     pub(crate) code_id: CodeId,

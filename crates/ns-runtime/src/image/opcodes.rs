@@ -6,11 +6,12 @@
 //! for reuse. `FORMAT_VERSION` does not stand in for it: it rises only when
 //! an old image's bytes mean something else and no tag tells them apart, not
 //! when an instruction comes or goes. The promise exists because renumbering
-//! fails in the one way the untrusted-input guarantee does not cover. That guarantee is "no byte sequence may panic",
-//! not "no byte sequence may be misread": a stale image whose opcodes were
-//! renumbered decodes into a *different, perfectly valid* program and runs it,
-//! reporting nothing. Retiring numbers instead means the stale bytes hit an
-//! unknown tag and are refused.
+//! fails in the one way the untrusted-input guarantee does not cover. That
+//! guarantee is "no byte sequence may panic", not "no byte sequence may be
+//! misread": a stale image whose opcodes were renumbered decodes into a
+//! *different, perfectly valid* program and runs it, reporting nothing.
+//! Retiring numbers instead means the stale bytes hit an unknown tag and are
+//! refused.
 //!
 //! Both `encode` and `decode` read the numbers from here, so there is one
 //! declaration rather than two parallel lists of magic numbers, and

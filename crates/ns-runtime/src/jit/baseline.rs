@@ -2083,6 +2083,9 @@ mod tests {
     use crate::jit::stubs::MachineExit;
     use crate::jit::stubs::testing::Machine;
 
+    /// A method of `instructions` with registers to spare. The tests run it
+    /// over words of their own and not a frame, so a template's register may
+    /// be one of the header's numbers.
     fn method(instructions: Vec<Instruction>, argument_count: u16) -> CompiledCode {
         CompiledCode::new(
             CodeKind::Method,
