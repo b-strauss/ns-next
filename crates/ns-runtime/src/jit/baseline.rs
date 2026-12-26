@@ -1731,7 +1731,9 @@ fn reaches_before_an_exit(code: &CompiledCode, exits: &[bool], transfers: &[bool
 /// 2. **A leaf call** -- the instruction's own interpreter step, a Rust
 ///    function shared with `vm::run`, called through the leaf stub --
 ///    only for an instruction that runs
-///    no Newspeak code, cannot collect and reads no other activation.
+///    no Newspeak code, cannot collect and reads no other activation's
+///    frame, but for the outer local of one that has registers off the stack
+///    (`r[vm.machine.leaf-contract]`).
 /// 3. **An exit that re-executes it** -- the frame handed to the
 ///    interpreter at that instruction -- for every other one. Always
 ///    correct, so every instruction has a lowering from the day it is

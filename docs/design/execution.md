@@ -18709,7 +18709,8 @@ three lowerings:
    idioms, never against an encoder.
 2. **A leaf call**: the instruction's own interpreter step, a Rust
    function shared with `vm::run`, called through the leaf stub. Only an instruction that runs no Newspeak
-   code, cannot collect and reads no other activation may take it
+   code, cannot collect and reads no other activation's frame may take it, but
+   for the outer local of an activation that has registers off the stack
    (`r[vm.machine.leaf-contract]`) --
    HotSpot's `JRT_LEAF` class (`share/runtime/interfaceSupport.inline.hpp:300-314`).
 3. **An exit that re-executes it**: the frame is materialized and handed

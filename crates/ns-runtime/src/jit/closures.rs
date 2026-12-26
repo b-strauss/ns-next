@@ -1135,7 +1135,8 @@ const OUTER_LOCAL_STORED: u64 = 1 << 16;
 
 /// `Leaf::OuterLocal`: reads the register whose number is the low half of
 /// `accessed` of the frame object `frame_word` names, whose activation has
-/// its registers off the stack, or stores the word `value` in it where
+/// all or some of its registers off the stack, or stores the word `value` in
+/// it, wherever it lies, where
 /// `accessed` has `OUTER_LOCAL_STORED`: `Heap::frame_local` and
 /// `Heap::frame_set_local`. Answers the word read, or the one stored.
 pub(crate) fn access_outer_local(
@@ -1462,7 +1463,8 @@ fn further_hops(
 /// frame is read (`r[vm.machine.outer-local-at-its-frame]`). An index
 /// outside it is a defect of the compiler. `Heap::standing_slot` asserts
 /// the window in a debug build wherever the interpreter runs the same
-/// access, and the image decoder bounds every index it reads
+/// access, and where `Leaf::OuterLocal` reaches a register that lies on the
+/// stack beside others apart; and the image decoder bounds every index it reads
 /// (`r[bytecode.verify.outer-locals]`).
 #[cfg_attr(
     not(debug_assertions),

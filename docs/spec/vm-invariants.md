@@ -3127,8 +3127,8 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.leaf-contract]
 An instruction is lowered as a leaf only if its step runs no Newspeak
-code, cannot collect, reads no other activation's frame and pushes nothing; a
-leaf that allocates places as the interpreter's cold path does, its
+code, cannot collect, reads no other activation's frame -- but for an outer
+local, below -- and pushes nothing; a leaf that allocates places as the interpreter's cold path does, its
 scavenge left to the next poll's exit, only the miss, initializer,
 forcing and twin leaves compile and install code, and a leaf answers
 "run again" only before it changed anything but a send's argument slots,
@@ -3143,9 +3143,16 @@ found from -- the header of the frame whose code it is, or the receiver of
 a scope optimized code inlined. The one leaf that takes a frame is the
 divorce of a reified frame that retains its registers, at its return: it
 keeps them for the frame object. No other leaf has a handle of the
-running frame, so that none can reify one. The one that reads or writes a
-register of an activation that has it off the stack is handed that
-activation's frame object, and reads no frame.
+running frame, so that none can reify one. The outer-local leaf alone
+reaches a register of another activation, one a row of the suspension table
+names, and is handed that activation's frame object. It reads or writes the
+register where the row has it: in the register array, or, where the
+activation runs with other registers apart and this one lies on the stack
+(`vm.activation.registers-apart`), in that activation's frame. That is safe
+because the position is the row's, which holds for as long as the activation
+runs, the activation stands below the running one and has its registers in
+their places, as every outer access finds them, and the leaf neither pushes,
+pops nor moves a frame.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
