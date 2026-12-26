@@ -566,7 +566,9 @@ frame object's own fields where it was made with them, and otherwise into an
 `Array` made at the return, which the married field then names. Making it
 collects nothing, as no allocation does -- the pop's callers hold handles --
 and memory running out there ends the process as it does for every other
-allocation. The frame asks through the `retains_registers` flag of its
+allocation. Registers that lay apart ("Suspending and resuming" below) are
+written back into the frame first, so that those beside them on the stack are
+kept with them. The frame asks through the `retains_registers` flag of its
 header, which `Heap::retain_registers` sets and which `MakeClosure` sets when
 the block it creates can reach this frame by reference — `block.outer_reach >
 0` ("Converted representation"). Under the reference lowering that is every

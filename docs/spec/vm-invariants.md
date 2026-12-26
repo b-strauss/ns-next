@@ -1269,8 +1269,8 @@ registers, those the blocks of its body name by reference, every other
 register dropped; while a debugger keeps every variable it keeps all below
 the body's named locals but an inlined block's. They are kept in the frame
 object's own fields where it was made with them, and otherwise in a register
-array made at the pop, or in the one that had them apart, whose row is freed.
-Making one collects nothing. A
+array made at the pop, which collects nothing; registers that lay apart are
+written back into the frame first, and their row is freed. A
 divorced frame is married to nothing afterwards.
 
 Protects:

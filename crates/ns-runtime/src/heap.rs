@@ -10833,8 +10833,7 @@ impl<'gc> Heap<'gc> {
     /// still reads of it, and `Word::DEAD_REGISTER` for every other. Answers
     /// the married word that says where: `true` for the object's own
     /// register fields, which it has when the activation was marked before
-    /// the object was made (`reify`), and otherwise an `Array` made here,
-    /// or the one an activation whose registers lie apart has already.
+    /// the object was made (`reify`), and otherwise an `Array` made here.
     /// Remembers an old `frame` that names a young object by it: the
     /// stack's roots cover the registers no longer.
     ///
@@ -10850,14 +10849,9 @@ impl<'gc> Heap<'gc> {
     #[inline(never)]
     fn keep_registers(&mut self, frame: NonZeroU64, offset: usize, argument_count: u16) -> Word {
         let frame_reference = self.frame_handle(frame);
-        if let Married::Row(row) = self.married(frame_reference) {
-            let StoredRegisters::Apart(apart) = self.suspensions.take(row) else {
-                unreachable!("internal: a suspended activation is on no stack to be popped from");
-            };
-            let kept = Word::with_object_offset(apart.registers.offset);
-            self.write_barrier(frame, kept);
-            return kept;
-        }
+        // What lies apart goes back first: a register beside it that lies on
+        // the stack is kept too, and one no block names is not.
+        self.rejoin_registers(frame_reference);
         let start = offset - usize::from(argument_count);
         let end = self.stack.window_end(frames::stack_offset(offset));
         let count =
@@ -24445,6 +24439,30 @@ mod tests {
         assert!(heap.suspensions.is_empty());
     }
 
+    /// An activation that ends with one register apart and another on the
+    /// stack keeps both, and its row is freed.
+    // spec: vm.activation.registers-apart
+    // spec: vm.activation.divorce-on-pop
+    #[test]
+    fn an_activation_that_ends_keeps_what_was_apart_and_what_was_not() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Apart");
+        let (activation, frame) = two_arguments_three_temporaries(&mut heap, class);
+        let temporary = first_above_header(2);
+        heap.set_registers_apart(activation, &[1, temporary]);
+        heap.pop_activation(activation);
+        assert!(heap.suspensions.is_empty(), "the row is freed");
+        assert!(!heap.frame_is_running(frame));
+        for (register, value) in [(0, 1), (1, 2), (temporary, 10), (temporary + 1, 11)] {
+            assert_eq!(
+                heap.frame_held(frame, register)
+                    .and_then(Value::as_small_integer),
+                Some(value),
+                "register {register}"
+            );
+        }
+    }
+
     /// Where the home of a block's outer access is, or goes next.
     #[cfg(debug_assertions)]
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24567,7 +24585,7 @@ mod tests {
     /// home can have it: on the stack while it runs, in the `Array` of the
     /// home's row while it is suspended or has the register apart, on the
     /// stack again once it was resumed, and once it returned in its frame
-    /// object, in an `Array` the return made, or in the one it had apart.
+    /// object or in an `Array` the return made.
     /// What is stored is young, the home's objects old, and a scavenge
     /// comes between a store and the read of it.
     #[cfg(debug_assertions)]
