@@ -2168,6 +2168,19 @@ mod tests {
         mutator.jit.stand_in = bodies;
     }
 
+    /// The index by now of the body installed as `installation`, which a
+    /// compaction changes.
+    #[cfg(ns_jit)]
+    fn index_of(mutator: &crate::interpreter::Mutator<'_>, installation: u64) -> BodyIndex {
+        let index = mutator
+            .jit
+            .bodies
+            .iter()
+            .position(|body| body.installation == installation)
+            .expect("the body is still installed");
+        BodyIndex::try_from(index).expect("an index")
+    }
+
     /// The states of `bodies`, in order.
     #[cfg(ns_jit)]
     fn states(mutator: &crate::interpreter::Mutator<'_>, bodies: &[BodyIndex]) -> Vec<BodyState> {
@@ -2430,15 +2443,7 @@ mod tests {
                 .map(|body| mutator.jit.bodies[body as usize].installation)
         });
         let check = |mutator: &crate::interpreter::Mutator<'_>| {
-            let indices = installations.map(|installation| {
-                let index = mutator
-                    .jit
-                    .bodies
-                    .iter()
-                    .position(|body| body.installation == installation)
-                    .expect("the body is still installed");
-                BodyIndex::try_from(index).expect("an index")
-            });
+            let indices = installations.map(|installation| index_of(mutator, installation));
             let [old_copy, old_lean, new_lean] = indices;
             assert_eq!(states(mutator, &indices), [NotEntrant, NotEntrant, Entrant]);
             assert_eq!(lean_and_copy(mutator, &code).0, new_lean);
@@ -2508,15 +2513,26 @@ mod tests {
                 assert_eq!(states(mutator, &bodies), kept, "standing in {standing}");
                 #[cfg(debug_assertions)]
                 mutator.jit.verify_pairs();
-                // The pair kept moves, and the other's rows are gone.
+                // The pair kept moves, and the other's rows are gone. Its
+                // indices are asked afresh, since a stress mode compiles
+                // other bodies as the interpreter starts.
+                let pair = if standing < 2 {
+                    [lean, twin]
+                } else {
+                    [copy, copy_s_twin]
+                };
+                let installations = pair.map(|body| mutator.jit.bodies[body as usize].installation);
                 mutator.compact_code_zone();
-                assert_eq!(states(mutator, &[0, 1]), [NotEntrant, NotEntrant]);
-                assert_eq!(mutator.jit.unlinked, [0, 1]);
+                let pair = installations.map(|installation| index_of(mutator, installation));
+                assert_eq!(states(mutator, &pair), [NotEntrant, NotEntrant]);
+                let mut unlinked = mutator.jit.unlinked.clone();
+                unlinked.sort_unstable();
+                assert_eq!(unlinked, pair);
                 #[cfg(debug_assertions)]
                 mutator.jit.verify_pairs();
                 stand_in(mutator, &[]);
                 mutator.reclaim_unlinked();
-                assert_eq!(states(mutator, &[0, 1]), [Reclaimed, Reclaimed]);
+                assert_eq!(states(mutator, &pair), [Reclaimed, Reclaimed]);
             });
         }
     }
