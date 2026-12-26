@@ -25,9 +25,9 @@
 //! a compaction freed resumes interpreted (`jit::resumed`).
 //!
 //! A lean body and its twin are one body to every step here: the twin is
-//! freed whenever its lean body is, by death, abandonment, a moved base or
-//! usage, and never alone, so that it takes the lean body's usage; each
-//! copy moves on its own, and the lean body's transfer words, which name
+//! freed whenever its lean body is, by death, abandonment, a freed feedback
+//! range or usage, and never alone, so that it takes the lean body's usage;
+//! each copy moves on its own, and the lean body's transfer words, which name
 //! the twin's code, are written afresh once the copies moved. Optimized
 //! code is freed whenever its baseline body is, and here with it, the
 //! pair judged by its more used copy; only its own exits free it alone
