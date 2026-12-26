@@ -457,4 +457,5 @@ copy.
 | [452](0452-largeinteger-arithmetic-has-no-row-stub.md) | `LargeInteger` arithmetic has no row stub | performance | jit, library | P3 |
 | [453](0453-the-lean-gate-writes-every-generated-input-as-a-file-of-its-own.md) | The lean gate writes every generated input as a file of its own | performance | tooling | P3 |
 | [454](0454-a-body-past-one-mebibyte-of-code-stays-interpreted-on-aarch64.md) | A body past one mebibyte of machine code stays interpreted on AArch64 | performance | jit | P3 |
+| [455](0455-a-baseline-body-that-makes-a-block-is-compiled-twice.md) | A baseline body that makes a block is compiled twice | performance | jit | P3 |
 <!-- end index -->

@@ -20242,6 +20242,9 @@ final measurement, three builds a side, is "What reclamation moved":
 twins cost through the lookup by a code address recovered by the
 lookup's remembered answers ("The code zone").
 
+Open: [issue 455](../issues/0455-a-baseline-body-that-makes-a-block-is-compiled-twice.md),
+one baseline body in place of the lean body and its twin.
+
 ### Tests
 
 - **A seventh stress mode compiles every body at its first entry**, so
