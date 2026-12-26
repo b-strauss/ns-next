@@ -1880,7 +1880,8 @@ Protects:
 
 r[vm.compiler.reach-derived-never-read]
 A body's outer reach and family size are derived from its instructions
-and from whether it is a fallback closure's body, which is written, by the compiler, the image decoder and the embedded code's decoder alike
+and from whether it is a fallback closure's body, which is written, by
+the compiler, the image decoder and the embedded code's decoder alike
 through one constructor, never read from an image or the artifact; the
 embedded code's encoder destructures every type and matches every
 instruction without a wildcard.

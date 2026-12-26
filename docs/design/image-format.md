@@ -956,8 +956,9 @@ body's `argument_count` — nor its home, which `Heap::closure_home` derives
 from the captured frame. A closure of a fallback closure's body, whose code kind
 has a tag of its own (`opcodes::CODE_KIND_FALLBACK_BLOCK`), names its variables
 frame after the captured one, and `verify_closure` holds it to the one the
-runtime would have given it (`VariablesFrameMismatch`). That is a different record shape, so the closure
-body tag 4 is retired (`opcodes::RETIRED_OBJECT_BODIES`) and the record is 6.
+runtime would have given it (`VariablesFrameMismatch`). That is a different
+record shape, so the closure body tag 4 is retired
+(`opcodes::RETIRED_OBJECT_BODIES`) and the record is 6.
 
 **A value cut short keeps its mark.** An instance of a value class whose
 construction was cut short -- its initializer handed `self` out and a
@@ -1423,8 +1424,9 @@ as any other body -- another row's, or another of its own -- is refused
 (`SharedDeclarationCode`;
 `a_body_less_declarations_initializer_named_as_another_body_is_refused`).
 A block it creates needs no such check, since every maker of a block places it
-in the same body (`BlockMakersDisagree`) and no row names a block. `load` reads the text table, when the
-image carries source (`texts::decode`, each text checked against itself),
+in the same body (`BlockMakersDisagree`) and no row names a block. `load` reads
+the text table, when the image carries source (`texts::decode`, each text
+checked against itself),
 then the mixin table (`mixins::read`, which checks the rows and finds the
 trees), then the module section (`modules::decode_modules`), then builds
 the mixins (`mixins::build`, which first holds the texts to the rows, then

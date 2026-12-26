@@ -11435,7 +11435,6 @@ fn closure_world() -> (GraphFixture, decode::DecodedCodeTable) {
 
 /// `closure_world` with the block `foo` creates given.
 fn closure_world_over(block: Rc<CompiledCode>) -> (GraphFixture, decode::DecodedCodeTable) {
-    let (mut interpreter, class) = load(ONE_METHOD);
     // Two registers above the header, so two register fields in a frame.
     let parent = code_with(
         CodeKind::Method,
@@ -11456,9 +11455,17 @@ fn closure_world_over(block: Rc<CompiledCode>) -> (GraphFixture, decode::Decoded
             },
         ],
     );
-    let table = decode::DecodedCodeTable {
-        codes: vec![block, parent.clone()],
-    };
+    world_whose_foo_runs(decode::DecodedCodeTable {
+        codes: vec![block, parent],
+    })
+}
+
+/// A world whose method `foo` runs the last body of `table`.
+fn world_whose_foo_runs(
+    table: decode::DecodedCodeTable,
+) -> (GraphFixture, decode::DecodedCodeTable) {
+    let (mut interpreter, class) = load(ONE_METHOD);
+    let parent = Rc::clone(table.codes.last().expect("the method's body"));
     let mixins = interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
         let doctored = with_method_code(mixin_of(mutator.heap(), class), "foo", parent.clone());
@@ -11798,6 +11805,124 @@ fn an_image_whose_closure_names_a_wrong_variables_frame_is_refused() {
         fixture.decoded(&fallback_over_frames(variables), "decode", |heap, graph| {
             assert_eq!(decode::verify_graph(heap, graph, &table), expected);
         });
+    }
+}
+
+/// The graph of a fallback closure another fallback closure's body made:
+/// the inner closure, object 0, over code 0 of `block_in_a_fallback`, made
+/// by the frame that is object 1 and naming object `variables` as the frame
+/// whose variables it uses; the outer closure, object 2, which that frame
+/// runs; the activation of `foo`, object 3, which made the outer one; and
+/// the module root's records at 4.
+fn fallback_made_by_a_fallback(variables: u32) -> Vec<u8> {
+    let mut writer = encode::Writer::new();
+    graph_counts(&mut writer, 6);
+    let closure = |writer: &mut encode::Writer, code: u32, maker: u32, variables: u32| {
+        writer.write_shipped(CLOSURE_NAME);
+        writer.write_u32(1); // identity hash
+        writer.write_u8(OBJECT_CLOSURE); // object body: Closure
+        writer.write_u32(code);
+        writer.write_u32(maker); // captured frame
+        writer.write_u32(variables); // variables frame
+        writer.write_u16(0); // copying nothing
+    };
+    closure(&mut writer, 0, 1, variables);
+    frame_header(&mut writer, 0);
+    writer.write_u8(FRAME_CLOSURE); // frame kind: a closure...
+    writer.write_u32(2); // ...the outer one
+    runs_body(&mut writer, 1); // code id 1 -- the outer closure's body
+    frame_tail_marked(&mut writer, 0, 1, true, Some(3));
+    closure(&mut writer, 1, 3, 3);
+    frame_header(&mut writer, 0);
+    writer.write_u8(FRAME_METHOD); // frame kind: Method
+    writer.write_u32(0); // selector id 0 -- "foo"
+    writer.write_u8(mixins::access_tag(AccessModifier::Public));
+    runs_body(&mut writer, 2); // code id 2 -- `foo`'s body
+    frame_tail(&mut writer, 0, 2);
+    root_class_records(&mut writer, 4);
+    writer.write_u32(1); // one root...
+    writer.write_u8(VALUE_OBJECT_ID);
+    writer.write_u32(0); // ...the inner closure
+    writer.into_bytes()
+}
+
+/// Where a fallback closure's body made a fallback closure, the variables
+/// frame is the method's, two makers out, and never the maker: a frame of a
+/// fallback closure's body holds none of the variables the inner one names.
+// spec: image.verify.frames
+#[test]
+fn a_fallback_closure_made_by_another_names_the_method_s_frame() {
+    let (mut fixture, table) = world_whose_foo_runs(block_in_a_fallback(1, true));
+    fixture.module_roots = vec![4];
+    for (variables, expected) in [
+        (3, Ok(())),
+        (1, Err(decode::DecodeError::VariablesFrameMismatch)),
+    ] {
+        fixture.decoded(
+            &fallback_made_by_a_fallback(variables),
+            "decode",
+            |heap, graph| {
+                assert_eq!(
+                    decode::verify_graph(heap, graph, &table),
+                    expected,
+                    "naming object {variables}"
+                );
+            },
+        );
+    }
+}
+
+/// A fallback block another one made, kept, written into an image and run
+/// where it is loaded: it reads and writes the method's variable in the
+/// method's frame and the outer block's in the vector it was handed.
+// spec: image.verify.frames
+// spec: vm.compiler.fallback-closure-by-reference
+#[test]
+fn a_kept_fallback_block_of_a_fallback_block_runs_from_an_image() {
+    let (mut interpreter, class) = load(indoc! {"
+        class X = Object new (
+          | kept ::= nil. |
+        ) (
+          public keep = (
+            | count ::= 5. unsure = Unsure new. |
+            unsure ifTrue: [
+              | around ::= 7. |
+              kept:: unsure ifFalse: [
+                around:: around + 1.
+                count:: count + around.
+                count]].
+          )
+          public run = (
+            ^kept value
+          )
+          class Unsure = Object new () (
+            public ifTrue: block = (
+              ^block value
+            )
+            public ifFalse: block = (
+              ^block
+            )
+          )
+        ) : ()
+    "});
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("keep"), &[]),
+        "keep",
+    );
+    let bytes = snapshot_world(&mut interpreter, &class, &[instance]);
+    let mut loaded = image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+    for expected in [13, 22] {
+        let answer = expect_ok(
+            loaded
+                .interpreter
+                .send(&loaded.roots[0], Symbol::intern("run"), &[]),
+            "run",
+        );
+        let answer = loaded
+            .interpreter
+            .enter(|mutator| mutator.fetch(&answer).as_small_integer());
+        assert_eq!(answer, Some(expected));
     }
 }
 
