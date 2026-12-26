@@ -246,7 +246,8 @@ impl CodeIds {
     }
 }
 
-/// Explicit wire tags for `CodeKind` -- never `as u8` on the enum, whose
+/// Explicit wire tags for `CodeKind`, a fallback closure's body's apart
+/// (`opcodes::CODE_KIND_FALLBACK_BLOCK`) -- never `as u8` on the enum, whose
 /// declaration order is not a wire format. The kind opens a code record,
 /// so a record of a retired layout meets a retired tag
 /// (`opcodes::RETIRED_CODE_KIND_TAGS`).
@@ -328,7 +329,11 @@ fn encode_code(
     ids: &CodeIds,
     symbols: &mut symbols::Builder,
 ) -> Result<(), String> {
-    writer.write_u8(code_kind_tag(code.kind));
+    writer.write_u8(if code.stands_in() {
+        CODE_KIND_FALLBACK_BLOCK
+    } else {
+        code_kind_tag(code.kind)
+    });
     // Refused past the argument limit as the decoder refuses it
     // (`decode::check_argument_count`), so that `build` refuses what `load`
     // would. A body past the register ceiling saturates its arity at
@@ -1188,6 +1193,10 @@ impl<'gc> GraphTable<'gc> {
                         heap.closure_captured_frame(object)
                             .map(|frame| Value::object(heap.frame_object(frame))),
                     );
+                    stack.extend(
+                        heap.closure_variables_frame(object)
+                            .map(|frame| Value::object(heap.frame_object(frame))),
+                    );
                     // A closure's home is not walked: it is derived from
                     // the captured frame on both sides of the wire
                     // (`Heap::closure_home`), so it is never a reference of
@@ -1605,6 +1614,9 @@ fn encode_closure_record<'gc>(
     };
     writer.write_u32(context.code_ids.id_of(&code)?);
     writer.write_u32(context.table.frame_id(heap, captured_frame));
+    if let Some(variables_frame) = heap.closure_variables_frame(closure) {
+        writer.write_u32(context.table.frame_id(heap, variables_frame));
+    }
     writer.write_u16(u16_field("closure copied value count", copied.len())?);
     for value in copied {
         encode_value(writer, value, NamePosition::Value, context)?;

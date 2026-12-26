@@ -99,7 +99,8 @@ fn variable(name: &str, depth: u16, place: VariablePlace) -> VariableEntry {
         place,
         copied_by: Box::new([]),
         scope: None,
-        while_its_block_runs: false,
+        block: None,
+        once: false,
     }
 }
 
@@ -466,7 +467,7 @@ fn a_block_s_variables_cover_its_whole_lexical_chain() {
     };
     let block_metadata = collector.take(&block).expect("the block's metadata");
     assert_eq!(
-        block_metadata.variables.to_vec(),
+        visible(&block_metadata),
         vec![
             parameter("b", 0, VariablePlace::Register(0)),
             parameter(
@@ -502,7 +503,7 @@ fn the_innermost_of_a_shadowed_name_comes_first() {
     let block = first_block(&code);
     let block_metadata = collector.take(&block).expect("the block's metadata");
     assert_eq!(
-        block_metadata.variables.to_vec(),
+        visible(&block_metadata),
         vec![
             parameter("t", 0, VariablePlace::Register(0)),
             parameter(
@@ -615,8 +616,20 @@ crate::for_each_lowering! {
     }
 }
 
+/// Every variable a stop shows in a frame of the body: its own, then the
+/// enclosing ones.
+fn visible(metadata: &BodyMetadata) -> Vec<VariableEntry> {
+    let mut entries = metadata.variables.to_vec();
+    entries.extend(metadata.enclosing.list());
+    entries
+}
+
 /// The code `code` and every block it creates.
 fn family(code: &Rc<CompiledCode>, into: &mut Vec<Rc<CompiledCode>>) {
+    // A block several bodies make is one body.
+    if into.iter().any(|body| Rc::ptr_eq(body, code)) {
+        return;
+    }
     into.push(Rc::clone(code));
     for instruction in code.instructions() {
         if let Instruction::MakeClosure { code: block, .. } = instruction {
@@ -708,7 +721,7 @@ fn a_variable_an_enclosing_block_was_handed_is_read_from_that_block() {
         .take(&inner_block)
         .expect("the inner block's metadata");
     assert_eq!(
-        inner_metadata.variables.to_vec(),
+        visible(&inner_metadata),
         vec![
             parameter(
                 "p",
@@ -892,8 +905,7 @@ fn both_lowerings_name_the_same_variables_of_a_block() {
     let (optimized_method, optimized_collector) = collected_under(source, Lowering::Optimized);
     let (reference_method, reference_collector) = collected_under(source, Lowering::Reference);
     let names = |metadata: &BodyMetadata| {
-        metadata
-            .variables
+        visible(metadata)
             .iter()
             .map(|entry| (entry.name, entry.depth))
             .collect::<Vec<_>>()
@@ -932,7 +944,7 @@ fn both_lowerings_name_the_same_variables_of_a_block() {
     // register its declaring body keeps it in.
     let outer = |register: u16| VariablePlace::Outer { hops: 1, register };
     assert_eq!(
-        reference_block.variables.to_vec(),
+        visible(&reference_block),
         vec![
             parameter("b", 0, VariablePlace::Register(0)),
             parameter("p", 1, outer(0)),
@@ -951,7 +963,7 @@ fn both_lowerings_name_the_same_variables_of_a_block() {
     assert_eq!(names(&optimized_inner), names(&reference_inner));
     let twice_out = |register: u16| VariablePlace::Outer { hops: 2, register };
     assert_eq!(
-        reference_inner.variables.to_vec(),
+        visible(&reference_inner),
         vec![
             parameter("c", 0, VariablePlace::Register(0)),
             parameter("b", 1, outer(0)),
@@ -962,9 +974,8 @@ fn both_lowerings_name_the_same_variables_of_a_block() {
     );
     // No block reads `p`, so the optimized inner block reads it where
     // its method declares it, two hops out (decision 10).
-    let parameter = optimized_inner
-        .variables
-        .iter()
+    let parameter = visible(&optimized_inner)
+        .into_iter()
         .find(|entry| entry.name == Symbol::intern("p"))
         .expect("p is named");
     assert_eq!(parameter.place, twice_out(0));

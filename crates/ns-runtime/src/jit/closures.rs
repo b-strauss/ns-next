@@ -143,6 +143,20 @@ impl ClosureRegisters {
     }
 }
 
+/// What a `MakeClosure`'s template reads of the block it makes.
+#[derive(Clone, Copy)]
+pub(super) struct MadeClosure<'block> {
+    /// Whether the frame keeps its registers for the block
+    /// (`CompiledCode::retains_for`).
+    pub(super) retains: bool,
+    /// The registers it copies.
+    pub(super) copied: &'block [u16],
+    /// Whether the block's body stands in for its maker
+    /// (`CompiledCode::stands_in`), so that its closure names a variables
+    /// frame.
+    pub(super) stands_in: bool,
+}
+
 /// `MakeClosure` in a body's twin (`transfer_to_twin` is the lean body's):
 /// `vm::make_closure_into`'s work, with no exit. Its
 /// program counter stored, as the interpreter stores it first; the frame
@@ -152,9 +166,10 @@ impl ClosureRegisters {
 /// header and the body's constants, its code id from the site, every
 /// register nil, then the reified word; `retains_registers` set when the
 /// block reads its creator's registers by reference (`retains`, its
-/// `outer_reach` above 0); then the closure,
+/// `CompiledCode::retains_for`); then the closure,
 /// allocated the same way, of the block's code id, the frame object, the
-/// body's feedback base and the copied values, and its word into
+/// body's feedback base, the copied values and, for a fallback closure's
+/// body, the variables frame (`load_variables_frame`), and its word into
 /// `destination`. Every store into the two objects is a store into an
 /// object the template has just allocated, which takes no barrier
 /// (`allocate_closure_from_registers`, `allocate_frame`); the reified
@@ -164,9 +179,13 @@ impl ClosureRegisters {
 pub(super) fn make_closure(
     body: &mut BodyAssembler,
     destination: u16,
-    retains: bool,
-    copied: &[u16],
+    block: MadeClosure<'_>,
 ) -> Lowering {
+    let MadeClosure {
+        retains,
+        copied,
+        stands_in,
+    } = block;
     let site = body.macro_assembler.take_body_words(SITE_WORDS);
     let registers = ClosureRegisters::of_assembler(&body.macro_assembler);
     #[cfg(debug_assertions)]
@@ -180,7 +199,7 @@ pub(super) fn make_closure(
     if retains {
         retain_registers(body, &registers);
     }
-    allocate_closure(body, site, destination, copied, &registers);
+    allocate_closure(body, site, destination, copied, stands_in, &registers);
     Lowering::Template
 }
 
@@ -638,12 +657,15 @@ fn allocate_closure(
     site: usize,
     destination: u16,
     copied: &[u16],
+    stands_in: bool,
     registers: &ClosureRegisters,
 ) {
     let layout = Heap::machine_layout();
     let divorce = Heap::machine_divorce(body.argument_count);
-    let word_count = 1 + layout.closure_fixed_fields + copied.len();
+    let word_count = 1 + layout.closure_fixed_fields + copied.len() + usize::from(stands_in);
     let feedback_base = body.feedback_base;
+    let argument_count = body.argument_count;
+    let maker_variables = body.variables_frame;
     let ClosureRegisters {
         object,
         header,
@@ -702,20 +724,47 @@ fn allocate_closure(
         field(layout.closure_feedback_base_displacement),
         value,
     );
-    let first_copied = i32::try_from(layout.closure_fixed_fields * 8)
-        .expect("internal: a closure's fixed fields are few")
-        + layout.fields_displacement;
     for (position, register) in copied.iter().enumerate() {
-        let displacement = i32::try_from(position)
-            .ok()
-            .and_then(|position| position.checked_mul(8))
-            .and_then(|bytes| bytes.checked_add(first_copied))
-            .expect("internal: a closure's copied values lie within 2 GiB of its start");
+        let displacement = copied_value_displacement(position);
         // Read as `allocate_closure_from_registers` reads them, the words
         // themselves: a debug build checked each before anything was
         // written (`make_closure`).
         assembler.load(Width::Word64, value, frame_slot(frame, *register));
         assembler.store(Width::Word64, field(displacement), value);
+    }
+    if stands_in {
+        // `Heap::closure_variables_word`: the frame itself, or, in a
+        // fallback closure's body, the variables frame its own closure ends
+        // with. The operand names a closure in such a body, as its role is
+        // a block's.
+        match maker_variables {
+            None => assembler.load(
+                Width::Word64,
+                value,
+                frame_slot(frame, divorce.reified_register),
+            ),
+            Some(displacement) => {
+                assembler.load(
+                    Width::Word64,
+                    value,
+                    frame_slot(frame, Heap::operand_register(argument_count)),
+                );
+                assembler.add(value, roles.object_space);
+                assembler.load(
+                    Width::Word64,
+                    value,
+                    Memory {
+                        base: value,
+                        displacement,
+                    },
+                );
+            }
+        }
+        assembler.store(
+            Width::Word64,
+            field(copied_value_displacement(copied.len())),
+            value,
+        );
     }
     macro_assembler.store_frame_register(destination, object);
     macro_assembler.call_leaf_out_of_line(
@@ -729,6 +778,17 @@ fn allocate_closure(
         object,
         placed,
     );
+}
+
+/// The displacement of a closure's copied value `position` from its offset;
+/// at the count of its copied values, that of the variables frame a
+/// fallback closure ends with (`Heap::closure_variables_frame`).
+pub(super) fn copied_value_displacement(position: usize) -> i32 {
+    let layout = Heap::machine_layout();
+    i32::try_from((layout.closure_fixed_fields + position) * 8)
+        .ok()
+        .and_then(|bytes| bytes.checked_add(layout.fields_displacement))
+        .expect("internal: a closure's copied values lie within 2 GiB of its start")
 }
 
 /// Where the feedback base of each closure `code` makes is moved into a
@@ -1100,7 +1160,10 @@ impl OuterRegisters {
 /// running closure captured -- the own frame when it captured none -- and
 /// every further hop the frame a closure frame's closure captured,
 /// staying where it is at any other frame, as the interpreter's walk
-/// stays.
+/// stays. A fallback closure's body takes one hop, to the variables frame
+/// its closure names. No other body goes out through such a body's frame
+/// (`r[bytecode.verify.outer-locals]`), so no hop has one to leave out of
+/// the count.
 ///
 /// At the frame object reached, a married frame -- its married field a
 /// `SmallInteger`, its activation's header offset -- has the register
@@ -1134,6 +1197,16 @@ pub(super) fn outer_local(
         own_local(&mut body.macro_assembler, index, access, value);
         return Lowering::Template;
     }
+    // An evaluated expression's block goes out through the expression's own
+    // body, past which every captured frame counts (`frame_at_depth`): the
+    // interpreter's walk alone tells the two apart, and no program runs one
+    // often enough to pay for a third walk here.
+    let first_frame = match body.variables_frame {
+        Some(displacement) if depth == 1 => displacement,
+        _ if body.evaluated_block => return Lowering::Exit,
+        Some(_) => unreachable!("internal: a fallback closure's body goes one step out"),
+        None => Heap::machine_layout().closure_captured_frame_displacement,
+    };
     let site = body.macro_assembler.take_body_words(OUTER_SITE_WORDS);
     let registers = OuterRegisters::of_assembler(&body.macro_assembler);
     let layout = Heap::machine_layout();
@@ -1161,7 +1234,8 @@ pub(super) fn outer_local(
     if let OuterAccess::Store { source } = access {
         macro_assembler.load_operand(value, source);
     }
-    // The first hop: the frame the running closure captured.
+    // The first hop: the frame the running closure captured, or the one a
+    // fallback closure's body stands in for.
     macro_assembler.load_operand(frame, closure);
     let assembler = macro_assembler.assembler();
     assembler.add(frame, roles.object_space);
@@ -1170,7 +1244,7 @@ pub(super) fn outer_local(
         frame,
         Memory {
             base: frame,
-            displacement: layout.closure_captured_frame_displacement,
+            displacement: first_frame,
         },
     );
     macro_assembler.jump_unless_object_of_format(frame, layout.frame_format, spare, own);

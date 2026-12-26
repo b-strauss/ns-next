@@ -63,13 +63,14 @@ pub(crate) fn compile_evaluation(
         }
         Lowering::Optimized => compile_optimized(expression, bindings, places, parameters.len()),
     };
+    code.mark_evaluation();
     Rc::new(code)
 }
 
 /// `compile_evaluation` under the optimized lowering: the expression is the
 /// root of its code family, analysed for closure conversion as a method's
 /// body is -- a frame variable is no local of the family, so nothing
-/// copies it -- and lowered as a block's body below one by-reference frame
+/// copies it -- and lowered as a block's body below one frame
 /// scope that stands for the stopped frame. That scope is the outermost,
 /// at position 0, which `Lowerer::frame_variable_access` counts its hops
 /// to; no binding names a local of it, so its key is never looked up.
@@ -85,20 +86,17 @@ fn compile_optimized(
         slot_initializers: Vec::new(),
         statements: &expression.statements,
     };
-    super::lower_family(root, bindings, None, |captures| {
+    super::lower_family(root, bindings, None, |family| {
         let mut lowerer = Lowerer::new(
             CodeKind::Block,
             BodyKey::Root,
             argument_count,
             &expression.temporaries,
             bindings,
-            captures,
+            family,
             false,
             Enclosing {
-                scopes: vec![ScopeKind::Frame {
-                    key: BodyKey::Root,
-                    by_reference: true,
-                }],
+                scopes: vec![ScopeKind::Frame { key: BodyKey::Root }],
                 frame_variables: Some(Rc::clone(&places)),
                 ..Enclosing::default()
             },
@@ -253,7 +251,10 @@ mod tests {
             .expect("the variable");
         match entry.place {
             VariablePlace::Register(register) => register,
-            VariablePlace::Outer { .. } | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
+            VariablePlace::Outer { .. }
+            | VariablePlace::Vector { .. }
+            | VariablePlace::Maker
+            | VariablePlace::Nowhere => {
                 panic!("{name} is not in a register of the frame")
             }
         }

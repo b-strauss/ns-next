@@ -556,6 +556,22 @@ impl CodeKind {
 /// assertion holds it to.
 pub const HEADER_REGISTERS: u16 = 14;
 
+/// What a body is to an expression the debugger evaluates at a stop
+/// (`docs/design/debugger.md`, "Evaluation").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum EvaluationPart {
+    /// Nothing: a body of the program.
+    #[default]
+    None,
+    /// The expression's own body, whose closure's maker is the stopped
+    /// frame. Its steps outward go from maker to maker, the frames of
+    /// fallback closures counted, since an expression names a variable in
+    /// whichever of them the debugger found it.
+    Expression,
+    /// A block the expression creates, at any depth.
+    Block,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledCode {
     pub kind: CodeKind,
@@ -598,11 +614,21 @@ pub struct CompiledCode {
     /// reads and writes only those below it (`image::decode`'s
     /// verification holds an image to both). At most `register_count`.
     pub local_count: u16,
+    /// Whether this is a fallback closure's body: a block of an inlined
+    /// conditional, compiled for the real send the conditional falls back
+    /// to (`CompiledCode::stands_in`; a code kind of its own on both
+    /// wires).
+    stands_in: bool,
     /// How many frames out the deepest by-reference read or write this body
-    /// or a block it creates can reach: `0` for converted code, `1` for a
-    /// fallback closure that reads its own creator's registers, one more per
-    /// level above that. `MakeClosure` marks the creating activation when
-    /// this is non-zero, which is what makes a returning frame keep its
+    /// or a block it creates can reach, no frame that runs a fallback
+    /// closure's body counted: `0` for converted code, `1` for a fallback
+    /// closure that reads the registers of the frame whose variables it
+    /// uses, more only under the reference lowering and in an evaluated
+    /// expression. `MakeClosure` marks the creating activation when
+    /// this is non-zero, unless that activation itself runs a fallback
+    /// closure's body, whose own registers nothing reaches: the frame the
+    /// closure names was marked when it made the outermost fallback
+    /// closure. The mark is what makes a returning frame keep its
     /// registers (`docs/design/execution.md`, "Converted representation").
     /// Derived from the encoding by `from_builder`, never on the wire.
     ///
@@ -683,6 +709,11 @@ pub struct CompiledCode {
     /// embedded shipped code -- and never on any wire. A `Cell` because the
     /// decoders attach a body after it was shared.
     declaration_code: std::cell::Cell<bool>,
+    /// Whether this body belongs to an expression the debugger evaluates,
+    /// and is its own body or a block of it (`EvaluationPart`), marked when
+    /// it is compiled (`compiler::evaluation`). Never on any wire: an
+    /// evaluation's closure has no maker, so no image holds one.
+    evaluation: std::cell::Cell<EvaluationPart>,
     /// Whether this body is compiled to machine code, and where, or how
     /// often it has been entered until it is (`jit::JitSlot`). Never on
     /// any wire: machine code lives in one interpreter's code zone, and a
@@ -696,6 +727,7 @@ pub struct CompiledCode {
 /// written where it is made.
 pub(crate) struct CompiledCodeFields<'code> {
     pub(crate) kind: &'code CodeKind,
+    pub(crate) stands_in: &'code bool,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) body: &'code EncodedBody,
     pub(crate) argument_count: &'code u16,
@@ -721,6 +753,8 @@ pub(crate) struct CompiledCodeFields<'code> {
     pub(crate) register_sets: &'code leftovers::RegisterSets,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) declaration_code: &'code std::cell::Cell<bool>,
+    #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
+    pub(crate) evaluation: &'code std::cell::Cell<EvaluationPart>,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) jit: &'code crate::jit::JitSlot,
 }
@@ -803,8 +837,9 @@ impl CompiledCode {
     ) -> CompiledCode {
         CompiledCode {
             kind,
+            stands_in: false,
             family_size: builder.family_size(),
-            outer_reach: builder.outer_reach(),
+            outer_reach: builder.outer_reach(false),
             addresses_own_slots: builder.addresses_own_slots(),
             body: builder.finish(),
             argument_count,
@@ -820,7 +855,59 @@ impl CompiledCode {
             literal_base_cache: crate::heap::LiteralBaseCache::default(),
             register_sets: leftovers::RegisterSets::default(),
             declaration_code: std::cell::Cell::new(false),
+            evaluation: std::cell::Cell::default(),
             jit: crate::jit::JitSlot::default(),
+        }
+    }
+
+    /// This body as a fallback closure's (`stands_in`), its `outer_reach`
+    /// derived afresh as such a body's is (`outer_reach_of`).
+    pub fn standing_in(mut self) -> CompiledCode {
+        debug_assert_eq!(self.kind, CodeKind::Block);
+        self.stands_in = true;
+        self.outer_reach = self.body.outer_reach(true);
+        self
+    }
+
+    /// Whether this is a fallback closure's body: that of a block of an
+    /// inlined conditional, which runs only when the conditional's
+    /// receiver is no Boolean and stands in for the code the conditional's
+    /// frame holds inline. It declares no variable that another body
+    /// reaches in its registers, so a step outward counts no frame that
+    /// runs one (`Heap::frame_outward`), and its closure names, beside the
+    /// frame that made it, the frame whose variables it uses
+    /// (`Heap::closure_variables_frame`; `docs/design/execution.md`,
+    /// "Fallback blocks").
+    #[inline(always)]
+    pub fn stands_in(&self) -> bool {
+        self.stands_in
+    }
+
+    /// Whether a frame running this body keeps its registers past its
+    /// return for `block`, a block it makes: where that block, or one
+    /// inside it, reads them by reference. A fallback closure's body holds
+    /// no register another body reads (`stands_in`).
+    #[inline(always)]
+    pub(crate) fn retains_for(&self, block: &CompiledCode) -> bool {
+        block.outer_reach > 0 && !self.stands_in
+    }
+
+    /// What this body is to an evaluated expression (`EvaluationPart`).
+    pub(crate) fn evaluation_part(&self) -> EvaluationPart {
+        self.evaluation.get()
+    }
+
+    /// Marks this body as an evaluated expression's own and every block
+    /// created in it as one of its blocks, each visited once.
+    pub(crate) fn mark_evaluation(&self) {
+        self.evaluation.set(EvaluationPart::Expression);
+        let mut pending: Vec<&CompiledCode> = vec![self];
+        while let Some(code) = pending.pop() {
+            for block in code.body.created_blocks() {
+                if block.code.evaluation.replace(EvaluationPart::Block) == EvaluationPart::None {
+                    pending.push(block.code);
+                }
+            }
         }
     }
 
@@ -831,6 +918,7 @@ impl CompiledCode {
     pub(crate) fn fields(&self) -> CompiledCodeFields<'_> {
         let CompiledCode {
             kind,
+            stands_in,
             body,
             argument_count,
             register_count,
@@ -848,10 +936,12 @@ impl CompiledCode {
             literal_base_cache,
             register_sets,
             declaration_code,
+            evaluation,
             jit,
         } = self;
         CompiledCodeFields {
             kind,
+            stands_in,
             body,
             argument_count,
             register_count,
@@ -869,6 +959,7 @@ impl CompiledCode {
             literal_base_cache,
             register_sets,
             declaration_code,
+            evaluation,
             jit,
         }
     }
@@ -1060,10 +1151,43 @@ impl CompiledCode {
 /// `-0.0` -- what the encoding keeps, and what a program can observe.
 impl PartialEq for CompiledCode {
     fn eq(&self, other: &CompiledCode) -> bool {
+        self.equals(other, &mut ComparedBodies::default())
+    }
+}
+
+/// The pairs of bodies a comparison has met, by their addresses: a block's
+/// body with several makers is compared once for each pair it stands in,
+/// not once for each path of makers to it, of which there may be
+/// exponentially many. A pair met again while its comparison still runs
+/// cannot be, since no body holds itself; one that differed ends the
+/// comparison with `false`.
+#[derive(Default)]
+struct ComparedBodies {
+    met: std::collections::HashSet<(usize, usize)>,
+}
+
+impl ComparedBodies {
+    /// Whether the bodies `left` and `right` are alike by `compare`,
+    /// asked only where they have not been compared before.
+    fn alike(
+        &mut self,
+        left: &CompiledCode,
+        right: &CompiledCode,
+        compare: impl FnOnce(&CompiledCode, &CompiledCode, &mut ComparedBodies) -> bool,
+    ) -> bool {
+        let address = |code: &CompiledCode| std::ptr::from_ref(code).addr();
+        !self.met.insert((address(left), address(right))) || compare(left, right, self)
+    }
+}
+
+impl CompiledCode {
+    /// `==`, the blocks' bodies compared once a pair (`ComparedBodies`).
+    fn equals(&self, other: &CompiledCode, compared: &mut ComparedBodies) -> bool {
         // Destructured, so that a field added to `CompiledCode` must be
         // decided here.
         let CompiledCode {
             kind,
+            stands_in,
             body: _,
             argument_count,
             register_count,
@@ -1085,10 +1209,13 @@ impl PartialEq for CompiledCode {
             // body: a body compiled alone and the same body attached to a
             // body-less mixin mean the same instructions.
             declaration_code: _,
+            // Who runs the body, not the body.
+            evaluation: _,
             // Whether this interpreter has compiled the body, not the body.
             jit: _,
         } = self;
         *kind == other.kind
+            && *stands_in == other.stands_in
             && *argument_count == other.argument_count
             && *register_count == other.register_count
             && *statement_program_counter == other.statement_program_counter
@@ -1103,8 +1230,15 @@ impl PartialEq for CompiledCode {
             && *source == other.source
             && self.instruction_count() == other.instruction_count()
             && (0..self.instruction_count()).all(|index| {
-                self.instruction(index)
-                    .is_identical_to(&other.instruction(index))
+                instructions_alike(
+                    &self.instruction(index),
+                    &other.instruction(index),
+                    &mut |own, others| {
+                        compared.alike(own, others, |own, others, compared| {
+                            own.equals(others, compared)
+                        })
+                    },
+                )
             })
     }
 }
@@ -1121,12 +1255,23 @@ impl PartialEq for CompiledCode {
 /// is is decided by the instructions compared anyway.
 ///
 /// Recursive along the blocks' nesting, no deeper than `again`'s, which
-/// the parser bounds: `again` is always compiled from parsed text.
+/// the parser bounds: `again` is always compiled from parsed text. A body
+/// with several makers is compared once for each body of the other side it
+/// stands beside (`ComparedBodies`).
 pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bool {
+    bodies_compile_alike(running, again, &mut ComparedBodies::default())
+}
+
+fn bodies_compile_alike(
+    running: &CompiledCode,
+    again: &CompiledCode,
+    compared: &mut ComparedBodies,
+) -> bool {
     // Destructured, so that a field added to `CompiledCode` must be
     // decided here.
     let CompiledCode {
         kind,
+        stands_in,
         body: _,
         argument_count,
         register_count,
@@ -1145,9 +1290,11 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         literal_base_cache: _,
         register_sets: _,
         declaration_code: _,
+        evaluation: _,
         jit: _,
     } = running;
     *kind == again.kind
+        && *stands_in == again.stands_in
         && *argument_count == again.argument_count
         && *register_count == again.register_count
         && *statement_program_counter == again.statement_program_counter
@@ -1162,12 +1309,23 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         && *inlined_lifetimes == again.inlined_lifetimes
         && running.instruction_count() == again.instruction_count()
         && (0..running.instruction_count())
-            .all(|index| instructions_alike(&running.instruction(index), &again.instruction(index)))
+            .all(|index| {
+                instructions_alike(
+                    &running.instruction(index),
+                    &again.instruction(index),
+                    &mut |running, again| compared.alike(running, again, bodies_compile_alike),
+                )
+            })
 }
 
-/// `compiles_alike` for one instruction: a `MakeClosure` by its fields and
-/// its block compiled alike, every other instruction identical.
-fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
+/// Whether two instructions are the same: a `MakeClosure` by its fields and
+/// its block's bodies as `bodies_alike` compares them, every other
+/// instruction identical.
+fn instructions_alike(
+    running: &Instruction,
+    again: &Instruction,
+    bodies_alike: &mut impl FnMut(&CompiledCode, &CompiledCode) -> bool,
+) -> bool {
     match (running, again) {
         (
             Instruction::MakeClosure {
@@ -1186,7 +1344,7 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
             running_destination == again_destination
                 && running_parameters == again_parameters
                 && running_copied == again_copied
-                && compiles_alike(running_code, again_code)
+                && bodies_alike(running_code, again_code)
         }
         _ => running.is_identical_to(again),
     }
@@ -1629,8 +1787,21 @@ pub(crate) fn family_size_of(instructions: &[Instruction]) -> u32 {
         .unwrap_or(0)
 }
 
+/// How far `block` reaches out of the frame of the body that makes it, a
+/// body that `stands_in` or not (`outer_reach_of`).
+pub(crate) fn reach_through(block: &CompiledCode, stands_in: bool) -> u16 {
+    if stands_in {
+        block.outer_reach
+    } else {
+        block.outer_reach.saturating_sub(1)
+    }
+}
+
 /// A body's `outer_reach`. A nested block's reach counts one level less from
-/// here: the frame it reaches through is the one this body creates. The
+/// here: the frame it reaches through is the one this body creates -- unless
+/// the body `stands_in`, a fallback closure's, whose frame no step outward
+/// counts, so that a block it makes reaches as far from it as from the
+/// block itself (`CompiledCode::stands_in`). The
 /// compiler and the decoder both derive a body's through
 /// `CompiledCode::from_builder`, off the encoding: `compact`'s
 /// `narrow_outer_reach` for an eight-byte slot, this function for the wide
@@ -1644,13 +1815,13 @@ pub(crate) fn family_size_of(instructions: &[Instruction]) -> u32 {
 /// creating activation: the frame would lose its registers when it returns,
 /// and every read through it would answer `nil` without a word
 /// (`docs/design/execution.md`, "The divorce").
-pub(crate) fn outer_reach_of(instructions: &[Instruction]) -> u16 {
+pub(crate) fn outer_reach_of(instructions: &[Instruction], stands_in: bool) -> u16 {
     instructions
         .iter()
         .map(|instruction| match instruction {
             Instruction::LoadOuterLocal { depth, .. }
             | Instruction::StoreOuterLocal { depth, .. } => *depth,
-            Instruction::MakeClosure { code, .. } => code.outer_reach.saturating_sub(1),
+            Instruction::MakeClosure { code, .. } => reach_through(code, stands_in),
             Instruction::LoadLiteral { .. }
             | Instruction::LoadSelf { .. }
             | Instruction::LoadEnclosingObject { .. }
@@ -2040,8 +2211,25 @@ pub fn disassemble(code: &CompiledCode, name: &str) -> String {
 /// instruction is never marked: a mark names the body it was taken in.
 pub fn disassemble_marked(code: &CompiledCode, name: &str, mark: Option<u32>) -> String {
     let mut out = String::new();
-    write_code(&mut out, code, name, 0, mark);
+    let mut listed = std::collections::HashSet::new();
+    write_code(&mut out, code, name, 0, mark, &mut listed);
     out
+}
+
+/// The line a listing writes under a `MakeClosure` in place of a block's
+/// body it lists already, under an earlier one -- a block of a
+/// conditional's arm, which the conditional's frame and its fallback
+/// closure both make: each body once, since the ways from the root to one
+/// may be exponentially many. It is the line above the body's instructions
+/// (`body_line`), saying so.
+pub fn listed_already_line(
+    kind: &str,
+    name: &str,
+    argument_count: u16,
+    register_count: u16,
+) -> String {
+    let line = body_line(kind, name, argument_count, register_count);
+    format!("{line} listed above")
 }
 
 /// How many columns deeper than its maker's lines a block's lines stand
@@ -2052,7 +2240,14 @@ pub const BLOCK_INDENT: usize = 8;
 /// instructions.
 pub const BLOCK_NAME: &str = "block";
 
-fn write_code(out: &mut String, code: &CompiledCode, name: &str, indent: usize, mark: Option<u32>) {
+fn write_code(
+    out: &mut String,
+    code: &CompiledCode,
+    name: &str,
+    indent: usize,
+    mark: Option<u32>,
+    listed_bodies: &mut std::collections::HashSet<usize>,
+) {
     use std::fmt::Write;
     let pad = " ".repeat(indent);
     let head = body_line(
@@ -2067,7 +2262,19 @@ fn write_code(out: &mut String, code: &CompiledCode, name: &str, indent: usize, 
         let line = listed_line(index, statement, &text, mark == Some(index));
         writeln!(out, "{pad}{line}").expect("writing to a String cannot fail");
         if let Instruction::MakeClosure { code: block, .. } = instruction {
-            write_code(out, block, BLOCK_NAME, indent + BLOCK_INDENT, None);
+            let indent = indent + BLOCK_INDENT;
+            if listed_bodies.insert(Rc::as_ptr(block).addr()) {
+                write_code(out, block, BLOCK_NAME, indent, None, listed_bodies);
+            } else {
+                let pad = " ".repeat(indent);
+                let line = listed_already_line(
+                    block.kind.word(),
+                    BLOCK_NAME,
+                    block.argument_count,
+                    block.register_count,
+                );
+                writeln!(out, "{pad}{line}").expect("writing to a String cannot fail");
+            }
         }
     }
 }
@@ -2548,34 +2755,87 @@ mod tests {
             },
             Instruction::ImplicitReturn { register: 0 },
         ];
-        assert_eq!(outer_reach_of(&creating), 1);
+        assert_eq!(outer_reach_of(&creating, false), 1);
 
         let converted = make(0, vec![Instruction::ImplicitReturn { register: 0 }]);
         assert_eq!(
-            outer_reach_of(&[
-                Instruction::MakeClosure {
-                    destination: 0,
-                    parameters: Rc::new(vec![]),
-                    code: converted,
-                    copied: Vec::new(),
-                },
-                Instruction::ImplicitReturn { register: 0 },
-            ]),
+            outer_reach_of(
+                &[
+                    Instruction::MakeClosure {
+                        destination: 0,
+                        parameters: Rc::new(vec![]),
+                        code: converted,
+                        copied: Vec::new(),
+                    },
+                    Instruction::ImplicitReturn { register: 0 },
+                ],
+                false
+            ),
             0,
             "a block that reaches nothing outer leaves its creator unmarked"
         );
 
         assert_eq!(
-            outer_reach_of(&[
-                Instruction::StoreOuterLocal {
-                    source: 0,
-                    depth: 1,
-                    index: 0,
-                },
-                Instruction::ImplicitReturn { register: 0 },
-            ]),
+            outer_reach_of(
+                &[
+                    Instruction::StoreOuterLocal {
+                        source: 0,
+                        depth: 1,
+                        index: 0,
+                    },
+                    Instruction::ImplicitReturn { register: 0 },
+                ],
+                false
+            ),
             1
         );
+    }
+
+    /// A fallback closure's body hands a block's reach on undiminished: no
+    /// step outward counts its own frame.
+    // spec: vm.activation.outer-reach
+    #[test]
+    fn a_fallback_body_passes_a_blocks_reach_on() {
+        let reading = |depth| {
+            CompiledCode::new(
+                CodeKind::Block,
+                vec![
+                    Instruction::LoadOuterLocal {
+                        destination: 14,
+                        depth,
+                        index: 0,
+                    },
+                    Instruction::ImplicitReturn { register: 14 },
+                ],
+                0,
+                15,
+                0,
+                Vec::new(),
+                Span::new(0, 0),
+            )
+        };
+        let making = |code| {
+            CompiledCode::new(
+                CodeKind::Block,
+                vec![
+                    Instruction::MakeClosure {
+                        destination: 14,
+                        parameters: Rc::new(Vec::new()),
+                        code: Rc::new(code),
+                        copied: Vec::new(),
+                    },
+                    Instruction::ImplicitReturn { register: 14 },
+                ],
+                0,
+                15,
+                0,
+                Vec::new(),
+                Span::new(0, 0),
+            )
+        };
+        let nested = making(reading(1).standing_in());
+        assert_eq!(nested.outer_reach, 0);
+        assert_eq!(nested.standing_in().outer_reach, 1);
     }
 
     fn code_of(instructions: Vec<Instruction>) -> CompiledCode {
@@ -2666,7 +2926,7 @@ mod tests {
             "SendMirror r3 <- r1 #string:concatenate:ifFail: (r2, r4 <- r0) else -> 4"
         );
         assert_eq!(instruction.call_site(), None);
-        assert_eq!(outer_reach_of(&[instruction]), 0);
+        assert_eq!(outer_reach_of(&[instruction], false), 0);
     }
 
     /// The instructions of a compiled `new` disassemble as their names and

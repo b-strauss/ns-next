@@ -1338,6 +1338,10 @@ fn bodies_of(
     use crate::mixin::{MethodEntry, Mixin};
 
     fn collect(code: &Rc<CompiledCode>, into: &mut Vec<Rc<CompiledCode>>) {
+        // A block several bodies make is one body.
+        if into.iter().any(|body| Rc::ptr_eq(body, code)) {
+            return;
+        }
         for instruction in code.instructions() {
             if let Instruction::MakeClosure { code: block, .. } = instruction {
                 collect(&block, into);

@@ -1629,33 +1629,30 @@ fn patch_method(
         }
     }
     mutator.heap.code_id(code);
-    let level = Cache::level(mutator, mixin);
-    let metadata_of = |body: &Rc<CompiledCode>| {
-        level
-            .iter()
-            .find(|(held, _)| Rc::ptr_eq(held, body))
-            .and_then(|(_, metadata)| metadata.clone())
-    };
+    let described: HashSet<usize, IdentityBuildHasher> = Cache::level(mutator, mixin)
+        .iter()
+        .filter(|(_, metadata)| metadata.is_some())
+        .map(|(body, _)| address(body))
+        .collect();
+    // Each block once, however many bodies make it.
     let mut pending: Vec<Rc<CompiledCode>> = vec![Rc::clone(code)];
-    let mut walked: Vec<Rc<CompiledCode>> = Vec::new();
+    let mut walked: HashSet<usize, IdentityBuildHasher> = HashSet::default();
     while let Some(body) = pending.pop() {
-        if walked.iter().any(|held| Rc::ptr_eq(held, &body)) {
+        if !walked.insert(address(&body)) {
             continue;
         }
-        walked.push(Rc::clone(&body));
-        let Some(metadata) = metadata_of(&body) else {
-            continue;
-        };
-        for block in inlined_blocks(&body, &metadata) {
-            for (index, instruction) in block.instructions().iter().enumerate() {
+        if !Rc::ptr_eq(&body, code) {
+            for (index, instruction) in body.instructions().iter().enumerate() {
                 if matches!(instruction, Instruction::NonLocalReturn { .. }) {
                     mutator
                         .breakpoints
-                        .add(&block, index, PatchKind::Exit(id), None);
-                    mutator.heap.code_id(&block);
+                        .add(&body, index, PatchKind::Exit(id), None);
+                    mutator.heap.code_id(&body);
                 }
             }
-            pending.push(block);
+        }
+        if described.contains(&address(&body)) {
+            pending.extend(inlined_blocks(&body));
         }
     }
 }

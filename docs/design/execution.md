@@ -199,7 +199,7 @@ from the method that declares `n` still goes on writing `n`
 than through the frame.
 
 Two things still read an enclosing activation's registers **by reference**,
-through `captured_frame`: the reference lowering, which keeps the by-reference
+through the frame a closure names: the reference lowering, which keeps the by-reference
 model as the oracle the conversion is checked against, and the fallback closure
 an inlined `ifTrue:` sends when its receiver is not a Boolean ("Fallback
 blocks" below). So a reified frame keeps its registers when its activation
@@ -484,7 +484,7 @@ pub struct ActivationReference {
   wrote (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`) and the
   view of a frame machine code pops while it is divorced
   (`Heap::view_machine_frame`); an outer local's access, which goes to the
-  captured frame and walks nothing (`interpreter/locals.rs`); and the running
+  frame the closure names and walks nothing (`interpreter/locals.rs`); and the running
   activation the run loop holds (`Heap::top_activation`).
 - **Two handle types, not one tagged handle**
   (`r[vm.handle.activation-never-stored]`). `ActivationReference` names a live
@@ -11488,28 +11488,57 @@ fallback is `SignalNonBoolean`, with no closure.
 A fallback closure can outlive the statement that made it — a non-Boolean
 receiver's `ifTrue:` may keep the block and run it later — so treating it as a
 converted block would put every variable written in any `ifTrue:` branch into a
-vector (rule 1), captured or not. Instead **a fallback closure, and every block
-nested in it, keeps the by-reference model**
-(`r[vm.compiler.fallback-closure-by-reference]`): it reads and writes through
-`LoadOuterLocal`/`StoreOuterLocal`, reaching the registers of the frame whose
-common path it stands in for — that frame's own locals, its copied-value
-registers, and, for a vector variable, its vector register followed by
-`LoadVector`/`StoreVector`. Because such a closure can write a local of that
+vector (rule 1), captured or not. Instead **a fallback closure keeps the
+by-reference model** (`r[vm.compiler.fallback-closure-by-reference]`): it reads
+and writes through `LoadOuterLocal`/`StoreOuterLocal`, reaching the registers of
+the frame whose common path it stands in for — that frame's own locals, its
+copied-value registers, and, for a vector variable, its vector register followed
+by `LoadVector`/`StoreVector`. Because such a closure can write a local of that
 frame at any later time, rule 4 counts its writes as after every capture: a
 variable written in an inlinable branch goes into the vector only when a real
 block also captures it. The common path pays nothing; the fallback pays only
 when it runs.
 
-`lower_fallback_send` is the one place this is decided: it sets the `Lowerer`'s
-`blocks_by_reference` around the fallback send, so every block literal lowered
-underneath it — the fallback closure itself and anything nested in it — gets a
-by-reference `Layout` (no vector of its own, every local of its frames in the
-register its resolver index names, and as copied values only the temporaries
-of inlined blocks around it, below) instead of a converted one. So the two lowerings of
-one literal differ in more than where they sit:
-`a_real_block_nested_in_an_inlined_block_is_converted_and_its_fallback_copy_is_not`
-(`compiler/lower.rs`) pins both halves of one literal, the converted one
-reading a copied register and the fallback one a `LoadOuterLocal` at depth 2.
+**One body a block literal.** A conditional in a fallback closure's block has a
+fallback closure of its own, which the frame and the outer fallback closure can
+both make. It is one body all the same, because nothing in it depends on which
+of them made it:
+
+- A fallback closure's body (`CompiledCode::stands_in`) lowers its block as the
+  frame does, inlined into itself (`Lowerer::lower_arm`), with the block's
+  temporaries in its own registers. A real block in it is converted, handed the
+  same variables in the same order as the frame hands it; a value only the frame
+  has is loaded by `LoadOuterLocal` first (`Lowerer::hand_over`).
+- Its closure names two frames: the one that made it, `captured_frame`, by which
+  the debugger and the unwinder follow the makers, and its **variables frame**
+  (`Heap::closure_variables_frame`), the last word of a closure that has one: the
+  maker, or, where the maker runs a fallback closure's body itself, that body's
+  own variables frame. So a variable is one step out however many fallback
+  closures lie between. A step out counts no frame that runs such a body
+  (`Heap::frame_outward`).
+- The temporaries of an inlined block around it that it needs it is handed as
+  values, as before ("Inlined blocks with temporaries", below).
+
+`Lowerer::lower_block_literal` lowers a literal where the family first makes it
+and keeps the body (`lower::Family`); every later maker's `MakeClosure` names the
+kept one. A body past a compiler limit takes what it lowered first with it, the
+call sites' numbers and the debugger's tables included (`Family::forget_since`).
+So a family has one body a literal, and since each fallback closure lowers what
+is nested in its block once more, the work of a compile and its instructions are
+at most the source times the depth its blocks nest to, which the parser bounds by
+128. `every_maker_of_a_literal_makes_the_same_body` (`compiler/shared_literals.rs`)
+lowers each literal again at every maker, over every golden, benchmark and
+shipped module, and compares; `nested_conditionals_compile_one_body_a_literal`
+and `many_literals_and_many_variables_compile_in_linear_steps` count the
+lowering's steps. Every walk over the bodies a body makes visits a shared one
+once.
+
+Rejected: naming the method's frame *instead of* the maker's, by which the
+debugger's step over a nested conditional would no longer find the inner block
+through its maker (`debugger::stepping::takes`); and one body that reaches the
+frame through the makers between, which counts one more step at each level and
+so is another body for each way to it: `(a and: [(b g: a) or: [...]])` nested ten
+deep compiled to 1,048,576 bodies.
 
 Rejected: converting fallback closures like any other block (a vector for every
 variable any branch writes), and sending `mustBeBoolean` on a conditional's
@@ -11531,9 +11560,7 @@ fallback ran; that is not built ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
 its plan's Task 24a).
 
-Open: [issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
-nested inlined conditionals compile to code that doubles with each level;
-[issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
+Open: [issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
 a fallback closure reloads its scope's indirection vector on every
 access.
 
@@ -11752,8 +11779,8 @@ adding the reading body's distance from that frame.
   `StoreVector { vector, index, source }`: a vector variable's read and write —
   the method through its own vector register, a block through its copy of it.
 - `MakeClosure` carries `copied: Vec<u16>`, the registers whose values go into
-  the closure. The reference lowering always emits an empty list, and so does
-  the optimized one for a fallback closure.
+  the closure. The reference lowering always emits an empty list; the optimized
+  one hands a fallback closure only temporaries of inlined blocks around it.
 
 The optimized lowering emits `LoadOuterLocal` and `StoreOuterLocal` only inside
 fallback closures ("Fallback blocks"); everywhere else they remain the
@@ -11773,25 +11800,31 @@ file writes nothing above it.
 
 **A closure object is three fixed fields and its copied values**: its code
 id, its captured frame and its feedback base, then the copied values inline
+-- and, in a fallback closure, its variables frame after them ("Fallback
+blocks", above) --
 ([object-model.md](object-model.md), "The object layout"), 56 bytes with its
 slot and nothing copied. It holds nothing that duplicates what is already
 held: not the block's parameter names, whose only use was their count, which
 the block code's `argument_count` already is and which
 `Heap::closure_parameter_count` reads from there; and not its `home`, which
 the captured frame determines (`Heap::closure_home`, above). `trace_block`
-traces the captured frame and the copied values, never the two numbers.
+traces the captured frame, the copied values and the variables frame, never the
+two numbers.
 
 **The divorce.** Whether a returning frame keeps its registers is decided per
 activation, at run time. `CompiledCode` carries `outer_reach`, a **depth**,
 not a flag (`r[vm.activation.outer-reach]`): `bytecode::outer_reach_of` takes
 the maximum of the body's own `LoadOuterLocal`/`StoreOuterLocal` depths and of
-each nested `MakeClosure`'s block reach minus one. So it is 0 for converted
-code, 1 for a body that creates a fallback closure reading its own registers,
-and one more per level above that. It is computed when the code is built, by
+each nested `MakeClosure`'s block reach minus one -- or the whole of it in a
+fallback closure's body, whose frame is no step on the way out. So it is 0 for
+converted code but for a fallback closure's body, which goes one step out, and 1
+for a body that creates one; only the reference lowering's blocks reach further.
+It is computed when the code is built, by
 the compiler and by the decoder alike, and is not on the wire.
 
 `MakeClosure` calls `Heap::retain_registers` on the creating activation when
-the block it creates has a non-zero reach, and `pop_activation` copies a
+the block it creates has a non-zero reach and the activation runs no fallback
+closure's body, which nothing reaches (`CompiledCode::retains_for`), and `pop_activation` copies a
 reified frame's registers out only for an entry so marked. A depth rather than
 a flag is what keeps the chain unbroken through nesting: a closure that reaches
 two frames out gives the body that creates it a reach of 1, so that body's own
@@ -11841,6 +11874,9 @@ The decoder's verification, before any decoded code runs:
   registers beside its destination);
 - a `MakeClosure`'s `copied.len()` equals its block's `copied_count`
   (`CopiedCountMismatch`, raised from `lexical_parents`);
+- every maker of a block places it in the same body, a fallback closure's body
+  counting as the one it stands in for (`BlockMakersDisagree`), and an outer
+  local goes out through none of the latter (`OuterLocalPastAFallback`);
 - a closure record's copied values number its code's `copied_count` (the same
   error, raised from `decode_closure_record`, before any value is read);
 - `argument_count + copied_count` does not exceed `register_count`
@@ -11883,10 +11919,10 @@ reach a local's register is the rule's (`r[vm.compiler.value-register]`).
 So the question is now asked **per register**, not per expression class.
 `a_send_can_write(register)` is the whole of "a send runs user code that can
 write this local": true only for a named local of this body that the analysis's
-`branch_assigned` marks and whose `Place` is a `Register`. In a by-reference
-body — a fallback closure, or a real block nested in one — it is true for every
-writable register, the conservative branch, since every closure nested in such
-a body reaches this frame by reference. `writes_register(expression, register,
+`branch_assigned` marks and whose `Place` is a `Register`. In a fallback
+closure's body it is true for none: the closures it makes reach the frame it
+stands in for, never its own registers, and that frame's variables it loads
+into a scratch register at each read. `writes_register(expression, register,
 inlined_depth)` walks the expression without descending into real block
 literals: an assignment writes the register when its value expression does,
 when its target resolves to that register in this frame, or when its target is
@@ -11969,10 +12005,9 @@ answers, and so would not survive the reference lowering's removal:
 - `a_fallback_closure_writes_a_local_a_send_reads.ns`, the run-time case
   `a_send_can_write` exists for ("Fewer protective copies" above);
 - `a_block_in_a_fallback_closure_outlives_its_method.ns`, a real block *inside*
-  a fallback closure reading a method local two frames out, evaluated after the
-  method has returned: what `outer_reach_of`'s folding of a nested
-  `MakeClosure` is for, and the only golden in which the method's frame is
-  marked by nothing but that folding;
+  a fallback closure reading a method local, evaluated after the method has
+  returned: the fallback closure hands it the value it loads out of the method's
+  frame;
 - `a_blocks_own_registers_and_vector.ns`, a block whose layout has all three
   summands of `vector_register = arguments + copied + temporaries` non-zero,
   and rule 3 applied to a block's own local rather than a method's;
@@ -20492,6 +20527,12 @@ AArch64's speed is unmeasured.
   registers by reference, its writes count as after every capture, and the
   divorce copy is decided per activation by whether it created such a
   closure — so the common path pays nothing and inlining stays unobservable.
+- **A block literal has one body, and a fallback closure names two frames**
+  (decided with the user 2026-12-24, "Fallback blocks"): the frame that made
+  it and the one whose variables it uses, one step out from any nesting, so
+  that every maker of a literal makes the same body and code grows with the
+  source and its depth. Naming only the second was rejected, since the
+  debugger finds a block through its maker.
 - **A send's own callee lies on its sender's argument slots** (decided
   with the user on 2026-10-24, "Overlapping register windows"): Cog's
   layout, the arguments, then the header, then the other registers, the

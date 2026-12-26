@@ -697,7 +697,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Report, String> {
     // numbered it. `number_call_site_families` needs only `lexical_parents`
     // to succeed, a strictly weaker precondition than the rest of
     // `verify_code_table` -- but it is still a precondition a hostile file
-    // can fail (`SharedBlockBody`, `ClosureArityMismatch`, `WrongCodeKind`),
+    // can fail (`BlockMakersDisagree`, `ClosureArityMismatch`, `WrongCodeKind`),
     // and `inspect` exists to report on exactly the files that fail
     // verification. So a numbering failure is caught here, not propagated:
     // the rest of the report (mixins, graph, every other section) still

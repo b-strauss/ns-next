@@ -150,7 +150,7 @@ assignment's value.
   block literals nest again. `copied` names the registers of *this* body whose
   values the new closure is handed, in the order the block's own registers take
   them ([execution.md](execution.md), "Closure conversion"); it is empty under
-  the reference lowering and for a fallback closure. `captured_frame` is a
+  the reference lowering. `captured_frame` is a
   run-time value the VM supplies from its current activation, never an operand,
   and a closure's `home` is derived from it rather than stored.
 - `MakeVector { destination, size }`, `LoadVector { destination, vector, index }`
@@ -452,11 +452,11 @@ longer a register index, so `Layout` (`compiler/lower.rs`) is the one place
 that maps one to the other: `local_register` pushes every temporary up by the
 header's numbers and the copied count, and a local the capture analysis put
 in the vector keeps its resolver index while its register simply stays nil,
-so every `Binding` stays valid. A fallback closure and anything nested in it
-get a by-reference `Layout` instead — no copied values, no vector, every local
-in the register its resolver index names, a temporary's past the header's
-numbers — because such a closure reaches the frame whose common path it
-stands in for by reference.
+so every `Binding` stays valid. A fallback closure's body has a `Layout` of
+that kind too, of nothing but the values it is handed and the inlined blocks it
+lowers: every other variable it reaches by reference, in the register the
+layout of the frame it stands in for gives it
+([execution.md](execution.md), "Fallback blocks").
 
 **Every register above a send's argument slots is dead when the send
 executes** (`r[vm.compiler.argument-slots-top-live-registers]`,
@@ -1630,13 +1630,13 @@ reserves anything for it ([image-format.md](image-format.md),
 
 The instruction limit keeps every instruction index, jump target and table
 index within 20 bits, and it bounds the work of every pass over one body. It
-does not bound the code of a nested inlined conditional. That conditional's
-fallback closure compiles its blocks again, which multiplies the bodies and
-call sites of one code family with each level of nesting, but each body
-stays small: about 17 instructions in the ten-deep construct of
-[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md).
-So a small source can compile to a family of a million
-bodies that no limit on one body refuses. With the argument limit, an
+does not bound the code of a family. That is bounded by the source and its
+nesting: each block literal has one body, which every fallback closure around it
+shares, and a fallback closure's body lowers what is nested in its block once
+more, so a family's instructions are at most those of its source times the depth
+its blocks nest to, at most 128 ([execution.md](execution.md), "Fallback
+blocks"). Sixty nested conditionals of about 1,440 bytes compile to 121 bodies of
+80,000 instructions. With the argument limit, an
 argument count fits a byte, and every program that compiles can be
 packaged. The clause limit
 replaces the two ceilings that existed before it: the class object's
@@ -1648,10 +1648,7 @@ the resolver's limit of 1,024 `<:` clauses has no rule in the language
 chapters;
 [issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
 a valid method whose body is one long chain of messages aborts `ns-next
-run`;
-[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
-nested inlined conditionals compile to code that doubles with each
-level.
+run`.
 
 ## Reading the output
 

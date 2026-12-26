@@ -53,7 +53,7 @@ fn access_name(access: AccessModifier) -> &'static str {
 
 /// The prefixes of `opcodes.rs`'s tags that the bytecode chapter's table
 /// gives, not this one.
-const BYTECODE_PREFIXES: [&str; 2] = ["OPCODE_", "LITERAL_"];
+const BYTECODE_PREFIXES: [&str; 3] = ["OPCODE_", "LITERAL_", "CODE_KIND_"];
 
 /// The space whose prefix `constant` begins with, and the name the table
 /// gives it there: the rest of the constant's name, in kebab case.

@@ -8995,6 +8995,12 @@ fn optimized_metadata(
         }));
     }
     let mut notes_retained = false;
+    let root = optimized
+        .scopes
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|root| heap.code(root.code_id))
+        .ok_or(Refusal::Unassembled(None))?;
     // A block naming the copy's own registers by reference has its frame
     // note that it made it.
     for block in &optimized.eliminated {
@@ -9003,7 +9009,7 @@ fn optimized_metadata(
             "internal: a copy keeps the bodies of its blocks named"
         );
         let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
-        notes_retained |= code.outer_reach > 0 && block.home == optimizing::graph::ScopeId::ROOT;
+        notes_retained |= block.home == optimizing::graph::ScopeId::ROOT && root.retains_for(&code);
     }
     Ok(Rc::new(OptimizedMetadata {
         descriptions: std::mem::take(&mut optimized.descriptions),
@@ -16738,6 +16744,10 @@ mod cross_assembly_tests {
     type Body = (Rc<CompiledCode>, Option<Rc<MixinMethod>>);
 
     fn collect(code: &Rc<CompiledCode>, method: Option<&Rc<MixinMethod>>, into: &mut Vec<Body>) {
+        // A block several bodies make is one body.
+        if into.iter().any(|(body, _)| Rc::ptr_eq(body, code)) {
+            return;
+        }
         for instruction in code.instructions() {
             if let Instruction::MakeClosure { code: block, .. } = instruction {
                 collect(&block, None, into);

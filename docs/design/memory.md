@@ -1003,7 +1003,8 @@ check").
 - Every object in the space, by its format: its class word; an instance's or
   an array's fields; a `WeakArray`'s slots and an `Ephemeron`'s fields,
   every one forwarded but traced for liveness only as "Weak references"
-  says; a closure's captured frame and its copied values, never its code id
+  says; a closure's captured frame, its copied values and a fallback
+  closure's variables frame, never its code id
   or feedback base; a class object's enclosing object, declaring class,
   superclass, for a metaclass its class (`this_class`), and its value-class
   refusal, never its builtin tag, applied clause or application, which are

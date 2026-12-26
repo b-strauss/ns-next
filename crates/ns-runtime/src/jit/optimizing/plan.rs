@@ -1751,12 +1751,20 @@ impl<'tree> Planner<'tree> {
     /// returns from its home as a jump, which neither can be past the
     /// compile. Nothing else of a block keeps it out.
     fn reaches_past_the_compile(&self, block: BlockKey, snapshot: &Snapshot) -> bool {
-        // The scope that is `depth` frames out from the block's own: its
-        // home, then each home's home while each is a block scope.
-        let home_at = |depth: u16| {
-            let mut scope = block.0;
-            for _ in 1..depth {
+        // The scope that is `depth` steps out from the block's own, as
+        // `Heap::frame_outward` counts them: its home, then each home's
+        // home while each is a block scope, no scope of a fallback
+        // closure's body counted. At most as many as blocks nest.
+        let past_stand_ins = |mut scope: ScopeId| {
+            while self.scopes[scope.index()].snapshot.facts.stands_in {
                 scope = self.scopes[scope.index()].block?.0;
+            }
+            Some(scope)
+        };
+        let home_at = |depth: u16| {
+            let mut scope = past_stand_ins(block.0)?;
+            for _ in 1..depth {
+                scope = past_stand_ins(self.scopes[scope.index()].block?.0)?;
             }
             Some(scope)
         };
@@ -1979,8 +1987,18 @@ impl<'tree> Planner<'tree> {
     /// closure for a receiver that is no Boolean, where none ever came --
     /// is made by no code of the compile: the trap's exit hands the frame
     /// to the interpreter, the blocks it holds materialized, before it.
+    ///
+    /// No block reaches a register of a fallback closure's body, and none
+    /// counts such a body on its way out (`Heap::frame_outward`). Each
+    /// block is read once for each number of steps it lies out from
+    /// `scope`, however many bodies make it, so the walk is bounded by the
+    /// blocks below the scope times how deep they nest.
     fn outer_accessed(&self, scope: &Scope<'tree>) -> Option<HashSet<u16>> {
         let mut accessed = HashSet::new();
+        if scope.snapshot.facts.stands_in {
+            return Some(accessed);
+        }
+        let mut seen: HashSet<(CodeId, u16)> = HashSet::new();
         let mut work: Vec<(&Snapshot, u16)> = vec![(scope.snapshot, 0)];
         while let Some((body, depth)) = work.pop() {
             for (program_counter, instruction) in body.instructions.iter().enumerate() {
@@ -2001,7 +2019,10 @@ impl<'tree> Planner<'tree> {
                         accessed.insert(*index);
                     }
                     SnapshotInstruction::MakeClosure { block, .. } => {
-                        work.push((self.tree.blocks.get(block)?, depth + 1));
+                        let steps = depth + u16::from(!body.facts.stands_in);
+                        if seen.insert((*block, steps)) {
+                            work.push((self.tree.blocks.get(block)?, steps));
+                        }
                     }
                     _ => {}
                 }

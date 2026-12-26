@@ -514,8 +514,16 @@ pub const FRAME_BODY_DECLARED: u8 = 2;
 /// inlined lifetimes, retired when it came to carry them, so that a stale
 /// record's uncached flag is never read as their count. The live code kind
 /// tags, 9-12, are written by `encode::code_kind_tag` and read by
-/// `decode`, not named here. Next free number: 13.
+/// `decode`, not named here, and 13 is `CODE_KIND_FALLBACK_BLOCK`. Next free
+/// number: 14.
 pub const RETIRED_CODE_KIND_TAGS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+/// The code kind of a fallback closure's body (`CompiledCode::stands_in`): a
+/// block's, whose closure record names, after its captured frame, the frame
+/// whose variables it uses. An artifact from before it wrote such a body as
+/// any other block's and counted the frames of such bodies in its outer
+/// locals' depths, which is what the same bytes still say.
+pub const CODE_KIND_FALLBACK_BLOCK: u8 = 13;
 
 /// Which tag-named object an entry of the graph section's closing hash table
 /// names: an object of the shipped-name section, which is no record, so

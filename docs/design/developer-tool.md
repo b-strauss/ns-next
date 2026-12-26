@@ -1612,7 +1612,11 @@ The records:
   whose line has none --, a block's `in` and `at`, the body that makes
   it and the index of its `MakeClosure` there, under which the text
   nests it, `null` for the root, and each instruction's text as the
-  text listing writes it after its index and statement columns.
+  text listing writes it after its index and statement columns. A block
+  a second `MakeClosure` makes is listed under it again with no
+  `instructions`, which every body has, and its line in the text ends in
+  ` listed above`: a listing grows with the `MakeClosure`s and not with
+  the ways to a body.
 - `{"kind":"code","body":N,"tier":"baseline"|"twin"|"optimized","key":…|null,"entered":…|null,"architecture":…,"base":address,"bytes":n,"instructions":[…],"data":[…],"scopes":[…],"mark":offset|null}`,
   an install's machine code, decoded by `ns-cli` as the text listing
   decodes it (`listing::annotated`, the one walk that places the
@@ -1953,7 +1957,7 @@ gone or the toggle off. Turning the toggle off ends every opening at
 once. The plugin's
 listings are the text listing's: the bytecode with its body's line and
 each block nested eight columns deeper under the `MakeClosure` the
-record names by `in` and `at`; the
+record names by `in` and `at`, one listed before by its line alone; the
 machine code's head with `base=` from the record's `base`; a first
 stretch out of line named, by the record's `out-of-line`; each position
 an instruction's `passed` names on a line of its own, linked as the

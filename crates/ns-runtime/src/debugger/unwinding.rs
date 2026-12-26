@@ -40,7 +40,7 @@ pub(crate) struct StartedUnwind {
 /// `WeakArray` so that the record keeps no frame alive: a restart begins
 /// the same activation again, so a block made before it, which a later
 /// evaluation of an inlined block it was made in would otherwise show its
-/// temporaries to (`VariableEntry::while_its_block_runs`), cannot tell the
+/// temporaries to (`OuterFrame::temporary`), cannot tell the
 /// evaluation it was made in from the restarted run's. Named by the frame
 /// object, never by the activation's offset, which a popped activation
 /// leaves for the next push to reuse

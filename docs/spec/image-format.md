@@ -224,8 +224,10 @@ An item is `<field>:<type>`. The types are:
 
 An item `<type>*<field>` is that many items of the type, `<field>` an
 earlier field of the same row; `<type>?<field>` is present only when
-that earlier field is not 0; and `<type>?flag:<name>` is present only
-when the header sets the flag `<name>`. A field named `has_…` is written
+that earlier field is not 0; `<type>?flag:<name>` is present only
+when the header sets the flag `<name>`; and `<type>?code-kind:<name>` is
+present only when the row's field `code` names a body whose code kind is
+`<name>` ([`bytecode.wire.tags`](bytecode.md#r-bytecode.wire.tags)). A field named `has_…` is written
 1 for present and 0 for absent.
 
 r[image.structure]
@@ -335,8 +337,9 @@ r[image.graph.record]
 Each body tag is followed by the fields its row gives: an instance's --
 one under construction under a tag of its own -- an array's, weak
 array's and ephemeron's values, counted; a string's text; a symbol's
-symbol; a closure's body, the record of the frame it captured
-and its copied values; a class's record, the mixin it applies -- a row
+symbol; a closure's body, the record of the frame it captured, the
+record of its variables frame where the body is a fallback body, and its
+copied values; a class's record, the mixin it applies -- a row
 of the mixin table or a shipped name -- then its superclass, enclosing
 object, declaring class and, for a level a `<:` clause added, the
 applying row, the clause's index and the class the clause named, a level
@@ -414,7 +417,7 @@ object-body/object-body/instance           count:u32  field:value*count
 object-body/object-body/string             text:text
 object-body/object-body/symbol             symbol:symbol
 object-body/object-body/array              count:u32  element:value*count
-object-body/object-body/closure            code:code-id  frame:object-id  copied_count:u16  copied:value*copied_count
+object-body/object-body/closure            code:code-id  frame:object-id  variables:object-id?code-kind:FallbackBlock  copied_count:u16  copied:value*copied_count
 object-body/object-body/class              stamp:u64  record:class-record
 object-body/object-body/metaclass          stamp:u64  class:class-reference
 object-body/object-body/byte-array         bytes:bytes
@@ -674,7 +677,8 @@ r[image.verify.metaclass-records]
 r[image.verify.frames]
 18. A frame record holds to the body it ran:
     - Every field the format types as a frame -- a frame's sender and
-      home, a closure's captured frame -- names a frame record.
+      home, a closure's captured frame and its variables frame -- names a
+      frame record.
     - A frame record's class is `Kernel Activation`.
     - Every frame record is marked as one that can no longer continue,
       since an image is written only when no activation runs.
@@ -702,8 +706,12 @@ r[image.verify.frames]
     - Its registers are as many as its body's arguments and its registers
       above the header, together
       ([`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout)).
-    - A closure's captured frame runs the body that creates the closure's
+    - A closure's captured frame runs a body that creates the closure's
       body.
+    - A closure of a fallback body names as its variables frame the one
+      [`bytecode.instruction.make-closure`](bytecode.md#r-bytecode.instruction.make-closure)
+      would give it: its captured frame, or, where that frame runs a
+      fallback body, the variables frame of the closure it runs.
 
 r[image.verify.byte-arrays]
 19. A byte-array record is written only under `Kernel ByteArray`, and

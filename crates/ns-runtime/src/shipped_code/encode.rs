@@ -51,9 +51,12 @@ fn encode_section(mixin: &Mixin) -> Vec<u8> {
             indices: HashMap::new(),
             names: Vec::new(),
         },
+        blocks: HashMap::new(),
     };
     write_mixin(&mut out, mixin);
-    let Out { writer, symbols } = out;
+    let Out {
+        writer, symbols, ..
+    } = out;
     let mut section = ByteWriter::new();
     section.length(symbols.names.len());
     for name in &symbols.names {
@@ -87,6 +90,9 @@ impl SymbolTable {
 struct Out {
     writer: ByteWriter,
     symbols: SymbolTable,
+    /// The blocks' bodies written so far, by address, each numbered as its
+    /// writing ended: one several bodies make is written once.
+    blocks: HashMap<usize, u32>,
 }
 
 fn write_mixin(out: &mut Out, mixin: &Mixin) {
@@ -387,6 +393,9 @@ impl Out {
             argument_count,
             register_count,
             statement_program_counter,
+            stands_in,
+            // Who runs the body: no evaluation's is in a module.
+            evaluation: _,
             // All three derived from the instructions by `from_builder`, as the
             // compiler derives them, so `outer_reach_of` and
             // `addresses_own_slots_of` decide them here too.
@@ -417,6 +426,7 @@ impl Out {
         } = code.fields();
         self.u8(match kind {
             CodeKind::Method => 0,
+            CodeKind::Block if *stands_in => 4,
             CodeKind::Block => 1,
             CodeKind::Initializer => 2,
             CodeKind::SuperclassClause => 3,
@@ -446,6 +456,20 @@ impl Out {
         self.length(instructions.len());
         for instruction in &instructions {
             self.instruction(instruction);
+        }
+    }
+
+    /// The body of a block literal: written where the first `MakeClosure` of
+    /// it is, and named by its number wherever another body makes it too.
+    fn block(&mut self, code: &Rc<CompiledCode>) {
+        let address = Rc::as_ptr(code).addr();
+        let written = self.blocks.get(&address).copied();
+        self.option(written, |out, number| out.u32(number));
+        if written.is_none() {
+            self.code(code);
+            let number =
+                u32::try_from(self.blocks.len()).expect("internal: block count fits a u32");
+            self.blocks.insert(address, number);
         }
     }
 
@@ -638,7 +662,7 @@ impl Out {
                 for parameter in parameters.iter() {
                     self.symbol(*parameter);
                 }
-                self.code(code);
+                self.block(code);
                 self.registers(copied);
             }
             Instruction::MakeArray {

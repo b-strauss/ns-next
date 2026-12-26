@@ -1267,8 +1267,12 @@ reference declares its depth, in the instruction and in its eight-byte
 form alike, and a frame keeps its registers past its return exactly when
 a block it created may still reach them by reference -- a block of the
 reference lowering or a fallback closure -- its reach folded one level
-less through each nesting so the whole chain is marked; converted code
-copies values or shares a vector and keeps none.
+less through each nesting so the whole chain is marked. A fallback
+closure's body is no level: its frame is no step on the way out, a block's
+reach passes through it whole, and making a block never marks it. The body
+of an expression a debugger evaluates is one, and past it every frame a
+closure was made in is. Converted code copies values or shares a vector
+and keeps none.
 
 Protects:
 [`bytecode.instruction.load-outer-local`](bytecode.md#r-bytecode.instruction.load-outer-local),
@@ -1681,11 +1685,16 @@ Protects:
 [`bytecode.instruction.make-closure`](bytecode.md#r-bytecode.instruction.make-closure)
 
 r[vm.compiler.fallback-closure-by-reference]
-A fallback closure of an inlined conditional, and every block nested in
-it, reads and writes the frame it stands in for by reference, so the
-lowering never treats it as converted; its writes count as after every
-capture. Only the temporaries of the inlined blocks around it in the
-same frame it is handed when it is made, as a converted block would be
+A fallback closure of an inlined conditional reads and writes the frame
+it stands in for by reference, one step out however many fallback closures
+lie between: its closure names the frame that made it and, beside it, that
+frame, its variables frame. Its writes count as after every capture. It
+lowers its block as that frame lowers it, inline, and a block nested in it
+is converted, handed the same values by whichever of the two makes it. So
+each block literal is compiled to one body, which every body that makes it
+shares, and a compile's work is at most its source times the depth its
+blocks nest to. Only the temporaries of the inlined blocks around it in
+the same frame it is handed when it is made, as a converted block would be
 (`vm.compiler.inlined-temporaries-fresh`).
 
 Protects:
@@ -1862,8 +1871,8 @@ Protects:
 [`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity)
 
 r[vm.compiler.reach-derived-never-read]
-A body's outer reach and family size are derived from its instructions,
-by the compiler, the image decoder and the embedded code's decoder alike
+A body's outer reach and family size are derived from its instructions
+and from whether it is a fallback closure's body, which is written, by the compiler, the image decoder and the embedded code's decoder alike
 through one constructor, never read from an image or the artifact; the
 embedded code's encoder destructures every type and matches every
 instruction without a wildcard.

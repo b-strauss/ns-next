@@ -228,6 +228,13 @@ pub(super) struct BodyAssembler {
     /// How many registers a frame object of the body holds
     /// (`CompiledCode::frame_register_count`).
     pub(super) frame_register_count: usize,
+    /// The displacement, from its closure's offset, of the variables frame
+    /// of a fallback closure's body (`Heap::closure_variables_frame`);
+    /// `None` for every other body.
+    pub(super) variables_frame: Option<i32>,
+    /// Whether the body is a block of an evaluated expression
+    /// (`EvaluationPart::Block`), whose outer locals the interpreter finds.
+    pub(super) evaluated_block: bool,
     /// Whether `MakeFuture` lowers to an exit, as it does only for a test
     /// that needs a body exiting at once (`JitState::set_futures_exit`).
     futures_exit: bool,
@@ -292,6 +299,10 @@ pub(crate) struct ScopeFacts {
     /// closure over the frame, as the baseline twin's do. An inlined
     /// scope's never is: the exit lays its frame, unreified.
     pub(super) reifies: bool,
+    /// `BodyAssembler::variables_frame`.
+    pub(super) variables_frame: Option<i32>,
+    /// `BodyAssembler::evaluated_block`.
+    pub(super) evaluated_block: bool,
 }
 
 impl ScopeFacts {
@@ -314,6 +325,8 @@ impl ScopeFacts {
             instruction_count: facts.instruction_count,
             inlined_depth,
             reifies: false,
+            variables_frame: facts.variables_frame(),
+            evaluated_block: facts.evaluated_block,
         }
     }
 }
@@ -405,6 +418,8 @@ impl BodyAssembler {
             reifies: copy == BodyCopy::Twin,
             twin_transfers: Vec::new(),
             frame_register_count: facts.frame_register_count,
+            variables_frame: facts.variables_frame(),
+            evaluated_block: facts.evaluated_block,
             futures_exit,
             budget_word: None,
             optimized: true,
@@ -437,6 +452,8 @@ impl BodyAssembler {
                 .expect("internal: a body's instructions are numbered in 32 bits"),
             inlined_depth: self.inlined_depth,
             reifies: self.reifies,
+            variables_frame: self.variables_frame,
+            evaluated_block: self.evaluated_block,
         };
         self.argument_count = scope.argument_count;
         self.declaration_code = scope.declaration_code;
@@ -447,6 +464,8 @@ impl BodyAssembler {
         self.frame_register_count = scope.frame_register_count;
         self.inlined_depth = scope.inlined_depth;
         self.reifies = scope.reifies;
+        self.variables_frame = scope.variables_frame;
+        self.evaluated_block = scope.evaluated_block;
         // Optimized code points each jump's label at the block it enters
         // before the template that jumps (`set_start`), so a scope longer
         // than the body only needs the room.
@@ -1389,6 +1408,7 @@ pub(crate) fn compile(
     let starts = (0..count)
         .map(|_| macro_assembler.assembler().label())
         .collect();
+    let facts = BodyFacts::of_code(code);
     let mut body = BodyAssembler {
         macro_assembler,
         starts,
@@ -1404,6 +1424,8 @@ pub(crate) fn compile(
         reifies: copy == BodyCopy::Twin,
         twin_transfers: Vec::new(),
         frame_register_count: code.frame_register_count(),
+        variables_frame: facts.variables_frame(),
+        evaluated_block: facts.evaluated_block,
         futures_exit,
         budget_word: None,
         optimized: false,
@@ -1427,7 +1449,6 @@ pub(crate) fn compile(
         (start, rows_word)
     });
     if copy == BodyCopy::Lean {
-        let facts = BodyFacts::of_code(code);
         // A verified entry goes on at the instruction past the run of
         // `CheckAppliedClause`, whose start every body has, a return at
         // least following the run.
@@ -1985,7 +2006,16 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             ..
         } => {
             if body.reifies {
-                closures::make_closure(body, *destination, code.outer_reach > 0, copied)
+                closures::make_closure(
+                    body,
+                    *destination,
+                    closures::MadeClosure {
+                        // `CompiledCode::retains_for`.
+                        retains: code.outer_reach > 0 && body.variables_frame.is_none(),
+                        copied,
+                        stands_in: code.stands_in(),
+                    },
+                )
             } else {
                 closures::transfer_to_twin(body)
             }
@@ -2273,6 +2303,8 @@ mod tests {
             reifies: false,
             twin_transfers: Vec::new(),
             frame_register_count: 0,
+            variables_frame: None,
+            evaluated_block: false,
             futures_exit: false,
             budget_word: None,
             optimized: false,

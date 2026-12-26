@@ -148,7 +148,12 @@ impl InlineCaches {
         let mut sends = IdentityMap::default();
         for family in self.families.values() {
             let mut pending: Vec<Rc<CompiledCode>> = vec![Rc::clone(&family.code)];
+            // A block several bodies of the family make is one body.
+            let mut seen = std::collections::HashSet::new();
             while let Some(body) = pending.pop() {
+                if !seen.insert(Rc::as_ptr(&body).addr()) {
+                    continue;
+                }
                 for instruction in &body.instructions() {
                     // No `_` arm, so that a new cached send must say which
                     // rule its entries are recorded under.

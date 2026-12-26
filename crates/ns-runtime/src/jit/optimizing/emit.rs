@@ -1904,8 +1904,17 @@ impl Emitter<'_> {
                 destination,
                 copied,
                 retains,
+                stands_in,
                 ..
-            } if body.reifies => closures::make_closure(body, *destination, *retains, copied),
+            } if body.reifies => closures::make_closure(
+                body,
+                *destination,
+                closures::MadeClosure {
+                    retains: *retains,
+                    copied,
+                    stands_in: *stands_in,
+                },
+            ),
             SnapshotInstruction::MakeClosure { .. } => closures::transfer_to_twin(body),
             other => lower(
                 &other

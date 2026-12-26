@@ -786,6 +786,9 @@ ns-assembler::aarch64_encodings a_reserved_register_x16_is_refused
 ns-assembler::aarch64_encodings a_reserved_register_x17_is_refused
 ns-assembler::aarch64_encodings a_reserved_register_x18_is_refused
 ns-assembler::aarch64_encodings a_reserved_register_x30_is_refused
+ns-assembler::aarch64_encodings a_rewritable_add_has_two_adds_or_the_scratch_register
+ns-assembler::aarch64_encodings a_rewritable_move_has_two_halfwords_of_any_value
+ns-assembler::aarch64_encodings a_rewritten_operation_holds_the_new_number_in_its_own_length
 ns-assembler::aarch64_encodings a_rotation_by_sixty_four_is_refused
 ns-assembler::aarch64_encodings a_rotation_of_the_stack_pointer_is_refused
 ns-assembler::aarch64_encodings a_shift_by_sixty_four_is_refused
@@ -812,6 +815,7 @@ ns-assembler::aarch64_encodings every_condition_has_its_code
 ns-assembler::aarch64_encodings float_register_operations
 ns-assembler::aarch64_encodings forward_and_backward_branches_patch_to_the_same_text
 ns-assembler::aarch64_encodings moves_and_conversions_between_general_and_float_registers
+ns-assembler::aarch64_encodings no_other_operation_is_taken_for_a_rewritable_one
 ns-assembler::aarch64_encodings rotations_are_ror_the_left_one_by_the_complement
 ns-assembler::aarch64_encodings shifts_are_the_bitfield_move_aliases
 ns-assembler::aarch64_encodings shifts_by_a_register_are_lslv_and_asrv
@@ -841,6 +845,9 @@ ns-assembler::x64_encodings a_label_reference_reaches_its_label_in_both_directio
 ns-assembler::x64_encodings a_label_reference_to_a_label_never_bound_is_an_error
 ns-assembler::x64_encodings a_preserved_float_is_stored_and_loaded_whole
 ns-assembler::x64_encodings a_restored_return_address_has_the_stack_pointer_at_its_word
+ns-assembler::x64_encodings a_rewritable_add_has_the_doubleword_displacement_of_any_offset
+ns-assembler::x64_encodings a_rewritable_move_has_the_doubleword_immediate_of_any_value
+ns-assembler::x64_encodings a_rewritten_operation_is_the_one_assembled_with_the_number
 ns-assembler::x64_encodings a_rotation_by_sixty_four_is_refused
 ns-assembler::x64_encodings a_shift_by_another_register_is_refused
 ns-assembler::x64_encodings a_shift_of_the_count_s_register_is_refused
@@ -861,12 +868,14 @@ ns-assembler::x64_encodings load_of_every_width
 ns-assembler::x64_encodings move_immediate_takes_the_shortest_form
 ns-assembler::x64_encodings move_register
 ns-assembler::x64_encodings moves_and_conversions_between_general_and_float_registers
+ns-assembler::x64_encodings no_other_operation_is_taken_for_a_rewritable_one
 ns-assembler::x64_encodings register_arithmetic
 ns-assembler::x64_encodings shifts
 ns-assembler::x64_encodings shifts_by_cl
 ns-assembler::x64_encodings store_immediate32_writes_a_sign_extended_word
 ns-assembler::x64_encodings store_of_every_width
 ns-assembler::x64_encodings subtract_from_memory_subtracts_a_sign_extended_word_in_place
+ns-assembler::x64_encodings the_code_says_where_its_operations_start
 ns-assembler::x64_encodings the_float_register_constants_are_the_machine_numbers
 ns-assembler::x64_encodings the_register_constants_are_the_machine_numbers
 ns-assembler::x64_encodings x64_has_eight_byte_slots_and_no_instruction_alignment
@@ -2820,6 +2829,7 @@ ns-runtime bytecode::compact::tests::every_instruction_round_trips_narrow_and_wi
 ns-runtime bytecode::compact::tests::past_sixteen_bits_the_other_tables_take_the_wide_form
 ns-runtime bytecode::compact::tests::the_family_size_and_outer_reach_read_off_the_encoding_are_the_decoded_ones
 ns-runtime bytecode::compact::tests::the_visit_stops_at_the_first_error_and_answers_it
+ns-runtime bytecode::leftovers::tests::a_block_shared_thirty_times_over_is_read_once
 ns-runtime bytecode::leftovers::tests::a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made
 ns-runtime bytecode::leftovers::tests::a_body_keeps_its_dead_registers_apart_by_what_is_kept
 ns-runtime bytecode::leftovers::tests::a_copied_variable_is_read_where_its_closure_is_made
@@ -2849,6 +2859,7 @@ ns-runtime bytecode::tests::a_body_built_narrow_equals_the_same_body_built_wide
 ns-runtime bytecode::tests::a_body_with_an_own_slot_instruction_addresses_its_own_slots
 ns-runtime bytecode::tests::a_body_without_one_does_not
 ns-runtime bytecode::tests::a_copy_of_a_patched_body_is_unpatched
+ns-runtime bytecode::tests::a_fallback_body_passes_a_blocks_reach_on
 ns-runtime bytecode::tests::a_mark_names_an_instruction_of_the_root_body
 ns-runtime bytecode::tests::a_marked_line_keeps_its_columns_at_every_index
 ns-runtime bytecode::tests::a_patched_body_compiles_alike_its_unpatched_twin
@@ -2908,7 +2919,7 @@ ns-runtime compiler::lower::tests::a_mirror_send_whose_failure_argument_is_not_a
 ns-runtime compiler::lower::tests::a_non_literal_block_argument_is_an_ordinary_send_with_no_guard
 ns-runtime compiler::lower::tests::a_parameter_operand_is_never_copied
 ns-runtime compiler::lower::tests::a_radix_literal_is_parsed_at_compile_time
-ns-runtime compiler::lower::tests::a_real_block_nested_in_an_inlined_block_is_converted_and_its_fallback_copy_is_not
+ns-runtime compiler::lower::tests::a_real_block_nested_in_an_inlined_block_is_the_same_body_in_the_fallback_closure
 ns-runtime compiler::lower::tests::a_reference_inside_an_inlined_block_addresses_the_enclosing_frame_directly
 ns-runtime compiler::lower::tests::a_return_inside_a_block_is_a_non_local_return
 ns-runtime compiler::lower::tests::a_return_inside_an_inlined_block_follows_the_enclosing_code_kind
@@ -2984,6 +2995,9 @@ ns-runtime compiler::reference::tests::no_register_is_reused_across_statements
 ns-runtime compiler::reference::tests::reading_a_local_copies_it_into_a_fresh_register
 ns-runtime compiler::reference::tests::while_false_leaves_its_loop_on_true
 ns-runtime compiler::reference::tests::while_true_is_a_loop_of_value_sends_whose_blocks_reach_the_method_through_their_frames
+ns-runtime compiler::shared_literals::tests::a_body_too_large_gives_its_call_sites_back
+ns-runtime compiler::shared_literals::tests::many_literals_and_many_variables_compile_in_linear_steps
+ns-runtime compiler::shared_literals::tests::nested_conditionals_compile_one_body_a_literal
 ns-runtime debugger::breakpoints::tests::one_shots_added_at_once_are_as_one_by_one
 ns-runtime debugger::breakpoints::tests::overlapping_breakpoints_and_one_shots_keep_every_original
 ns-runtime debugger::metadata::tests::a_block_s_variables_cover_its_whole_lexical_chain
@@ -3071,7 +3085,7 @@ ns-runtime trace_events::tests::dead_bodies_are_pruned_past_the_threshold
 ns-runtime trace_events::tests::each_code_of_a_body_is_held_on_its_own
 ns-runtime vm::tests::a_caller_resumed_at_a_patched_send_takes_the_original_s_destination
 ns-runtime::compiler the_factory_body_allocates_initializes_and_returns_the_instance
-ns-runtime::image a_block_body_created_by_two_make_closures_is_refused
+ns-runtime::image a_block_body_one_body_makes_twice_is_accepted
 ns-runtime::image a_block_nested_at_the_ceiling_decodes_and_verifies
 ns-runtime::image a_block_nested_one_level_past_the_ceiling_is_a_decode_error
 ns-runtime::image a_body_that_ends_in_a_non_boolean_signal_is_terminated
@@ -3082,6 +3096,7 @@ ns-runtime::image a_class_side_method_named_like_the_factory_is_refused
 ns-runtime::image a_decoded_lazy_slot_keeps_its_getter
 ns-runtime::image a_decoded_slot_defines_its_accessors
 ns-runtime::image a_deeply_nested_block_chain_is_a_decode_error_not_a_stack_overflow
+ns-runtime::image a_fallback_body_nothing_makes_is_refused
 ns-runtime::image a_forward_make_closure_code_id_is_a_decode_error_not_a_panic
 ns-runtime::image a_jump_target_past_the_end_of_its_body_is_refused
 ns-runtime::image a_lazy_slot_whose_method_is_not_its_getter_is_refused
@@ -3113,6 +3128,7 @@ ns-runtime::image a_write_to_an_argument_register_is_refused
 ns-runtime::image an_image_past_the_verification_bound_is_refused
 ns-runtime::image an_image_reading_a_slot_after_an_initializers_invocation_is_refused
 ns-runtime::image an_image_reading_unwritten_scratch_is_refused
+ns-runtime::image an_image_whose_makers_disagree_is_refused
 ns-runtime::image an_image_with_a_send_of_256_arguments_is_refused
 ns-runtime::image an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused
 ns-runtime::image an_inlined_register_named_by_reference_is_refused
@@ -3124,6 +3140,7 @@ ns-runtime::image an_outer_local_at_depth_zero_is_bounded_by_its_own_register_fi
 ns-runtime::image an_outer_local_deeper_than_the_lexical_nesting_is_bounded_by_the_outermost_body
 ns-runtime::image an_outer_local_in_the_enclosing_frames_scratch_is_refused
 ns-runtime::image an_outer_local_naming_its_outer_bodys_header_is_refused
+ns-runtime::image an_outer_local_past_a_fallback_body_is_refused
 ns-runtime::image an_outer_local_past_its_lexical_parents_register_file_is_refused
 ns-runtime::image an_outer_local_within_its_lexical_parents_register_file_verifies
 ns-runtime::image each_too_large_literal_decodes_to_its_reason

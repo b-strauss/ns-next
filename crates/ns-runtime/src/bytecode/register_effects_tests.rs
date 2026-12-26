@@ -514,7 +514,7 @@ fn every_instruction_has_the_register_effects_the_book_gives() {
             "{}: falls through",
             sample.name
         );
-        let reach = outer_reach_of(std::slice::from_ref(instruction));
+        let reach = outer_reach_of(std::slice::from_ref(instruction), false);
         let expected_reach = match cells[4].as_str() {
             "0" => 0,
             "depth" => match instruction {

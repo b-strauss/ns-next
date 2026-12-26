@@ -1,0 +1,7 @@
+rules = ["semantics.literal.block", "semantics.block.closure", "vm.compiler.fallback-closure-by-reference", "vm.activation.outer-reach"]
+stdout = '''
+23 24 
+2 12 22 3 13 23 
+226 336 
+8 8 8 9 8 9 
+'''

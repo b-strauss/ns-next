@@ -10753,21 +10753,161 @@ fn a_make_closure_copying_a_register_its_own_body_lacks_is_refused() {
     );
 }
 
-// spec: bytecode.verify.blocks
-#[test]
-fn a_block_body_created_by_two_make_closures_is_refused() {
-    // `lower_block_literal` wraps every block body in a fresh `Rc` used by
-    // exactly one `MakeClosure`, which is what makes "the body one hop out"
-    // well defined. A body with two creators has two different register
-    // files an outer local could mean.
+/// Two methods that make one block: an outer local of it, or a send's call
+/// site, would mean something else in each.
+fn a_block_of_two_methods() -> Vec<Rc<CompiledCode>> {
     let block = code_with(
         CodeKind::Block,
         0,
-        1,
-        vec![Instruction::ImplicitReturn { register: 0 }],
+        15,
+        vec![Instruction::ImplicitReturn { register: 14 }],
     );
-    let make = |destination| Instruction::MakeClosure {
-        destination,
+    let method = || {
+        code_with(
+            CodeKind::Method,
+            0,
+            15,
+            vec![
+                Instruction::SendPublic {
+                    selector: Symbol::intern("foo"),
+                    receiver_register: 14,
+                    argument_base: 14,
+                    argument_sources: vec![],
+                    destination: 14,
+                    call_site: CallSite { number: 0 },
+                },
+                Instruction::MakeClosure {
+                    destination: 14,
+                    parameters: Rc::new(vec![]),
+                    code: block.clone(),
+                    copied: Vec::new(),
+                },
+                Instruction::Return { register: 14 },
+            ],
+        )
+    };
+    let methods = [method(), method()];
+    [block].into_iter().chain(methods).collect()
+}
+
+// spec: bytecode.verify.blocks
+#[test]
+fn an_image_whose_makers_disagree_is_refused() {
+    assert_eq!(
+        decode::verify_code_table(&table_of(a_block_of_two_methods())),
+        Err(decode::DecodeError::BlockMakersDisagree)
+    );
+}
+
+/// A fallback closure's body stands for a frame of its maker's, so its
+/// outer locals name nothing without one.
+// spec: bytecode.verify.blocks
+#[test]
+fn a_fallback_body_nothing_makes_is_refused() {
+    let block = code_with(
+        CodeKind::Block,
+        0,
+        15,
+        vec![
+            Instruction::LoadSelf { destination: 14 },
+            Instruction::ImplicitReturn { register: 14 },
+        ],
+    );
+    let fallback = Rc::new((*block).clone().standing_in());
+    assert_eq!(
+        decode::verify_code_table(&table_of(vec![fallback])),
+        Err(decode::DecodeError::UnmadeFallbackBody)
+    );
+}
+
+/// `[inner, fallback, method]`: the method makes a fallback closure, whose
+/// body makes `inner`, which reads register 14 `depth` steps out; `inner`
+/// is a fallback closure's body too where `inner_stands_in`.
+fn block_in_a_fallback(depth: u16, inner_stands_in: bool) -> decode::DecodedCodeTable {
+    let make = |block: &Rc<CompiledCode>| Instruction::MakeClosure {
+        destination: 14,
+        parameters: Rc::new(vec![]),
+        code: Rc::clone(block),
+        copied: Vec::new(),
+    };
+    let block = |instructions, stands_in| {
+        let code = code_with(CodeKind::Block, 0, 15, instructions);
+        if stands_in {
+            Rc::new((*code).clone().standing_in())
+        } else {
+            code
+        }
+    };
+    let inner = block(
+        vec![
+            Instruction::LoadOuterLocal {
+                destination: 14,
+                depth,
+                index: 14,
+            },
+            Instruction::ImplicitReturn { register: 14 },
+        ],
+        inner_stands_in,
+    );
+    let fallback = block(
+        vec![make(&inner), Instruction::ImplicitReturn { register: 14 }],
+        true,
+    );
+    let mut method = (*code_with(
+        CodeKind::Method,
+        0,
+        16,
+        vec![
+            Instruction::LoadSelf { destination: 14 },
+            Instruction::MakeClosure {
+                destination: 15,
+                parameters: Rc::new(vec![]),
+                code: Rc::clone(&fallback),
+                copied: Vec::new(),
+            },
+            Instruction::Return { register: 15 },
+        ],
+    ))
+    .clone();
+    method.local_count = 15;
+    table_of(vec![inner, fallback, Rc::new(method)])
+}
+
+/// A fallback closure's body goes out one step, to the frame it stands in
+/// for, and no other body goes out past such a frame: machine code counts
+/// on both.
+// spec: bytecode.verify.outer-locals
+#[test]
+fn an_outer_local_past_a_fallback_body_is_refused() {
+    assert_eq!(
+        decode::verify_code_table(&block_in_a_fallback(1, true)),
+        Ok(())
+    );
+    for (depth, stands_in) in [(2, true), (1, false), (2, false)] {
+        assert_eq!(
+            decode::verify_code_table(&block_in_a_fallback(depth, stands_in)),
+            Err(decode::DecodeError::OuterLocalPastAFallback { depth, index: 14 }),
+            "{depth} steps out, a fallback body {stands_in}"
+        );
+    }
+}
+
+/// The compiler makes a block again on every path it splits a conditional's
+/// tail into, and its fallback closures make the blocks of their arms.
+// spec: bytecode.verify.blocks
+#[test]
+fn a_block_body_one_body_makes_twice_is_accepted() {
+    let block = code_with(
+        CodeKind::Block,
+        0,
+        15,
+        vec![
+            Instruction::LoadSelf { destination: 14 },
+            Instruction::ImplicitReturn { register: 14 },
+        ],
+    );
+    let make = Instruction::MakeClosure {
+        destination: 14,
         parameters: Rc::new(vec![]),
         code: block.clone(),
         copied: Vec::new(),
@@ -10775,13 +10915,12 @@ fn a_block_body_created_by_two_make_closures_is_refused() {
     let parent = code_with(
         CodeKind::Method,
         0,
-        2,
-        vec![make(0), make(1), Instruction::Return { register: 0 }],
+        15,
+        vec![make.clone(), make, Instruction::Return { register: 14 }],
     );
-    let table = table_of(vec![block, parent]);
     assert_eq!(
-        decode::verify_code_table(&table),
-        Err(decode::DecodeError::SharedBlockBody)
+        decode::verify_code_table(&table_of(vec![block, parent])),
+        Ok(())
     );
 }
 
@@ -10796,41 +10935,11 @@ fn a_block_body_created_by_two_make_closures_is_refused() {
 // spec: bytecode.wire.call-sites
 #[test]
 fn number_call_site_families_leaves_the_table_untouched_when_it_fails() {
-    let block = code_with(
-        CodeKind::Block,
-        0,
-        1,
-        vec![Instruction::ImplicitReturn { register: 0 }],
-    );
-    let make = |destination| Instruction::MakeClosure {
-        destination,
-        parameters: Rc::new(vec![]),
-        code: block.clone(),
-        copied: Vec::new(),
-    };
-    let parent = code_with(
-        CodeKind::Method,
-        0,
-        2,
-        vec![
-            Instruction::SendPublic {
-                selector: Symbol::intern("foo"),
-                receiver_register: 0,
-                argument_base: 1,
-                argument_sources: vec![],
-                destination: 1,
-                call_site: CallSite { number: 0 },
-            },
-            make(0),
-            make(1),
-            Instruction::Return { register: 0 },
-        ],
-    );
-    let mut table = table_of(vec![block, parent]);
+    let mut table = table_of(a_block_of_two_methods());
     let before = table.codes.clone();
     assert_eq!(
         decode::number_call_site_families(&mut table),
-        Err(decode::DecodeError::SharedBlockBody)
+        Err(decode::DecodeError::BlockMakersDisagree)
     );
     assert_eq!(
         table.codes, before,
@@ -11634,6 +11743,162 @@ fn a_closure_captured_by_a_frame_that_does_not_run_its_lexical_parent_is_refused
             Err(decode::DecodeError::CapturedFrameMismatch)
         );
     });
+}
+
+/// The graph `closure_over_frame` writes, over a block that is a fallback
+/// closure's body: the closure, made by the frame that is object 1, names
+/// object `variables` as the frame whose variables it uses, among a second
+/// activation of `foo`, object 2, and the module root's records at 3.
+fn fallback_over_frames(variables: u32) -> Vec<u8> {
+    let mut writer = encode::Writer::new();
+    graph_counts(&mut writer, 5);
+    writer.write_shipped(CLOSURE_NAME);
+    writer.write_u32(1); // identity hash
+    writer.write_u8(OBJECT_CLOSURE); // object body: Closure
+    writer.write_u32(0); // code id 0 -- the block body
+    writer.write_u32(1); // captured frame -- object 1
+    writer.write_u32(variables); // variables frame
+    writer.write_u16(0); // copying nothing
+    for _ in 0..2 {
+        frame_header(&mut writer, 0);
+        foo_frame(2)(&mut writer);
+    }
+    root_class_records(&mut writer, 3);
+    writer.write_u32(1); // one root...
+    writer.write_u8(VALUE_OBJECT_ID);
+    writer.write_u32(0); // ...the closure
+    writer.into_bytes()
+}
+
+/// A fallback closure's variables frame is its maker, a method's here, and
+/// no other frame of the same body: its outer locals would write another
+/// activation's registers.
+// spec: image.verify.frames
+#[test]
+fn an_image_whose_closure_names_a_wrong_variables_frame_is_refused() {
+    let block = code_with(
+        CodeKind::Block,
+        0,
+        HEADER_REGISTERS + 1,
+        vec![
+            Instruction::LoadSelf {
+                destination: HEADER_REGISTERS,
+            },
+            Instruction::ImplicitReturn {
+                register: HEADER_REGISTERS,
+            },
+        ],
+    );
+    let (mut fixture, table) = closure_world_over(Rc::new((*block).clone().standing_in()));
+    fixture.module_roots = vec![3];
+    for (variables, expected) in [
+        (1, Ok(())),
+        (2, Err(decode::DecodeError::VariablesFrameMismatch)),
+    ] {
+        fixture.decoded(&fallback_over_frames(variables), "decode", |heap, graph| {
+            assert_eq!(decode::verify_graph(heap, graph, &table), expected);
+        });
+    }
+}
+
+/// A variables frame that is no frame of the graph -- a closure, a class, an
+/// id past the objects -- is refused as its captured frame would be.
+// spec: image.untrusted
+#[test]
+fn an_image_whose_closures_variables_frame_is_no_frame_is_refused() {
+    let block = code_with(
+        CodeKind::Block,
+        0,
+        HEADER_REGISTERS + 1,
+        vec![Instruction::ImplicitReturn {
+            register: HEADER_REGISTERS,
+        }],
+    );
+    let (mut fixture, _table) = closure_world_over(Rc::new((*block).clone().standing_in()));
+    fixture.module_roots = vec![3];
+    for (variables, refused) in [
+        (0, "object 0 is named as a frame but is not a frame record"),
+        (3, "object 3 is named as a frame but is not a frame record"),
+        (5, "object id 5 out of range"),
+        (u32::MAX, "object id 4294967295 out of range"),
+    ] {
+        let error = fixture.decode_error(&fallback_over_frames(variables));
+        assert_eq!(error.to_string(), refused);
+    }
+}
+
+/// Every body of `root`'s family, each once.
+fn family_bodies(root: &Rc<CompiledCode>) -> Vec<Rc<CompiledCode>> {
+    let mut found: Vec<Rc<CompiledCode>> = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(code) = pending.pop() {
+        if found.iter().any(|other| Rc::ptr_eq(other, &code)) {
+            continue;
+        }
+        for instruction in &code.instructions() {
+            if let Instruction::MakeClosure { code: block, .. } = instruction {
+                pending.push(block.clone());
+            }
+        }
+        found.push(code);
+    }
+    found
+}
+
+/// The body of each literal of conditionals nested sixty deep, which every
+/// fallback closure around it makes, is one record of an image and one body
+/// of the world it loads into, and runs there: a body written or read once
+/// a maker would be one for each of the 2^60 ways to it.
+// spec: image.untrusted
+// spec: bytecode.wire.call-sites
+#[test]
+fn an_image_of_a_shared_body_keeps_it_shared() {
+    let written = |levels: usize| {
+        let mut body = String::from("last value");
+        for _ in 0..levels {
+            body = format!("a and: [(b g: a) or: [{body}]]");
+        }
+        let source = formatdoc! {"
+            class X = Object new (
+            ) (
+              public run = ( ^self run: self with: self last: [ 7 ] )
+              run: a with: b last: last = ( ^{body} )
+              public and: block = ( ^block value )
+              public or: block = ( ^block value )
+              public g: other = ( ^other )
+            ) : ()
+        "};
+        let (mut interpreter, class) = load(&source);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        interpreter.enter(|mutator| {
+            let class = class_reference(mutator, &class);
+            let code = method_code(mutator.heap(), class, "run:with:last:");
+            assert_eq!(family_bodies(&code).len(), 1 + 2 * levels);
+            let instance = mutator.fetch(&instance);
+            snapshot_one(mutator, false, "t.ns", class, &[instance]).expect("snapshot")
+        })
+    };
+    let (once, twice) = (written(30), written(60));
+    assert!(
+        twice.len() <= 4 * once.len() + once.len() / 4,
+        "{} bytes at 30 levels, {} at 60",
+        once.len(),
+        twice.len()
+    );
+    let mut loaded = image::load(&twice).expect("load");
+    loaded.interpreter.enter(|mutator| {
+        let instance = mutator.fetch(&loaded.roots[0]);
+        let class = mutator.class_of(instance);
+        let code = method_code(mutator.heap(), class, "run:with:last:");
+        assert_eq!(family_bodies(&code).len(), 121);
+    });
+    let answer = expect_ok(
+        loaded
+            .interpreter
+            .send(&loaded.roots[0], Symbol::intern("run"), &[]),
+        "run",
+    );
+    assert_eq!(small_integer_of(&mut loaded.interpreter, &answer), 7);
 }
 
 #[test]

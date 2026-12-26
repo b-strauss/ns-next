@@ -84,10 +84,8 @@ at most linearly with the size of the program, the image or the input. Where
 that cannot be had, the design names the bound that holds the growth. A test
 compares counted steps at one size and at twice that size, never times. That a
 shape is rare is no reason to leave it out: a program that nests deeply or
-declares a thousand names is valid, and where the compiler does not finish
-([issue
-380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md))
-its user sees a hang and no error.
+declares a thousand names is valid, and where the compiler does not finish its
+user sees a hang and no error.
 
 ## The map
 

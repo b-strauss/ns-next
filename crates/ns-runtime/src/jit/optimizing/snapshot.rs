@@ -20,8 +20,8 @@ use super::evidence::BodyEvidence;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
-    CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
-    IntegerOperation, Literal, falls_through, jump_target,
+    CallSite, CodeKind, CompiledCode, EvaluationPart, HEADER_REGISTERS, InlinedLifetime,
+    Instruction, IntegerOperation, Literal, falls_through, jump_target,
     leftovers::{ANSWER_LIMIT, Asked, KeptSets},
 };
 use crate::heap::{CodeId, Heap};
@@ -41,6 +41,11 @@ pub(crate) struct BodyFacts {
     pub(crate) addresses_own_slots: bool,
     pub(crate) declaration_code: bool,
     pub(crate) unwind_marker: bool,
+    /// Whether the body is a fallback closure's (`CompiledCode::stands_in`).
+    pub(crate) stands_in: bool,
+    /// Whether the body is a block of an evaluated expression
+    /// (`EvaluationPart::Block`).
+    pub(crate) evaluated_block: bool,
     pub(crate) frame_register_count: usize,
     pub(crate) instruction_count: u32,
     /// How many `CheckAppliedClause` the body opens with, which its
@@ -62,6 +67,8 @@ impl BodyFacts {
             addresses_own_slots: code.addresses_own_slots,
             declaration_code: code.is_declaration_code(),
             unwind_marker: code.unwind_marker.is_some(),
+            stands_in: code.stands_in(),
+            evaluated_block: code.evaluation_part() == EvaluationPart::Block,
             frame_register_count: code.frame_register_count(),
             // A body past `INSTRUCTION_LIMIT` compiles to a single
             // instruction, so the count always fits.
@@ -76,6 +83,16 @@ impl BodyFacts {
                 }
             },
         }
+    }
+
+    /// The displacement of the variables frame a fallback closure ends with
+    /// from the closure's offset, where the body is such a closure's
+    /// (`closures::copied_value_displacement`).
+    #[cfg(ns_jit)]
+    pub(crate) fn variables_frame(&self) -> Option<i32> {
+        self.stands_in.then(|| {
+            crate::jit::closures::copied_value_displacement(usize::from(self.copied_count))
+        })
     }
 
     /// How many registers an activation has above its header
@@ -282,30 +299,37 @@ pub(crate) enum SnapshotInstruction {
         parameter_count: u16,
         copied: Vec<u16>,
         /// Whether the block reads its creator's registers by reference
-        /// (`CompiledCode::outer_reach`), so that the frame it reifies
+        /// (`CompiledCode::retains_for`), so that the frame it reifies
         /// retains them past its return: what an optimized twin's
         /// `MakeClosure` decides by (`closures::make_closure`).
         retains: bool,
+        /// Whether the block's body is a fallback closure's
+        /// (`CompiledCode::stands_in`), whose closure names a variables
+        /// frame.
+        stands_in: bool,
     },
 }
 
 impl SnapshotInstruction {
-    /// The snapshot form of `instruction`. A `MakeClosure`'s block is
-    /// registered with `heap` if it was not yet, which gives it the id the
+    /// The snapshot form of `instruction`, one of `maker`'s. A
+    /// `MakeClosure`'s block is registered with `heap` if it was not yet, which gives it the id the
     /// closure the instruction makes will carry.
     pub(crate) fn of_instruction(
         instruction: &Instruction,
+        maker: &CompiledCode,
         heap: &mut Heap,
     ) -> SnapshotInstruction {
-        convert(instruction, &mut |block| Some(heap.code_id(block)))
-            .expect("internal: every block is registered when the heap is given")
+        convert(instruction, |block| {
+            Some((heap.code_id(block), maker.retains_for(block)))
+        })
+        .expect("internal: every block is registered when the heap is given")
     }
 
     /// The snapshot form of an instruction that is not a `MakeClosure`,
     /// for a reader that asks what a call lays and needs no heap: `None`
     /// for a `MakeClosure`, which calls nothing.
     pub(crate) fn of_unclosed(instruction: &Instruction) -> Option<SnapshotInstruction> {
-        convert(instruction, &mut |_| None)
+        convert(instruction, |_| None)
     }
 
     /// Whether the interpreter stores the instruction's program counter on
@@ -808,11 +832,12 @@ pub(crate) enum Callee {
     Interpreters,
 }
 
-/// `SnapshotInstruction::of_instruction` with a `MakeClosure`'s block id asked of
-/// `block_id`, which answers `None` where there is no heap to ask.
+/// `SnapshotInstruction::of_instruction` with a `MakeClosure`'s block id, and
+/// whether its maker retains its registers for it, asked of `block_id`,
+/// which answers `None` where there is no heap to ask.
 fn convert(
     instruction: &Instruction,
-    block_id: &mut dyn FnMut(&Rc<CompiledCode>) -> Option<CodeId>,
+    block_id: impl FnOnce(&Rc<CompiledCode>) -> Option<(CodeId, bool)>,
 ) -> Option<SnapshotInstruction> {
     Some(match instruction {
         Instruction::MakeClosure {
@@ -820,14 +845,18 @@ fn convert(
             parameters,
             code,
             copied,
-        } => SnapshotInstruction::MakeClosure {
-            destination: *destination,
-            block: block_id(code)?,
-            parameter_count: u16::try_from(parameters.len())
-                .expect("internal: a block takes at most 255 parameters"),
-            copied: copied.clone(),
-            retains: code.outer_reach > 0,
-        },
+        } => {
+            let (block, retains) = block_id(code)?;
+            SnapshotInstruction::MakeClosure {
+                destination: *destination,
+                block,
+                parameter_count: u16::try_from(parameters.len())
+                    .expect("internal: a block takes at most 255 parameters"),
+                copied: copied.clone(),
+                retains,
+                stands_in: code.stands_in(),
+            }
+        }
         Instruction::LoadLiteral {
             destination,
             literal,
@@ -1458,7 +1487,7 @@ fn found_dead_sets(
     let retaining = code
         .body()
         .created_blocks()
-        .any(|block| block.code.outer_reach > 0);
+        .any(|block| code.retains_for(block.code));
     let instructions = code.instructions();
     let count = instructions.len();
     let forms: &[bool] = if retaining { &[false, true] } else { &[false] };
@@ -1605,7 +1634,7 @@ impl Snapshot {
             feedback_base,
             instructions: instructions
                 .iter()
-                .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
+                .map(|instruction| SnapshotInstruction::of_instruction(instruction, code, heap))
                 .collect(),
             dead: Arc::default(),
             nilled: None,
@@ -2139,14 +2168,16 @@ mod tests {
     #[test]
     fn a_snapshot_instruction_answers_what_its_instruction_does() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        let facts = super::BodyFacts::of_code(&body(
+        let maker = body(
             CodeKind::Method,
             vec![Instruction::Return { register: 0 }],
             0,
-        ));
+        );
+        let facts = super::BodyFacts::of_code(&maker);
         interpreter.enter(|mutator| {
             for instruction in every_instruction() {
-                let snapshot = SnapshotInstruction::of_instruction(&instruction, &mut mutator.heap);
+                let snapshot =
+                    SnapshotInstruction::of_instruction(&instruction, &maker, &mut mutator.heap);
                 assert_eq!(
                     snapshot.registers_read(),
                     crate::bytecode::registers_read(&instruction).collect::<Vec<_>>(),

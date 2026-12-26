@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 use ns_syntax::{Span, ast};
 
-use super::{BodyMetadata, ItemRange, MetadataCollector, VariableEntry, VariablePlace, address};
+use super::{
+    BodyMetadata, EnclosingVariables, ItemRange, MetadataCollector, VariableEntry, VariablePlace,
+    address,
+};
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, compiles_alike};
 use crate::compiler::Lowering;
@@ -489,7 +492,8 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
                 place: VariablePlace::Register(u16::try_from(position).ok()?),
                 copied_by: Box::new([]),
                 scope: None,
-                while_its_block_runs: false,
+                block: None,
+                once: false,
             })
         })
         .collect();
@@ -502,6 +506,7 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
             sends: Box::new([]),
             block_sends: Box::new([]),
             variables,
+            enclosing: EnclosingVariables::default(),
             factory_pattern: Some(position),
             header_pattern: None,
         }),

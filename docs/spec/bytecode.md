@@ -45,7 +45,12 @@ A body's kind is one of four:
   the message was sent to, its arguments the message's;
 - `Block`: a block's body, run in a frame whose receiver and current class
   are those of the activation that made the closure, its arguments the
-  block's parameters;
+  block's parameters. It may be a *fallback body*: that of a block of a
+  conditional the compiler lowers inline, `ifTrue:` or `and:` among them,
+  whose closure is made only where the conditional's receiver is no
+  Boolean. A fallback body has no variables of its own frame but the
+  block's own: it uses the registers of its closure's *variables frame*,
+  the frame it stands in for, as that frame's own code does;
 - `Initializer`: one of a class's initializer bodies, run on a new
   instance with the factory's arguments;
 - `SuperclassClause`: one of a class declaration's inheritance clauses,
@@ -378,8 +383,12 @@ register number of the frame `depth` steps out.
 **Outer reach** `depth`. **Jumps** nowhere.
 
 1. Let *f* be the executing frame. Repeat `depth` times: if *f* runs a
-   closure, let *f* be the frame that made it; otherwise stop, so that a
-   depth past the nesting finds the outermost frame.
+   closure, let *f* be the frame one step out of it; otherwise stop, so
+   that a depth past the nesting finds the outermost frame. One step out
+   of a closure of a fallback body is its variables frame; one step out of
+   any other is the frame that made it, or, where that frame runs a
+   fallback body, the variables frame of the closure it runs. So no step
+   ends at a frame that runs a fallback body.
 2. `destination` := the value of register `index` of *f*.
 
 ### StoreOuterLocal
@@ -402,14 +411,20 @@ r[bytecode.instruction.make-closure]
 count; `copied`, registers, as many as `code`'s copied count.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 29; [eight-byte](#r-bytecode.compact.forms) forms `MakeClosure`, `Wide`.
 **Reads** `copied`. **Writes** `destination`. **Outer reach** `code`'s
-outer reach less one. **Jumps** nowhere.
+outer reach less one, or, in a fallback body, which is no step on the way
+out, all of it. **Jumps** nowhere.
 
 1. Let *c* be a new closure of `code` whose making frame is the executing
    frame and whose copied values are the values of `copied`, in order
    ([`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)).
-2. If `code`'s outer reach is not 0, the executing frame keeps its
-   registers after it returns, for *c* and the closures it makes to
-   reach.
+   If `code` is a fallback body, *c*'s variables frame is the executing
+   frame, or, where the executing body is a fallback body itself, the
+   variables frame of the closure it runs.
+2. If `code`'s outer reach is not 0 and the executing body is no fallback
+   body, the executing frame keeps its registers after it returns, for
+   *c* and the closures it makes to reach. A closure made in a fallback
+   body reaches past its maker, to a frame that kept its registers when it
+   made the maker's closure.
 3. `destination` := *c*.
 
 An activation of *c* has the receiver and the current class of its making
@@ -957,14 +972,17 @@ count of digits and that many `u64` digits, least significant first.
 r[bytecode.wire.call-sites]
 Call-site numbers are not written. The decoder numbers the sends and the
 initializer invocations of each code family in the order the compiler
-emitted them, which a family's bodies record -- or, for a body written
+emitted them, which a family's bodies record, a block several bodies make
+numbered once, where the first `MakeClosure` that names it stands -- or, for a body written
 uncached, marks every one uncached
 ([`bytecode.call-site`](#r-bytecode.call-site)). A factory's body is
 never written: the decoder synthesizes it.
 
 r[bytecode.wire.tags]
 The tags of the four spaces a body's encoding uses -- instructions,
-literals, integer operations and code kinds -- are those of the table;
+literals, integer operations and code kinds -- are those of the table,
+the code kind `FallbackBlock` that of a body of kind `Block` which is a
+fallback body ([`bytecode.body.kind`](#r-bytecode.body.kind));
 `retired` marks a number no longer assigned, which the decoder refuses
 as it refuses any number the table does not give.
 
@@ -1068,6 +1086,7 @@ code-kind          Method                         9
 code-kind          Block                          10
 code-kind          Initializer                    11
 code-kind          SuperclassClause               12
+code-kind          FallbackBlock                  13
 ```
 
 The layouts, an instruction's or a literal's operands after its tag:
@@ -1319,8 +1338,10 @@ r[bytecode.verify.control-flow]
 
 r[bytecode.verify.blocks]
 7. A `MakeClosure` names a body of kind `Block` in the image's code table
-   that comes before the body that names it; no block body is named by
-   two of them; its parameter count is the block's argument count and its
+   that comes before the body that names it; a block several of them name
+   is a block of one body: that of each that names it, or, where that is a
+   fallback body, the body the fallback body is a block of; a fallback
+   body is named by one at least; its parameter count is the block's argument count and its
    copied registers are as many as the block's copied count; and blocks
    nest at most 128 deep, the parser's own limit.
 
@@ -1334,6 +1355,8 @@ r[bytecode.verify.outer-locals]
    within an entry's instructions too: the block may be stored and run
    once they ended, where the register is dead
    ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
+   In a fallback body the depth is 1 at most, and no step of any other
+   body's outer local goes out of a block a fallback body makes.
 
 r[bytecode.verify.leftovers]
 9. No instruction reads a dead register

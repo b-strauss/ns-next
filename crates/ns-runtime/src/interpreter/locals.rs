@@ -3,6 +3,7 @@
 //! writes through.
 
 use crate::Symbol;
+use crate::bytecode::EvaluationPart;
 use crate::heap::{ActivationReference, Heap, RegisterBase};
 use crate::mixin::DispatchId;
 use crate::types::*;
@@ -33,13 +34,19 @@ enum OuterFrame<'gc> {
     Captured(FrameReference<'gc>),
 }
 
-/// The activation `depth` hops out along the `captured_frame` chain. The
-/// first hop leaves the running activation for its closure's captured frame;
-/// the rest follow frames. It stops hopping at a non-closure activation, so a
-/// depth past the lexical nesting lands on the outermost body rather than
-/// running off the chain -- `image::decode::enclosing_body` is the static
-/// counterpart and relies on exactly this, for an image whose `depth` it
-/// verified against the lexical nesting rather than the chain.
+/// The activation `depth` steps out from the running one: from its closure
+/// to the frame whose variables that closure's body names, and from there
+/// frame by frame, no frame a fallback closure's body runs in counted
+/// (`Heap::frame_outward`; `r[bytecode.instruction.load-outer-local]`). It
+/// stops at a non-closure activation, so a depth past the lexical nesting
+/// lands on the outermost body rather than running off the chain --
+/// `image::decode::enclosing_body` is the static counterpart and relies on
+/// exactly this, for an image whose `depth` it verified against the lexical
+/// nesting rather than the chain.
+///
+/// An evaluated expression names the variables of the frame it is evaluated
+/// in as the debugger shows them, whichever frame holds each, so from its
+/// own body outward every captured frame counts.
 fn frame_at_depth<'gc>(
     heap: &Heap<'gc>,
     activation: ActivationReference,
@@ -48,11 +55,27 @@ fn frame_at_depth<'gc>(
     if depth == 0 {
         return OuterFrame::Own(activation);
     }
-    let Some(mut frame) = heap.activation_captured(activation) else {
+    let mut part = heap.activation_evaluation_part(activation);
+    let first = if part == EvaluationPart::Expression {
+        heap.activation_captured(activation)
+    } else {
+        heap.activation_outward(activation)
+    };
+    let Some(mut frame) = first else {
         return OuterFrame::Own(activation);
     };
     for _ in 1..depth {
-        frame = heap.frame_captured(frame).unwrap_or(frame);
+        if part == EvaluationPart::Block {
+            part = heap
+                .frame_code(frame)
+                .map_or(part, |code| code.evaluation_part());
+        }
+        let next = if part == EvaluationPart::Expression {
+            heap.frame_captured(frame)
+        } else {
+            heap.frame_outward(frame)
+        };
+        frame = next.unwrap_or(frame);
     }
     OuterFrame::Captured(frame)
 }

@@ -31,6 +31,7 @@
 //! program goes on.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::PoisonError;
@@ -44,7 +45,7 @@ use ns_syntax::Span;
 
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
-use crate::hash::IdentityMap;
+use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::walk::{Scope, ScopeCursor, StackPosition};
 use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference};
 use crate::interpreter::Mutator;
@@ -164,8 +165,8 @@ pub(crate) struct Stepping {
     /// stepping frame pushes later at its offset is one.
     between: Vec<(Holder, Option<StackPosition>)>,
     /// Every body whose statement starts the step patched for the
-    /// stepping frame: its own and its inlined blocks'.
-    flooded: Vec<Rc<CompiledCode>>,
+    /// stepping frame: its own and its inlined blocks', by address.
+    flooded: HashMap<usize, Rc<CompiledCode>, IdentityBuildHasher>,
     /// The caller and the index after the instruction it stands at, where
     /// the stepping frame's return goes on.
     return_point: Option<(Holder, usize)>,
@@ -312,7 +313,7 @@ impl Stepping {
             action,
             frame: Holder::Left,
             between: Vec::new(),
-            flooded: Vec::new(),
+            flooded: HashMap::default(),
             return_point: None,
             after_send: None,
             returned,
@@ -500,6 +501,9 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
     let mut blocks: Vec<(Vec<u32>, Target)> = Vec::new();
     // A body is listed unless it is a fallback closure, whose sends the
     // inline copy lists: it is only part of the statement.
+    // A fallback closure is made by every fallback closure around it too,
+    // and each block's body is looked at once.
+    let mut looked_at: HashSet<usize, IdentityBuildHasher> = HashSet::default();
     let mut pending = vec![(code, metadata, rest, Vec::new(), true)];
     while let Some((code, metadata, rest, place, listed)) = pending.pop() {
         let count = code.instruction_count();
@@ -584,6 +588,9 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     continue;
                 }
                 expanded.push(block.span);
+                if !looked_at.insert(address(&body)) {
+                    continue;
+                }
                 let all = 0..u32::try_from(body.instruction_count()).unwrap_or(u32::MAX);
                 blocks_run.push(Rc::clone(&body));
                 let Some(metadata) = Cache::metadata(mutator, &body, &origin) else {
@@ -2203,11 +2210,7 @@ fn inline_code_of_step(mutator: &Mutator<'_>, activation: ActivationReference) -
         return false;
     };
     let code = mutator.heap.activation_code(activation);
-    stepping
-        .flooded
-        .iter()
-        .any(|flooded| Rc::ptr_eq(flooded, &code))
-        && takes(mutator, stepping.frame, activation)
+    stepping.flooded.contains_key(&address(&code)) && takes(mutator, stepping.frame, activation)
 }
 
 /// Whether a one-shot for `holder` is taken in `running`: in that
@@ -2544,11 +2547,10 @@ fn stepping_frame<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> (Ho
         let creator_body = body_of(mutator, creator);
         let (block, _, _) = &body;
         let (code, _, metadata) = &creator_body;
-        let inlined = metadata.as_ref().is_some_and(|metadata| {
-            inlined_blocks(code, metadata)
+        let inlined = metadata.is_some()
+            && inlined_blocks(code)
                 .iter()
-                .any(|inlined| Rc::ptr_eq(inlined, block))
-        });
+                .any(|inlined| Rc::ptr_eq(inlined, block));
         if !inlined {
             break;
         }
@@ -2583,12 +2585,11 @@ fn flood(
         };
         if stepping
             .flooded
-            .iter()
-            .any(|flooded| Rc::ptr_eq(flooded, &body))
+            .insert(address(&body), Rc::clone(&body))
+            .is_some()
         {
             continue;
         }
-        stepping.flooded.push(Rc::clone(&body));
         let Some(metadata) = metadata else {
             continue;
         };
@@ -2637,7 +2638,7 @@ fn flood(
             mutator.breakpoints.add_one_shots(&body, &one_shots);
             mutator.heap.code_id(&body);
         }
-        for block in inlined_blocks(&body, &metadata) {
+        for block in inlined_blocks(&body) {
             if passed.is_some_and(|passed| passed.passes_over_block(&block)) {
                 continue;
             }
@@ -2649,15 +2650,11 @@ fn flood(
 
 /// The block literals of `body` the compiler lowered inline, which run as
 /// closures only for a receiver that is no Boolean: under the optimized
-/// lowering, a fallback closure, recognized as a block literal whose
-/// source encloses one of `body`'s statements -- its inline copy's -- and
+/// lowering, a fallback closure (`CompiledCode::stands_in`), and
 /// under the reference lowering, which inlines nothing, a block literal
 /// a `SendInlinable` takes as its receiver or an argument before its
 /// register is written again: the blocks the optimized lowering inlines.
-pub(crate) fn inlined_blocks(
-    body: &CompiledCode,
-    metadata: &BodyMetadata,
-) -> Vec<Rc<CompiledCode>> {
+pub(crate) fn inlined_blocks(body: &CompiledCode) -> Vec<Rc<CompiledCode>> {
     let instructions = body.instructions();
     let mut blocks = Vec::new();
     for (index, instruction) in instructions.iter().enumerate() {
@@ -2676,12 +2673,8 @@ pub(crate) fn inlined_blocks(
         ) {
             continue;
         }
-        let source = code.source;
-        let encloses = metadata
-            .statements
-            .iter()
-            .any(|entry| source.start <= entry.span.start && entry.span.end <= source.end);
-        if encloses || taken_by_an_inlinable_send(&instructions[index + 1..], *destination) {
+        if code.stands_in() || taken_by_an_inlinable_send(&instructions[index + 1..], *destination)
+        {
             blocks.push(Rc::clone(code));
         }
     }

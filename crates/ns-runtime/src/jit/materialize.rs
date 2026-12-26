@@ -1013,7 +1013,7 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
             unreachable!("internal: a copy keeps the bodies of its blocks named");
         };
         let captured_frame = mutator.heap.reify(home);
-        if code.outer_reach > 0 {
+        if mutator.heap.activation_retains_for(home, &code) {
             mutator.heap.retain_registers(home);
         }
         let feedback_base = mutator.heap.activation_feedback_base(home);

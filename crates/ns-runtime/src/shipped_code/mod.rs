@@ -11,7 +11,9 @@
 //! the `SHIPPED_MODULES` in order. A section is the symbol count (`u32`)
 //! and each symbol (`str`), in order of first use, then the root mixin with
 //! every nested one. A symbol in a mixin or a body is its `u32` index in its
-//! section's table. Numbers are little-endian and fixed-width, a `str` its
+//! section's table, and a block's body stands where the first `MakeClosure`
+//! of it does, every other one naming it by its number among the section's
+//! blocks. Numbers are little-endian and fixed-width, a `str` its
 //! `u32` byte length and its UTF-8, an `Option` a `0`/`1` byte and the
 //! value. Its length lets a section be skipped and decoded on its own.
 //!
@@ -37,7 +39,7 @@ pub(crate) use encode::encode;
 use bytes::ByteReader;
 
 pub(crate) const MAGIC: [u8; 4] = *b"NSSC";
-pub(crate) const FORMAT_VERSION: u16 = 10;
+pub(crate) const FORMAT_VERSION: u16 = 11;
 
 // `SHIPPED_CODE_FINGERPRINT` is the fingerprint of the sources and the
 // compiler the artifact was generated from, which the boot compares against
@@ -383,23 +385,31 @@ mod tests {
         assert_eq!(encode(&decoded, SHIPPED_CODE_FINGERPRINT), bytes);
     }
 
-    /// Asserts, for `code` and every block it creates, that the flag the
-    /// builder derived off the encoding is what `addresses_own_slots_of`
-    /// answers over the decoded view; returns how many bodies were true.
-    fn count_addressing_own_slots(code: &CompiledCode) -> usize {
-        let instructions = code.instructions();
-        assert_eq!(
-            code.addresses_own_slots,
-            crate::bytecode::addresses_own_slots_of(&instructions)
-        );
-        let blocks: usize = instructions
-            .iter()
-            .map(|instruction| match instruction {
-                Instruction::MakeClosure { code, .. } => count_addressing_own_slots(code),
-                _ => 0,
-            })
-            .sum();
-        usize::from(code.addresses_own_slots) + blocks
+    /// Asserts, for `code` and every block it creates, each once, that the
+    /// flag the builder derived off the encoding is what
+    /// `addresses_own_slots_of` answers over the decoded view; returns how
+    /// many bodies were true.
+    fn count_addressing_own_slots(code: &Rc<CompiledCode>) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![Rc::clone(code)];
+        let mut count = 0;
+        while let Some(code) = pending.pop() {
+            if !seen.insert(Rc::as_ptr(&code).addr()) {
+                continue;
+            }
+            let instructions = code.instructions();
+            assert_eq!(
+                code.addresses_own_slots,
+                crate::bytecode::addresses_own_slots_of(&instructions)
+            );
+            count += usize::from(code.addresses_own_slots);
+            pending.extend(
+                code.body()
+                    .created_blocks()
+                    .map(|block| Rc::clone(block.code)),
+            );
+        }
+        count
     }
 
     fn count_in_mixin(mixin: &Mixin) -> usize {
@@ -409,7 +419,7 @@ mod tests {
             .chain(&mixin.own_initializer_code)
             .chain(&mixin.standalone_initializer_code)
             .chain(&mixin.clause_codes)
-            .map(|code| count_addressing_own_slots(code))
+            .map(count_addressing_own_slots)
             .chain(
                 mixin
                     .compiled_methods()
@@ -497,6 +507,40 @@ mod tests {
         let generated = generated();
         let decoded = decoded_modules(&generated);
         assert_eq!(encode(&decoded, SHIPPED_CODE_FINGERPRINT), generated);
+    }
+
+    /// A block several bodies of a method make is one body of the decoded
+    /// module, as it is of the compiled one.
+    // spec: vm.compiler.fallback-closure-by-reference
+    #[test]
+    fn the_shipped_code_keeps_a_shared_body_shared() {
+        fn count(mixin: &Rc<Mixin>, made: &mut usize, bodies: &mut usize) {
+            for method in mixin.compiled_methods() {
+                let mut seen = std::collections::HashSet::new();
+                let mut pending = vec![Rc::clone(&method.code)];
+                while let Some(code) = pending.pop() {
+                    if !seen.insert(Rc::as_ptr(&code).addr()) {
+                        continue;
+                    }
+                    for block in code.body().created_blocks() {
+                        *made += 1;
+                        pending.push(Rc::clone(block.code));
+                    }
+                }
+                *bodies += seen.len() - 1;
+            }
+            for nested in mixin.declared_nested().iter() {
+                count(nested, made, bodies);
+            }
+        }
+        let (mut made, mut bodies) = (0, 0);
+        for (_, module) in &decoded_modules(&generated()) {
+            count(module, &mut made, &mut bodies);
+        }
+        assert!(
+            made > bodies,
+            "{made} closures made of {bodies} block bodies"
+        );
     }
 
     #[test]

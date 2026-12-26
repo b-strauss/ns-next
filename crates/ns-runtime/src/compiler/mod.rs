@@ -11,6 +11,8 @@ pub(crate) mod evaluation;
 pub(crate) mod lower;
 pub(crate) mod primitive_method;
 pub(crate) mod reference;
+#[cfg(test)]
+pub(crate) mod shared_literals;
 pub(crate) mod simultaneous;
 pub(crate) mod unwind_marker;
 
@@ -36,8 +38,8 @@ use crate::debugger::metadata::MetadataCollector;
 use crate::mixin::Mixin;
 use crate::types::Binding;
 
-use capture::{BodyKey, Captures, RootBody, Splitting};
-use lower::{Collecting, Enclosing, Lowerer};
+use capture::{BodyKey, RootBody, Splitting};
+use lower::{Collecting, Enclosing, Family, Lowerer};
 
 /// A method's parameter count, `instantiate::pattern_parameter_count`'s one
 /// definition, shared with the interpreter's factory-arity guard. Left
@@ -368,21 +370,25 @@ fn lower_family(
     root: RootBody<'_>,
     bindings: &HashMap<Span, Binding>,
     collector: Option<&MetadataCollector>,
-    lower: impl Fn(Rc<Captures>) -> CompiledCode,
+    lower: impl Fn(Rc<Family>) -> CompiledCode,
 ) -> CompiledCode {
-    let captures = Rc::new(capture::analyze(root.clone(), bindings, Splitting::Allowed));
-    let code = lower(Rc::clone(&captures));
-    if !(captures.splits() && captures.instruction_limit_passed()) {
+    let family = Rc::new(Family::new(capture::analyze(
+        root.clone(),
+        bindings,
+        Splitting::Allowed,
+    )));
+    let code = lower(Rc::clone(&family));
+    if !(family.captures.splits() && family.captures.instruction_limit_passed()) {
         return code;
     }
     if let Some(collector) = collector {
         collector.forget_family(&Rc::new(code));
     }
-    lower(Rc::new(capture::analyze(
+    lower(Rc::new(Family::new(capture::analyze(
         root,
         bindings,
         Splitting::Refused,
-    )))
+    ))))
 }
 
 /// `collector`, when given, collects the debugger's metadata of the method
@@ -404,14 +410,14 @@ pub(crate) fn compile_method(
         slot_initializers: Vec::new(),
         statements: &method.body.statements,
     };
-    lower_family(root, bindings, collector, |captures| {
+    lower_family(root, bindings, collector, |family| {
         let mut lowerer = Lowerer::new(
             CodeKind::Method,
             BodyKey::Root,
             argument_count,
             &method.body.temporaries,
             bindings,
-            captures,
+            family,
             false,
             Enclosing::default(),
             0,
@@ -559,7 +565,7 @@ fn compile_initializer_body(
         slot_initializers,
         statements: &mixin.initializer_expressions,
     };
-    lower_family(root, bindings, collector, |captures| {
+    lower_family(root, bindings, collector, |family| {
         lower_initializer_body(
             mixin,
             bindings,
@@ -567,12 +573,12 @@ fn compile_initializer_body(
             collector,
             argument_count,
             &future_blocks,
-            captures,
+            family,
         )
     })
 }
 
-/// `compile_initializer_body`'s lowering against `captures`.
+/// `compile_initializer_body`'s lowering of `family`.
 fn lower_initializer_body(
     mixin: &Mixin,
     bindings: &Rc<HashMap<Span, Binding>>,
@@ -580,7 +586,7 @@ fn lower_initializer_body(
     collector: Option<&MetadataCollector>,
     argument_count: usize,
     future_blocks: &[Option<Expression>],
-    captures: Rc<Captures>,
+    family: Rc<Family>,
 ) -> CompiledCode {
     let mut lowerer = Lowerer::new(
         CodeKind::Initializer,
@@ -588,7 +594,7 @@ fn lower_initializer_body(
         argument_count,
         &[],
         bindings,
-        captures,
+        family,
         false,
         Enclosing::default(),
         0,
@@ -676,14 +682,14 @@ pub(crate) fn compile_lazy_slot_getter(
         slot_initializers: vec![initializer],
         statements: &[],
     };
-    lower_family(root, bindings, collector, |captures| {
+    lower_family(root, bindings, collector, |family| {
         let mut lowerer = Lowerer::new(
             CodeKind::Method,
             BodyKey::Root,
             0,
             &[],
             bindings,
-            captures,
+            family,
             false,
             Enclosing::default(),
             0,
@@ -739,14 +745,14 @@ fn compile_clause(
         slot_initializers: Vec::new(),
         statements: &statements,
     };
-    lower_family(root, bindings, collector, |captures| {
+    lower_family(root, bindings, collector, |family| {
         let mut lowerer = Lowerer::new(
             CodeKind::SuperclassClause,
             BodyKey::Root,
             0,
             &[],
             bindings,
-            captures,
+            family,
             false,
             Enclosing::default(),
             0,

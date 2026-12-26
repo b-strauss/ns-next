@@ -7136,6 +7136,185 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// An `ifTrue:` in an `ifTrue:`'s block, both sent to an object that is no
+/// Boolean, so that the inner fallback closure is made by the outer one's
+/// body. The inner block uses the outer one's `around` and not its `unused`.
+const FALLING_NESTED: &str = indoc! {"
+    class FallingNested = Object new (
+      | count ::= 0. |
+    ) (
+      public run = (
+        ^self check: Yes new in: 100
+      )
+      check: condition in: base = (
+        | own |
+        own:: 5.
+        condition ifTrue: [
+          | around unused |
+          around:: own + 1.
+          unused:: 42.
+          condition ifTrue: [
+            | inner |
+            inner:: around + base.
+            count:: inner].
+          around:: around + 1.
+          count:: count + around].
+        ^count
+      )
+      public class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A step over the inner conditional stops in its block, though the
+    /// frame that makes that block is a fallback block's own; steps out of
+    /// the inner block and of the outer one leave one level at a time.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_over_in_a_fallback_block_stops_in_the_inner_one(lowering) {
+        let offset = line_start(FALLING_NESTED, "unused:: 42.");
+        let (stops, answer) = stepped(
+            FALLING_NESTED,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingNested", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingNested");
+                let mut stops = Vec::new();
+                for command in [
+                    Command::StepOver,
+                    Command::StepOver,
+                    Command::StepOut,
+                    Command::StepOut,
+                ] {
+                    step(remote, command);
+                    stops.push(standing(remote, FALLING_NESTED));
+                }
+                continue_stopped(remote);
+                stops
+            },
+        );
+        let block = "[] in FallingNested>>check:in:";
+        let texts: Vec<(&str, &str)> = stops
+            .iter()
+            .map(|(name, statement)| {
+                (name.as_str(), statement.lines().next().expect("a statement"))
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (block, "condition ifTrue: ["),
+                (block, "inner:: around + base"),
+                (block, "around:: around + 1"),
+                ("FallingNested>>check:in:", "^count"),
+            ]
+        );
+        assert_eq!(answer, 113);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// Stopped in the inner fallback block, the debugger shows the
+    /// temporaries of the outer one -- the one the inner uses, read where
+    /// it keeps it, and the one it does not, read out of the frame that
+    /// made the closure -- and the method's, and sets the one in use.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_fallback_block_shows_the_temporaries_of_the_one_around_it(lowering) {
+        let offset = line_start(FALLING_NESTED, "count:: inner].");
+        let (shown, answer) = stepped(
+            FALLING_NESTED,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingNested", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingNested");
+                let shown: Vec<(String, String)> =
+                    variables(remote, Command::Variables { frame: 0 })
+                        .iter()
+                        .filter(|variable| variable.name != "self")
+                        .map(|variable| {
+                            let label = match &variable.value {
+                                VariableValue::Shown(value) if value.label.len() < 5 => {
+                                    value.label.clone()
+                                }
+                                VariableValue::Shown(_) => String::from("..."),
+                                _ => String::from("unavailable"),
+                            };
+                            (variable.name.clone(), label)
+                        })
+                        .collect();
+                continue_stopped(remote);
+                shown
+            },
+        );
+        let named = |name: &str| {
+            shown
+                .iter()
+                .find(|(shown, _)| shown == name)
+                .map(|(_, label)| label.as_str())
+        };
+        assert_eq!(named("inner"), Some("106"), "{shown:?}");
+        assert_eq!(named("around"), Some("6"), "{shown:?}");
+        assert_eq!(named("unused"), Some("42"), "{shown:?}");
+        assert_eq!(named("own"), Some("5"), "{shown:?}");
+        assert_eq!(named("base"), Some("100"), "{shown:?}");
+        assert_eq!(answer, 113);
+    }
+}
+
+/// Conditionals nested sixty deep, each sent to an object that runs its
+/// block, down to a send.
+fn falling_deep() -> String {
+    let mut body = String::from("deepest");
+    for _ in 0..60 {
+        body = format!("a and: [(b g: a) or: [{body}]]");
+    }
+    format!(
+        "class FallingDeep = Object new () (\n  public run = (\n    ^self run: self with: self\n  )\n  \
+         run: a with: b = (\n    ^{body}\n  )\n  public and: block = ( ^block value )\n  \
+         public or: block = ( ^block value )\n  public g: other = ( ^other )\n  \
+         deepest = (\n    ^7\n  )\n) : ()\n"
+    )
+}
+
+ns_runtime::for_each_lowering! {
+    /// The debugger patches, names and steps through a hundred and twenty
+    /// blocks each of which every fallback block around it makes: any walk
+    /// that took a body once a maker would take 2^120 steps. A step out of
+    /// the innermost stops in the one around it.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_program_of_sixty_nested_conditionals_is_debugged(lowering) {
+        let source = falling_deep();
+        let offset = line_start(&source, "^7");
+        let ((depth, inner), answer) = stepped(
+            &source,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingDeep", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingDeep");
+                let frames = stack_trace(remote);
+                let depth = frame_names(&frames)
+                    .iter()
+                    .filter(|name| **name == "[] in FallingDeep>>run:with:")
+                    .count();
+                let inner = variables(remote, Command::Variables { frame: 1 });
+                step(remote, Command::StepOver);
+                step(remote, Command::StepOver);
+                continue_stopped(remote);
+                (depth, inner)
+            },
+        );
+        assert_eq!(depth, 120);
+        assert_eq!(names(&inner), ["self", "a", "b"]);
+        assert_eq!(answer, 7);
+    }
+}
+
 /// A loop whose condition and body only primitives answer.
 const COUNTED: &str = indoc! {"
     class Counted = Object new () (
@@ -14264,6 +14443,40 @@ mod evaluation {
             assert_eq!(sum, "41");
             assert_eq!(written, "100");
             assert_eq!(answer, 103);
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// An expression evaluated in a fallback block nested in another,
+        /// itself two conditionals no Boolean answers, reads and writes
+        /// the variables of every frame around the stopped one from its
+        /// inner block.
+        // spec: vm.compiler.fallback-closure-by-reference
+        fn an_evaluated_nested_fallback_block_reaches_the_stopped_frame(lowering) {
+            let ((read, written), answer) = stopped_at(
+                FALLING_NESTED,
+                lowering,
+                "FallingNested",
+                "count:: inner].",
+                |remote| {
+                    (
+                        value_label(
+                            remote,
+                            0,
+                            "condition ifTrue: [ | near ::= 1000. | \
+                             condition ifTrue: [near + inner + around + unused + own + base]]",
+                        ),
+                        value_label(
+                            remote,
+                            0,
+                            "condition ifTrue: [condition ifTrue: [around:: around + 10]]",
+                        ),
+                    )
+                },
+            );
+            assert_eq!(read, "1259");
+            assert_eq!(written, "16");
+            assert_eq!(answer, 123);
         }
     }
 

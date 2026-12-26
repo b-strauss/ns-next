@@ -1578,8 +1578,8 @@ impl CodeBuilder {
 
     /// `bytecode::outer_reach_of` over what has been emitted, read off the
     /// slots and tables without decoding them.
-    pub(crate) fn outer_reach(&self) -> u16 {
-        self.tables().outer_reach(&self.slots)
+    pub(crate) fn outer_reach(&self, stands_in: bool) -> u16 {
+        self.tables().outer_reach(&self.slots, stands_in)
     }
 
     /// `bytecode::addresses_own_slots_of` over what has been emitted, read
@@ -2102,6 +2102,16 @@ impl EncodedBody {
         self.tables().family_size()
     }
 
+    /// `bytecode::outer_reach_of` over the body as it was emitted, one that
+    /// `stands_in` or not, read off its slots and tables without decoding
+    /// them.
+    pub(crate) fn outer_reach(&self, stands_in: bool) -> u16 {
+        let originals: Vec<CompactInstruction> = (0..self.slots.len())
+            .map(|index| self.original(index))
+            .collect();
+        self.tables().outer_reach(&originals, stands_in)
+    }
+
     fn tables(&self) -> Tables<'_> {
         Tables {
             constants: &self.constants,
@@ -2427,15 +2437,17 @@ impl Tables<'_> {
     /// `narrow_outer_reach`, a narrow block's reach is in `blocks`, and
     /// every wide instruction is in `wide`, where `outer_reach_of` itself
     /// names them.
-    fn outer_reach(&self, slots: &[CompactInstruction]) -> u16 {
+    fn outer_reach(&self, slots: &[CompactInstruction], stands_in: bool) -> u16 {
         let narrow = slots.iter().map(|slot| narrow_outer_reach(*slot));
         let blocks = self
             .blocks
             .iter()
-            .map(|site| site.code.outer_reach.saturating_sub(1));
+            .map(|site| crate::bytecode::reach_through(&site.code, stands_in));
         narrow
             .chain(blocks)
-            .chain(std::iter::once(crate::bytecode::outer_reach_of(self.wide)))
+            .chain(std::iter::once(crate::bytecode::outer_reach_of(
+                self.wide, stands_in,
+            )))
             .max()
             .unwrap_or(0)
     }
@@ -3067,8 +3079,9 @@ mod tests {
             crate::bytecode::family_size_of(&instructions)
         );
         assert_eq!(
-            builder.outer_reach(),
-            crate::bytecode::outer_reach_of(&instructions)
+            [false, true].map(|stands_in| builder.outer_reach(stands_in)),
+            [false, true]
+                .map(|stands_in| crate::bytecode::outer_reach_of(&instructions, stands_in))
         );
         assert_eq!(
             builder.addresses_own_slots(),
@@ -3575,7 +3588,7 @@ mod tests {
         round_trip(instructions.clone());
         for instruction in &instructions {
             assert_eq!(
-                crate::bytecode::outer_reach_of(std::slice::from_ref(instruction)),
+                crate::bytecode::outer_reach_of(std::slice::from_ref(instruction), false),
                 0,
                 "{instruction:?} reaches only its own frame"
             );
@@ -3588,7 +3601,7 @@ mod tests {
         for instruction in &instructions {
             builder.emit(instruction.clone());
         }
-        assert_eq!(builder.outer_reach(), 0);
+        assert_eq!(builder.outer_reach(false), 0);
         let body = builder.finish();
         for (index, instruction) in instructions.iter().enumerate() {
             let fits_a_byte = match instruction {

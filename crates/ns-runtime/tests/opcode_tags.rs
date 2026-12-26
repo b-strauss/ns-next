@@ -16,6 +16,7 @@
 //! number. Changing a line that already exists is the thing being prevented.
 
 use ns_runtime::bytecode::CodeKind;
+use ns_runtime::image::encode::code_kind_tag;
 use ns_runtime::image::opcodes::*;
 
 // spec: bytecode.wire.tag-assigned-once
@@ -432,27 +433,19 @@ fn retired_class_and_hashed_tags_are_never_reused() {
         );
     }
     // Each live code kind's tag is pinned, as every other family's is.
-    for (kind, tag) in [
-        (CodeKind::Method, 9),
-        (CodeKind::Block, 10),
-        (CodeKind::Initializer, 11),
-        (CodeKind::SuperclassClause, 12),
-    ] {
-        assert_eq!(ns_runtime::image::encode::code_kind_tag(kind), tag);
-    }
-    for retired in RETIRED_CODE_KIND_TAGS {
-        for kind in [
-            CodeKind::Method,
-            CodeKind::Block,
-            CodeKind::Initializer,
-            CodeKind::SuperclassClause,
-        ] {
-            assert_ne!(
-                ns_runtime::image::encode::code_kind_tag(kind),
-                retired,
-                "code kind tag {retired} is retired"
-            );
-        }
+    let live_code_kinds = [
+        (code_kind_tag(CodeKind::Method), 9),
+        (code_kind_tag(CodeKind::Block), 10),
+        (code_kind_tag(CodeKind::Initializer), 11),
+        (code_kind_tag(CodeKind::SuperclassClause), 12),
+        (CODE_KIND_FALLBACK_BLOCK, 13),
+    ];
+    for (tag, pinned) in live_code_kinds {
+        assert_eq!(tag, pinned);
+        assert!(
+            !RETIRED_CODE_KIND_TAGS.contains(&tag),
+            "code kind tag {tag} is retired"
+        );
     }
     for retired in RETIRED_HASHED_TAGS {
         assert!(

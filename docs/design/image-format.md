@@ -353,7 +353,8 @@ Instructions:
 - 4 `StoreLocal`: writes a register into a local variable of the running
   activation; reading one needs no instruction, since its register is its value.
 - 5 `LoadOuterLocal`: reads a local variable of an enclosing activation, `depth`
-  steps out along the chain of captured frames.
+  steps out along the chain of captured frames, no frame counted that runs a
+  fallback closure's body ([execution.md](execution.md), "Fallback blocks").
 - 6 `StoreOuterLocal`: writes a local variable of an enclosing activation,
   reached the same way.
 - 7–11, 21–28, 44 and 45: retired. 7–10 were the sends while a call site was a
@@ -952,7 +953,10 @@ and the values it was handed when it was created: a `u16` count and that many
 encoded values. It encodes neither its parameter names, which nothing reads —
 the one thing anything asked of them was how many there were, and that is its
 body's `argument_count` — nor its home, which `Heap::closure_home` derives
-from the captured frame. That is a different record shape, so the closure
+from the captured frame. A closure of a fallback closure's body, whose code kind
+has a tag of its own (`opcodes::CODE_KIND_FALLBACK_BLOCK`), names its variables
+frame after the captured one, and `verify_closure` holds it to the one the
+runtime would have given it (`VariablesFrameMismatch`). That is a different record shape, so the closure
 body tag 4 is retired (`opcodes::RETIRED_OBJECT_BODIES`) and the record is 6.
 
 **A value cut short keeps its mark.** An instance of a value class whose
@@ -1418,8 +1422,8 @@ lexical sends start from the declaration's scope, so a row that names it
 as any other body -- another row's, or another of its own -- is refused
 (`SharedDeclarationCode`;
 `a_body_less_declarations_initializer_named_as_another_body_is_refused`).
-A block it creates needs no such check, since a block has one creator
-(`SharedBlockBody`) and no row names a block. `load` reads the text table, when the
+A block it creates needs no such check, since every maker of a block places it
+in the same body (`BlockMakersDisagree`) and no row names a block. `load` reads the text table, when the
 image carries source (`texts::decode`, each text checked against itself),
 then the mixin table (`mixins::read`, which checks the rows and finds the
 trees), then the module section (`modules::decode_modules`), then builds
@@ -3254,6 +3258,16 @@ shipped world.
   else and no tag tells**: to 2 when a frame's header grew to fourteen words,
   which every register number counts. A change a tag tells leaves it, because
   there are no external users and the safety property does not depend on it.
+- **A shared block body is one record, and a fallback closure's body has a code
+  kind of its own** (2026-12-26). A block that several bodies make is written
+  once and named by each of them. The decoder accepts that where every maker
+  places it in one body (`lexical_parents`, one pass from the last body to the
+  first, a step for each `MakeClosure`), and numbers its call sites once, so a
+  table that shares at every level costs no more than its bytes. The closure of
+  a fallback closure's body names a second frame, which code kind 13 announces;
+  the bytes of an image from before it, whose fallback bodies were ordinary
+  blocks counting every frame, mean what they meant, so `FORMAT_VERSION` did
+  not rise.
 - **Artifacts are readable but not writable as text.** A dump serves inspection;
   a loadable text format would be a second codec to keep in step, and the need
   that would justify it is already met by corrupting real images.

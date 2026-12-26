@@ -7,7 +7,7 @@
 //! (decisions 10 and 13), or, for a body with no metadata, its arguments
 //! and the registers the leftover analysis says hold what the frame wrote.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -348,6 +348,9 @@ pub(crate) struct OuterFrame {
     /// activation began again, so where it stands says nothing of the
     /// evaluation a block it made before the restart was made in.
     restarted: bool,
+    /// Its entries of inlined blocks' temporaries, by block and name, listed
+    /// at the first ask (`OuterFrame::temporary`).
+    temporaries: OnceCell<HashMap<(Span, Symbol), Vec<VariableEntry>>>,
 }
 
 impl OuterFrame {
@@ -374,74 +377,204 @@ impl OuterFrame {
             })
     }
 
-    /// Whether the frame still runs and stands where its own entry for
-    /// the place `entry` reads it at -- an inlined block's temporary in
-    /// this frame's register or vector -- is in scope: in the block that
-    /// declares it (`VariableEntry::while_its_block_runs`). False once the
-    /// frame returned, for a body without metadata, and for a frame a
-    /// stop restarted, which may stand in a later evaluation of the block
-    /// than the one the reading block was made in.
-    fn stands_in_the_block_of(&self, entry: &VariableEntry) -> bool {
-        if self.restarted {
-            return false;
-        }
-        let (Some(metadata), Some(program_counter)) = (&self.metadata, self.program_counter) else {
-            return false;
+    /// Where the frame keeps the temporary `name` of the inlined block
+    /// `block` for the evaluation a closure it made there was made in.
+    ///
+    /// A frame that lowers the block holds it in its own register or vector,
+    /// which hold whichever evaluation runs now: it answers only while it
+    /// runs, stands in the block and evaluates it at most once per
+    /// activation, so that this evaluation is that one, and never for a
+    /// frame a stop restarted, which may stand in a later evaluation. One
+    /// that was handed the temporary has that evaluation's.
+    fn temporary(&self, block: Span, name: Symbol) -> Temporary {
+        let Some(metadata) = &self.metadata else {
+            return Temporary::Gone;
         };
-        let own = match entry.place {
-            VariablePlace::Outer { register, .. } => VariablePlace::Register(register),
-            VariablePlace::Vector {
-                vector: VectorHolder::Outer { register, .. },
-                slot,
-            } => VariablePlace::Vector {
-                vector: VectorHolder::Register(register),
-                slot,
-            },
-            VariablePlace::Register(_) | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
-                return false;
+        let temporaries = self.temporaries.get_or_init(|| {
+            let mut temporaries: HashMap<_, Vec<VariableEntry>> = HashMap::new();
+            let enclosing = metadata.enclosing.list();
+            for entry in metadata.variables.iter().cloned().chain(enclosing) {
+                if let Some(block) = entry.block {
+                    temporaries
+                        .entry((block, entry.name))
+                        .or_default()
+                        .push(entry);
+                }
             }
+            temporaries
+        });
+        let entries = temporaries.get(&(block, name));
+        let entries = entries.map_or(&[][..], Vec::as_slice);
+        let Some(first) = entries.first() else {
+            return Temporary::Gone;
         };
-        metadata.variables.iter().any(|candidate| {
-            candidate.depth == 0
-                && candidate.name == entry.name
-                && candidate.place == own
-                && candidate.scope.is_some()
-                && candidate.in_scope_at(program_counter)
-        })
+        if first.depth > 0 {
+            return match first.place {
+                VariablePlace::Maker => Temporary::FurtherOut,
+                _ => Temporary::Held(first.clone()),
+            };
+        }
+        let Some(program_counter) = self.program_counter.filter(|_| !self.restarted) else {
+            return Temporary::Gone;
+        };
+        // A split block's temporary has an entry a copy.
+        entries
+            .iter()
+            .find(|entry| entry.once && entry.in_scope_at(program_counter))
+            .map_or(Temporary::Gone, |entry| Temporary::Held(entry.clone()))
+    }
+}
+
+/// What a frame knows of an inlined block's temporary
+/// (`OuterFrame::temporary`).
+enum Temporary {
+    /// Its own entry says where it is.
+    Held(VariableEntry),
+    /// The frame that made it knows.
+    FurtherOut,
+    /// Nothing holds the evaluation asked for any more.
+    Gone,
+}
+
+/// The frames a stopped frame's closure was made in: the closure's captured
+/// frame, that frame's closure's, and so on. At most as many as blocks nest.
+struct Makers<'frame> {
+    stack_frame: &'frame StackFrame,
+    /// Whether each of them, the nearest first, runs a fallback closure's
+    /// body, which no step outward counts.
+    stand_in: Vec<bool>,
+    /// Those read so far, by how many captured frames out each is.
+    read: HashMap<u16, Option<OuterFrame>>,
+}
+
+impl<'frame> Makers<'frame> {
+    fn of_frame(heap: &Heap<'_>, stack_frame: &'frame StackFrame) -> Makers<'frame> {
+        let first = stack_frame.read(heap).captured(heap);
+        let stand_in = std::iter::successors(first, |frame| heap.frame_captured(*frame))
+            .map_while(|frame| Some(heap.frame_code(frame)?.stands_in()))
+            .collect();
+        Makers {
+            stack_frame,
+            stand_in,
+            read: HashMap::new(),
+        }
+    }
+
+    /// How many captured frames out the frame lies that is `steps` steps
+    /// outward of the one `from` captured frames out; `None` where there
+    /// are fewer.
+    fn captured_frames(&self, from: u16, steps: u16) -> Option<u16> {
+        if steps == 0 {
+            return Some(from);
+        }
+        self.stand_in
+            .iter()
+            .zip(1..=u16::MAX)
+            .skip(usize::from(from))
+            .filter(|(stands_in, _)| !**stands_in)
+            .map(|(_, hops)| hops)
+            .nth(usize::from(steps) - 1)
+    }
+
+    /// `entry` as this stop finds it, an entry of the frame `from` captured
+    /// frames out: its depth and its place counted in captured frames of the
+    /// stopped frame. `Nowhere` where a frame of the way is missing.
+    fn found_from(&self, from: u16, entry: VariableEntry) -> VariableEntry {
+        let reach = |steps, register| {
+            self.captured_frames(from, steps)
+                .map(|hops| VariablePlace::Outer { hops, register })
+        };
+        let place = match entry.place {
+            VariablePlace::Register(register) if from == 0 => {
+                Some(VariablePlace::Register(register))
+            }
+            VariablePlace::Register(register) => reach(0, register),
+            VariablePlace::Outer { hops, register } => reach(hops, register),
+            VariablePlace::Vector { vector, slot } => {
+                let vector = match vector {
+                    VectorHolder::Register(register) if from == 0 => {
+                        Some(VectorHolder::Register(register))
+                    }
+                    VectorHolder::Register(register) => Some(VectorHolder::Outer {
+                        hops: from,
+                        register,
+                    }),
+                    VectorHolder::Outer { hops, register } => self
+                        .captured_frames(from, hops)
+                        .map(|hops| VectorHolder::Outer { hops, register }),
+                };
+                vector.map(|vector| VariablePlace::Vector { vector, slot })
+            }
+            VariablePlace::Maker | VariablePlace::Nowhere => None,
+        };
+        let depth = self.captured_frames(from, entry.depth);
+        VariableEntry {
+            depth: depth.unwrap_or(entry.depth),
+            place: place
+                .filter(|_| depth.is_some())
+                .unwrap_or(VariablePlace::Nowhere),
+            ..entry
+        }
+    }
+
+    /// `entry`, one of the stopped frame's own table, as this stop finds it
+    /// (`found_from`); a temporary the frame was not handed is looked for in
+    /// the frames its closure was made in, outward to the first that lowers
+    /// its block or was handed it.
+    fn found(&mut self, mutator: &mut Mutator<'_>, entry: VariableEntry) -> VariableEntry {
+        let (VariablePlace::Maker, Some(block)) = (entry.place, entry.block) else {
+            return self.found_from(0, entry);
+        };
+        for hops in (1..=u16::MAX).take(self.stand_in.len()) {
+            let stack_frame = self.stack_frame;
+            let maker = self
+                .read
+                .entry(hops)
+                .or_insert_with(|| outer_frame(mutator, stack_frame, hops));
+            let held = maker
+                .as_ref()
+                .map_or(Temporary::Gone, |maker| maker.temporary(block, entry.name));
+            match held {
+                Temporary::Held(held) => {
+                    let VariableEntry { depth, place, .. } = self.found_from(hops, held);
+                    return VariableEntry {
+                        depth,
+                        place,
+                        ..entry
+                    };
+                }
+                Temporary::FurtherOut => {}
+                Temporary::Gone => break,
+            }
+        }
+        VariableEntry {
+            place: VariablePlace::Nowhere,
+            ..entry
+        }
     }
 }
 
 /// The variables of `metadata`, the body `stack_frame` runs, the frame
 /// shows where it stands: those in scope at its program counter
-/// (`BodyMetadata::variables_at`), in the table's order, but a temporary
-/// of an inlined block it reads in the frame that lowers the block only
-/// while that frame stands in the block
-/// (`VariableEntry::while_its_block_runs`); where it does not, the entry
-/// `Nowhere` that follows claims the name, shown as not available.
-pub(crate) fn shown_variables<'metadata>(
+/// (`BodyMetadata::variables_at`), in the table's order, each with its depth
+/// and its place counted in closures' captured frames out from this frame.
+/// The table counts steps outward, which pass over the bodies of fallback
+/// closures; a stop knows which of them the frame's closure was made in, and
+/// so where a temporary of an inlined block is which the body was not handed
+/// (`VariablePlace::Maker`): one found nowhere is `Nowhere`, shown as not
+/// available, and claims its name.
+pub(crate) fn shown_variables(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
-    metadata: &'metadata BodyMetadata,
-) -> Vec<&'metadata VariableEntry> {
+    metadata: &BodyMetadata,
+) -> Vec<VariableEntry> {
     let program_counter = program_counter(&mutator.heap, stack_frame);
-    // One frame per depth, asked once for every variable it holds.
-    let mut outer_frames: HashMap<u16, Option<OuterFrame>> = HashMap::new();
-    let mut shown = Vec::new();
-    for entry in metadata.variables_at(program_counter) {
-        if entry.while_its_block_runs {
-            let outer = outer_frames
-                .entry(entry.depth)
-                .or_insert_with(|| outer_frame(mutator, stack_frame, entry.depth));
-            if !outer
-                .as_ref()
-                .is_some_and(|outer| outer.stands_in_the_block_of(entry))
-            {
-                continue;
-            }
-        }
-        shown.push(entry);
-    }
-    shown
+    let mut makers = Makers::of_frame(&mutator.heap, stack_frame);
+    metadata
+        .variables_at(program_counter)
+        .into_iter()
+        .map(|entry| makers.found(mutator, entry))
+        .collect()
 }
 
 /// The frame `hops` closures' captured frames out from `frame` (`hops`
@@ -476,6 +609,7 @@ pub(crate) fn outer_frame(
         metadata,
         program_counter,
         restarted,
+        temporaries: OnceCell::new(),
     })
 }
 
@@ -1243,7 +1377,7 @@ fn read_values<'gc>(
     heap: &Heap<'gc>,
     stack_frame: &StackFrame,
     code: &Rc<CompiledCode>,
-    shown: Option<&[&VariableEntry]>,
+    shown: Option<&[VariableEntry]>,
 ) -> Vec<NamedValue<'gc>> {
     with_reader(heap, stack_frame, code, |reader| {
         let mut read = vec![(
@@ -1390,10 +1524,12 @@ impl<'gc> Reader<'_, 'gc> {
         let reach = hopped_from
             .as_deref()
             .map_or(self.code.outer_reach, |code| code.outer_reach);
-        if reach == 0 && !self.heap.frame_registers_kept(target) {
+        let code = self.heap.frame_code(target)?;
+        // A block's reach passes through a fallback closure's body, whose
+        // registers its making keeps for nobody (`CompiledCode::retains_for`).
+        if (reach == 0 || code.stands_in()) && !self.heap.frame_registers_kept(target) {
             return None;
         }
-        let code = self.heap.frame_code(target)?;
         if !is_named_register(&code, register) {
             return None;
         }
@@ -1419,7 +1555,7 @@ impl<'gc> Reader<'_, 'gc> {
     /// place is `Nowhere`. A holder that holds no vector yet answers nil.
     fn place(&self, place: VariablePlace) -> Option<Value<'gc>> {
         match place {
-            VariablePlace::Nowhere => None,
+            VariablePlace::Maker | VariablePlace::Nowhere => None,
             VariablePlace::Register(register) => self.own(register),
             VariablePlace::Outer { hops, register } => self.outer(hops, register),
             VariablePlace::Vector { vector, slot } => {
@@ -1453,7 +1589,7 @@ pub(crate) fn is_named_register(code: &CompiledCode, register: u16) -> bool {
 /// scratch register is never shown (decision 13).
 fn named_variables<'gc>(
     reader: &Reader<'_, 'gc>,
-    shown: &[&VariableEntry],
+    shown: &[VariableEntry],
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
     let mut named: HashSet<_, IdentityBuildHasher> = HashSet::default();
@@ -1545,7 +1681,11 @@ mod tests {
             .cloned()
             .chain(mixin.clause_codes.iter().cloned()),
         );
+        let mut seen = std::collections::HashSet::new();
         while let Some(body) = pending.pop() {
+            if !seen.insert(Rc::as_ptr(&body).addr()) {
+                continue;
+            }
             pending.extend(
                 body.body()
                     .created_blocks()

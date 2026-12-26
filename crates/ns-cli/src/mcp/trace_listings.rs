@@ -333,6 +333,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// `Demo>>run`'s bytecode where it and its block both make the innermost
+    /// block, which the second listing names without its instructions.
+    fn sharing_bytecode() -> BytecodeListing {
+        BytecodeListing {
+            body: named(1),
+            text: indoc! {"
+                method Demo>>run (args 0, registers 3)
+                   0   stmt 0  MakeClosure r1, [] -> copying
+                        block block (args 0, registers 2)
+                           0   stmt 0  MakeClosure r1, [] -> copying
+                                block block (args 0, registers 1)
+                                   0   stmt 0  Return r0
+                           1   stmt 0  Return r1
+                   1   stmt 0  MakeClosure r2, [] -> copying
+                        block block (args 0, registers 1) listed above
+                   2   stmt 0  Return r1
+            "}
+            .to_string(),
+            bodies: vec![
+                listed(
+                    1,
+                    "method",
+                    None,
+                    (0, 3),
+                    &[
+                        (Some(0), "MakeClosure r1, [] -> copying"),
+                        (Some(0), "MakeClosure r2, [] -> copying"),
+                        (Some(0), "Return r1"),
+                    ],
+                ),
+                listed(
+                    2,
+                    "block",
+                    Some((1, 0)),
+                    (0, 2),
+                    &[
+                        (Some(0), "MakeClosure r1, [] -> copying"),
+                        (Some(0), "Return r1"),
+                    ],
+                ),
+                listed(3, "block", Some((2, 0)), (0, 1), &[(Some(0), "Return r0")]),
+                listed(3, "block", Some((1, 1)), (0, 1), &[]),
+            ],
+        }
+    }
+
     /// `Demo>>square:`'s bytecode, a body without blocks.
     pub(crate) fn square_bytecode() -> BytecodeListing {
         BytecodeListing {
@@ -553,6 +599,7 @@ pub(crate) mod tests {
         let listings = [
             Listing::Bytecode(run_bytecode()),
             Listing::Bytecode(square_bytecode()),
+            Listing::Bytecode(sharing_bytecode()),
             Listing::Code(square_code(16)),
             Listing::Code(run_optimized()),
             Listing::Inlining(run_inlining(InliningOutcome::Installed { bytes: 400 })),
@@ -609,6 +656,7 @@ pub(crate) mod tests {
         for listing in [
             Listing::Bytecode(run_bytecode()),
             Listing::Bytecode(square_bytecode()),
+            Listing::Bytecode(sharing_bytecode()),
             Listing::Code(square_code(16)),
             Listing::Code(run_optimized()),
         ] {

@@ -376,7 +376,11 @@ impl Cache {
             }
         }
         let mut pending = vec![Rc::clone(&root)];
+        let mut placed: HashSet<usize, IdentityBuildHasher> = HashSet::default();
         while let Some(body) = pending.pop() {
+            if !placed.insert(address(&body)) {
+                continue;
+            }
             pending.extend(
                 body.body()
                     .created_blocks()
@@ -716,6 +720,7 @@ mod tests {
     fn metadata() -> BodyMetadata {
         BodyMetadata {
             source: region(),
+            enclosing: super::super::EnclosingVariables::default(),
             statements: vec![
                 super::super::StatementEntry {
                     instructions: 0..1,

@@ -4029,11 +4029,14 @@ impl<'gc> Heap<'gc> {
             feedback_base,
         } = closure;
         let fixed = self.closure_fixed_words(&code, captured_frame, feedback_base);
+        let variables = self.closure_variables_word(&code, captured_frame);
         #[cfg(debug_assertions)]
         for value in &copied {
             self.store(*value);
         }
-        let field_count = closure_field::COUNT.saturating_add(copied.len());
+        let field_count = closure_field::COUNT
+            .saturating_add(copied.len())
+            .saturating_add(usize::from(variables.is_some()));
         let class_word = self.store(Value::object(class));
         if field_count.saturating_add(1) < WORD_COUNT_OVERFLOW {
             let header = Header::new(
@@ -4048,7 +4051,8 @@ impl<'gc> Heap<'gc> {
                     fields,
                     fixed
                         .into_iter()
-                        .chain(copied.iter().map(|value| value.word())),
+                        .chain(copied.iter().map(|value| value.word()))
+                        .chain(variables),
                 );
                 #[cfg(debug_assertions)]
                 assert_no_poison(fields);
@@ -4056,18 +4060,13 @@ impl<'gc> Heap<'gc> {
                 return self.object_handle(offset);
             }
         }
-        let (object, fields) = self.allocate_object(
-            class,
-            Format::Closure,
-            0,
-            false,
-            closure_field::COUNT + copied.len(),
-        );
+        let (object, fields) = self.allocate_object(class, Format::Closure, 0, false, field_count);
         write_words(
             &mut self.space.words_mut()[fields],
             fixed
                 .into_iter()
-                .chain(copied.iter().map(|value| value.word())),
+                .chain(copied.iter().map(|value| value.word()))
+                .chain(variables),
         );
         object
     }
@@ -4087,13 +4086,16 @@ impl<'gc> Heap<'gc> {
         copied: &[u16],
     ) -> ObjectReference<'gc> {
         let fixed = self.closure_fixed_words(code, captured_frame, feedback_base);
+        let variables = self.closure_variables_word(code, captured_frame);
         // `register`'s window check and `store`'s origin check, made apart
         // from the copy, which reads the registers' words directly.
         #[cfg(debug_assertions)]
         for register in copied {
             self.store(self.register(register_base, *register));
         }
-        let field_count = closure_field::COUNT.saturating_add(copied.len());
+        let field_count = closure_field::COUNT
+            .saturating_add(copied.len())
+            .saturating_add(usize::from(variables.is_some()));
         let class_word = self.store(Value::object(class));
         if field_count.saturating_add(1) < WORD_COUNT_OVERFLOW {
             let header = Header::new(
@@ -4111,19 +4113,16 @@ impl<'gc> Heap<'gc> {
                 for (slot, register) in copied_slots.iter_mut().zip(copied) {
                     *slot = stack.frames.word(base + usize::from(*register));
                 }
+                if let Some(variables) = variables {
+                    copied_slots[copied.len()] = variables.bits();
+                }
                 #[cfg(debug_assertions)]
                 assert_no_poison(fields);
                 self.count_young_allocation();
                 return self.object_handle(offset);
             }
         }
-        let (object, fields) = self.allocate_object(
-            class,
-            Format::Closure,
-            0,
-            false,
-            closure_field::COUNT + copied.len(),
-        );
+        let (object, fields) = self.allocate_object(class, Format::Closure, 0, false, field_count);
         let Heap { space, stack, .. } = self;
         let (fixed_slots, copied_slots) =
             space.words_mut()[fields].split_at_mut(closure_field::COUNT);
@@ -4132,7 +4131,37 @@ impl<'gc> Heap<'gc> {
         for (slot, register) in copied_slots.iter_mut().zip(copied) {
             *slot = stack.frames.word(base + usize::from(*register));
         }
+        if let Some(variables) = variables {
+            copied_slots[copied.len()] = variables.bits();
+        }
         object
+    }
+
+    /// The word a closure of `code` made by `captured_frame` ends with, past
+    /// its copied values: the frame whose variables a body standing in for
+    /// it reads (`CompiledCode::stands_in`), found once here, so that no
+    /// access walks the fallback closures between them. `None` for every
+    /// other body, whose closure has no such word.
+    fn closure_variables_word(
+        &mut self,
+        code: &CompiledCode,
+        captured_frame: FrameReference<'gc>,
+    ) -> Option<Word> {
+        if !code.stands_in() {
+            return None;
+        }
+        let frame = self.variables_frame_at(captured_frame);
+        Some(self.store(Value::object(self.frame_object(frame))))
+    }
+
+    /// The frame that holds the variables code running in `frame` names as
+    /// its own: `frame`, or, where a fallback closure's body runs in it, the
+    /// frame that body stands in for. One step at most: a closure's
+    /// variables frame never runs such a body.
+    pub(crate) fn variables_frame_at(&self, frame: FrameReference<'gc>) -> FrameReference<'gc> {
+        self.frame_closure(frame)
+            .and_then(|closure| self.closure_variables_frame(closure))
+            .unwrap_or(frame)
     }
 
     /// A closure's fixed fields, `closure_field`'s, stored: the one place
@@ -4503,7 +4532,9 @@ impl<'gc> Heap<'gc> {
     /// header, class word and the fixed fields `allocate_closure` writes,
     /// with a feedback base not yet assigned, as every decoded closure's is.
     /// Its copied values follow through `fill_placeholder_field`, from
-    /// `record_size::CLOSURE_FIXED_FIELDS` on.
+    /// `record_size::CLOSURE_FIXED_FIELDS` on, and `variables_frame`, which
+    /// a body that stands in for its maker has and no other
+    /// (`closure_variables_frame`), is its last word.
     pub(crate) fn fill_placeholder_closure(
         &mut self,
         object: ObjectReference<'gc>,
@@ -4511,8 +4542,16 @@ impl<'gc> Heap<'gc> {
         identity_hash: u32,
         code: &Rc<CompiledCode>,
         captured_frame: FrameReference<'gc>,
+        variables_frame: Option<FrameReference<'gc>>,
     ) {
+        debug_assert_eq!(variables_frame.is_some(), code.stands_in());
         self.check_frame_origin(captured_frame);
+        let variables_word = variables_frame.map(|frame| {
+            self.check_frame_origin(frame);
+            let word = self.store(Value::object(self.frame_object(frame)));
+            self.debug_assert_tenured(word);
+            word
+        });
         let code_word = count_word(self.code_id(code).index());
         let frame_word = self.store(Value::object(self.frame_object(captured_frame)));
         self.debug_assert_tenured(frame_word);
@@ -4522,6 +4561,9 @@ impl<'gc> Heap<'gc> {
         fields[closure_field::CODE_ID] = code_word.bits();
         fields[closure_field::CAPTURED_FRAME] = frame_word.bits();
         fields[closure_field::FEEDBACK_BASE] = base_word.bits();
+        if let (Some(word), Some(last)) = (variables_word, fields.last_mut()) {
+            *last = word.bits();
+        }
     }
 
     /// A placeholder's header and class word, rewritten as
@@ -6130,7 +6172,8 @@ impl<'gc> Heap<'gc> {
         Some((code, captured_frame, feedback_base))
     }
 
-    /// Writes closure `object`'s copied values into `activation`'s registers,
+    /// Writes closure `object`'s copied values, `count` of them as its body
+    /// says (`CompiledCode::copied_count`), into `activation`'s registers,
     /// immediately above its header, which is where a block's compiled
     /// code addresses them (`docs/design/execution.md`, "Converted
     /// representation"). Does nothing for a non-closure, and stops at the
@@ -6148,6 +6191,7 @@ impl<'gc> Heap<'gc> {
         &mut self,
         activation: ActivationReference,
         object: ObjectReference<'gc>,
+        count: u16,
     ) {
         self.check_activation(activation);
         self.check_object_origin(object);
@@ -6168,7 +6212,7 @@ impl<'gc> Heap<'gc> {
         // sits above.
         let end = stack.window_end(activation.offset);
         let mut stack_words = stack.frames.words_mut();
-        for (position, bits) in copied.iter().enumerate() {
+        for (position, bits) in copied.iter().take(usize::from(count)).enumerate() {
             let slot = first + position;
             if slot >= end {
                 break;
@@ -6211,11 +6255,56 @@ impl<'gc> Heap<'gc> {
             .and_then(|frame| self.object_frame(frame))
     }
 
+    /// The frame whose variables closure `object`'s body names as its own,
+    /// where that body stands in for the frame that made it
+    /// (`CompiledCode::stands_in`): the closure's last word. It is the
+    /// captured frame, or, where a fallback closure's body made the closure,
+    /// the variables frame of that body's own closure. `None` for a closure
+    /// of any other body, which has no such word, and for no closure.
+    pub fn closure_variables_frame(
+        &self,
+        object: ObjectReference<'gc>,
+    ) -> Option<FrameReference<'gc>> {
+        if !self.closure_body(object)?.stands_in() {
+            return None;
+        }
+        let words = self.closure_words(object)?;
+        self.load(Word::from_bits(*words[closure_field::COUNT..].last()?))
+            .as_object()
+            .and_then(|frame| self.object_frame(frame))
+    }
+
+    /// The frame one step out of the one running closure `object`, counting
+    /// no frame a fallback closure's body runs in: what an outer local's
+    /// depth counts (`r[bytecode.instruction.load-outer-local]`).
+    fn closure_outward(&self, object: ObjectReference<'gc>) -> Option<FrameReference<'gc>> {
+        self.closure_variables_frame(object).or_else(|| {
+            self.closure_captured_frame(object)
+                .map(|captured| self.variables_frame_at(captured))
+        })
+    }
+
+    /// The frame one step out of `frame` (`closure_outward`), or `None`
+    /// where it runs no closure.
+    pub fn frame_outward(&self, frame: FrameReference<'gc>) -> Option<FrameReference<'gc>> {
+        self.closure_outward(self.frame_closure(frame)?)
+    }
+
+    /// The frame one step out of `activation` (`closure_outward`), or `None`
+    /// where it runs no closure.
+    pub(crate) fn activation_outward(
+        &self,
+        activation: ActivationReference,
+    ) -> Option<FrameReference<'gc>> {
+        self.closure_outward(self.activation_closure(activation)?)
+    }
+
     /// Closure `object`'s copied values, in order, or `None` when `object`
     /// is not a closure.
     pub fn closure_copied_values(&self, object: ObjectReference<'gc>) -> Option<Vec<Value<'gc>>> {
+        let past_them = usize::from(self.closure_body(object)?.stands_in());
         self.closure_words(object).map(|words| {
-            words[closure_field::COUNT..]
+            words[closure_field::COUNT..words.len() - past_them]
                 .iter()
                 .map(|bits| self.load(Word::from_bits(*bits)))
                 .collect()
@@ -10141,9 +10230,8 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Marks `activation` as one whose registers must survive its return: it
-    /// created a closure that reads enclosing frames by reference. The VM's
-    /// `MakeClosure` is the one caller, and it marks exactly when the block
-    /// it creates has a non-zero `outer_reach`.
+    /// created a closure that reads its registers by reference
+    /// (`CompiledCode::retains_for`).
     pub fn retain_registers(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
         let flags = FrameFlags {
@@ -11373,6 +11461,26 @@ impl<'gc> Heap<'gc> {
         self.tables.codes[id.index()]
             .as_ref()
             .expect("internal: a running activation's code row is never freed")
+    }
+
+    /// Whether `activation` keeps its registers for `block`, a block it
+    /// makes (`CompiledCode::retains_for`).
+    #[inline(always)]
+    pub(crate) fn activation_retains_for(
+        &self,
+        activation: ActivationReference,
+        block: &CompiledCode,
+    ) -> bool {
+        block.outer_reach > 0 && self.running_code(activation).code.retains_for(block)
+    }
+
+    /// What the body `activation` runs is to an evaluated expression.
+    pub(crate) fn activation_evaluation_part(
+        &self,
+        activation: ActivationReference,
+    ) -> crate::bytecode::EvaluationPart {
+        self.check_activation(activation);
+        self.running_code(activation).code.evaluation_part()
     }
 
     /// The unwind marker of the code `activation` runs, read afresh on every
@@ -18996,7 +19104,7 @@ mod tests {
         let frame = heap.allocate_placeholder_frame(0);
         let code = trivial_code();
         let placeholder = heap.allocate_placeholder(class, record_size::CLOSURE_FIXED_FIELDS + 2);
-        heap.fill_placeholder_closure(placeholder, class, 5, &code, frame);
+        heap.fill_placeholder_closure(placeholder, class, 5, &code, frame, None);
         for (index, value) in [Value::small_integer(1), Value::object(class)]
             .into_iter()
             .enumerate()
@@ -19157,7 +19265,7 @@ mod tests {
                 1,
             )
             .expect("the stack holds the frame");
-        heap.fill_copied_values(activation, closure);
+        heap.fill_copied_values(activation, closure, 2);
         assert_eq!(
             heap.activation_local(activation, 0).as_small_integer(),
             Some(1)

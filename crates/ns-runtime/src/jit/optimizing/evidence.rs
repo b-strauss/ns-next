@@ -158,9 +158,11 @@ impl BodyEvidence {
             closures: instructions
                 .iter()
                 .filter_map(|instruction| match instruction {
-                    Instruction::MakeClosure { code, copied, .. } => {
-                        Some((copied.clone(), code.outer_reach > 0))
-                    }
+                    Instruction::MakeClosure {
+                        code: block,
+                        copied,
+                        ..
+                    } => Some((copied.clone(), code.retains_for(block))),
                     _ => None,
                 })
                 .collect(),

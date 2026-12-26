@@ -63,7 +63,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
@@ -1211,10 +1211,16 @@ fn first_named(code: &CompiledCode) -> u16 {
 type NamedByBlocks = BTreeMap<u32, Vec<Range<u16>>>;
 
 /// Finds them, by a worklist, since an image decides how deep blocks nest,
-/// and within `INSTRUCTION_LIMIT` instructions read in all: a block past
-/// them is taken to name every argument and named local.
+/// each block once however many of the blocks around it make it, and
+/// within `INSTRUCTION_LIMIT` instructions read in all: a block past
+/// them is taken to name every argument and named local. None names a
+/// register of a fallback closure's body, whose frame no step outward
+/// counts (`CompiledCode::stands_in`).
 fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedByBlocks {
     let mut found = NamedByBlocks::new();
+    if code.stands_in() {
+        return found;
+    }
     let mut budget = INSTRUCTION_LIMIT as usize;
     for (index, instruction) in (0u32..).zip(instructions) {
         let Instruction::MakeClosure { code: block, .. } = instruction else {
@@ -1225,9 +1231,15 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
         }
         let mut registers: Vec<u16> = Vec::new();
         let mut past_the_budget = false;
-        // Each block and how many frames in from the body's it runs.
+        // Each block and how many frames in from the body's it runs, no
+        // fallback closure's counted.
         let mut worklist: Vec<(Rc<CompiledCode>, u32)> = vec![(Rc::clone(block), 1)];
+        let mut walked: HashSet<(usize, u32)> = HashSet::new();
         while let Some((block, level)) = worklist.pop() {
+            if !walked.insert((Rc::as_ptr(&block).addr(), level)) {
+                continue;
+            }
+            let inside = level + u32::from(!block.stands_in());
             let count = block.instruction_count();
             let Some(left) = budget.checked_sub(count) else {
                 past_the_budget = true;
@@ -1244,9 +1256,9 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
                         registers.push(index);
                     }
                     Instruction::MakeClosure { code: inner, .. }
-                        if u32::from(inner.outer_reach) > level =>
+                        if u32::from(inner.outer_reach) >= inside =>
                     {
-                        worklist.push((inner, level + 1));
+                        worklist.push((inner, inside));
                     }
                     _ => {}
                 }

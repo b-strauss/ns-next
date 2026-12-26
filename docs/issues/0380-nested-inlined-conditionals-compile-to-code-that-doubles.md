@@ -3,8 +3,10 @@ title: "Nested inlined conditionals compile to code that doubles with each level
 kind: bug
 areas: [compiler]
 priority: P1
-status: open
+status: closed
 opened: 2026-10-25
+closed: 2026-12-26
+resolution: "Closed by the branch feature/standing-frames: each block literal has one body, which every closure around it shares, a fallback closure naming the frame that made it and the frame whose variables it uses (execution.md, \"Fallback blocks\")"
 origin: "Measured 2026-10-25, while bounding `bytecode::leftovers`."
 ---
 
@@ -67,3 +69,59 @@ nested in it, so the work of a compile is bounded by the nesting depth, at most
 
 `crates/ns-runtime/src/compiler/control_flow.rs`;
 [execution.md](../design/execution.md), "Fallback blocks".
+
+### Resolution
+
+A fallback closure's body is marked as one (`CompiledCode::stands_in`) and
+reaches the frame it stands in for in one step, however many fallback closures
+lie between. Its closure keeps the frame that made it and, in its last word, the
+frame whose variables it uses (`Heap::closure_variables_frame`); a step out
+counts no frame that runs such a body (`Heap::frame_outward`,
+`bytecode::outer_reach_of`). The body lowers its block inlined into itself, and
+a real block in it is converted like any other, so that every maker hands the
+same values over. `Lowerer::lower_block_literal` lowers a literal once a family
+(`lower::Family`), and a body past a compiler limit takes what it lowered first
+with it. Every walk over nested bodies visits a shared one once.
+
+In an image the body has code kind 13 and its closure's record names the second
+frame. The decoder accepts a block of several makers where each places it in the
+same body, checked in one pass over the code table, and refuses the rest
+(`BlockMakersDisagree`, `UnmadeFallbackBody`, `OuterLocalPastAFallback`,
+`VariablesFrameMismatch`). `FORMAT_VERSION` stays 2, since the new tag tells the
+change; the shipped code's own format rose to 11.
+
+Rules changed: `r[vm.compiler.fallback-closure-by-reference]`,
+`r[vm.activation.outer-reach]`, `r[vm.compiler.reach-derived-never-read]`,
+`r[bytecode.body.kind]`, `r[bytecode.instruction.load-outer-local]`,
+`r[bytecode.instruction.store-outer-local]`,
+`r[bytecode.instruction.make-closure]`, `r[bytecode.wire.call-sites]`,
+`r[bytecode.wire.tags]`, `r[bytecode.verify.blocks]`,
+`r[bytecode.verify.outer-locals]` and `r[image.verify.frames]`.
+
+The program above compiles to 21 bodies and 2,332 instructions, against
+1,048,576 bodies and 13,980,972 instructions counted on the commit before. Sixty
+levels take 29,225 steps of the lowering and 79,982 instructions, thirty 7,415
+and 20,192. The shipped code shrank from 309,760 to 292,424 bytes. Pinned by the
+tests of `compiler/shared_literals.rs`, which also compile each literal at every
+maker, over every golden, benchmark and shipped module, and compare.
+
+Built on the branch `feature/standing-frames`, as Task 19a of its plan. The
+mechanism is described in [execution.md](../design/execution.md), "Fallback
+blocks", and the bound in [compiler.md](../design/compiler.md), "Limits".
+
+### Rationale
+
+The bodies differed only in how many frames lay between them and the method's,
+so a second frame in the closure makes them one body. Decided with the user on
+2026-12-24.
+
+Naming the method's frame instead of the maker's was rejected: a debugger's step
+over a nested conditional finds the inner block through its maker, and a
+temporary of the outer fallback closure's block is shown in the inner one from
+the maker's frame. Converting fallback closures like any other block was
+rejected before, since it would put every variable a branch writes into a vector
+and cost the common path; the fallback still pays only when it runs.
+
+The instructions of a family still grow with its depth, because each fallback
+closure's body inlines what is nested in its block. The parser bounds the depth
+by 128, so the growth is no longer a product of the levels.

@@ -1745,17 +1745,24 @@ impl Laying<'_, '_> {
         }
     }
 
-    /// The scope `depth` frames out from the block scope `scope`, as its
-    /// closures' captured frames chain them: its home, then each home's
-    /// own while it is a block's; `scope` itself for 0. The plan inlines
+    /// The scope `depth` steps out from the block scope `scope`, as an
+    /// outer local counts them (`Heap::frame_outward`): its home, then each
+    /// home's own while it is a block's, no scope of a fallback closure's
+    /// body counted; `scope` itself for 0. The plan inlines
     /// no block whose body reaches past the compile
     /// (`Planner::reaches_past_the_compile`).
     fn reached(&self, scope: ScopeId, depth: u16) -> ScopeId {
         let mut reached = scope;
-        for _ in 0..depth {
-            reached = self.plan.scopes[reached.0 as usize]
+        let home_of = |scope: ScopeId| {
+            self.plan.scopes[scope.0 as usize]
                 .block_of
-                .expect("internal: an inlined block reaches no frame past the compile");
+                .expect("internal: an inlined block reaches no frame past the compile")
+        };
+        for _ in 0..depth {
+            reached = home_of(reached);
+            while self.snapshots[reached.0 as usize].facts.stands_in {
+                reached = home_of(reached);
+            }
         }
         reached
     }
@@ -2444,12 +2451,14 @@ fn relocate(
             parameter_count,
             copied,
             retains,
+            stands_in,
         } => SnapshotInstruction::MakeClosure {
             destination: moved(destination),
             block,
             parameter_count,
             copied: all(&copied),
             retains,
+            stands_in,
         },
     }
 }

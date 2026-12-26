@@ -1219,8 +1219,10 @@ name, the body's own coming first -- each read where it lives:
 - in a register of the frame itself, a parameter, a temporary or a value
   it was handed;
 - in a register of the frame `hops` closures' captured frames out
-  (`Heap::activation_captured`, `Heap::frame_captured`): a block's outer
-  variable it did not capture, read from the nearest frame of its chain,
+  (`Heap::activation_captured`, `Heap::frame_captured`; the table counts the
+  steps an instruction takes, which pass over a fallback closure's body, and
+  the stop turns them into captured frames, `stack::shown_variables`): a
+  block's outer variable it did not capture, read from the nearest frame of its chain,
   innermost first, whose layout holds a copy of it -- an enclosing block
   that was handed it -- or else from the frame that declares it, as a
   block reading by reference resolves it; read while that frame's
@@ -1249,27 +1251,27 @@ from the first instruction after the block resets it to the block's end, that
 end included, where a frame waiting on a send that ends the block stands;
 a frame elsewhere neither shows nor evaluates in nor assigns it. A block
 made inside such an inlined block that was not handed one of its
-temporaries reads it, if at all, in the register or vector of the frame
-that lowers the inlined block, which holds the evaluation running now: its
-entry (`VariableEntry::while_its_block_runs`) is listed only when that frame
-evaluates the block at most once per activation -- in none of its inlined
-loops, and as no loop's condition or body -- and the block's frame shows,
-evaluates in and assigns it only while that frame runs and stands where its
-own entry for the place is in scope (`stack::shown_variables`), so that the
-one evaluation running is the one the block was made in. Wherever the
-block does not name the temporary so -- the lowering frame evaluates the
-block in a loop, stands elsewhere, returned, or was restarted by a stop
-(below) -- an entry of it whose place is `VariablePlace::Nowhere`, listed
-right after those and before any entry further out of its name, claims
-the name: the temporary is shown as not available, and an evaluation
+temporaries has an entry for it whose place is `VariablePlace::Maker`, since
+several bodies may make that block and each keeps the temporary in its own
+frame. A stop looks for it in the frames the closure was made in, the nearest
+first (`Makers::found`), so a temporary of an outer fallback closure's block is
+shown in the inner one from the outer one's frame. In the frame that lowers the
+inlined block the register or vector holds the evaluation running now, so it is
+read there only when that frame evaluates the block at most once per activation
+(`VariableEntry::once`) -- in none of its inlined loops, and as no loop's
+condition or body -- and only while that frame runs and stands where its
+own entry for the place is in scope, so that the
+one evaluation running is the one the block was made in. Otherwise -- the
+lowering frame evaluates the block in a loop, stands elsewhere, returned, or was
+restarted by a stop (below) -- the place becomes `VariablePlace::Nowhere`, which
+claims the name: the temporary is shown as not available, and an evaluation
 naming it is refused as such, so that a variable further out of the same
 name, which the temporary shadows, never stands in for it, as the
 reference lowering's block of a returned frame shows it. A `SetVariable`
 of a mutable temporary is refused the same way; an immutable one is
 passed by for a variable further out, as an assignment passes by every
 local without a setter (`frame_variable_target`), in the program and
-under both lowerings alike. The metadata's check holds every such entry
-to being followed by its claim. A split block's
+under both lowerings alike. A split block's
 temporary is listed at both places, its register and its vector slot, each
 shown where the lowering frame stands in the copy that keeps it there. A
 debugger's restart of that frame begins the activation again, the same one,
@@ -1326,16 +1328,17 @@ the `MakeClosure` that made it, an index that names the running body's
 block where an install moved the spans -- whether the send is an inlined
 form, and the index after it), its named variables (`VariableEntry`: the
 name, the lexical depth in frame scopes, and the place, a `VariablePlace`
--- `Register`, `Outer { hops, register }` or `Vector { vector, slot }`,
-the vector held in a register of the frame or of one `hops` out), the
+-- `Register`, `Outer { hops, register }`, `Vector { vector, slot }`,
+the vector held in a register of the frame or of one `hops` out, or `Maker`,
+wherever the frame that made the closure keeps it), the
 temporaries of the blocks the body lowers inline first, each in scope over
 its block's instructions only (`VariableEntry::scope`), the innermost
 block's first, then the body's own, parameters before temporaries, then each
 enclosing scope's outward, an enclosing frame's inlined blocks around the
 body before its own, each temporary of them where the body or a frame
-between it and that frame was handed it, and otherwise read in that frame's
-own register or vector only for a block it evaluates at most once per
-activation, while it stands there (`VariableEntry::while_its_block_runs`):
+between it and that frame was handed it, and otherwise as `Maker`, which a stop
+follows to the frame that lowers the block and reads there only for a block it
+evaluates at most once per activation, while it stands there:
 the frame's own register holds the evaluation running now, which need not
 be the one the body was made in -- a frame shows, evaluates in and assigns
 only the variables in scope at its program counter
@@ -3133,8 +3136,11 @@ parameters and temporaries and those of every enclosing block and of its
 method, the innermost of a name shadowing the others. Each is read where
 it lives for that frame: a copied value from the block's own register, a
 vector variable through the vector the frame holds, and a variable the
-block did not capture from the register of the creating activation,
-reached through the closure's `captured_frame` chain, while that
+block did not capture from the register of the activation that declares it,
+reached by the steps out an instruction takes -- a temporary of an inlined
+block around a fallback closure's, which the closure was handed only where
+it needs it, from the frame that made the closure
+(`VariablePlace::Maker`) --, while that
 activation still runs or kept its registers; a variable that lives
 nowhere any more -- its activation returned without a divorce that kept
 its registers, and nothing captured it -- is shown as not available, as
@@ -4316,8 +4322,7 @@ The flood covers the stepping body's own statement starts and those of the
 inlined blocks in it, from its metadata, and the statement starts of each
 block literal the compiler lowered inline (`stepping::inlined_blocks`):
 under the optimized lowering, the fallback closure a receiver that is not
-a Boolean runs, recognized as a block literal whose `source` encloses one
-of the body's statements, its inline copy's; under the reference lowering,
+a Boolean runs (`CompiledCode::stands_in`); under the reference lowering,
 which inlines nothing, a block literal a `SendInlinable` takes as its
 receiver or an argument, the blocks the optimized lowering inlines; and so
 on into those blocks' own. A simultaneous slot's computation, the closure

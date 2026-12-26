@@ -2731,7 +2731,7 @@ either layout open.
 | 0 | fixed pointer fields | ordinary instances; a `Fraction`'s two parts |
 | 1 | indexable pointers | `Array` |
 | 2 | frame | a reified frame: ten fixed fields, then its registers |
-| 3 | closure | three fixed fields, then its copied values |
+| 3 | closure | three fixed fields, then its copied values, then, in a fallback closure, its variables frame |
 | 4 | 64-bit-indexed | a `LargeInteger`'s magnitude (its sign in the header's negative bit), a boxed `Float` |
 | 5 | forwarded | a forwarder -- the scavenger's for a young object it has copied, and the bulk forward's for each object it forwarded, its guard `FORWARDED` ("`become:` is an eager bulk forward") -- whose class word holds the new location; once the scavenge or the forward that made it ends, nothing names it, so no send, accessor or reader outside the two ever meets one, and a bulk forward's stays in the space as garbage until the next scavenge (a young one) or full collection (an old one) |
 | 6 | free | a gap a collector leaves, walkable like an object; no object has it, since the sliding compaction and the scavenge leave no gap; a debug build writes it as the poison over the nursery a scavenge vacated, and `Heap::block` refuses it there ([memory.md](memory.md), "Finding a missed barrier: the scavenge stress mode") |
@@ -2843,7 +2843,8 @@ The application cache is keyed by the mixin's id and the superclass
 application's full-width index rather than by `Rc` addresses, which lets a
 full collection prune it by the ids it frees ("An application has two ids"
 above). A closure keeps its code id, captured frame and feedback base in
-three fixed fields (`closure_field`) and its copied values inline; a code id
+three fixed fields (`closure_field`) and its copied values inline, a fallback
+closure its variables frame after them; a code id
 indexes the heap's table of compiled code, whose row a full collection
 frees once no closure or frame object names it. Each entry also records the code's owning
 `MixinMethod`, where it has one, so a method frame's code id names its

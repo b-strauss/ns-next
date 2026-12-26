@@ -26,8 +26,9 @@ use crate::bytecode::{
     Instruction, Literal as BytecodeLiteral, Unbuilt, register_written, registers_read,
 };
 use crate::debugger::metadata::{
-    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, MetadataCollector, SendEntry,
-    StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder, declared_variables,
+    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, EnclosingVariables,
+    MetadataCollector, SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace,
+    VectorHolder, declared_variables,
 };
 use crate::mixin::Mixin;
 use crate::types::Binding;
@@ -475,7 +476,7 @@ impl<'a> Body<'a> {
                 };
                 FrameAccess::Vector { depth, index, slot }
             }
-            VariablePlace::Nowhere => {
+            VariablePlace::Maker | VariablePlace::Nowhere => {
                 unreachable!("internal: an evaluation never reads a variable not available")
             }
         }
@@ -1458,11 +1459,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// The variable table of the debugger's metadata: this body's own
-    /// variables, then each enclosing body's, outward. Nothing is copied
-    /// into a closure, so every enclosing variable is read through the
-    /// captured frames, in the register its declaring body keeps it in
-    /// (`docs/design/debugger.md`, decision 10).
+    /// This body's own variables, for the debugger's metadata.
     fn collected_variables(&self, names: &[DeclaredVariable]) -> Vec<VariableEntry> {
         let own = names
             .iter()
@@ -1474,9 +1471,18 @@ impl<'a> Body<'a> {
                 place: VariablePlace::Register(self.local_register(0, super::local_index(index))),
                 copied_by: Box::new([]),
                 scope: None,
-                while_its_block_runs: false,
+                block: None,
+                once: false,
             });
-        let enclosing = self
+        own.collect()
+    }
+
+    /// The variables of each enclosing body, outward. Nothing is copied
+    /// into a closure, so every one is read through the
+    /// captured frames, in the register its declaring body keeps it in
+    /// (`docs/design/debugger.md`, decision 10).
+    fn enclosing_variables(&self) -> EnclosingVariables {
+        let listed = self
             .enclosing_variable_names
             .iter()
             .rev()
@@ -1499,10 +1505,12 @@ impl<'a> Body<'a> {
                         },
                         copied_by: Box::new([]),
                         scope: None,
-                        while_its_block_runs: false,
+                        block: None,
+                        once: false,
                     })
-            });
-        own.chain(enclosing).collect()
+            })
+            .collect();
+        EnclosingVariables::Listed(listed)
     }
 
     /// Answers the body, and records its debugger metadata when it is
@@ -1519,6 +1527,7 @@ impl<'a> Body<'a> {
         let metadata = self.collected.take().map(|collected| BodyMetadata {
             source,
             variables: self.collected_variables(&collected.names).into(),
+            enclosing: self.enclosing_variables(),
             statements: collected.statements.into(),
             sends: collected.sends.into(),
             block_sends: collected.block_sends.into(),

@@ -11,7 +11,7 @@
 //! this.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ns_syntax::Span;
 use ns_syntax::ast::{self, Expression, ExpressionKind, Statement, StatementKind};
@@ -87,10 +87,19 @@ pub(crate) enum Splitting {
 
 /// One entry of a block's copied values: a variable's value, or the whole
 /// indirection vector of the body that declares the variables it needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Captured {
     Variable { body: BodyKey, index: u16 },
     Vector { body: BodyKey },
+}
+
+impl Captured {
+    /// The body that declares what is handed on.
+    pub(crate) fn declaring(self) -> BodyKey {
+        match self {
+            Captured::Variable { body, .. } | Captured::Vector { body } => body,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +116,10 @@ pub(crate) struct BodyCaptures {
     /// write of a local's register only for a local this names.
     pub(crate) branch_assigned: Vec<bool>,
     /// What this block is handed when it is created, in order; its registers
-    /// are `argument_count + position`. Empty for `BodyKey::Root`.
+    /// are `argument_count + position`. Empty for `BodyKey::Root`. For the
+    /// fallback closure of a conditional's arm, the temporaries of the
+    /// inlined blocks around it in its frame that it needs: every other
+    /// variable it reaches by reference.
     pub(crate) copied: Vec<Captured>,
     /// One entry per local: whether anything but its initialization may
     /// write it -- not a parameter, nor a local declared with `=` unless it
@@ -125,10 +137,10 @@ pub(crate) struct Captures {
     /// (`super::lower_family`).
     instruction_limit_passed: Cell<bool>,
     /// Per body that lowers them -- a root or a real block, and a fallback
-    /// closure an inlined conditional's arm becomes -- the spans of the
-    /// inlined blocks with temporaries lowered into it, in the order the
-    /// walk enters them: its layout gives each a run of registers of its
-    /// own.
+    /// closure an inlined conditional's arm becomes, the arm itself among
+    /// them -- the spans of the inlined blocks with temporaries lowered into
+    /// it, in the order the walk enters them: its layout gives each a run of
+    /// registers of its own.
     inlined_scopes: HashMap<BodyKey, Vec<Span>>,
 }
 
@@ -207,6 +219,8 @@ pub(crate) fn analyze(
         needs: HashMap::new(),
         inlined_scopes: HashMap::new(),
         splitting,
+        vector_locals: HashSet::new(),
+        splittable_blocks: HashSet::new(),
         nodes: 0,
         open_regions: Vec::new(),
     };
@@ -246,6 +260,22 @@ enum Scope {
 /// A local, named by the body that declares it and its resolver index.
 type LocalKey = (BodyKey, u16);
 
+/// What a block needs of the bodies around it: each local once, in first
+/// reference order, asked for once a reference and so without a walk.
+#[derive(Default)]
+struct Needs {
+    in_order: Vec<LocalKey>,
+    noted: HashSet<LocalKey>,
+}
+
+impl Needs {
+    fn note(&mut self, local: LocalKey) {
+        if self.noted.insert(local) {
+            self.in_order.push(local);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Facts {
     /// A block other than the declaring body assigns it: always shared.
@@ -257,7 +287,7 @@ struct Facts {
     first_capture: Option<u32>,
     /// The inlined loops of the declaring body that were open at each such
     /// creation.
-    capture_loops: Vec<u32>,
+    capture_loops: HashSet<u32>,
     writes: Vec<Write>,
 }
 
@@ -287,10 +317,16 @@ struct Walker<'a> {
     /// and per fallback closure of a conditional's block, the temporaries of
     /// the inlined blocks around it in its frame that it or a block in it
     /// needs.
-    needs: HashMap<BodyKey, Vec<LocalKey>>,
+    needs: HashMap<BodyKey, Needs>,
     /// See `Captures::inlined_scopes`.
     inlined_scopes: HashMap<BodyKey, Vec<Span>>,
     splitting: Splitting,
+    /// The mutable locals that need a vector (`needs_vector`), and the
+    /// inlined blocks that may be split (`Walker::splittable`): decided
+    /// once at the walk's end, before the split's size measure asks for
+    /// them at every conditional.
+    vector_locals: HashSet<LocalKey>,
+    splittable_blocks: HashSet<Span>,
     /// The expression nodes walked so far: what sizes a region.
     nodes: usize,
     /// The regions open now, the root body's outermost.
@@ -312,7 +348,7 @@ enum Region {
     /// conditional a jump lands at.
     Loop { nodes: usize, regions: Vec<Region> },
     /// A real block: a body of its own, which the frame's jumps never
-    /// enter, compiled again with every copy of the code around it.
+    /// enter.
     Frame { nodes: usize, regions: Vec<Region> },
     /// An inlined conditional, by its arms: one whose fallback path may
     /// jump into a split block's second copy.
@@ -349,7 +385,7 @@ impl<'a> Walker<'a> {
             }))
             .collect();
         self.locals.insert(key, mutable);
-        self.needs.insert(key, Vec::new());
+        self.needs.insert(key, Needs::default());
     }
 
     /// The innermost frame's key, and its position in `scopes`.
@@ -463,13 +499,10 @@ impl<'a> Walker<'a> {
                 .reached_by_a_real_block = true;
         }
         for block in &blocks {
-            let needs = self
-                .needs
+            self.needs
                 .get_mut(block)
-                .expect("internal: undeclared block");
-            if !needs.contains(&(declaring_key, index)) {
-                needs.push((declaring_key, index));
-            }
+                .expect("internal: undeclared block")
+                .note((declaring_key, index));
         }
         Some(outermost)
     }
@@ -494,11 +527,7 @@ impl<'a> Walker<'a> {
             Some(earlier) => earlier.min(position),
             None => position,
         });
-        for number in loops {
-            if !facts.capture_loops.contains(&number) {
-                facts.capture_loops.push(number);
-            }
-        }
+        facts.capture_loops.extend(loops);
     }
 
     /// A write of a local, from wherever the walk currently stands.
@@ -746,20 +775,23 @@ impl<'a> Walker<'a> {
             // The fallback closure made of the block when the receiver is
             // not a Boolean: made where the conditional stands, and handed
             // the temporaries of the inlined blocks around it in this frame
-            // that it needs (`blocks_between`). It is no body this analysis
-            // lays out: it keeps the by-reference model for its frame's own
-            // locals.
+            // that it needs (`blocks_between`). It reaches its frame's own
+            // locals by reference and declares none itself: it lowers the
+            // block as this frame does, inline, so that every body that
+            // makes a block of what is nested in it hands that block the
+            // same (`docs/design/execution.md`, "Fallback blocks").
             let key = BodyKey::Block(block.span);
             let (_, creating_frame) = self.current_frame();
             self.position += 1;
             let loops = self.open_loops(creating_frame);
             self.creation.insert(key, (self.position, loops));
-            self.declare(key, 0, &block.body.temporaries);
+            self.declare(key, 0, &[]);
         }
         // Every body that lowers the block inline gives its temporaries
-        // registers of its own: the frame, and the fallback closure of
-        // every conditional's block between the frame and this one -- not
-        // the block's own, in which they are the closure's own locals.
+        // registers of its own: the frame, the fallback closure of every
+        // conditional's block between the frame and this one, and this
+        // one's own. At most as many as conditionals nest, which the
+        // parser bounds.
         let lowering_bodies: Vec<BodyKey> =
             if block.body.temporaries.is_empty() {
                 Vec::new()
@@ -776,6 +808,7 @@ impl<'a> Walker<'a> {
                             Scope::Inlined { .. } | Scope::Frame { .. } => None,
                         },
                     ))
+                    .chain(conditional.then_some(BodyKey::Block(block.span)))
                     .collect()
             };
         self.scopes.push(Scope::Inlined {
@@ -828,8 +861,8 @@ impl<'a> Walker<'a> {
     /// temporary that needs a vector is reached by no real block, and
     /// whose code, lowered as `lowered_size` measures it, stays within
     /// `SPLIT_SIZE_LIMIT` -- the blocks inside it decided first.
-    fn split_blocks(&self, root: &Region) -> Vec<Span> {
-        let mut split = Vec::new();
+    fn split_blocks(&self, root: &Region) -> HashSet<Span> {
+        let mut split = HashSet::new();
         if self.splitting == Splitting::Allowed {
             self.decide_splits(root, &mut split);
         }
@@ -837,7 +870,7 @@ impl<'a> Walker<'a> {
     }
 
     /// `split_blocks` for the blocks in `region`, innermost first.
-    fn decide_splits(&self, region: &Region, split: &mut Vec<Span>) {
+    fn decide_splits(&self, region: &Region, split: &mut HashSet<Span>) {
         let (Region::Block { regions, .. }
         | Region::Loop { regions, .. }
         | Region::Frame { regions, .. }) = region
@@ -848,11 +881,11 @@ impl<'a> Walker<'a> {
             self.decide_splits(inner, split);
         }
         if let Region::Block { span, .. } = region
-            && self.splittable(*span)
+            && self.splittable_blocks.contains(span)
         {
-            split.push(*span);
+            split.insert(*span);
             if self.lowered_size(region, false, split) > SPLIT_SIZE_LIMIT {
-                split.pop();
+                split.remove(span);
             }
         }
     }
@@ -864,9 +897,9 @@ impl<'a> Walker<'a> {
         let key = BodyKey::Inlined(span);
         let mutable = &self.locals[&key];
         let needing: Vec<&Facts> = (0..mutable.len())
-            .filter(|index| mutable[*index])
-            .filter_map(|index| self.facts.get(&(key, super::local_index(index))))
-            .filter(|facts| needs_vector(facts))
+            .map(|index| (key, super::local_index(index)))
+            .filter(|local| self.vector_locals.contains(local))
+            .filter_map(|local| self.facts.get(&local))
             .collect();
         !needing.is_empty() && needing.iter().all(|facts| !facts.reached_by_a_real_block)
     }
@@ -877,11 +910,10 @@ impl<'a> Walker<'a> {
     fn may_jump(&self, arms: &[Span]) -> bool {
         arms.iter().any(|arm| {
             self.needs.get(&BodyKey::Block(*arm)).is_some_and(|needs| {
-                needs.iter().any(|(body, index)| match body {
+                needs.in_order.iter().any(|(body, index)| match body {
                     BodyKey::Inlined(span) => {
-                        self.locals[body][*index as usize]
-                            && self.facts.get(&(*body, *index)).is_some_and(needs_vector)
-                            && self.splittable(*span)
+                        self.vector_locals.contains(&(*body, *index))
+                            && self.splittable_blocks.contains(span)
                     }
                     _ => false,
                 })
@@ -909,10 +941,11 @@ impl<'a> Walker<'a> {
     /// fragment `Lowerer::lower_while` lowers in front of it -- the loop
     /// itself lowered as outside every second copy, the fragment as inside
     /// --, so that the code inside `d` such nested loops counts `d + 2`
-    /// times. A real block is compiled again with every copy of the code
-    /// around it, as outside every second copy. Past `SPLIT_SIZE_LIMIT`
+    /// times. A real block's body is compiled once whatever copies of the
+    /// code around it make it, but counted with each, which bounds the code
+    /// from above. Past `SPLIT_SIZE_LIMIT`
     /// the count stops early: the measure only decides a comparison.
-    fn lowered_size(&self, region: &Region, active: bool, split: &[Span]) -> usize {
+    fn lowered_size(&self, region: &Region, active: bool, split: &HashSet<Span>) -> usize {
         match region {
             Region::Block {
                 span,
@@ -940,7 +973,13 @@ impl<'a> Walker<'a> {
     }
 
     /// `nodes` and the `lowered_size` of each of `regions`.
-    fn lowered_sum(&self, nodes: usize, regions: &[Region], active: bool, split: &[Span]) -> usize {
+    fn lowered_sum(
+        &self,
+        nodes: usize,
+        regions: &[Region],
+        active: bool,
+        split: &HashSet<Span>,
+    ) -> usize {
         let mut total = nodes;
         for region in regions {
             if total > SPLIT_SIZE_LIMIT {
@@ -951,7 +990,29 @@ impl<'a> Walker<'a> {
         total
     }
 
-    fn finish(self, root: &Region) -> Captures {
+    /// Decides `vector_locals`, each local's writes read once, and then
+    /// `splittable_blocks`, each block's locals.
+    fn decide_vectors(&mut self) {
+        self.vector_locals = self
+            .facts
+            .iter()
+            .filter(|((body, index), facts)| {
+                self.locals[body][usize::from(*index)] && needs_vector(facts)
+            })
+            .map(|(local, _)| *local)
+            .collect();
+        self.splittable_blocks = self
+            .locals
+            .keys()
+            .filter_map(|key| match key {
+                BodyKey::Inlined(span) if self.splittable(*span) => Some(*span),
+                _ => None,
+            })
+            .collect();
+    }
+
+    fn finish(mut self, root: &Region) -> Captures {
+        self.decide_vectors();
         let split = self.split_blocks(root);
         let mut bodies: HashMap<BodyKey, BodyCaptures> = HashMap::new();
         for (key, mutable) in &self.locals {
@@ -965,7 +1026,10 @@ impl<'a> Walker<'a> {
                     continue;
                 };
                 branch_assigned[index] = facts.writes.iter().any(|write| write.conditional);
-                if mutable[index] && needs_vector(facts) {
+                if self
+                    .vector_locals
+                    .contains(&(*key, super::local_index(index)))
+                {
                     places[index] = if splits {
                         Place::Split(vector_size)
                     } else {
@@ -990,7 +1054,8 @@ impl<'a> Walker<'a> {
         }
         for (block, needs) in &self.needs {
             let mut copied: Vec<Captured> = Vec::new();
-            for (body, index) in needs {
+            let mut handed: HashSet<Captured> = HashSet::new();
+            for (body, index) in &needs.in_order {
                 let entry = match bodies[body].places[*index as usize] {
                     Place::Register => Captured::Variable {
                         body: *body,
@@ -1000,7 +1065,7 @@ impl<'a> Walker<'a> {
                     // temporary, and it is made only once the vector is.
                     Place::Vector(_) | Place::Split(_) => Captured::Vector { body: *body },
                 };
-                if !copied.contains(&entry) {
+                if handed.insert(entry) {
                     copied.push(entry);
                 }
             }

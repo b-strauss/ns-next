@@ -378,7 +378,7 @@ fn compile_with(
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
 ) -> Result<Compiled, String> {
     compile_against(mutator, stack_frame, text, marks, body, |_| None).map(|(compiled, _)| compiled)
 }
@@ -392,7 +392,7 @@ fn compile_against(
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
     // Decided before the metadata is asked for, which compiles the body
@@ -503,7 +503,7 @@ fn assignabilities(
     mutator: &mut Mutator<'_>,
     frame: &StackFrame,
     code: &CompiledCode,
-    variables: &[&VariableEntry],
+    variables: &[VariableEntry],
 ) -> Vec<Assignability> {
     let program_counter = stack::program_counter(&mutator.heap, frame);
     // One frame per depth, asked once for every variable it declares.
@@ -519,7 +519,9 @@ fn assignabilities(
             }
             let captured = match entry.place {
                 // Refused as not available, whatever is answered here.
-                VariablePlace::Vector { .. } | VariablePlace::Nowhere => false,
+                VariablePlace::Vector { .. } | VariablePlace::Maker | VariablePlace::Nowhere => {
+                    false
+                }
                 VariablePlace::Register(_) if entry.depth == 0 => {
                     !entry.copied_by.is_empty()
                         && may_have_run(code, &entry.copied_by, program_counter)

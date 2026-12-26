@@ -308,14 +308,6 @@ impl Subject {
                   held:: held + 1.
                 ]
               )
-              public nestedReader = (
-                | held ::= 43. |
-                ^(Keeping new ifTrue: [
-                  [
-                    held:: held + 1.
-                  ]
-                ]) value
-              )
               public seven = (
                 ^[
                   7
@@ -1633,6 +1625,31 @@ fn closure_of_a_running_home(subject: &mut Subject) -> Root {
     closure
 }
 
+/// The closure of a block made in a block's frame, both frames still
+/// running and the inner one's closure capturing the outer's, whose own
+/// captured a method's: how the reference lowering nests every block.
+fn closure_two_out(subject: &mut Subject) -> Root {
+    let outer = closure_of_a_running_home(subject);
+    let start = in_the_block(subject, outer);
+    let (frame, closure) = subject.interpreter.enter(|mutator| {
+        let activation = push(mutator, &start, &body_of(&[returns(FIRST_LOCAL)], &start));
+        let frame = mutator.heap.reify(activation);
+        let class = mutator.builtin_class(crate::types::BuiltinClass::Closure);
+        let closure = mutator.heap.allocate_closure(
+            class,
+            crate::heap::NewClosure {
+                code: body_of_kind(CodeKind::Block, &[returns(FIRST_LOCAL)], 0),
+                captured_frame: frame,
+                copied: Vec::new(),
+                feedback_base: crate::interpreter::FeedbackBase::NOT_ASSIGNED,
+            },
+        );
+        (activation, mutator.stash(Value::object(closure)))
+    });
+    subject.homes.push(frame);
+    closure
+}
+
 /// A variable of the frame a block's closure captured: one that runs, one
 /// that returned, and one two closures out. The home's register is the
 /// instruction's to name; the closure and the frame's own register are the
@@ -1647,25 +1664,22 @@ fn outer_locals(subject: &mut Subject) {
         in_the_block(subject, closure)
     };
     let two_out = |subject: &mut Subject| {
-        let closure = subject.made("nestedReader");
+        let closure = closure_two_out(subject);
         in_the_block(subject, closure)
     };
-    // The register of the home a block of the module's own reads.
-    let mut named = |selector: &str| {
-        let closure = subject.made(selector);
-        subject.interpreter.enter(|mutator| {
-            let closure = mutator.fetch(&closure).as_object().expect("a closure");
-            let code = mutator.heap.closure_code(closure).expect("its body");
-            (0..code.instruction_count())
-                .find_map(|index| match code.instruction(index) {
-                    Instruction::LoadOuterLocal { depth, index, .. } => Some((depth, index)),
-                    _ => None,
-                })
-                .expect("the block reads its home's variable")
-        })
-    };
-    let (of_returned, of_two_out) = (named("reader"), named("nestedReader"));
-    assert_eq!((of_returned.0, of_two_out.0), (1, 2));
+    // The register of the home the module's own block reads.
+    let reader = subject.made("reader");
+    let of_returned = subject.interpreter.enter(|mutator| {
+        let closure = mutator.fetch(&reader).as_object().expect("a closure");
+        let code = mutator.heap.closure_code(closure).expect("its body");
+        (0..code.instruction_count())
+            .find_map(|index| match code.instruction(index) {
+                Instruction::LoadOuterLocal { depth, index, .. } => Some((depth, index)),
+                _ => None,
+            })
+            .expect("the block reads its home's variable")
+    });
+    assert_eq!(of_returned.0, 1);
     for (name, start, (depth, index)) in [
         (
             "an outer local of a running frame",
@@ -1673,7 +1687,11 @@ fn outer_locals(subject: &mut Subject) {
             (1, THIRD_LOCAL),
         ),
         ("an outer local of a returned frame", &returned, of_returned),
-        ("an outer local two closures out", &two_out, of_two_out),
+        (
+            "an outer local two closures out",
+            &two_out,
+            (2, THIRD_LOCAL),
+        ),
     ] {
         let load = |destination| Instruction::LoadOuterLocal {
             destination,

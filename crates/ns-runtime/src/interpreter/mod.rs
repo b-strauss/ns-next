@@ -2934,6 +2934,7 @@ impl<'gc> Mutator<'gc> {
                 let receiver = self.heap.frame_receiver(captured_frame);
                 let current_class = self.heap.frame_current_class(captured_frame);
                 let temporaries = code.registers_above_header();
+                let copied_count = code.copied_count;
                 let activation = self.push_placed(
                     ActivationHeader {
                         receiver,
@@ -2953,7 +2954,8 @@ impl<'gc> Mutator<'gc> {
                 // its temporaries, so they are written once the register
                 // file exists and before the body runs an instruction
                 // (`docs/design/execution.md`, "Converted representation").
-                self.heap.fill_copied_values(activation, closure);
+                self.heap
+                    .fill_copied_values(activation, closure, copied_count);
                 Ok(activation)
             }
             // A factory, an initializer or a superclass clause is never an

@@ -682,17 +682,17 @@ fn the_books_wire_tags_are_the_encoders() {
     ]
     .into_iter()
     .collect();
-    for (name, kind) in [
-        ("Method", CodeKind::Method),
-        ("Block", CodeKind::Block),
-        ("Initializer", CodeKind::Initializer),
-        ("SuperclassClause", CodeKind::SuperclassClause),
+    for (name, tag) in [
+        ("Method", code_kind_tag(CodeKind::Method)),
+        ("Block", code_kind_tag(CodeKind::Block)),
+        ("Initializer", code_kind_tag(CodeKind::Initializer)),
+        (
+            "SuperclassClause",
+            code_kind_tag(CodeKind::SuperclassClause),
+        ),
+        ("FallbackBlock", CODE_KIND_FALLBACK_BLOCK),
     ] {
-        expected.insert((
-            "code-kind".to_string(),
-            name.to_string(),
-            code_kind_tag(kind),
-        ));
+        expected.insert(("code-kind".to_string(), name.to_string(), tag));
     }
     for (name, operation) in [
         ("Add", IntegerOperation::Add),

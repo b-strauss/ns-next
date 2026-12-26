@@ -831,8 +831,12 @@ fn compile_first_method(source: &str, lowering: Lowering) -> CompiledCode {
     crate::compiler::compile_method(method, &resolved.bindings, lowering, None)
 }
 
-/// The code `code` and every block it creates, blocks first.
+/// The code `code` and every block it creates, blocks first, each once
+/// however many bodies make it.
 fn collect(code: &Rc<CompiledCode>, into: &mut Vec<Rc<CompiledCode>>) {
+    if into.iter().any(|collected| Rc::ptr_eq(collected, code)) {
+        return;
+    }
     for instruction in code.instructions() {
         if let Instruction::MakeClosure { code: block, .. } = instruction {
             collect(&block, into);
@@ -869,7 +873,7 @@ fn collect_mixin(mixin: &Rc<crate::Mixin>, into: &mut Vec<Rc<CompiledCode>>) {
     }
 }
 
-fn sources_under(directory: &Path, into: &mut Vec<PathBuf>) {
+pub(crate) fn sources_under(directory: &Path, into: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
         .expect("a directory")
         .map(|entry| entry.expect("an entry").path())
@@ -965,7 +969,7 @@ fn measure(code: &CompiledCode) -> Result<Spent, String> {
 
 /// Hands `visit` every body, blocks included, of every golden, benchmark and
 /// shipped module under both lowerings, with a label that says which it is.
-fn for_each_compiled_body(visit: impl FnMut(&str, &CompiledCode)) {
+pub(crate) fn for_each_compiled_body(visit: impl FnMut(&str, &CompiledCode)) {
     for_each_body_below(&["goldens", "benchmarks"], visit);
 }
 
@@ -1415,9 +1419,12 @@ fn dead_at(code: &CompiledCode, retaining: bool, register: u16) -> Vec<usize> {
 /// The registers of `code`'s frame that the blocks `instruction` makes, and
 /// the blocks those make, name by reference: `level` frames in, an access
 /// `level` frames out, or further where `code` is no block and the walk out
-/// ends at it.
+/// ends at it. A fallback closure's body, `stands_in`, is no frame on the
+/// way out, so the blocks it makes are as many frames in as it is, and
+/// where `code` is one itself they name nothing of its frame.
 fn named_from_blocks(
     instructions: &[Instruction],
+    stands_in: bool,
     level: u16,
     outermost: bool,
     into: &mut BTreeSet<u16>,
@@ -1430,8 +1437,14 @@ fn named_from_blocks(
             {
                 into.insert(*index);
             }
-            Instruction::MakeClosure { code, .. } => {
-                named_from_blocks(&code.instructions(), level + 1, outermost, into);
+            Instruction::MakeClosure { code, .. } if level > 0 || !stands_in => {
+                named_from_blocks(
+                    &code.instructions(),
+                    code.stands_in(),
+                    level + u16::from(!stands_in),
+                    outermost,
+                    into,
+                );
             }
             _ => {}
         }
@@ -1472,9 +1485,15 @@ fn what_reads(
             } if outermost || *depth == 0 => {
                 read.insert(*own);
             }
-            Instruction::MakeClosure { code: made, .. } => {
+            Instruction::MakeClosure { code: made, .. } if !code.stands_in() => {
                 let mut named = BTreeSet::new();
-                named_from_blocks(&made.instructions(), 1, outermost, &mut named);
+                named_from_blocks(
+                    &made.instructions(),
+                    made.stands_in(),
+                    1,
+                    outermost,
+                    &mut named,
+                );
                 read.extend(named.iter().copied());
                 if retaining {
                     always.extend(named);
@@ -1653,7 +1672,13 @@ fn returned_agrees(code: &CompiledCode) -> Result<(), String> {
         .cloned()
         .collect();
     let mut named = BTreeSet::new();
-    named_from_blocks(&blocks, 0, code.kind != CodeKind::Block, &mut named);
+    named_from_blocks(
+        &blocks,
+        code.stands_in(),
+        0,
+        code.kind != CodeKind::Block,
+        &mut named,
+    );
     let marker = code.unwind_marker.is_some() || code.is_kernel_does_not_understand;
     let (sets, _) = answers(code, Asked::Returned, &[0]);
     let dead: BTreeSet<u16> = flattened(&sets[0]).into_iter().collect();
@@ -1681,6 +1706,7 @@ fn inlined_temporaries_named_by_reference(code: &CompiledCode) -> BTreeSet<u16> 
     // One level out from a block is this frame, none from the body itself.
     named_from_blocks(
         &code.instructions(),
+        code.stands_in(),
         0,
         code.kind != CodeKind::Block,
         &mut named,
@@ -2736,10 +2762,10 @@ fn many_blocks_cost_an_answer_no_more_than_one() {
 }
 
 #[test]
-fn blocks_past_the_bound_keep_every_named_register() {
-    // A block shared by two that share it, thirty times over: no decoder
-    // answers one, but the walk of what blocks name counts what it reads
-    // and does not take 2^30 steps.
+fn a_block_shared_thirty_times_over_is_read_once() {
+    // A block made twice by one that is made twice, thirty times over: the
+    // walk of what blocks name reads each once, not once for each of the
+    // 2^30 ways to it.
     let mut code = block(vec![
         Instruction::LoadOuterLocal {
             destination: 14,
@@ -2767,9 +2793,38 @@ fn blocks_past_the_bound_keep_every_named_register() {
         ],
     );
     assert_eq!(dead_at(&body, false, 16), vec![0, 3]);
-    assert_eq!(dead_at(&body, false, 17), vec![0, 1, 3]);
+    assert_eq!(dead_at(&body, false, 17), vec![0, 1, 2, 3]);
+    assert_eq!(dead_at(&body, true, 16), Vec::<usize>::new());
+    assert_eq!(dead_at(&body, true, 17), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn blocks_past_the_bound_keep_every_named_register() {
+    // Three blocks of half the bound each, none of which names r16 or r17:
+    // the third is not read, and taken to name both.
+    let long = |register| {
+        let mut instructions = vec![load(14); (INSTRUCTION_LIMIT / 2) as usize - 2];
+        instructions.push(Instruction::LoadOuterLocal {
+            destination: 14,
+            depth: 1,
+            index: register,
+        });
+        instructions.push(give(14));
+        make_closure(18, block(instructions), Vec::new())
+    };
+    let body = |blocks: Vec<Instruction>| {
+        let mut instructions = vec![load(16), load(17)];
+        instructions.extend(blocks);
+        instructions.push(give(18));
+        method(2, 2, 3, instructions)
+    };
+    let within = body(vec![long(0), long(0)]);
+    assert_eq!(dead_at(&within, false, 17), vec![0, 1, 2, 3, 4]);
+    let past = body(vec![long(0), long(0), long(0)]);
+    assert_eq!(dead_at(&past, false, 16), vec![0, 5]);
+    assert_eq!(dead_at(&past, false, 17), vec![0, 1, 5]);
     for register in [0, 1, 16, 17] {
-        assert_eq!(dead_at(&body, true, register), Vec::<usize>::new());
+        assert_eq!(dead_at(&past, true, register), Vec::<usize>::new());
     }
 }
 

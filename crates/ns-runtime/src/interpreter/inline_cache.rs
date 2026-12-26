@@ -3887,7 +3887,11 @@ impl InlineCaches {
         // so sorting by number is emission order.
         let mut numbers = Vec::new();
         let mut pending: Vec<Rc<CompiledCode>> = vec![Rc::clone(code)];
+        let mut seen = std::collections::HashSet::new();
         while let Some(body) = pending.pop() {
+            if !seen.insert(Rc::as_ptr(&body).addr()) {
+                continue;
+            }
             for instruction in &body.instructions() {
                 if let Instruction::MakeClosure { code: block, .. } = instruction {
                     pending.push(Rc::clone(block));
