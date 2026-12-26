@@ -39,7 +39,6 @@ use super::verify::VerifyError;
 use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId, Heap};
-use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::macro_assembler::Roles;
 
 /// How a frame stopped at an interrupt point goes on.
@@ -1776,19 +1775,19 @@ pub(crate) struct EntryFacts {
 /// body, by the code id the interpreter's activation of it names; the
 /// instruction it stands at -- the loop's head for the innermost, the send
 /// it is inlined at for every other; where its register 0 lies in the
-/// physical frame; the feedback base its sends' cells are found from; the
-/// receiver's and the entered application, where the plan knew them and
-/// so the code relies on them; and for an inlined scope how its current
-/// class is found, which the exit's walk computes and the code's frame
-/// nodes compute again; and whether it may have made a block that reads
-/// its registers by reference.
+/// physical frame; the receiver's and the entered application, where the
+/// plan knew them and so the code relies on them; and for an inlined scope
+/// how its current class is found, which the exit's walk computes and the
+/// code's frame nodes compute again; and whether it may have made a block
+/// that reads its registers by reference. The feedback base its sends'
+/// cells are found from, which a slide of the sites moves, is asked of the
+/// installed copy, by the scope (`jit::switch_refusal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeFact {
     pub(crate) scope: ScopeId,
     pub(crate) code_id: CodeId,
     pub(crate) program_counter: u32,
     pub(crate) offset: u16,
-    pub(crate) feedback_base: FeedbackBase,
     pub(crate) receiver: Option<ApplicationIndex>,
     pub(crate) entered: Option<ApplicationIndex>,
     pub(crate) class: Option<super::graph::ClassRecipe>,
@@ -1862,16 +1861,10 @@ pub(crate) enum Holds {
     SameAs(ScopeRegister),
 }
 
-/// What the scope `scope` of a compile is known to be beside its graph:
-/// the feedback base of its body and, where the plan knew them, its
-/// receiver's and its entered application.
-pub(crate) type KnownOfScope<'plan> = &'plan dyn Fn(
-    ScopeId,
-) -> (
-    FeedbackBase,
-    Option<ApplicationIndex>,
-    Option<ApplicationIndex>,
-);
+/// What the scope `scope` of a compile is known to be beside its graph,
+/// where the plan knew them: its receiver's and its entered application.
+pub(crate) type KnownOfScope<'plan> =
+    &'plan dyn Fn(ScopeId) -> (Option<ApplicationIndex>, Option<ApplicationIndex>);
 
 /// The facts a frame that did not leave the copy at the poll `described`,
 /// at `position`, must hold to enter it there (`EntryFacts`), marked
@@ -1906,13 +1899,12 @@ pub(crate) fn entry_facts(
         .scopes
         .iter()
         .map(|stopped| {
-            let (feedback_base, receiver, entered) = known(stopped.scope);
+            let (receiver, entered) = known(stopped.scope);
             ScopeFact {
                 scope: stopped.scope,
                 code_id: stopped.code_id,
                 program_counter: stopped.program_counter,
                 offset: stopped.offset,
-                feedback_base,
                 receiver,
                 entered,
                 class: graph.scope(stopped.scope).class,

@@ -5,7 +5,7 @@
 use iced_x86::{Code, Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic};
 use ns_assembler::{
     Assembled, Assembler, AssemblyError, Condition, Encoder, FloatArithmetic, FloatRegister, Label,
-    Memory, Register, Rounding, Width, X64, x64,
+    Memory, Register, Rewritable, Rounding, Width, X64, x64,
 };
 
 const QUADWORD_NAMES: [&str; 16] = [
@@ -1058,4 +1058,126 @@ fn x64_has_eight_byte_slots_and_no_instruction_alignment() {
     assert_eq!(X64.stack_slot_bytes(), 8);
     assert_eq!(X64.instruction_alignment(), 1);
     assert_eq!(assemble(|assembler| assembler.return_()).alignment, 1);
+}
+
+/// The offsets and values at the edges of each architecture's forms.
+const REWRITABLE_NUMBERS: [u32; 10] = [
+    0,
+    1,
+    0xFFF,
+    0x1000,
+    0xFFFF,
+    0x1_0000,
+    0xFF_FFFF,
+    0x100_0000,
+    0x1234_5678,
+    0x7FFF_FFFF,
+];
+
+#[test]
+fn a_rewritable_add_has_the_doubleword_displacement_of_any_offset() {
+    for target in registers() {
+        for base in registers() {
+            for offset in REWRITABLE_NUMBERS {
+                let code = bytes(|assembler| assembler.add_rewritable(target, base, offset));
+                // REX, opcode, ModRM and displacement, and a SIB byte
+                // after a base that takes one.
+                let sib = usize::from(matches!(base, x64::RSP | x64::R12));
+                assert_eq!(code.len(), 7 + sib);
+                assert_eq!(X64.rewritable_value(Rewritable::Add, &code), Some(offset));
+                let memory = Memory {
+                    base,
+                    displacement: offset.cast_signed(),
+                };
+                assert_eq!(
+                    disassemble(&code),
+                    format!("lea {},{}", name(target), memory_text(memory))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rewritable_move_has_the_doubleword_immediate_of_any_value() {
+    for target in registers() {
+        for value in REWRITABLE_NUMBERS.into_iter().chain([u32::MAX]) {
+            let code = bytes(|assembler| assembler.move_rewritable(target, value));
+            assert_eq!(code.len(), 5 + usize::from(target.0 > 7));
+            assert_eq!(X64.rewritable_value(Rewritable::Move, &code), Some(value));
+            assert_eq!(
+                disassemble(&code),
+                format!(
+                    "mov {},{}",
+                    DOUBLEWORD_NAMES[usize::from(target.0)],
+                    number(value.into())
+                )
+            );
+        }
+    }
+}
+
+/// Rewritten code is the code assembled with the new number, in what
+/// follows it too.
+#[test]
+fn a_rewritten_operation_is_the_one_assembled_with_the_number() {
+    for old in REWRITABLE_NUMBERS {
+        for new in REWRITABLE_NUMBERS {
+            let add = |offset| {
+                bytes(|assembler| {
+                    assembler.add_rewritable(x64::R12, x64::R12, offset);
+                    assembler.add_immediate(x64::RAX, 1);
+                })
+            };
+            let mut code = add(old);
+            assert!(X64.rewrite(Rewritable::Add, &mut code, new));
+            assert_eq!(code, add(new), "{old:#x} to {new:#x}");
+            let moved = |value| {
+                bytes(|assembler| {
+                    assembler.move_rewritable(x64::R9, value);
+                    assembler.add_immediate(x64::RAX, 1);
+                })
+            };
+            let mut code = moved(old);
+            assert!(X64.rewrite(Rewritable::Move, &mut code, new));
+            assert_eq!(code, moved(new), "{old:#x} to {new:#x}");
+        }
+    }
+}
+
+#[test]
+fn no_other_operation_is_taken_for_a_rewritable_one() {
+    let memory = Memory {
+        base: x64::RBX,
+        displacement: 0x1234,
+    };
+    let others = [
+        bytes(|assembler| assembler.load(Width::Word64, x64::RAX, memory)),
+        bytes(|assembler| {
+            assembler.load_address(
+                x64::RAX,
+                Memory {
+                    displacement: 8,
+                    ..memory
+                },
+            )
+        }),
+        bytes(|assembler| assembler.add_immediate(x64::RAX, 0x1234)),
+        bytes(|assembler| assembler.move_immediate(x64::RAX, u64::MAX >> 1)),
+        Vec::new(),
+        bytes(|assembler| assembler.add_rewritable(x64::RAX, x64::RBX, 5))[..6].to_vec(),
+    ];
+    for mut code in others {
+        for rewritable in [Rewritable::Add, Rewritable::Move] {
+            let before = code.clone();
+            assert_eq!(X64.rewritable_value(rewritable, &code), None, "{code:x?}");
+            assert!(!X64.rewrite(rewritable, &mut code, 0));
+            assert_eq!(code, before);
+        }
+    }
+    let mut add = bytes(|assembler| assembler.add_rewritable(x64::RAX, x64::RBX, 5));
+    assert!(
+        !X64.rewrite(Rewritable::Add, &mut add, 1 << 31),
+        "it would be negative"
+    );
 }

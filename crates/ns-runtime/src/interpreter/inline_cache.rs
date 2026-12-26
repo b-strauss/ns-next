@@ -653,9 +653,12 @@ impl InlineCaches {
     /// activation asks for the range; a closure or activation of the family
     /// still names it by base, which is what `live_bases` keeps -- a range
     /// freed under one would be filled by another family's sends, and its
-    /// hits would act on them. Run by a full collection
+    /// hits would act on them. Answers where each range freed starts,
+    /// ascending: machine code compiled against one is never entered again,
+    /// and the next family there would find it
+    /// (`Mutator::free_code_of_freed_ranges`). Run by a full collection
     /// (`Mutator::reclaim_ids`).
-    pub(crate) fn forget_families(&mut self, live_bases: &BTreeSet<u32>) {
+    pub(crate) fn forget_families(&mut self, live_bases: &BTreeSet<u32>) -> Vec<FeedbackBase> {
         let mut freed = Vec::new();
         self.families.retain(|_, family| {
             let held = Rc::strong_count(&family.code) > 1;
@@ -674,6 +677,10 @@ impl InlineCaches {
             freed.push((FeedbackBase(*start), *size));
             false
         });
+        // `base_for` records no family without sends, and an empty range
+        // inside another free one would break the map's coalescing. A
+        // family the table had no room for holds no range to free.
+        freed.retain(|(base, size)| *size > 0 && *base != FeedbackBase::NOT_ASSIGNED);
         let mut dropped_records = Vec::new();
         let InlineCaches {
             sites,
@@ -686,13 +693,7 @@ impl InlineCaches {
             cells,
             ..
         } = self;
-        for (base, size) in freed {
-            // `base_for` records no family without sends, and an empty range
-            // inside another free one would break the map's coalescing. A
-            // family the table had no room for holds no range to free.
-            if size == 0 || base == FeedbackBase::NOT_ASSIGNED {
-                continue;
-            }
+        for &(base, size) in &freed {
             let range = base.index()..base.index() + size as usize;
             dropped_records.push(range.clone());
             for entry in &mut sites[range.clone()] {
@@ -728,6 +729,9 @@ impl InlineCaches {
             }
         }
         self.truncate_initializer_records(self.sites.len());
+        let mut starts: Vec<FeedbackBase> = freed.into_iter().map(|(base, _)| base).collect();
+        starts.sort_unstable_by_key(|base| base.raw());
+        starts
     }
 
     /// A range of `size` sites: the first free one that fits, else a new one
@@ -846,9 +850,9 @@ impl InlineCaches {
     /// range, and each method target's in a site, a polymorphic block or
     /// the global cache -- is rewritten through `slide`. A polymorphic
     /// block is named by its number, so it stays where it is. The heap's
-    /// holders are the compaction's (`Heap::compact_with`), and machine
-    /// code compiled against a moved base is freed after both
-    /// (`Mutator::free_code_of_moved_bases`).
+    /// holders are the compaction's (`Heap::compact_with`), and the machine
+    /// code compiled against a moved base is rewritten after both
+    /// (`Mutator::rewrite_code_of_moved_bases`).
     pub(crate) fn apply_slide(&mut self, slide: &SiteSlide) {
         let old_end = self.sites.len();
         for range in &slide.ranges {
@@ -1056,9 +1060,8 @@ impl InlineCaches {
     }
 
     /// `refresh_cells_entering` for every address of `addresses`, sorted:
-    /// a slide freed the machine code of every body compiled against a
-    /// base it moved (`Mutator::free_code_of_moved_bases`), whose entries
-    /// `addresses` are, so that no cell names freed code. Only a cell that
+    /// the entries of the machine code one change freed, so that no cell
+    /// names any of it. Only a cell that
     /// names one is written, from its entry, so that the walk raises no
     /// other body's usage.
     pub(crate) fn refresh_cells_entering_any(&mut self, addresses: &[u64], jit: &JitState) {
@@ -1540,9 +1543,9 @@ struct MovedRange {
 /// (`InlineCaches::plan_slide`): each family's and each decoded closure's,
 /// ascending, packed from 0. Read by every holder of a base the collection
 /// rewrites -- the caches (`InlineCaches::apply_slide`), the heap's
-/// closures and frames (`Heap::compact_with`) -- and by the JIT, which frees
-/// the machine code compiled against a base that moved
-/// (`JitState::unlink_bodies_with_moved_bases`).
+/// closures and frames (`Heap::compact_with`) -- and by the JIT, which
+/// rewrites the machine code compiled against a base that moved
+/// (`JitState::rewrite_moved_bases`). A range moves only down, or stays.
 pub(crate) struct SiteSlide {
     ranges: Vec<MovedRange>,
     /// The packed table's length.
@@ -1579,17 +1582,6 @@ impl SiteSlide {
     /// `remap` for a `FeedbackBase`.
     pub(crate) fn remap_base(&self, base: FeedbackBase) -> FeedbackBase {
         FeedbackBase(self.remap(base.0))
-    }
-
-    /// Whether machine code compiled against `base` must be freed: the base
-    /// moved, or it lies in no live range at all and so names sites the
-    /// slide may give to another family. `NOT_ASSIGNED` and 0 never do.
-    pub(crate) fn moves(&self, base: FeedbackBase) -> bool {
-        if base == FeedbackBase::NOT_ASSIGNED || base.0 == 0 {
-            return false;
-        }
-        self.range_of(base.0)
-            .is_none_or(|range| range.new != range.old)
     }
 
     /// Whether `base` is one a live holder may name: 0, `NOT_ASSIGNED`, or
@@ -4373,9 +4365,8 @@ mod tests {
     }
 
     /// A slide packs the live ranges from 0: a base inside one moves with
-    /// it, by its offset in the range, and every other base stays; machine
-    /// code compiled against a base that moved, or that lies in no live
-    /// range, is freed, and against `NOT_ASSIGNED` or 0 never.
+    /// it, by its offset in the range, and every other base stays, which
+    /// only `NOT_ASSIGNED` and 0 may be where a holder lives.
     // spec: vm.dispatch.slide-rewrites-every-base
     #[test]
     fn a_slide_packs_the_live_ranges_and_remaps_each_base_inside_one() {
@@ -4408,11 +4399,11 @@ mod tests {
         assert_eq!(slide.remap(30), 30, "a base past the table stays");
         let not_assigned = FeedbackBase::NOT_ASSIGNED;
         assert_eq!(slide.remap_base(not_assigned), not_assigned);
-        assert!(!slide.moves(FeedbackBase(0)));
-        assert!(!slide.moves(FeedbackBase(1)), "a range at 0 never moves");
-        assert!(slide.moves(FeedbackBase(10)));
-        assert!(slide.moves(FeedbackBase(5)), "a base in no live range");
-        assert!(!slide.moves(not_assigned));
+        assert!(slide.holds(0));
+        assert!(slide.holds(13));
+        assert!(!slide.holds(5), "a base in no live range");
+        assert!(!slide.holds(14), "past its range");
+        assert!(slide.holds(not_assigned.raw()));
     }
 
     /// A body of `family_size` sites, which nothing runs: the register it

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
-use super::Mutator;
+use super::{FeedbackBase, Mutator};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::reclaim::{
     BitSet, FreedIds, GatheredIds, InsideCounts, StackRoots, mixin_row_number,
@@ -29,12 +29,13 @@ impl Mutator<'_> {
     ///
     /// The steps run in order, each releasing the `Rc`s the next one
     /// counts: the applications, the caches that hold them, the mixins
-    /// the applications applied, the code ids, and the feedback ranges.
+    /// the applications applied, the code ids, and the feedback ranges,
+    /// whose starts it answers, ascending.
     pub(crate) fn reclaim_ids(
         &mut self,
         mut gathered: GatheredIds,
         carried_budgets: &mut IdentityMap<usize, i64>,
-    ) {
+    ) -> Vec<FeedbackBase> {
         let ReclaimBuffers {
             mut live,
             mut work,
@@ -234,7 +235,7 @@ impl Mutator<'_> {
         // a body steps 3 and 4 let go of can end a family on its own.
         let mut live_bases = gathered.feedback_bases;
         live_bases.extend(stack.feedback_bases.iter().map(|base| base.raw()));
-        self.caches.forget_families(&live_bases);
+        let freed_ranges = self.caches.forget_families(&live_bases);
         // Empty between collections: no id of this one outlives it.
         live.clear();
         work.clear();
@@ -250,6 +251,7 @@ impl Mutator<'_> {
             reified,
             held,
         };
+        freed_ranges
     }
 
     /// Step 3: frees every module's tree of mixin ids nothing names any

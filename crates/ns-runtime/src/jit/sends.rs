@@ -1136,7 +1136,7 @@ pub(super) fn initialize(
     };
     let cell = site_index(body.feedback_base, body.family_size, call_site)
         .and_then(|index| index.checked_mul(CELL_BYTES))
-        .and_then(|bytes| i32::try_from(bytes).ok());
+        .and_then(|bytes| u32::try_from(bytes).ok());
     let destination = body.result_operand(destination);
     let handed = start.operands();
     let start = match (start, body.role) {
@@ -1232,7 +1232,7 @@ struct InitializerMisses {
 fn initializer_hit(
     body: &mut BodyAssembler,
     start: InitializerStart,
-    cell: i32,
+    cell: u32,
 ) -> InitializerMisses {
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -1244,7 +1244,6 @@ fn initializer_hit(
         roles.send_level,
         roles.send_entry,
     );
-    let cells_word = macro_assembler.block_word(BlockWord::Cells);
     let cell_word = |displacement: i32| Memory {
         base: entry,
         displacement,
@@ -1279,9 +1278,8 @@ fn initializer_hit(
             macro_assembler.load_operand(receiver, instance);
         }
     }
-    let assembler = macro_assembler.assembler();
-    assembler.load(Width::Word64, cells, cells_word);
-    macro_assembler.select_initializer_cell([entry, cells, guard, level], class, cell, missed);
+    macro_assembler.load_site_cell(entry, cells, cell);
+    macro_assembler.select_initializer_cell([entry, cells, guard, level], class, missed);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, level, cell_word(CELL_LEVEL));
     macro_assembler.compare_initializer_walk(class, level, missed);
@@ -1548,7 +1546,7 @@ fn send_through_cell(
     };
     let Ok(cell) = index
         .checked_mul(CELL_BYTES)
-        .map_or(Err(()), |bytes| i32::try_from(bytes).map_err(|_| ()))
+        .map_or(Err(()), |bytes| u32::try_from(bytes).map_err(|_| ()))
     else {
         return Lowering::Exit;
     };
@@ -1590,15 +1588,17 @@ fn send_through_cell(
     place(macro_assembler, &placement);
     lay_past_the_raw_area(body, argument_base, count);
     let macro_assembler = &mut body.macro_assembler;
-    let cells_word = macro_assembler.block_word(BlockWord::Cells);
     let polymorphic_stub = macro_assembler.block_word(BlockWord::PolymorphicStub);
     let cell_word = |displacement: i32| Memory {
         base: cells,
-        displacement: cell + displacement,
+        displacement,
     };
     let assembler = macro_assembler.assembler();
     let (call, hit, missed) = (assembler.label(), assembler.label(), assembler.label());
-    assembler.load(Width::Word64, cells, cells_word);
+    // The callee is entered with its site's own cell, which the leaf
+    // stub's leaf runs a slot accessor straight from, and the polymorphic
+    // stub reads it.
+    macro_assembler.load_site_cell(cells, cells, cell);
     // The miss blocks, laid out after the hit.
     let mut misses: Vec<(Label, MissBlock)> = Vec::new();
     match receiver {
@@ -1672,9 +1672,6 @@ fn send_through_cell(
     macro_assembler.walk_superclasses(class, level, missed_own);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, entry, cell_word(CELL_ENTRY));
-    // The callee is entered with its site's own cell, which the leaf
-    // stub's leaf runs a slot accessor straight from.
-    assembler.add_immediate(cells, cell);
     macro_assembler.count_compiled_call();
     macro_assembler.assembler().jump(call);
     let nil = Immediate::NIL.bits();
@@ -1715,7 +1712,6 @@ fn send_through_cell(
     assembler.bind(missed_own);
     assembler.move_immediate(key, 0);
     assembler.bind(missed);
-    assembler.add_immediate(cells, cell);
     macro_assembler.annotate(Annotation::Stub(BlockWord::PolymorphicStub.name()));
     macro_assembler
         .assembler()

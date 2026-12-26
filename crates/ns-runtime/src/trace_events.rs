@@ -949,9 +949,6 @@ pub enum InvalidationCause {
     /// A full collection reclaimed an application id the copy is keyed on
     /// or tests, which is minted again for another application.
     ReclaimedId,
-    /// A full collection moved the feedback base of a body the copy
-    /// inlined.
-    MovedFeedbackBase,
     /// A breakpoint patched or restored a body the copy inlined, or
     /// switched a method's fast path.
     Breakpoint,
@@ -969,7 +966,6 @@ impl InvalidationCause {
             InvalidationCause::Edit => "edit",
             InvalidationCause::BulkForward => "bulk-forward",
             InvalidationCause::ReclaimedId => "reclaimed-id",
-            InvalidationCause::MovedFeedbackBase => "moved-feedback-base",
             InvalidationCause::Breakpoint => "breakpoint",
             InvalidationCause::Debugger => "debugger",
             InvalidationCause::Stress => "stress",
@@ -1013,11 +1009,10 @@ pub enum FreeCause {
     /// A compaction freed it: little used, or no longer what its body's
     /// slot names.
     Compaction,
-    /// A full collection found its body dead, or its slot no longer
-    /// naming it.
+    /// A full collection found its body dead, its slot no longer naming
+    /// it, or the feedback sites it was compiled against freed, so that no
+    /// activation enters it.
     DeadBody,
-    /// A full collection moved the feedback base it was compiled against.
-    MovedFeedbackBase,
     /// A breakpoint patched or restored its body.
     Breakpoint,
     /// Its body was abandoned for its exits.
@@ -1036,7 +1031,6 @@ impl FreeCause {
         match self {
             FreeCause::Compaction => "compaction",
             FreeCause::DeadBody => "dead-body",
-            FreeCause::MovedFeedbackBase => "moved-feedback-base",
             FreeCause::Breakpoint => "breakpoint",
             FreeCause::Abandoned => "abandoned",
             FreeCause::RefusedForItsTwin => "refused-for-its-twin",

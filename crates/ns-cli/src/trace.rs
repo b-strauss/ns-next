@@ -821,11 +821,11 @@ pub(crate) mod tests {
                         key: named("Demo"),
                         entered: None,
                         tier: CodeTier::Optimized,
-                        cause: FreeCause::MovedFeedbackBase,
+                        cause: FreeCause::DeadBody,
                     },
                 ),
                 "[code-zone] {Demo>>run} freed key={Demo} tier=optimized \
-                 cause=moved-feedback-base",
+                 cause=dead-body",
             ),
             (
                 about_no_body(

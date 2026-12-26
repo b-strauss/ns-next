@@ -23,6 +23,7 @@ use super::macro_assembler::{
 };
 use super::optimizing::snapshot::BodyFacts;
 use super::sends;
+use super::site_places::SitePlace;
 use super::stubs::ExitKind;
 use super::{CallReturn, FrameLayout, ProgramCounterMap, Refusal};
 use crate::trace_events::{Annotation, Position};
@@ -48,6 +49,9 @@ pub(crate) struct BaselineBody {
     /// (`MacroAssembler::take_body_words`): the alignment padding after
     /// them is no word's.
     pub(crate) words: Option<std::ops::Range<u32>>,
+    /// The places of the code that name its feedback sites
+    /// (`macro_assembler::Finished::site_places`).
+    pub(crate) site_places: Vec<SitePlace>,
     /// The offset past the code's last instruction
     /// (`macro_assembler::Finished::instructions_end`).
     pub(crate) instructions_end: u32,
@@ -1501,6 +1505,7 @@ pub(crate) fn compile(
         exits_at_once,
         reifies: body.reifies,
         words,
+        site_places: finished.site_places,
         instructions_end: finished.instructions_end,
         twin_transfers: body.twin_transfers,
         budget_word: body.budget_word,
@@ -1591,6 +1596,7 @@ pub(super) fn compile_displaced(
         exits_at_once: false,
         reifies: false,
         words,
+        site_places: finished.site_places,
         instructions_end: finished.instructions_end,
         twin_transfers: Vec::new(),
         budget_word: None,

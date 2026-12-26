@@ -1312,11 +1312,9 @@ reached are written afresh from their entries (`refresh_cells`,
 `refresh_cells_entering`, `refresh_all_cells`), and when its machine code
 is freed or moved, the cells that named it: a compaction of the code zone
 remaps every cell's entry address through its plan before any byte moves,
-a freed body's to the miss stub (`InlineCaches::remap_cell_entries`), and
-a body freed because its family's range slid has every cell that named it
-written afresh (`refresh_cells_entering_any`; [execution.md](execution.md),
-"The code zone"). A block's activation is no entry's target: a `value`
-send's entry names `Closure`'s method, whose cell names a closure stub,
+a freed body's to the miss stub (`InlineCaches::remap_cell_entries`;
+[execution.md](execution.md), "The code zone"). A block's activation is
+no entry's target: a `value` send's entry names `Closure`'s method, whose cell names a closure stub,
 and the stub finds the block's machine code by the closure's code id in
 the machine entry table ([execution.md](execution.md), "Stage 4:
 closures, non-local return, allocation and the barrier"), never through
@@ -1416,19 +1414,29 @@ follows the live families, not the most it ever held.
   neither side table is written. The run loop carries the running
   frame's base across the safepoint in `FrameRegisters`, and reads it
   again from the frame after the safepoint (`vm::run`).
-- **A moved family loses its machine code.** A compiled send addresses
-  its cell from the base the body was compiled against, and a closure
-  template carries the base as an immediate, so every installed body
-  whose base moved, or lies in no live range, is freed after the heap's
-  holders took the new bases (`Mutator::free_code_of_moved_bases`), its
-  slot put back to counting, and compiled again on demand: its machine
-  entry row, whose `FeedbackBase` word names the old base, is cleared,
-  and every cell that named the body is written afresh from its entry,
-  which names the miss stub, so none names freed code; a frame stopped
-  in such a body resumes interpreted. Addressing cells from a base
-  register instead would change the hot path; the quarter threshold
-  keeps the recompiles rare. Machine code never runs here: the
-  collection runs at the safepoint or between runs.
+- **A moved family keeps its machine code**
+  (`r[vm.machine.moved-base-rewrites-code]`). A compiled send addresses its
+  cell from the base its body was compiled against, and a closure's
+  template carries the base as an immediate, so, after the heap's holders
+  took the new bases, every such place in every installed body is
+  rewritten, from a list the body keeps, with the base in its machine
+  entry row (`Mutator::rewrite_code_of_moved_bases`;
+  [execution.md](execution.md), "The code of a moved range is
+  rewritten"). No code is freed and no cell written: the bodies and
+  their entries stay where they are, and a frame stopped in one goes on
+  in it. Machine code never runs here: the collection runs at the
+  safepoint or between runs. The other way, addressing the cells from a
+  base register, would load the base for every send or keep it in a
+  register of its own.
+- **Code compiled against a freed range goes with the range**, in the
+  same collection and also when nothing slides
+  (`Mutator::free_code_of_freed_ranges`, over the starts
+  `InlineCaches::forget_families` answers), or the next family in the
+  range would share its sites with code compiled for another. A family's
+  code dies with its root body; what is left is a block's body compiled
+  against a decoded closure's range, which its method keeps alive. So
+  every base a slide meets lies in a live range, which a debug build
+  asserts.
 
 `CacheStatistics` counts the slides (`site_slides`), the sites they moved
 (`sites_moved`) and the decoded closures' ranges still recorded

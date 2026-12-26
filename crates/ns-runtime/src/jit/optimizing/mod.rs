@@ -407,6 +407,7 @@ fn compile_planned(
     let crate::jit::macro_assembler::Finished {
         assembled: code,
         sites: site_labels,
+        site_places,
         instructions_end,
         annotations,
         out_of_line,
@@ -448,11 +449,7 @@ fn compile_planned(
     // code was emitted from.
     let known = |scope: graph::ScopeId| {
         let planned = &plan.scopes[scope.0 as usize];
-        (
-            scopes[scope.0 as usize].snapshot.feedback_base,
-            planned.receiver,
-            planned.entered,
-        )
+        (planned.receiver, planned.entered)
     };
     let polls = polls
         .iter()
@@ -478,6 +475,7 @@ fn compile_planned(
         code,
         returns,
         words,
+        site_places,
         instructions_end,
         twin_transfers,
         metadata,
@@ -499,7 +497,7 @@ fn compile_planned(
             .collect(),
         deepest_chain: plan.deepest_chain,
         layout,
-        relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated, tree),
+        relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated),
         eliminated,
         push_entry,
         polls,
@@ -697,9 +695,9 @@ fn eliminated_blocks(
 /// guards its type-cases test, the applications its arms always inlined
 /// were decided for, of every inlined scope `laid_out` says it lays out
 /// the receiver's and entered applications `plan` customized it to and
-/// its body and feedback base, as `scopes` emitted it -- a block's scope
-/// among them -- and the body of every block it eliminated, `eliminated`,
-/// whose closure an exit makes, as `tree` snapshotted it.
+/// its body, as `scopes` emitted it -- a block's scope among them -- and
+/// the body of every block it eliminated, `eliminated`, whose closure an
+/// exit makes.
 #[cfg(ns_jit)]
 fn relied_on(
     plan: &plan::InliningPlan,
@@ -707,7 +705,6 @@ fn relied_on(
     scopes: &[emit::EmittedScope<'_>],
     laid_out: &[bool],
     eliminated: &[emit::EliminatedBlock],
-    tree: &tree::SnapshotTree,
 ) -> emit::ReliedOn {
     let mut relied_on = emit::ReliedOn::default();
     for block in &graph.blocks {
@@ -737,21 +734,14 @@ fn relied_on(
                 relied_on.applications.push(application);
             }
         }
-        let body = (
-            scopes[index].snapshot.code_id,
-            scopes[index].snapshot.feedback_base,
-        );
+        let body = scopes[index].snapshot.code_id;
         if !relied_on.bodies.contains(&body) {
             relied_on.bodies.push(body);
         }
     }
     for block in eliminated {
-        let snapshot = tree
-            .snapshot_of(block.code_id)
-            .expect("internal: the tree holds every eliminated block's snapshot");
-        let body = (block.code_id, snapshot.feedback_base);
-        if !relied_on.bodies.contains(&body) {
-            relied_on.bodies.push(body);
+        if !relied_on.bodies.contains(&block.code_id) {
+            relied_on.bodies.push(block.code_id);
         }
     }
     relied_on
@@ -1642,6 +1632,102 @@ mod tests {
         assert!(entries.iter().all(|entered| !entered), "{entries:?}");
     }
 
+    /// Every byte of a copy or an optimized twin that depends on the feedback
+    /// base of its body or of a body it inlines lies in a place it lists: one
+    /// compiled over a tree of one set of bases and rewritten to another set
+    /// is the one compiled there, under every convention.
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_copy_rewritten_to_other_bases_is_the_one_compiled_there() {
+        use std::sync::Arc;
+
+        use crate::interpreter::FeedbackBase;
+        use crate::jit::macro_assembler::{Abi, MacroAssembler};
+        use crate::jit::site_places::{self, SitePlaceKind};
+
+        const SLID_BY: u32 = 100_000;
+        // One set of bases whose cells AArch64 names in two additions, and
+        // one past 2^24 bytes, whose cells it names through a register.
+        const FIRST_BASES: [u32; 2] = [1, 700_000];
+        // Every body of the tree from a range of its own, `first` on.
+        let at_bases = |tree: &super::tree::SnapshotTree, first: u32| {
+            let mut tree = tree.clone();
+            let mut bases = (first..).step_by(400).map(FeedbackBase::from_raw);
+            let mut next = || bases.next().expect("a base");
+            tree.root.feedback_base = next();
+            let mut blocks: Vec<_> = tree.blocks.iter_mut().collect();
+            blocks.sort_unstable_by_key(|(code_id, _)| code_id.index());
+            for (_, block) in blocks {
+                block.feedback_base = next();
+            }
+            let mut callees: Vec<_> = tree.callees.iter_mut().collect();
+            callees.sort_unstable_by_key(|(code_id, _)| code_id.index());
+            for (_, callee) in callees {
+                Arc::make_mut(callee).feedback_base = next();
+            }
+            tree
+        };
+        let mut trees = super::inlining_corpus();
+        trees.extend(
+            super::corpus_of_bodies()
+                .into_iter()
+                .map(super::tree::SnapshotTree::alone),
+        );
+        let (mut inlined_cells, mut closures) = (0usize, 0usize);
+        let mut settings = FIRST_BASES
+            .into_iter()
+            .flat_map(|first| [Abi::Windows64, Abi::SystemV, Abi::Aapcs64].map(|abi| (first, abi)))
+            .cycle();
+        // The trees take turns at the conventions and bases: each compiles
+        // four times as it is, and thousands of bodies share the shapes.
+        for tree in &trees {
+            let (first, abi) = settings.next().expect("a cycle");
+            let (there, here) = (at_bases(tree, first), at_bases(tree, first + SLID_BY));
+            for twin in [false, true] {
+                let compiled = |tree: &super::tree::SnapshotTree| {
+                    let compile = if twin {
+                        super::compile_twin
+                    } else {
+                        super::compile_tree_explained
+                    };
+                    let (body, _) = compile(
+                        tree,
+                        MacroAssembler::new(abi),
+                        role_of(&tree.root),
+                        false,
+                        super::Speculation::Traps,
+                    );
+                    body.unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+                };
+                let (mut body, expected) = (compiled(&here), compiled(&there));
+                assert_eq!(body.site_places, expected.site_places);
+                site_places::rewrite(
+                    abi,
+                    &mut body.code.bytes,
+                    &body.site_places,
+                    |site| site - SLID_BY,
+                    there.root.feedback_base,
+                );
+                assert!(
+                    body.code.bytes == expected.code.bytes,
+                    "{abi:?}, twin: {twin}"
+                );
+                let count = |kind| {
+                    let places = body.site_places.iter();
+                    places.filter(|place| place.kind == kind).count()
+                };
+                if body.scopes.iter().skip(1).any(Option::is_some) {
+                    inlined_cells += count(SitePlaceKind::Cell);
+                }
+                closures += count(SitePlaceKind::ClosureBase);
+            }
+        }
+        assert!(
+            inlined_cells > 0 && closures > 0,
+            "{inlined_cells} cells beside inlined scopes, {closures} closures"
+        );
+    }
+
     /// `run:`'s loop hands `inner:turns:` its `x`, which the variable `y`
     /// there names too: `x` and `y` are each named by a block of their own
     /// scope by reference and read by nothing else at `inner:turns:`'s
@@ -1769,20 +1855,14 @@ mod tests {
                     .chain(body.eliminated.iter().map(|block| block.code_id));
                 for code_id in laid_out {
                     assert!(
-                        body.relied_on
-                            .bodies
-                            .iter()
-                            .any(|(relied_on, _)| *relied_on == code_id),
+                        body.relied_on.bodies.contains(&code_id),
                         "a laid-out body is relied on"
                     );
                 }
             }
-            for (code_id, _) in &copy.relied_on.bodies {
+            for code_id in &copy.relied_on.bodies {
                 assert!(
-                    twin.relied_on
-                        .bodies
-                        .iter()
-                        .any(|(relied_on, _)| relied_on == code_id),
+                    twin.relied_on.bodies.contains(code_id),
                     "the twin relies on every body the copy does"
                 );
             }

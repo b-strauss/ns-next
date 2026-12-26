@@ -427,6 +427,17 @@ pub enum Operation {
     /// `target :=` the address of the word at `source`, which is not read,
     /// keeping the flags; `target` may be the stack pointer.
     LoadAddress { target: Register, source: Memory },
+    /// `target := base + offset`, keeping the flags, in an encoding whose
+    /// offset [`Encoder::rewrite`] replaces by any smaller one; `offset` is
+    /// at most `i32::MAX`.
+    AddRewritable {
+        target: Register,
+        base: Register,
+        offset: u32,
+    },
+    /// `target := value`, keeping the flags, in an encoding whose value
+    /// [`Encoder::rewrite`] replaces by any other.
+    MoveRewritable { target: Register, value: u32 },
     /// `target :=` the address of the operation that follows this one:
     /// an address inside the code, which needs no relocation wherever the
     /// code is placed.
@@ -437,6 +448,16 @@ pub enum Operation {
     Return,
     /// Stops the program with an illegal-instruction fault.
     Trap,
+}
+
+/// An operation whose number is replaced in finished code
+/// ([`Encoder::rewrite`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rewritable {
+    /// [`Operation::AddRewritable`], its offset.
+    Add,
+    /// [`Operation::MoveRewritable`], its value.
+    Move,
 }
 
 /// An operation whose operand is an address in the code, named by a
@@ -514,6 +535,18 @@ pub trait Encoder {
         distance: i64,
         code: &mut Vec<u8>,
     ) -> bool;
+
+    /// The number the `rewritable` operation at the start of `code` holds,
+    /// decoded from its instructions; `None` where `code` starts with no
+    /// such operation.
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32>;
+
+    /// Puts `value` in place of the number the `rewritable` operation at
+    /// the start of `code` holds, its length and its registers unchanged,
+    /// and answers whether it did: not where `code` starts with no such
+    /// operation, nor where the encoding holds no number so large, which
+    /// never happens to a number at most the one it was assembled with.
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool;
 
     /// Appends `length` bytes that stop the program wherever execution
     /// enters them, so that code no branch is to reach -- the room a
@@ -1097,6 +1130,26 @@ impl<E: Encoder> Assembler<E> {
     /// `target` may be the stack pointer. Keeps the flags.
     pub fn load_address(&mut self, target: Register, source: Memory) {
         self.emit(Operation::LoadAddress { target, source });
+    }
+
+    /// `target := base + offset`, an offset [`Encoder::rewrite`] replaces
+    /// in the finished code by any smaller one. Keeps the flags.
+    ///
+    /// # Panics
+    ///
+    /// On an `offset` past `i32::MAX`.
+    pub fn add_rewritable(&mut self, target: Register, base: Register, offset: u32) {
+        self.emit(Operation::AddRewritable {
+            target,
+            base,
+            offset,
+        });
+    }
+
+    /// `target := value`, a value [`Encoder::rewrite`] replaces in the
+    /// finished code by any other. Keeps the flags.
+    pub fn move_rewritable(&mut self, target: Register, value: u32) {
+        self.emit(Operation::MoveRewritable { target, value });
     }
 
     /// `target :=` the address of the operation emitted next: an address

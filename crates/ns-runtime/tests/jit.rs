@@ -4136,16 +4136,13 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A slide that moves the feedback base of a body a copy inlined frees
+    /// A slide that moves the feedback base of a body a copy inlined keeps
     /// the copy, whose inlined scope's sends address their cells from the
-    /// old base: `run:`'s range is minted before `Victim`'s thousand sites,
-    /// `helper:`'s after them, so the collection after `editVictim` slides
-    /// `helper:`'s down and leaves `run:`'s. The copy keeps `helper:`'s
-    /// code id named across the collection (`jit::inlined_code_ids`), so
-    /// that only the slide can free it.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.moved-base-frees-code
-    fn a_slide_of_an_inlined_callee_s_feedback_base_frees_the_copy(lowering) {
+    /// new base from then on: `run:`'s range is minted before `Victim`'s
+    /// thousand sites, `helper:`'s after them, so the collection after
+    /// `editVictim` slides `helper:`'s down and leaves `run:`'s.
+    // spec: vm.machine.moved-base-rewrites-code
+    fn a_slide_of_an_inlined_callee_s_feedback_base_keeps_the_copy(lowering) {
         let (mut interpreter, class) = load_customizing(&an_inlined_callee_and_a_victim(), lowering);
         let subject = subject_using_platform(&mut interpreter, &class);
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 0), 0);
@@ -4153,9 +4150,8 @@ ns_runtime::for_each_lowering! {
         let pinned = run_until_inlined(&mut interpreter, &class, &subject, lowering, 5050);
         assert_eq!(send_unary(&mut interpreter, &subject, "editVictim"), 0);
         let slides = interpreter.cache_statistics().site_slides;
-        let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "collect"), 0);
-        let collected = since(interpreter.jit_statistics(), before);
+        let before = interpreter.jit_statistics();
         if pinned {
             assert!(
                 interpreter.cache_statistics().site_slides > slides,
@@ -4163,12 +4159,16 @@ ns_runtime::for_each_lowering! {
             );
             assert_eq!(
                 interpreter.jit_customized_copies(&class, MethodSide::Instance, Symbol::intern("run:")),
-                0,
-                "`run:`'s copy is freed"
+                1,
+                "`run:`'s copy stays"
             );
-            assert!(collected.invalidated_copies >= 1, "{collected:?}");
         }
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 5050);
+        if pinned {
+            let ran = since(interpreter.jit_statistics(), before);
+            assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
+            assert_eq!(ran.exits, 0, "and its guard there: {ran:?}");
+        }
         if let Err(message) = interpreter.verify_cells() {
             panic!("after the slide: {message}");
         }
@@ -12562,15 +12562,15 @@ fn moved_family_source() -> String {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The machine code of a family a slide moved is freed and compiled
-    /// again: `run`'s body was compiled against its family's base, which
+    /// The machine code of a family a slide moved stays where it is and
+    /// runs on: `run`'s body was compiled against its family's base, which
     /// the collection after the victim's edit moves down over the victim's
-    /// freed range, so `freed_bodies` rises at the collection and the body
-    /// is compiled against the new base at its second entry after it, and
-    /// runs in machine code from then on. `collect_now` is a debug build's.
+    /// freed range. The collection rewrites its code, so that nothing is
+    /// compiled afterwards and every send finds its own cell.
+    /// `collect_now` is a debug build's.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.moved-base-frees-code
-    fn machine_code_of_a_moved_family_compiles_again(lowering) {
+    // spec: vm.machine.moved-base-rewrites-code
+    fn a_slide_of_the_sites_frees_no_code(lowering) {
         let (mut interpreter, class) = load_with(&moved_family_source(), lowering);
         let platform = interpreter.platform();
         let subject = expect_ok(
@@ -12585,32 +12585,20 @@ ns_runtime::for_each_lowering! {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
         }
         let run = Symbol::intern("run");
-        let compiled = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_some();
         // Counted from before the edit: the collect stress mode may slide
         // the ranges inside it, before `collect_now`.
         let slides = interpreter.cache_statistics().site_slides;
-        let before = interpreter.jit_statistics();
         expect_ok(
             interpreter.send(&subject, Symbol::intern("editVictim"), &[]),
             "editVictim",
         );
+        let compiled = interpreter.jit_body_offset(&class, MethodSide::Instance, run);
         interpreter.collect_now();
-        let collected = since(interpreter.jit_statistics(), before);
         let slid = interpreter.cache_statistics().site_slides > slides;
-        let freed_at_once = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_none();
-        for _ in 0..2 {
-            assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
-        }
-        let recompiled = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_some();
+        let kept = interpreter.jit_body_offset(&class, MethodSide::Instance, run);
         let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
-        let third = since(interpreter.jit_statistics(), before);
+        let ran = since(interpreter.jit_statistics(), before);
         if let Err(message) = interpreter.verify_cells() {
             panic!("after the slide: {message}");
         }
@@ -12618,12 +12606,15 @@ ns_runtime::for_each_lowering! {
         // no range and nothing slides; its body exits at once. The zone
         // stress mode frees and compiles bodies at its own safepoints.
         if lowering == Lowering::Optimized && !the_zone_stress_mode_is_on() {
-            assert!(compiled, "`run` was compiled");
+            assert!(compiled.is_some(), "`run` was compiled");
             assert!(slid, "the collection slid the ranges");
-            assert!(collected.freed_bodies >= 1, "the moved family's code is freed");
-            assert!(freed_at_once, "no machine code is left for `run`");
-            assert!(recompiled, "`run` is compiled again at its second entry");
-            assert!(third.machine_entries > 0, "`run` runs in machine code again");
+            assert_eq!(kept, compiled, "its machine code stays");
+            assert!(ran.machine_entries > 0, "`run` runs in it at once: {ran:?}");
+            assert_eq!(ran.compiled_bodies, 0, "nothing is compiled: {ran:?}");
+            // The caches stress mode vacates every cell at each safepoint.
+            if std::env::var_os("NS_NEXT_STRESS_CACHES").is_none() {
+                assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
+            }
         }
     }
 }

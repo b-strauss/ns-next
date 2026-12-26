@@ -63,6 +63,7 @@ use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lo
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
 use crate::jit::macro_assembler::{KnownSmallIntegers, Site};
+use crate::jit::site_places::SitePlace;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
 
@@ -77,6 +78,10 @@ pub(crate) struct OptimizedBody {
     /// The offsets in the code of its first data word and of the byte past
     /// its last, if it has any (`baseline::BaselineBody::words`).
     pub(crate) words: Option<std::ops::Range<u32>>,
+    /// The places of the code that name its feedback sites, the body's own
+    /// and those of the bodies it inlines
+    /// (`macro_assembler::Finished::site_places`).
+    pub(crate) site_places: Vec<SitePlace>,
     /// The offset past the code's last instruction
     /// (`macro_assembler::Finished::instructions_end`).
     pub(crate) instructions_end: u32,
@@ -209,8 +214,8 @@ pub(crate) struct EliminatedBlock {
 }
 
 /// What optimized code relied on beyond its own body and its key: what an
-/// edit, a full collection or a slide of the site ranges can change under
-/// it (`docs/design/execution.md`, "Invalidation").
+/// edit or a full collection can change under it
+/// (`docs/design/execution.md`, "Invalidation").
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ReliedOn {
     /// The guards its type-cases test their arms by, each once.
@@ -221,11 +226,10 @@ pub(crate) struct ReliedOn {
     /// structure its lexical sends walk; and the one each arm always
     /// inlined was decided for, whose layout an accessor's field is.
     pub(crate) applications: Vec<crate::heap::ApplicationIndex>,
-    /// Each inlined body -- a method's or a block's -- and the feedback
-    /// base its sends' cells are found from, in the order of its scopes,
-    /// then each eliminated block's body, whose closure an exit makes,
+    /// Each inlined body, a method's or a block's, in the order of its
+    /// scopes, then each eliminated block's, whose closure an exit makes,
     /// each once.
-    pub(crate) bodies: Vec<(CodeId, FeedbackBase)>,
+    pub(crate) bodies: Vec<CodeId>,
 }
 
 /// One scope of the graph as the emitter lowers it: the snapshot of its

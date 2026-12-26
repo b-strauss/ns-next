@@ -47,6 +47,8 @@ pub(crate) mod optimizing;
 #[cfg(ns_jit)]
 pub(crate) mod sends;
 #[cfg(ns_jit)]
+pub(crate) mod site_places;
+#[cfg(ns_jit)]
 pub(crate) mod stubs;
 #[cfg(ns_jit)]
 pub(crate) mod targets;
@@ -534,13 +536,12 @@ pub struct JitStatistics {
     /// (`resumed_at_poll`): of `safepoint_exits`.
     pub poll_reentries: u64,
     /// Frames of optimized code that left it at a poll and could not go
-    /// back in -- the copy freed or another installed in its place, its
-    /// feedback base slid, a frame among its scopes reified, the stack
-    /// rebuilt, the room gone that an entry needs of either stack or its
-    /// scopes need within the depth limit and the stack's end, or the exit
-    /// forced by a stress mode -- so that the blocks its code eliminated
-    /// were made and every scope went on in baseline code
-    /// (`resumed_at_poll`): of `safepoint_exits`.
+    /// back in -- the copy freed or another installed in its place, a frame
+    /// among its scopes reified, the stack rebuilt, the room gone that an
+    /// entry needs of either stack or its scopes need within the depth limit
+    /// and the stack's end, or the exit forced by a stress mode -- so that
+    /// the blocks its code eliminated were made and every scope went on in
+    /// baseline code (`resumed_at_poll`): of `safepoint_exits`.
     pub poll_deoptimizations: u64,
     /// Exits of optimized code at a poll its compile gave no entry -- one
     /// past which it reads a value no restore rebuilds
@@ -1681,9 +1682,21 @@ struct InstalledBody {
     /// (`heap/literal_rows.rs`). `None` for a body whose code died before
     /// it was unlinked, in which nothing can stand.
     kept: Option<(Rc<CompiledCode>, Option<Rc<MixinMethod>>)>,
-    /// The feedback base the body's sends' cells were compiled against:
-    /// its machine code is entered only by an activation with that base.
+    /// The feedback base the body's sends' cells lie from: its machine code
+    /// is entered only by an activation with that base. A slide of the site
+    /// ranges moves it, and the code with it
+    /// (`JitState::rewrite_moved_bases`).
     feedback_base: FeedbackBase,
+    /// The feedback base the code was assembled against: what a listing
+    /// assembles it again against (`frame_code_listing`), since a place's
+    /// length is its first value's.
+    #[cfg(ns_jit)]
+    assembled_base: FeedbackBase,
+    /// The places of the code that name its feedback sites, ascending,
+    /// eight bytes each: one a send or initializer invocation through a cell
+    /// and one a closure made.
+    #[cfg(ns_jit)]
+    site_places: Vec<site_places::SitePlace>,
     /// Whether the body is a twin, which reifies its frame and keeps the
     /// words its transfer and its templates wrote
     /// (`baseline::BodyCopy::Twin`, `MachineFrame::reifies`): whether a
@@ -1772,9 +1785,9 @@ struct InstalledBody {
     /// (`count_exit`). Unused for baseline code.
     exits: Cell<u32>,
     /// The sites optimized code trapped at, each by its family's feedback
-    /// base and its index, which no slide moves while the code lives
-    /// (`invalidate_copies_of_moved_bases`): a second trap at one is a
-    /// check the copy expressed failing again, which retires it
+    /// base, which a slide moves with the code
+    /// (`JitState::rewrite_moved_bases`), and its index: a second trap at
+    /// one is a check the copy expressed failing again, which retires it
     /// (`count_trap`). The site's trapped bit cannot say so, since every
     /// copy of the body or inlining it shares it, and a copy compiled while it
     /// was clear expressed the check all the same. Empty for baseline
@@ -1968,7 +1981,7 @@ pub(crate) struct Dependents {
     pub(crate) twins: Vec<u64>,
 }
 
-#[cfg(ns_jit)]
+#[cfg(all(test, ns_jit))]
 impl Dependents {
     /// Whether nothing relied on the change.
     pub(crate) fn is_empty(&self) -> bool {
@@ -3218,8 +3231,7 @@ impl JitState {
     /// For each installed body, a return address into it -- the address
     /// one past its start -- the body, while it lives, and whether it is
     /// reclaimed: a reclaimed body's returns are gone, though its code may live
-    /// on, as a slide of the site ranges frees the code of a live body
-    /// whose base moved.
+    /// on, as a retired copy's does.
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn installed_bodies_for_test(&self) -> Vec<(usize, Option<Rc<CompiledCode>>, bool)> {
         let Some(zone) = self.zone.as_ref() else {
@@ -3386,7 +3398,7 @@ impl JitState {
                 let scope = inlined.scope();
                 RunningCode {
                     code: Rc::clone(&scope.code),
-                    feedback_base: scope.feedback_base,
+                    feedback_base: scope.feedback_base.get(),
                     inlined: Some(inlined),
                 }
             }
@@ -4237,12 +4249,6 @@ pub(crate) struct CopyDependencies {
     /// while the copy lives, so that it is never freed and minted again
     /// for another body under it (`inlined_code_ids`).
     pub(crate) code_ids: Vec<CodeId>,
-    /// Every inlined body's feedback base, from which its scope's sends
-    /// address their cells -- a block's is its home's family's -- and
-    /// every eliminated block's, which its closure is made with: a slide
-    /// that moves one leaves the copy reading and filling another family's
-    /// sites (`invalidate_copies_of_moved_bases`).
-    pub(crate) feedback_bases: Vec<FeedbackBase>,
 }
 
 impl CopyDependencies {
@@ -4263,12 +4269,7 @@ impl CopyDependencies {
         }
         CopyDependencies {
             applications,
-            code_ids: relied_on
-                .bodies
-                .iter()
-                .map(|(code_id, _)| *code_id)
-                .collect(),
-            feedback_bases: relied_on.bodies.iter().map(|(_, base)| *base).collect(),
+            code_ids: relied_on.bodies.clone(),
         }
     }
 }
@@ -4281,7 +4282,10 @@ pub(crate) struct InlinedScope {
     pub(crate) code: Rc<CompiledCode>,
     /// The method whose body it runs; `None` for a block's scope.
     pub(crate) method: Option<Rc<MixinMethod>>,
-    pub(crate) feedback_base: FeedbackBase,
+    /// The feedback base its sends' cells lie from -- a block's is its
+    /// home's family's --, which a slide of the site ranges moves
+    /// (`JitState::rewrite_moved_bases`).
+    pub(crate) feedback_base: Cell<FeedbackBase>,
     /// Where its register 0 lies in the physical frame.
     pub(crate) offset: u16,
     /// How its current class is found, which an exit computes and
@@ -6095,8 +6099,9 @@ fn captured_code(body: &baseline::BaselineBody, tier: CodeTier) -> PendingCode {
 /// which an install keeps nowhere, are those of the same body assembled
 /// again with annotating on -- the precedent of the debugger's metadata,
 /// compiled again on demand -- which changes no byte of its code: a debug
-/// build checks that every byte up to the code's end is the zone's. The
-/// data words are listed by kind with their bytes zeroed, as an install's
+/// build checks that every byte up to the code's end is the zone's, once
+/// the places a slide of the site ranges rewrote since are rewritten there
+/// too. The data words are listed by kind with their bytes zeroed, as an install's
 /// listing has them: the zone's hold addresses of the run.
 #[cfg(ns_jit)]
 pub(crate) fn frame_code_listing(
@@ -6132,7 +6137,7 @@ pub(crate) fn frame_code_listing(
         macro_assembler::Abi::host(),
         settings,
         &code,
-        body.feedback_base,
+        body.assembled_base,
         method.as_ref(),
         copy,
     )
@@ -6153,11 +6158,22 @@ pub(crate) fn frame_code_listing(
     let zone = state.zone.as_ref()?;
     let code_end = captured.code_end;
     let installed = zone.writer.bytes(body.start..body.start + code_end)?;
-    debug_assert_eq!(
-        installed[..],
-        captured.bytes[..code_end as usize],
-        "internal: a body assembled again is the body installed"
-    );
+    #[cfg(debug_assertions)]
+    {
+        let (assembled, current) = (body.assembled_base.raw(), body.feedback_base.raw());
+        site_places::rewrite(
+            macro_assembler::Abi::host(),
+            &mut captured.bytes,
+            &body.site_places,
+            |site| site - assembled + current,
+            body.feedback_base,
+        );
+        assert_eq!(
+            installed[..],
+            captured.bytes[..code_end as usize],
+            "internal: a body assembled again is the body installed"
+        );
+    }
     captured.bytes.splice(..code_end as usize, installed);
     captured.base_address = zone
         .writer
@@ -6335,6 +6351,10 @@ fn install_body(
         method: method.map(Rc::downgrade),
         kept: None,
         feedback_base,
+        #[cfg(ns_jit)]
+        assembled_base: feedback_base,
+        #[cfg(ns_jit)]
+        site_places: body.site_places,
         reifies: body.reifies,
         twin: None,
         lean: None,
@@ -8627,6 +8647,7 @@ fn install_optimized(
         code: assembled,
         returns,
         words,
+        site_places,
         instructions_end,
         twin_transfers,
         push_entry,
@@ -8655,6 +8676,7 @@ fn install_optimized(
         exits_at_once: false,
         reifies: false,
         words,
+        site_places,
         instructions_end,
         twin_transfers,
         budget_word: None,
@@ -8961,7 +8983,7 @@ fn optimized_metadata(
         scopes.push(Some(InlinedScope {
             code,
             method,
-            feedback_base: scope.feedback_base,
+            feedback_base: Cell::new(scope.feedback_base),
             offset: scope.offset,
             class: scope.class.ok_or(Refusal::Unassembled(None))?,
         }));
@@ -8971,11 +8993,7 @@ fn optimized_metadata(
     // note that it made it.
     for block in &optimized.eliminated {
         debug_assert!(
-            optimized
-                .relied_on
-                .bodies
-                .iter()
-                .any(|(code_id, _)| *code_id == block.code_id),
+            optimized.relied_on.bodies.contains(&block.code_id),
             "internal: a copy keeps the bodies of its blocks named"
         );
         let code = heap.code(block.code_id).ok_or(Refusal::Unassembled(None))?;
@@ -9941,12 +9959,21 @@ fn switch_refusal<'gc>(
     let physical_position = Heap::register_base_position(physical_base);
     for (index, (activation, scope)) in chain.iter().zip(&facts.scopes).enumerate() {
         let own = index + 1 == chain.len();
+        let feedback_base = if own {
+            body.feedback_base
+        } else {
+            let metadata = body.metadata.as_ref()?;
+            metadata.scopes[scope.scope.0 as usize]
+                .as_ref()?
+                .feedback_base
+                .get()
+        };
         let at_scope = heap.activation_code_id(*activation) == scope.code_id
             && (index == 0
                 || heap.activation_program_counter(*activation) == scope.program_counter as usize)
             && Heap::register_base_position(heap.activation_register_base(*activation))
                 == physical_position.register(u32::from(scope.offset))
-            && heap.activation_feedback_base(*activation) == scope.feedback_base
+            && heap.activation_feedback_base(*activation) == feedback_base
             && (own
                 || (heap.activation_delivers(*activation)
                     && !heap.activation_runs_a_block(*activation)));
@@ -10206,7 +10233,7 @@ pub(crate) fn resumed_at_poll(
 /// keeps no reified word for, or the copy's own frame where it left the
 /// lean copy, whose code divorces nothing, the copy freed or another
 /// installed in its
-/// place, its feedback base slid, or the room gone that the copy's scopes
+/// place, or the room gone that the copy's scopes
 /// need within the depth limit and the stack's end, or that an entry needs
 /// of either stack.
 #[cfg(ns_jit)]
@@ -10237,8 +10264,12 @@ fn poll_reentry(
         .find(|poll| poll.point as usize == stopped.point)?;
     let register_base =
         Heap::register_base_position(heap.activation_register_base(stopped.physical));
-    let enters = body.installation == stopped.installation
-        && body.feedback_base == heap.activation_feedback_base(stopped.physical)
+    let same_copy = body.installation == stopped.installation;
+    debug_assert!(
+        !same_copy || body.feedback_base == heap.activation_feedback_base(stopped.physical),
+        "internal: a slide moves a copy's feedback base with its frames'"
+    );
+    let enters = same_copy
         && stacks_have_room(heap)
         && heap.machine_frame_fits_without(
             register_base,
@@ -12461,37 +12492,6 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
             );
         }
     }
-}
-
-/// Frees every copy that inlined a body compiled against a feedback base
-/// `slide` moved, or one it holds no range for: the inlined scope's sends
-/// address their cells from that base, and would read and fill another
-/// family's sites, as a body compiled against it would
-/// (`JitState::unlink_bodies_with_moved_bases`, which frees the copies whose
-/// own base moved). Run by a full collection that slid the ranges, after
-/// the caches and the heap took the new bases, between entries.
-#[cfg(ns_jit)]
-pub(crate) fn invalidate_copies_of_moved_bases(
-    mutator: &mut Mutator<'_>,
-    slide: &crate::interpreter::inline_cache::SiteSlide,
-) {
-    let dependent = mutator.jit.copies_depending(|dependencies| {
-        dependencies
-            .feedback_bases
-            .iter()
-            .any(|base| slide.moves(*base))
-    });
-    if dependent.is_empty() {
-        return;
-    }
-    let mut entries = Vec::new();
-    invalidate_dependents(
-        mutator,
-        dependent,
-        InvalidationCause::MovedFeedbackBase,
-        &mut entries,
-    );
-    refresh_cells_entering(mutator, entries);
 }
 
 /// Without a JIT no copy inlines a body.
@@ -16888,6 +16888,62 @@ mod cross_assembly_tests {
         for target in ["initializer-callee", "forcing-callee", "twin"] {
             assert!(targets.contains(target), "{target} among {targets:?}");
         }
+    }
+
+    /// Every byte of a body that depends on the feedback base it is
+    /// assembled against lies in a place it lists, whichever instruction and
+    /// convention it is of: a body assembled at one base and rewritten to
+    /// another is the body assembled there, lean and twin, also where
+    /// AArch64 names a cell through its scratch register.
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_body_rewritten_to_another_base_is_the_one_assembled_there() {
+        let (mut cells, mut closures) = (0usize, 0usize);
+        for (code, method) in golden_bodies(Lowering::Optimized) {
+            for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+                for copy in [baseline::BodyCopy::Lean, baseline::BodyCopy::Twin] {
+                    let assembled = |base| {
+                        let settings = CompileSettings {
+                            counting: false,
+                            futures_exit: false,
+                            annotate: false,
+                            literal_base: None,
+                        };
+                        let base = FeedbackBase::from_raw(base);
+                        assemble(abi, settings, &code, base, method.as_ref(), copy).ok()
+                    };
+                    for (old, new) in [(400_000, 3), (900_000, 700_000)] {
+                        let (Some(mut body), Some(there)) = (assembled(old), assembled(new)) else {
+                            continue;
+                        };
+                        assert_eq!(body.site_places, there.site_places);
+                        super::site_places::rewrite(
+                            abi,
+                            &mut body.code.bytes,
+                            &body.site_places,
+                            |site| site - old + new,
+                            FeedbackBase::from_raw(new),
+                        );
+                        assert_eq!(
+                            body.code.bytes,
+                            there.code.bytes,
+                            "{abi:?} {copy:?}\n{}",
+                            crate::bytecode::disassemble(&code, "body")
+                        );
+                        for place in &body.site_places {
+                            match place.kind {
+                                super::site_places::SitePlaceKind::Cell => cells += 1,
+                                super::site_places::SitePlaceKind::ClosureBase => closures += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            cells > 0 && closures > 0,
+            "{cells} cells, {closures} closures"
+        );
     }
 
     /// An initializer invocation jumps over nothing: the hit of its cell

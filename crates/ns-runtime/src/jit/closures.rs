@@ -643,7 +643,7 @@ fn allocate_closure(
     let layout = Heap::machine_layout();
     let divorce = Heap::machine_divorce(body.argument_count);
     let word_count = 1 + layout.closure_fixed_fields + copied.len();
-    let feedback_base = Heap::machine_count_word(body.feedback_base.raw() as usize);
+    let feedback_base = body.feedback_base;
     let ClosureRegisters {
         object,
         header,
@@ -695,7 +695,8 @@ fn allocate_closure(
         field(layout.closure_captured_frame_displacement),
         value,
     );
-    assembler.move_immediate(value, feedback_base);
+    macro_assembler.move_feedback_base(value, feedback_base);
+    let assembler = macro_assembler.assembler();
     assembler.store(
         Width::Word64,
         field(layout.closure_feedback_base_displacement),
@@ -728,6 +729,56 @@ fn allocate_closure(
         object,
         placed,
     );
+}
+
+/// Where the feedback base of each closure `code` makes is moved into a
+/// register, `code` a body of `argument_count` arguments: past the store of
+/// the closure's captured frame, loaded from the frame's reified word, where
+/// the store of the base follows. Found by the bytes of what
+/// `allocate_closure` stores around it, for a debug build's check of the
+/// places a slide of the sites rewrites (`site_places::check`).
+#[cfg(debug_assertions)]
+pub(super) fn feedback_base_moves(
+    abi: super::macro_assembler::Abi,
+    argument_count: u16,
+    code: &[u8],
+) -> Vec<u32> {
+    use super::macro_assembler::{encoded, ends_of_any};
+
+    /// More than any encoding of a move of 32 bits takes.
+    const LONGEST_MOVE: usize = 16;
+    let layout = Heap::machine_layout();
+    let reified = Heap::machine_divorce(argument_count).reified_register;
+    let macro_assembler = MacroAssembler::new(abi);
+    let frame = macro_assembler.roles().frame;
+    let registers = ClosureRegisters::of_assembler(&macro_assembler);
+    let field = |displacement: i32| Memory {
+        base: registers.address,
+        displacement,
+    };
+    let captured = encoded(abi, |assembler| {
+        assembler.load(Width::Word64, registers.value, frame_slot(frame, reified));
+        assembler.store(
+            Width::Word64,
+            field(layout.closure_captured_frame_displacement),
+            registers.value,
+        );
+    });
+    let stored = encoded(abi, |assembler| {
+        assembler.store(
+            Width::Word64,
+            field(layout.closure_feedback_base_displacement),
+            registers.value,
+        );
+    });
+    let mut moves = ends_of_any(abi, &[captured], code);
+    moves.retain(|start| {
+        let rest = &code[*start as usize..];
+        rest.windows(stored.len())
+            .take(LONGEST_MOVE)
+            .any(|window| window == stored)
+    });
+    moves
 }
 
 /// The displacement of a future's field `field` from its offset

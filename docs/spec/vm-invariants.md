@@ -2985,8 +2985,7 @@ dependencies name an application it rebuilt, found through a list per
 application of the copies depending on it that holds every installed
 copy and no freed one, the bulk forward every
 copy, a full collection that reclaims an application id every key row
-and copy naming it, a slide of a feedback base every copy that inlined a
-body against it, and a breakpoint set or removed every copy naming the
+and copy naming it, and a breakpoint set or removed every copy naming the
 body; an optimized twin, whose plan is its own, records its own
 dependencies at its install and is freed by each of these as a copy is,
 alone where its copy did not rely on what changed, and with its copy
@@ -3418,8 +3417,8 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.frame-names-body-by-code]
 A compiled frame names its body by its code and program counter, never
-by an address, so a frame stopped in code a compaction, an abandonment
-or a moved feedback base freed resumes interpreted; a leaf that finds
+by an address, so a frame stopped in code a compaction or an abandonment
+freed resumes interpreted; a leaf that finds
 its calling body by an address answers the body whose code occupies that
 address now, a remembered answer taken only when its body still holds
 the address and is not reclaimed.
@@ -3427,12 +3426,15 @@ the address and is not reclaimed.
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind)
 
-r[vm.machine.moved-base-frees-code]
-A full collection that slides the site ranges frees the machine code of
-every body compiled against a feedback base that moved or that no live
-range holds, clears its machine entry row and writes afresh every cell
-that named it, before machine code runs again; nothing else in the zone
-holds a base.
+r[vm.machine.moved-base-rewrites-code]
+A full collection that slides the site ranges rewrites every place in
+the zone's code that holds a cell's address or a feedback base -- in
+every body not reclaimed, unlinked ones a frame stands in included, for
+its own sends and closures and those of every body it inlined -- and
+every base kept beside the code and in the machine entry rows, before
+machine code runs again; it frees no code. The code compiled against a
+range a full collection frees is freed with it, so every base a slide
+meets lies in a live range.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.lookup`](runtime.md#r-runtime.lookup)
@@ -3981,7 +3983,7 @@ rules whose breach it finds.
 |---|---|---|---|
 | MOVES | stress | At the safepoints its schedule picks, shifts every object of the space by a varied offset and advances the move epoch, so a handle or stored word not rewritten names the old place and a debug build's epoch check refuses it where it is next used. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.non-pointer-words-untraced`, `vm.heap.remembered-set-exact`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.every-mover-realigns`, `vm.heap.bump-limit-within-committed`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.host-holds-only-roots`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.activation.frame-words-tagged`, `vm.activation.marriage`, `vm.compiler.code-holds-no-handle`, `vm.dispatch.caches-hold-no-handle`, `vm.machine.registers-held-between-frame-nodes`, `vm.machine.class-words-rewritten`, `vm.machine.code-holds-no-handle` |
 | CACHES | stress | Vacates every inline cache, cell and verified slot-level pair at every safepoint, so every send fills afresh and a fill, transition or hit that departs from the lookup's answer changes an outcome the suite pins. | `vm.activation.unwind-marker-from-code`, `vm.dispatch.cache-records-lookup`, `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.guard-names-dependency`, `vm.dispatch.privacy-decided-once-per-site`, `vm.dispatch.slot-guard-checked`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter` |
-| COLLECT | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-frees-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit` |
+| COLLECT | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit` |
 | SCAVENGE | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter` |
 | WIDE | stress | Builds every instruction in its wide form, so the whole suite runs the wide arm, the four wide send forms and the reach derived for them. | `vm.activation.outer-reach` |
 | SUSPEND | stress | Suspends every activation of the run into its frame object at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
@@ -4025,6 +4027,7 @@ rules whose breach it finds.
 | dispatching row check | debug | Every dispatching row is checked against the copies of its body after every compaction and slide. | `vm.machine.dispatching-rows` |
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
 | unlinked body check | debug | Every entry into machine code, collection and compaction checks that the frames were asked about every body unlinked before it, and every collection, compaction and slide that a frame stands in each body it leaves unlinked. | `vm.machine.code-ids-kept-with-code` |
+| feedback place check | debug | After every slide, every body's code is searched for the instructions that name a feedback site, which must be exactly the places the body lists, and each is compared with the base and the site number it stands for. | `vm.machine.moved-base-rewrites-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
 | optimized twin pair check | debug | After every compaction, slide and invalidation, every live optimized twin is checked to name a live copy that names it back, and every copy to name no freed twin and none of another copy. | `vm.machine.reify-only-in-twin`, `vm.machine.stale-copies-freed` |
 | lean transfer check | debug | As lean code transfers its frame into the body's twin, it traps on a frame that is reified already. | `vm.machine.reify-only-in-twin` |

@@ -41,7 +41,7 @@ use ns_memory::CodeOffset;
 use crate::bytecode::CompiledCode;
 use crate::hash::IdentityMap;
 use crate::interpreter::Mutator;
-use crate::interpreter::inline_cache::SiteSlide;
+use crate::interpreter::inline_cache::{FeedbackBase, SiteSlide};
 
 use super::{
     BODY_ALIGNMENT, BodyIndex, BodyState, COMPILED, CopyDependencies, InstalledBody, JitState, Tier,
@@ -49,15 +49,6 @@ use super::{
 use crate::trace_events::{
     CodeTier, CompactionFreeing, FreeCause, Pending, PendingKind, TraceCategory,
 };
-
-/// A body a slide freed (`JitState::unlink_bodies_with_moved_bases`): its
-/// code, while it lives, whose machine entry row names it, and its entry's
-/// offset and its dispatching entry's, which cells may name.
-pub(crate) struct FreedBody {
-    code: Option<std::rc::Rc<CompiledCode>>,
-    start: CodeOffset,
-    dispatching: Option<CodeOffset>,
-}
 
 /// The usage a body is born with: what Cog's `initialMethodUsageCount`
 /// answers for a method whose primitive has no machine-code generator
@@ -688,50 +679,130 @@ impl JitState {
     }
 
     /// Unlinks the machine code of every installed body compiled against a
-    /// feedback base `slide` moved, or against one it holds no range for:
-    /// its compiled sends address their cells from that base, and its
-    /// closure templates write it into every closure they make, so the
-    /// code would read and fill another family's sites. A body its slot
-    /// still names is put back to counting its entries, so that it is
-    /// compiled again against its family's new base on demand. Run by a
-    /// full collection that slid the ranges, after `unlink_dead_bodies`,
-    /// between entries; answers the bodies unlinked, each with its code while
-    /// it lives and its entry's offset, for the holders the caller writes
-    /// (`Mutator::free_code_of_moved_bases`).
-    pub(crate) fn unlink_bodies_with_moved_bases(&mut self, slide: &SiteSlide) -> Vec<FreedBody> {
-        let mut freed = Vec::new();
+    /// feedback range that starts at one of `freed`, ascending, which a full
+    /// collection freed, answering the bodies' code. Every activation the
+    /// range served is gone, and none will come: a method's family is freed
+    /// with its body, and a decoded closure's range
+    /// (`InlineCaches::fresh_loose_range`) with the last closure and
+    /// activation that names it, though the block's body lives on in its
+    /// method. A body its slot still names is put back to counting its
+    /// entries. Its twin and the optimized code beside it, compiled against
+    /// the same range, go with it. One pass over the bodies, each a binary
+    /// search over `freed`.
+    #[cfg(ns_jit)]
+    fn unlink_bodies_of_freed_ranges(
+        &mut self,
+        freed: &[FeedbackBase],
+    ) -> Vec<std::rc::Rc<CompiledCode>> {
+        let mut unlinked = Vec::new();
         for index in 0..self.bodies.len() {
             let body = &self.bodies[index];
-            // A twin, compiled against its lean body's base, goes with it;
-            // no cell and no machine entry row names it.
-            if !body.is_entrant() || body.lean.is_some() || !slide.moves(body.feedback_base) {
+            if !body.is_entrant()
+                || body.lean.is_some()
+                || body.baseline.is_some()
+                || freed
+                    .binary_search_by_key(&body.feedback_base.raw(), |base| base.raw())
+                    .is_err()
+            {
                 continue;
             }
+            // `unlink_dead_bodies` met a dead one, and a body without sends
+            // takes base 0, whatever range starts there.
+            let Some(code) = body.code.upgrade().filter(|code| code.family_size > 0) else {
+                continue;
+            };
             let Ok(number) = BodyIndex::try_from(index) else {
                 unreachable!("internal: a body's index fits its slot's map");
             };
-            let code = body.code.upgrade();
-            let start = body.start;
-            let dispatching = body
-                .dispatching
-                .map(|dispatching| CodeOffset(start + dispatching.entry));
-            if let Some(code) = &code
-                && self.named_body(code) == Some(index)
-            {
+            if self.named_body(&code) == Some(index) {
                 code.jit.forget();
             }
-            // Its slot forgotten, the body names no optimized code beside
-            // it: each copy, compiled against the same base, is met by this
-            // loop itself, its start among those the cells are written
-            // afresh for.
-            self.unlink(number, Some(FreeCause::MovedFeedbackBase));
-            freed.push(FreedBody {
-                code,
-                start: CodeOffset(start),
-                dispatching,
-            });
+            self.unlink(number, Some(FreeCause::DeadBody));
+            unlinked.push(code);
         }
-        freed
+        unlinked
+    }
+
+    /// Rewrites every body's machine code, and what is kept beside it, for a
+    /// slide of the site ranges: each place that names a site, the body's
+    /// feedback base and that of each scope it inlined, and the sites it
+    /// trapped at. A body nothing enters any more is rewritten too, since a
+    /// frame standing in it goes on there. Every body's base lies in a live
+    /// range by now (`Mutator::free_code_of_freed_ranges`).
+    ///
+    /// Linear in the bodies, their inlined scopes, their recorded traps, and
+    /// for a body whose sites moved its code's bytes and its places, each
+    /// place a binary search over the ranges. A body's bytes are read and
+    /// written once, through the zone's one writer, which flushes the
+    /// instruction cache; only between entries, while no machine code runs.
+    #[cfg(ns_jit)]
+    pub(super) fn rewrite_moved_bases(&mut self, slide: &SiteSlide) {
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            self.entries_in_progress, 0,
+            "internal: machine code is rewritten only between entries"
+        );
+        let Some(zone) = self.zone.as_mut() else {
+            return;
+        };
+        let moved = |base: FeedbackBase| {
+            debug_assert!(
+                slide.holds(base.raw()),
+                "internal: an installed body's base {base:?} lies in no live range"
+            );
+            slide.remap_base(base)
+        };
+        for body in &mut self.bodies {
+            if body.is_reclaimed() {
+                continue;
+            }
+            let own = moved(body.feedback_base);
+            let mut any_moved = own != body.feedback_base;
+            body.feedback_base = own;
+            for scope in body
+                .metadata
+                .iter()
+                .flat_map(|metadata| metadata.scopes.iter().flatten())
+            {
+                let base = moved(scope.feedback_base.get());
+                any_moved |= base != scope.feedback_base.get();
+                scope.feedback_base.set(base);
+            }
+            for (base, _) in body.trapped_sites.get_mut() {
+                *base = moved(*base);
+            }
+            if !any_moved || body.site_places.is_empty() {
+                continue;
+            }
+            let Some(mut code) = zone.writer.bytes(body.start..body.words) else {
+                unreachable!("internal: an installed body lies in the committed zone");
+            };
+            super::site_places::rewrite(
+                super::macro_assembler::Abi::host(),
+                &mut code,
+                &body.site_places,
+                |site| slide.remap(site),
+                own,
+            );
+            if zone.writer.write(CodeOffset(body.start), &code).is_err() {
+                unreachable!("internal: an installed body lies in the committed zone");
+            }
+        }
+    }
+
+    /// A debug build's check of every body's places after a slide
+    /// (`site_places::check`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn verify_site_places(&self) {
+        let Some(zone) = self.zone.as_ref() else {
+            return;
+        };
+        for body in self.bodies.iter().filter(|body| !body.is_reclaimed()) {
+            let Some(code) = zone.writer.bytes(body.start..body.words) else {
+                unreachable!("internal: an installed body lies in the committed zone");
+            };
+            super::site_places::check::verify(body, &code);
+        }
     }
 
     /// Whether a compile found no room since the last compaction, a held
@@ -1735,55 +1806,43 @@ impl Mutator<'_> {
         self.verify_code_zone_holders();
     }
 
-    /// Step 4 of a slide (`docs/design/dispatch.md`, "Code families"):
-    /// frees the machine code of every body compiled against a feedback
-    /// base `slide` moved (`JitState::unlink_bodies_with_moved_bases`), then
-    /// clears each one's machine entry row, whose `FeedbackBase` word names
-    /// the old base, and writes every cell that named one afresh from its
-    /// entry, which names the miss stub now -- so that no closure stub and
-    /// no cached send enters freed code. A frame stopped in a freed body
-    /// resumes interpreted (`jit::resumed`). Run by `World::collect` after
-    /// the caches and the heap took the new bases, between entries.
-    pub(crate) fn free_code_of_moved_bases(&mut self, slide: &SiteSlide) {
-        self.free_moved_code(slide);
-        // Here, past every way out of it: a copy goes though no body's own
-        // base moved.
-        self.reclaim_unlinked();
-        // As after a compaction: every slide of the collect stress mode
-        // checks that no cell and no machine entry row names freed code.
-        #[cfg(all(ns_jit, debug_assertions))]
-        self.verify_code_zone_holders();
-    }
-
-    /// `free_code_of_moved_bases`'s unlinking, before what it unlinked is
-    /// reclaimed.
-    fn free_moved_code(&mut self, slide: &SiteSlide) {
-        // A copy whose own base stayed but which inlined a body whose base
-        // moved goes as an invalidation frees it, its baseline code staying.
+    /// Frees the machine code compiled against the feedback ranges a full
+    /// collection freed (`JitState::unlink_bodies_of_freed_ranges`): the
+    /// next family that takes one would share its sites with it. Only a
+    /// block's body lives past its range, which no cell names, so the
+    /// machine entry rows are the only holders to clear. Run by
+    /// `World::collect` after `unlink_dead_bodies`, between entries.
+    pub(crate) fn free_code_of_freed_ranges(&mut self, freed: &[FeedbackBase]) {
         #[cfg(ns_jit)]
-        crate::jit::invalidate_copies_of_moved_bases(self, slide);
-        let freed = self.jit.unlink_bodies_with_moved_bases(slide);
-        if freed.is_empty() {
-            return;
-        }
-        let Some(zone) = self.jit.zone.as_ref() else {
-            return;
-        };
-        let mut entries: Vec<u64> = freed
-            .iter()
-            .flat_map(|body| std::iter::once(body.start).chain(body.dispatching))
-            .map(|offset| zone.writer.zone().executable_address(offset) as u64)
-            .collect();
-        entries.sort_unstable();
-        for body in &freed {
-            if let Some(code) = &body.code {
-                #[cfg(ns_jit)]
-                self.heap.forget_machine_entry(code);
-                #[cfg(not(ns_jit))]
-                let _ = code;
+        if !freed.is_empty() {
+            for code in self.jit.unlink_bodies_of_freed_ranges(freed) {
+                self.heap.forget_machine_entry(&code);
             }
         }
-        self.caches.refresh_cells_entering_any(&entries, &self.jit);
+        #[cfg(not(ns_jit))]
+        let _ = freed;
+    }
+
+    /// Step 4 of a slide (`docs/design/dispatch.md`, "Code families"):
+    /// rewrites the feedback bases in every body's machine code and in the
+    /// machine entry rows, whose closure stubs compare one with the
+    /// closure's, so that every body stays installed and every frame in one
+    /// stands. The cells keep the entries they name, which do not move. Run
+    /// by `World::collect` after the caches and the heap took the new bases,
+    /// between entries.
+    pub(crate) fn rewrite_code_of_moved_bases(&mut self, slide: &SiteSlide) {
+        #[cfg(ns_jit)]
+        {
+            self.jit.rewrite_moved_bases(slide);
+            self.heap.slide_machine_entry_bases(slide);
+        }
+        #[cfg(not(ns_jit))]
+        let _ = slide;
+        #[cfg(all(ns_jit, debug_assertions))]
+        {
+            self.jit.verify_site_places();
+            self.verify_code_zone_holders();
+        }
     }
 
     /// A debug build's check, after every compaction and every slide of the
@@ -2366,22 +2425,24 @@ mod tests {
         );
     }
 
-    /// A copy freed since the feedback base of a body it inlined moved is
-    /// reclaimed within the collection that moved it, also where no installed
-    /// body's own base did: `total:`'s range lies below the hole another
-    /// module leaves, `part:`'s above it, and `part:`, whose every call is
-    /// inlined, has no code of its own any more.
+    /// `total:`'s customized copy, which inlines `part:` but not the nested
+    /// class's accessor and factory it sends to, so that the copy holds cells
+    /// of `part:`'s sites; `part:`'s range lies above the hole another
+    /// module left while `total:`'s lies below: the next full collection
+    /// slides `part:`'s sites and leaves `total:`'s. `None` under a stress
+    /// mode, which may have freed the copy or slid the ranges before.
     #[cfg(all(ns_jit, debug_assertions))]
-    // spec: vm.machine.code-ids-kept-with-code
-    // spec: vm.machine.moved-base-frees-code
-    #[test]
-    fn a_copy_whose_inlined_body_alone_moved_is_reclaimed_at_once() {
+    fn a_copy_and_a_hole_below_its_inlined_body()
+    -> Option<(crate::interpreter::Interpreter, crate::Root, [BodyIndex; 2])> {
         let mut interpreter = optimizing_interpreter();
         let subject = instance_of(
             &mut interpreter,
             indoc::indoc! {"
                 class Subject = Object new () (
+                  class Piece = Object new () () : ()
+
                   part: value = (
+                    Piece new.
                     ^value yourself yourself.
                   )
 
@@ -2399,13 +2460,8 @@ mod tests {
                 ) : ()
             "},
         );
-        let total = crate::Symbol::intern("total:");
-        let sum_to = |interpreter: &mut crate::interpreter::Interpreter, count: i64| {
-            let count = interpreter.stash(crate::Value::small_integer(count));
-            assert!(interpreter.send(&subject, total, &[count]).is_ok());
-        };
         // `total:`'s range, then the other module's, then `part:`'s.
-        sum_to(&mut interpreter, 0);
+        total_to(&mut interpreter, &subject, 0);
         let between = instance_of(
             &mut interpreter,
             indoc::indoc! {"
@@ -2422,69 +2478,344 @@ mod tests {
                 .is_ok()
         );
         for _ in 0..3 {
-            sum_to(&mut interpreter, 100);
+            total_to(&mut interpreter, &subject, 100);
         }
         if a_stress_mode_is_on() {
-            return;
+            return None;
         }
         drop(between);
-        let lean = interpreter.enter(|mutator| {
+        let bodies = interpreter.enter(|mutator| {
             let copies: Vec<_> = (0..)
                 .zip(&mutator.jit.bodies)
-                .filter(|(_, body)| {
-                    body.tier == crate::jit::Tier::Optimized
-                        && !body.dependencies.feedback_bases.is_empty()
-                })
+                .filter(|(_, body)| inlined_base(body).is_some())
                 .map(|(index, _): (BodyIndex, _)| index)
                 .collect();
             let [copy] = copies[..] else {
                 panic!("one copy that inlined a body: {copies:?}");
             };
-            let copy = &mutator.jit.bodies[copy as usize];
-            let own = copy.feedback_base.raw();
+            let body = &mutator.jit.bodies[copy as usize];
             assert!(
-                copy.dependencies
-                    .feedback_bases
-                    .iter()
-                    .any(|base| base.raw() > own),
+                inlined_base(body).expect("`part:`") > body.feedback_base.raw(),
                 "`part:`'s range lies above"
             );
-            let lean = copy.baseline.expect("a copy has a baseline body");
-            // `part:` ran on its own before it was inlined.
-            let above: Vec<_> = mutator
-                .jit
-                .bodies
-                .iter()
-                .filter(|body| body.feedback_base.raw() > own && body.lean.is_none())
-                .filter_map(|body| body.code.upgrade())
-                .collect();
-            for code in above {
-                crate::jit::abandon(mutator, &code);
-            }
-            assert!(
-                mutator
-                    .jit
-                    .bodies
-                    .iter()
-                    .all(|body| body.is_reclaimed() || body.feedback_base.raw() <= own),
-                "no installed body's own base moves"
-            );
             mutator.caches.set_eager_slides(true);
-            lean
+            [body.baseline.expect("a copy has a baseline body"), copy]
         });
+        Some((interpreter, subject, bodies))
+    }
+
+    /// Sends `total:` with `count`.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn total_to(
+        interpreter: &mut crate::interpreter::Interpreter,
+        subject: &crate::Root,
+        count: i64,
+    ) {
+        let count = interpreter.stash(crate::Value::small_integer(count));
+        let total = crate::Symbol::intern("total:");
+        assert!(interpreter.send(subject, total, &[count]).is_ok());
+    }
+
+    /// The feedback base of the first body `body` inlines, if it inlines any.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn inlined_base(body: &super::InstalledBody) -> Option<u32> {
+        let metadata = body.metadata.as_ref()?;
+        let scope = metadata.scopes.iter().flatten().next()?;
+        Some(scope.feedback_base.get().raw())
+    }
+
+    /// The code of the body at `body`, as it lies in the zone.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn code_bytes(mutator: &crate::interpreter::Mutator<'_>, body: BodyIndex) -> Vec<u8> {
+        let body = &mutator.jit.bodies[body as usize];
+        let zone = mutator.jit.zone.as_ref().expect("a zone");
+        zone.writer
+            .bytes(body.start..body.words)
+            .expect("committed")
+    }
+
+    /// A slide that moves only the sites of a body a copy inlined keeps the
+    /// copy: its inlined scope's sends name their cells at the new base --
+    /// the slide's own check holds each to it -- and it runs on, nothing
+    /// compiled and no send missing.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_slide_of_an_inlined_body_s_sites_alone_keeps_the_copy() {
+        let Some((mut interpreter, subject, bodies)) = a_copy_and_a_hole_below_its_inlined_body()
+        else {
+            return;
+        };
+        let read = |interpreter: &mut crate::interpreter::Interpreter| {
+            interpreter.enter(|mutator| {
+                assert_eq!(states(mutator, &bodies), [Entrant, Entrant]);
+                let copy = &mutator.jit.bodies[bodies[1] as usize];
+                (
+                    copy.feedback_base.raw(),
+                    inlined_base(copy).expect("`part:`"),
+                    code_bytes(mutator, bodies[1]),
+                )
+            })
+        };
+        let (own, inlined, code) = read(&mut interpreter);
         let slides = interpreter.cache_statistics().site_slides;
-        let invalidated = interpreter.jit_statistics().invalidated_copies;
         interpreter.collect_now();
         assert_eq!(interpreter.cache_statistics().site_slides, slides + 1);
-        assert_eq!(
-            interpreter.jit_statistics().invalidated_copies,
-            invalidated + 1
-        );
-        interpreter.enter(|mutator| {
-            assert_eq!(states(mutator, &[lean]), [Entrant], "its base stayed");
-            assert_eq!(mutator.jit.unlinked, [], "no frame stands in the copy");
+        let (own_after, inlined_after, code_after) = read(&mut interpreter);
+        assert_eq!(own_after, own, "`total:`'s sites stayed");
+        assert!(inlined_after < inlined, "`part:`'s slid");
+        assert_ne!(code_after, code, "and its cells in the copy with them");
+        let before = interpreter.jit_statistics();
+        total_to(&mut interpreter, &subject, 100);
+        let after = interpreter.jit_statistics();
+        assert_eq!(after.compiled_bodies, before.compiled_bodies);
+        assert_eq!(after.optimized_bodies, before.optimized_bodies);
+        assert_eq!(after.miss_leaf_calls, before.miss_leaf_calls);
+        assert_eq!(after.exits, before.exits);
+    }
+
+    /// A body nothing enters any more is rewritten too while a frame stands
+    /// in it, whose sends go on through its cells.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    // spec: vm.machine.code-ids-kept-with-code
+    #[test]
+    fn a_slide_rewrites_an_unlinked_body_a_frame_stands_in() {
+        let Some((mut interpreter, _subject, [lean, copy])) =
+            a_copy_and_a_hole_below_its_inlined_body()
+        else {
+            return;
+        };
+        let (inlined, code) = interpreter.enter(|mutator| {
+            stand_in(mutator, &[lean, copy]);
+            let total = mutator.jit.bodies[lean as usize]
+                .code
+                .upgrade()
+                .expect("it lives");
+            crate::jit::abandon(mutator, &total);
+            assert_eq!(states(mutator, &[lean, copy]), [NotEntrant, NotEntrant]);
+            let inlined = inlined_base(&mutator.jit.bodies[copy as usize]);
+            (inlined.expect("`part:`"), code_bytes(mutator, copy))
         });
-        sum_to(&mut interpreter, 100);
+        interpreter.collect_now();
+        interpreter.enter(|mutator| {
+            assert_eq!(states(mutator, &[lean, copy]), [NotEntrant, NotEntrant]);
+            let after = inlined_base(&mutator.jit.bodies[copy as usize]).expect("`part:`");
+            assert!(after < inlined, "`part:`'s sites slid");
+            assert_ne!(code_bytes(mutator, copy), code);
+            mutator.jit.verify_site_places();
+        });
+    }
+
+    /// Whether `check` fails with a message that holds `message`.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn fails_with(check: impl FnOnce(), message: &str) -> bool {
+        let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) else {
+            return false;
+        };
+        let text = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied());
+        text.is_some_and(|text| text.contains(message))
+    }
+
+    /// The check a slide makes in a debug build finds each place a body's
+    /// list leaves out, by the body's bytes, and each one whose value is not
+    /// what its instruction asks: every place of every body the program
+    /// compiled, copies and twins among them, in turn.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn the_check_finds_a_place_left_out() {
+        use crate::jit::macro_assembler::Abi;
+        use crate::jit::site_places::{self, SitePlaceKind};
+        let mut interpreter = optimizing_interpreter();
+        let subject = instance_of(
+            &mut interpreter,
+            indoc::indoc! {"
+                class Subject = Object new () (
+                  class Piece = Object new () () : ()
+
+                  part: value = (
+                    Piece new.
+                    ^value yourself yourself.
+                  )
+
+                  adding: addend = (
+                    ^[:value | value yourself + addend].
+                  )
+
+                  public run = (
+                    |
+                      sum ::= 0.
+                      index ::= 0.
+                      kept ::= nil.
+                    |
+                    [index < 100] whileTrue: [
+                      sum:: sum + (part: index).
+                      index:: index + 1.
+                      kept:: adding: index.
+                    ].
+                    sum:: sum + (kept value: 3).
+                    ^sum.
+                  )
+                ) : ()
+            "},
+        );
+        for _ in 0..3 {
+            assert!(
+                interpreter
+                    .send(&subject, crate::Symbol::intern("run"), &[])
+                    .is_ok()
+            );
+        }
+        if a_stress_mode_is_on() {
+            return;
+        }
+        interpreter.enter(|mutator| {
+            mutator.jit.verify_site_places();
+            let (mut cells, mut inlining, mut closures) = (0, 0, 0);
+            for index in 0..mutator.jit.bodies.len() {
+                let number = BodyIndex::try_from(index).expect("an index");
+                if mutator.jit.bodies[index].is_reclaimed() {
+                    continue;
+                }
+                let code = code_bytes(mutator, number);
+                for left_out in 0..mutator.jit.bodies[index].site_places.len() {
+                    let body = &mut mutator.jit.bodies[index];
+                    let place = body.site_places.remove(left_out);
+                    let short: &_ = body;
+                    assert!(
+                        fails_with(
+                            || site_places::check::verify(short, &code),
+                            "are not those it lists"
+                        ),
+                        "{place:?} left out"
+                    );
+                    let body = &mut mutator.jit.bodies[index];
+                    body.site_places.insert(left_out, place);
+                    // Listed, but not rewritten as the others were.
+                    let mut stale = code.clone();
+                    site_places::rewrite(
+                        Abi::host(),
+                        &mut stale,
+                        &[place],
+                        |site| site + 1,
+                        crate::interpreter::FeedbackBase::from_raw(body.feedback_base.raw() + 1),
+                    );
+                    let body = &mutator.jit.bodies[index];
+                    assert!(
+                        fails_with(
+                            || site_places::check::verify(body, &stale),
+                            "of a body's code holds"
+                        ),
+                        "{place:?} stale"
+                    );
+                    match place.kind {
+                        SitePlaceKind::Cell if inlined_base(body).is_some() => inlining += 1,
+                        SitePlaceKind::Cell => cells += 1,
+                        SitePlaceKind::ClosureBase => closures += 1,
+                    }
+                }
+            }
+            mutator.jit.verify_site_places();
+            assert!(
+                cells > 0 && inlining > 0 && closures > 0,
+                "{cells} cells, {inlining} beside inlined bodies, {closures} closures"
+            );
+        });
+    }
+
+    /// A block's body outlives the range a decoded closure of it brought
+    /// (`InlineCaches::fresh_loose_range`), its method holding it: once
+    /// nothing names the range its machine code goes with it, though nothing
+    /// slides, since the next family in the range would share its sites.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_freed_range_frees_the_code_compiled_against_it() {
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_jit_enabled(true);
+        let block = {
+            use crate::bytecode::{
+                CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction,
+            };
+            let mut code = CompiledCode::new(
+                CodeKind::Block,
+                vec![
+                    Instruction::SendPublic {
+                        destination: HEADER_REGISTERS,
+                        receiver_register: 0,
+                        selector: crate::Symbol::intern("yourself"),
+                        argument_base: HEADER_REGISTERS + 1,
+                        argument_sources: Vec::new(),
+                        call_site: CallSite { number: 0 },
+                    },
+                    Instruction::ImplicitReturn {
+                        register: HEADER_REGISTERS,
+                    },
+                ],
+                0,
+                HEADER_REGISTERS + 2,
+                0,
+                Vec::new(),
+                ns_syntax::Span::new(0, 0),
+            );
+            code.family_size = 1;
+            std::rc::Rc::new(code)
+        };
+        interpreter.enter(|mutator| {
+            let base = mutator.caches.fresh_loose_range(block.family_size);
+            for _ in 0..2 {
+                crate::jit::note_entry(
+                    &mut mutator.jit,
+                    &block,
+                    base,
+                    None,
+                    None,
+                    crate::trace_events::CompileTrigger::Entry,
+                );
+            }
+            let body = mutator.jit.named_body(&block).expect("compiled");
+            assert_eq!(mutator.jit.bodies[body].feedback_base, base);
+            assert!(!mutator.jit.bodies[body].site_places.is_empty());
+        });
+        interpreter.collect_now();
+        interpreter.enter(|mutator| {
+            assert!(mutator.jit.named_body(&block).is_none(), "nothing names it");
+            assert!(mutator.jit.installed(&block).is_none());
+            assert!(mutator.jit.unlinked.is_empty(), "and it is reclaimed");
+        });
+    }
+
+    /// The check that every body still unlinked has a frame standing in it
+    /// finds one that no frame stands in.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.code-ids-kept-with-code
+    #[test]
+    fn the_check_finds_an_unlinked_body_no_frame_stands_in() {
+        use crate::jit::tests::machine::{body_making_a_closure, enter_twice};
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_jit_enabled(true);
+        interpreter.enter(|mutator| {
+            let code = body_making_a_closure();
+            enter_twice(&mut mutator.jit, &code);
+            let body = mutator.jit.named_body(&code).expect("compiled");
+            let body = BodyIndex::try_from(body).expect("an index");
+            stand_in(mutator, &[body]);
+            crate::jit::abandon(mutator, &code);
+            assert_eq!(states(mutator, &[body]), [NotEntrant]);
+            mutator.verify_unlinked_stand();
+            // The frame left, and nobody asked since.
+            stand_in(mutator, &[]);
+            let message = "a body nothing enters and no frame stands in was not reclaimed";
+            assert!(fails_with(|| mutator.verify_unlinked_stand(), message));
+            mutator.reclaim_unlinked();
+            mutator.verify_unlinked_stand();
+        });
     }
 
     /// An unlinked body's bytes stay as they are, for the frames that return

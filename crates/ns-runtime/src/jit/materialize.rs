@@ -1193,7 +1193,7 @@ fn scope_frame(
         code: code_id(heap, &scope.code, scope.method.as_ref()),
         kind,
         program_counter,
-        feedback_base: scope.feedback_base,
+        feedback_base: scope.feedback_base.get(),
         register_count: scope.code.registers_above_header(),
         addresses_own_slots: scope.code.addresses_own_slots,
         reifies: false,

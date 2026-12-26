@@ -18,15 +18,17 @@ use ns_assembler::x64::{
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
-    FloatRegister, Label, LabelReference, Memory, Operation, Register, Width, X64,
+    FloatRegister, Label, LabelReference, Memory, Operation, Register, Rewritable, Width, X64,
 };
 
 use super::FrameLayout;
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
+use super::site_places::{self, SitePlace, SitePlaceKind};
 use super::stubs::{BlockWord, ExitKind, SavedRegisters};
 use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{LEAF_OPERAND_COUNT, MachineWord, MachineWords};
+use crate::interpreter::FeedbackBase;
 use crate::jit::optimizing::description::FrameSlot;
 use crate::trace_events::{Annotation, Architecture};
 use crate::types::BuiltinClass;
@@ -66,6 +68,68 @@ pub(crate) fn stop_bytes(abi: Abi, length: usize) -> Vec<u8> {
     let mut code = Vec::with_capacity(length);
     abi.encoding().fill_with_stops(length, &mut code);
     code
+}
+
+/// Where each load of the site cells' address in `code` ends
+/// (`BlockWord::Cells`), into whichever register: found by its bytes, for a
+/// debug build's check of the places that follow one
+/// (`site_places::check`).
+#[cfg(debug_assertions)]
+pub(crate) fn loads_of_the_cells(abi: Abi, code: &[u8]) -> Vec<u32> {
+    let cells = Memory {
+        base: Roles::of_abi(abi).context,
+        displacement: BlockWord::Cells.displacement(),
+    };
+    let loads: Vec<Vec<u8>> = abi
+        .registers_of_values()
+        .0
+        .into_iter()
+        .map(|number| {
+            encoded(abi, |assembler| {
+                assembler.load(Width::Word64, Register(number), cells);
+            })
+        })
+        .collect();
+    ends_of_any(abi, &loads, code)
+}
+
+/// The bytes of what `emit` emits.
+#[cfg(debug_assertions)]
+pub(crate) fn encoded(abi: Abi, emit: impl FnOnce(&mut Assembler<Encoding>)) -> Vec<u8> {
+    let mut assembler = Assembler::with_encoder(abi.encoding());
+    emit(&mut assembler);
+    match assembler.finish() {
+        Ok(assembled) => assembled.bytes,
+        Err(error) => panic!("internal: straight-line code did not assemble: {error:?}"),
+    }
+}
+
+/// Where each occurrence in `code` of one of `patterns`, all of one length,
+/// ends. A window is compared with every pattern only where it holds the
+/// bytes they all share, so the search is one pass over the code.
+#[cfg(debug_assertions)]
+pub(crate) fn ends_of_any(abi: Abi, patterns: &[Vec<u8>], code: &[u8]) -> Vec<u32> {
+    let Some(first) = patterns.first() else {
+        return Vec::new();
+    };
+    debug_assert!(patterns.iter().all(|pattern| pattern.len() == first.len()));
+    let shared: Vec<usize> = (0..first.len())
+        .filter(|index| {
+            patterns
+                .iter()
+                .all(|pattern| pattern[*index] == first[*index])
+        })
+        .collect();
+    let step = abi.encoding().instruction_alignment() as usize;
+    code.windows(first.len())
+        .enumerate()
+        .step_by(step)
+        .filter(|(_, window)| {
+            shared.iter().all(|index| window[*index] == first[*index])
+                && patterns.iter().any(|pattern| pattern == window)
+        })
+        .filter_map(|(start, window)| u32::try_from(start + window.len()).ok())
+        .collect()
 }
 
 /// The encoder of an ABI's architecture, which the macro assembler
@@ -122,6 +186,20 @@ impl Encoder for Encoding {
         match self {
             Encoding::X64(encoder) => encoder.stack_slot_bytes(),
             Encoding::Aarch64(encoder) => encoder.stack_slot_bytes(),
+        }
+    }
+
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32> {
+        match self {
+            Encoding::X64(encoder) => encoder.rewritable_value(rewritable, code),
+            Encoding::Aarch64(encoder) => encoder.rewritable_value(rewritable, code),
+        }
+    }
+
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool {
+        match self {
+            Encoding::X64(encoder) => encoder.rewrite(rewritable, code, value),
+            Encoding::Aarch64(encoder) => encoder.rewrite(rewritable, code, value),
         }
     }
 
@@ -1018,6 +1096,9 @@ pub(crate) struct MacroAssembler {
     /// Each address recorded so (`site`): a label bound at it, and its
     /// point.
     site_addresses: Vec<(Label, u32)>,
+    /// Each place emitted that names a feedback site (`load_site_cell`,
+    /// `move_feedback_base`): a label bound where its instructions start.
+    site_places: Vec<(Label, SitePlaceKind)>,
     /// For each cold path, by its index, the site it was queued in and
     /// where the frame register stood (`frame_shift`) there, which `finish`
     /// emits it in and with: one list, so that a body pays one allocation
@@ -1068,6 +1149,9 @@ struct Annotations {
 pub(crate) struct Finished {
     pub(crate) assembled: Assembled,
     pub(crate) sites: Vec<(Label, u32)>,
+    /// Every place of the code that names a feedback site, ascending, which
+    /// a slide of the sites rewrites.
+    pub(crate) site_places: Vec<SitePlace>,
     /// Where the instructions end: the alignment of the data words, which
     /// no instruction is, starts there, so that a listing decodes no
     /// padding as code.
@@ -1123,6 +1207,7 @@ impl MacroAssembler {
             cold_path_holds: Vec::new(),
             site: Site::Unrecorded,
             site_addresses: Vec::new(),
+            site_places: Vec::new(),
             cold_path_sites: Vec::new(),
             frame_layout: FrameLayout::default(),
             is_called_stub: false,
@@ -5253,13 +5338,48 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, missed);
     }
 
+    /// `cell :=` the address of a site's cell, `offset` bytes past the site
+    /// cells, whose address `cells` takes; both may be one register. The one
+    /// way machine code names a site's cell: a slide of the sites rewrites
+    /// the offset in place (`SitePlaceKind::Cell`). Keeps the flags.
+    pub(crate) fn load_site_cell(&mut self, cell: Register, cells: Register, offset: u32) {
+        let word = self.block_word(BlockWord::Cells);
+        self.assembler.load(Width::Word64, cells, word);
+        self.note_site_place(SitePlaceKind::Cell);
+        self.assembler.add_rewritable(cell, cells, offset);
+    }
+
+    /// `target :=` `base` as a closure holds it, which a slide of the sites
+    /// rewrites in place (`SitePlaceKind::ClosureBase`), but for
+    /// `NOT_ASSIGNED`, which none moves.
+    pub(crate) fn move_feedback_base(&mut self, target: Register, base: FeedbackBase) {
+        match site_places::closure_base_word(base) {
+            Some(word) => {
+                self.note_site_place(SitePlaceKind::ClosureBase);
+                self.assembler.move_rewritable(target, word);
+            }
+            None => self.assembler.move_immediate(
+                target,
+                crate::heap::Heap::machine_count_word(base.raw() as usize),
+            ),
+        }
+    }
+
+    /// Records the operation emitted next as a place a slide of the sites
+    /// rewrites.
+    fn note_site_place(&mut self, kind: SitePlaceKind) {
+        let label = self.assembler.label();
+        self.assembler.bind(label);
+        self.site_places.push((label, kind));
+    }
+
     /// `cell :=` the address of the initializer cell whose guard is the
     /// application word of the class object in `start`, which `guard`
-    /// takes (`Heap::class_application_word`): the site's own cell, `cell`
-    /// bytes past `cells`, the site cells' address, where its guard is
-    /// that word; else, where the site's cell names the cells of a site
-    /// that holds several records (`initializers::SEVERAL_RECORDS`), the
-    /// first of them whose guard is, in their order, as
+    /// takes (`Heap::class_application_word`): the site's own cell, whose
+    /// address `cell` holds before, where its guard is that word; else,
+    /// where the site's cell names the cells of a site that holds several
+    /// records (`initializers::SEVERAL_RECORDS`), `cells` the site cells'
+    /// address, the first of them whose guard is, in their order, as
     /// `Mutator::initializer_hit` finds the record; a jump to `missed`
     /// otherwise. `start` and `cells` are kept; clobbers the flags and
     /// `level`.
@@ -5267,7 +5387,6 @@ impl MacroAssembler {
         &mut self,
         [cell, cells, guard, level]: [Register; 4],
         start: Register,
-        displacement: i32,
         missed: Label,
     ) {
         use crate::interpreter::inline_cache::{
@@ -5285,8 +5404,6 @@ impl MacroAssembler {
         self.load_application_word(guard, start);
         let assembler = &mut self.assembler;
         let found = assembler.label();
-        assembler.move_register(cell, cells);
-        assembler.add_immediate(cell, displacement);
         assembler.compare_memory(guard, word(cell, CELL_GUARD_WORD));
         assembler.jump_if(Condition::Equal, found);
         // `SEVERAL_RECORDS`, all ones, sign-extended from the immediate.
@@ -6303,13 +6420,21 @@ impl MacroAssembler {
             self.assembler.align_data(BODY_WORDS_ALIGNMENT);
         }
         let site_addresses = std::mem::take(&mut self.site_addresses);
+        let site_places = std::mem::take(&mut self.site_places);
         let annotations = self.annotations.take();
         let assembled = self.assembler.finish()?;
         let offset_of = |label: Label| {
-            assembled.label_offsets[label.index()]
-                .expect("internal: an annotation's label is bound")
+            assembled.label_offsets[label.index()].expect("internal: a recorded label is bound")
         };
         let instructions_end = offset_of(instructions_end);
+        let site_places: Vec<SitePlace> = site_places
+            .into_iter()
+            .map(|(label, kind)| SitePlace {
+                offset: offset_of(label),
+                kind,
+            })
+            .collect();
+        debug_assert!(site_places.is_sorted_by_key(|place| place.offset));
         let (annotations, out_of_line) = annotations.map_or_else(
             || (Vec::new(), Vec::new()),
             |recorded| {
@@ -6326,6 +6451,7 @@ impl MacroAssembler {
         Ok(Finished {
             assembled,
             sites: site_addresses,
+            site_places,
             instructions_end,
             annotations,
             out_of_line,

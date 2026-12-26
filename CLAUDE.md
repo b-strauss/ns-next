@@ -1310,7 +1310,7 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
   cleared or written afresh wherever that stops naming its machine code -- a
   stale row is a jump into another body's code
   (`r[vm.machine.machine-entry-rows]`, `r[vm.machine.dispatching-rows]`,
-  `r[vm.machine.code-ids-kept-with-code]`, `r[vm.machine.moved-base-frees-code]`).
+  `r[vm.machine.code-ids-kept-with-code]`, `r[vm.machine.moved-base-rewrites-code]`).
 - The code zone is compacted only at the run loop's safepoint, where no return
   address into it exists, and a compaction remaps every cell, row and record
   naming an address in it; a body holds no handle and no address of its own but

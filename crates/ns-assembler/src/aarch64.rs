@@ -35,7 +35,7 @@
 
 use crate::{
     BranchForm, BranchKind, Condition, Encoder, FloatArithmetic, FloatRegister, LabelReference,
-    Memory, Operation, Register, Rounding, Width,
+    Memory, Operation, Register, Rewritable, Rounding, Width,
 };
 
 /// `x0`: register number 0, as an instruction's register fields name it.
@@ -1297,16 +1297,13 @@ fn move_immediate(code: &mut Vec<u8>, target: u32, value: u64) {
     } else {
         (MOVE_WIDE_ZERO, halfword(first))
     };
-    let move_wide = |opcode: u32, index: u32, immediate: u32| {
-        opcode
-            | (index << HALFWORD_INDEX_SHIFT)
-            | (immediate << WIDE_IMMEDIATE_SHIFT)
-            | (target << DESTINATION_SHIFT)
-    };
-    emit(code, move_wide(opcode, first, immediate));
+    emit(code, move_wide(opcode, target, first, immediate));
     for index in first + 1..HALFWORD_COUNT {
         if halfword(index) != skipped {
-            emit(code, move_wide(MOVE_WIDE_KEEP, index, halfword(index)));
+            emit(
+                code,
+                move_wide(MOVE_WIDE_KEEP, target, index, halfword(index)),
+            );
         }
     }
 }
@@ -1330,6 +1327,118 @@ fn add_keeping_flags(code: &mut Vec<u8>, target: u32, source: u32, amount: i32) 
             three_registers(ADD_EXTENDED_REGISTER, target, source, scratch),
         );
     }
+}
+
+/// A move-wide `opcode` of `immediate` into halfword `index` of `target`.
+fn move_wide(opcode: u32, target: u32, index: u32, immediate: u32) -> u32 {
+    opcode
+        | (index << HALFWORD_INDEX_SHIFT)
+        | (immediate << WIDE_IMMEDIATE_SHIFT)
+        | (target << DESTINATION_SHIFT)
+}
+
+/// The `movz` and `movk` that put any 32-bit `value` into `target`.
+fn move_doubleword(target: u32, value: u32) -> (u32, u32) {
+    let value = u64::from(value);
+    (
+        move_wide(MOVE_WIDE_ZERO, target, 0, low_bits(value, HALFWORD_MASK)),
+        move_wide(
+            MOVE_WIDE_KEEP,
+            target,
+            1,
+            low_bits(value >> HALFWORD_BITS, HALFWORD_MASK),
+        ),
+    )
+}
+
+/// Whether two adds of an `imm12` each hold `offset`.
+fn two_adds_hold(offset: u32) -> bool {
+    u64::from(offset) >> IMMEDIATE_12_SHIFT_AMOUNT <= IMMEDIATE_12_MAX
+}
+
+/// The two adds of `target := base + offset`, the high `imm12` shifted
+/// first, then the low one, each there though it adds 0.
+fn two_adds(target: u32, base: u32, offset: u32) -> (u32, u32) {
+    let offset = u64::from(offset);
+    let field = |value: u64| low_bits(value, IMMEDIATE_12_MAX) << ARITHMETIC_IMMEDIATE_SHIFT;
+    (
+        three_registers(ADD_IMMEDIATE, target, base, 0)
+            | IMMEDIATE_SHIFTED
+            | field(offset >> IMMEDIATE_12_SHIFT_AMOUNT),
+        three_registers(ADD_IMMEDIATE, target, target, 0) | field(offset),
+    )
+}
+
+/// The instruction words of `code`, from its start.
+fn instruction_words(code: &[u8]) -> impl Iterator<Item = u32> {
+    let (words, _) = code.as_chunks();
+    words.iter().map(|word| u32::from_le_bytes(*word))
+}
+
+/// A rewritable operation's two instructions that hold its number.
+#[derive(Clone, Copy)]
+enum NumberForm {
+    /// [`two_adds`] of `base` into `target`.
+    TwoAdds { target: u32, base: u32 },
+    /// [`move_doubleword`] into `target`, which an add of the scratch
+    /// register follows where the operation is an add.
+    Doubleword { target: u32 },
+}
+
+impl NumberForm {
+    /// The two instructions holding `value`; `None` for one the form has no
+    /// room for.
+    fn holding(self, value: u32) -> Option<(u32, u32)> {
+        match self {
+            NumberForm::TwoAdds { target, base } => {
+                two_adds_hold(value).then(|| two_adds(target, base, value))
+            }
+            NumberForm::Doubleword { target } => Some(move_doubleword(target, value)),
+        }
+    }
+}
+
+/// The form and the number of the `rewritable` operation `code` starts
+/// with. Read from the instructions' fields and held to the instructions
+/// the encoder gives that number, so that no other passes for one.
+fn rewritable_operation(rewritable: Rewritable, code: &[u8]) -> Option<(NumberForm, u32)> {
+    let mut words = instruction_words(code);
+    let (first, second) = (words.next()?, words.next()?);
+    let register = |word: u32, shift: u32| (word >> shift) & ZERO_REGISTER;
+    let target = register(first, DESTINATION_SHIFT);
+    let shifted_add = ADD_IMMEDIATE | IMMEDIATE_SHIFTED;
+    let (form, value) = if rewritable == Rewritable::Add && first & shifted_add == shifted_add {
+        let field = |word: u32| {
+            low_bits(
+                u64::from(word >> ARITHMETIC_IMMEDIATE_SHIFT),
+                IMMEDIATE_12_MAX,
+            )
+        };
+        let base = register(first, FIRST_SOURCE_SHIFT);
+        (
+            NumberForm::TwoAdds { target, base },
+            field(first) << IMMEDIATE_12_SHIFT_AMOUNT | field(second),
+        )
+    } else {
+        let field = |word: u32| low_bits(u64::from(word >> WIDE_IMMEDIATE_SHIFT), HALFWORD_MASK);
+        if rewritable == Rewritable::Add {
+            let sum = words.next()?;
+            let of_scratch = three_registers(
+                ADD_EXTENDED_REGISTER,
+                register(sum, DESTINATION_SHIFT),
+                register(sum, FIRST_SOURCE_SHIFT),
+                own(SCRATCH),
+            );
+            if target != own(SCRATCH) || sum != of_scratch {
+                return None;
+            }
+        }
+        (
+            NumberForm::Doubleword { target },
+            field(second) << HALFWORD_BITS | field(first),
+        )
+    };
+    (form.holding(value) == Some((first, second))).then_some((form, value))
 }
 
 /// The `imm12` and `sh` bits of an add or subtract of `magnitude`, when
@@ -1698,6 +1807,23 @@ impl Encoder for Aarch64 {
         INSTRUCTION_BYTES
     }
 
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32> {
+        rewritable_operation(rewritable, code).map(|(_, value)| value)
+    }
+
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool {
+        let words =
+            rewritable_operation(rewritable, code).and_then(|(form, _)| form.holding(value));
+        let Some((first, second)) = words else {
+            return false;
+        };
+        let words = [first, second];
+        for (bytes, word) in code.as_chunks_mut().0.iter_mut().zip(words) {
+            *bytes = u32::to_le_bytes(word);
+        }
+        true
+    }
+
     fn fill_with_stops(&self, length: usize, code: &mut Vec<u8>) {
         let instruction_bytes = INSTRUCTION_BYTES as usize;
         // A part of an instruction would leave the code after the fill
@@ -2047,6 +2173,39 @@ impl Encoder for Aarch64 {
                     general_or_stack(source.base),
                     source.displacement,
                 );
+            }
+            Operation::AddRewritable {
+                target,
+                base,
+                offset,
+            } => {
+                let (target, base) = (
+                    general(target, "a rewritable add"),
+                    general(base, "a rewritable add"),
+                );
+                assert!(
+                    i32::try_from(offset).is_ok(),
+                    "a rewritable offset fits a doubleword displacement: {offset}"
+                );
+                if two_adds_hold(offset) {
+                    let (high, low) = two_adds(target, base, offset);
+                    emit(code, high);
+                    emit(code, low);
+                } else {
+                    let scratch = own(SCRATCH);
+                    let (low, high) = move_doubleword(scratch, offset);
+                    emit(code, low);
+                    emit(code, high);
+                    emit(
+                        code,
+                        three_registers(ADD_EXTENDED_REGISTER, target, base, scratch),
+                    );
+                }
+            }
+            Operation::MoveRewritable { target, value } => {
+                let (low, high) = move_doubleword(general(target, "a rewritable move"), value);
+                emit(code, low);
+                emit(code, high);
             }
             Operation::MultiplyChecked { target, source } => {
                 let (target, source) =

@@ -8549,6 +8549,22 @@ impl<'gc> Heap<'gc> {
             .remap_entries(|entry| plan.remap_row(entry));
     }
 
+    /// Rewrites the feedback base of every machine entry row through
+    /// `slide`, as a slide of the site ranges rewrites the bodies' code
+    /// (`JitState::rewrite_moved_bases`) and the closures a stub compares
+    /// with the row.
+    #[cfg(ns_jit)]
+    pub(crate) fn slide_machine_entry_bases(&mut self, slide: &SiteSlide) {
+        self.machine_entries.remap_feedback_bases(|word| {
+            let base = frames::number_as_u32(Word::from_bits(word));
+            debug_assert!(
+                slide.holds(base),
+                "internal: a machine entry row's base {base} lies in no live range"
+            );
+            count_word(slide.remap(base) as usize).bits()
+        });
+    }
+
     /// The machine entry of every row of the machine entry table that
     /// names one: what a debug build checks after a compaction of the code
     /// zone (`jit::zone`).

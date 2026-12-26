@@ -13994,8 +13994,8 @@ scavenge, suspend and zone modes (`hold_safepoints_for_stress`) --
 makes an activation's optimized code leave at every back edge's poll,
 and the frame goes back in there, past the poll's test, unless the
 safepoint's own work forbids it -- the suspend mode's rebuild of the
-stack, a full collection of the collect mode whose slide frees the copy
-or moves its feedback base -- or no room is left, where it goes on in
+stack, a full collection of the collect mode that frees the copy -- or
+no room is left, where it goes on in
 baseline code (`poll_deoptimizations`), among the refusals of
 "Inlining", "Back into optimized code at a poll". A compaction of the
 zone mode keeps the copy, since every body an activation runs keeps
@@ -15536,14 +15536,14 @@ what it relied on, computed as a copy's are (`CopyDependencies`,
 collection names (`jit::inlined_code_ids`). Whatever changes something
 it relied on frees it through the paths that free a copy -- an install
 that rebuilds one of its applications, a full collection that reclaims
-one, a slide that moves one of its feedback bases, a breakpoint that
+one, a breakpoint that
 patches a body it inlined -- alone where its copy did not rely on it
 (`JitState::unlink_optimized_twins`, traced as a `code-zone` `freed` with
 the tier `optimized-twin` and the invalidation's cause), the copy's link
 cleared (`JitState::unlink`), so that the next switch of a reified frame
 compiles a fresh twin from a tree taken then. It is freed whenever its
 copy is, too -- retired, invalidated, freed with its lean body, for a
-patch, a dead body or a moved feedback base -- since only the copy names
+patch or a dead body -- since only the copy names
 it; a compaction moves it on its own and renumbers both links, and a
 debug build checks after every compaction, slide and invalidation that
 a live twin names a live copy that names it back and a copy names no
@@ -15605,7 +15605,7 @@ A copy records at its install what it relied on beyond its key
 inlined scope's receiver's and entered application, whose chain the lookup
 walked, whose layout a slot read takes its offset from and whose outer
 structure a lexical send walks -- and every inlined body's and eliminated
-block's code id and feedback base. **Whatever changes any of it frees the copy
+block's code id. **Whatever changes any of it frees the copy
 at once** (`r[vm.machine.stale-copies-freed]`), through the path every
 invalidation takes, uncounted as a failure: an install that rebuilds one of
 the applications (`invalidate_applications`; an install rebuilds every
@@ -15614,8 +15614,8 @@ from the receiver's level to the definer rebuilds the receiver's), a full
 collection that reclaims one (`forget_freed_copies`, since the id minted again
 would be taken for the dead one's) -- which it never does while the copy's key
 lives without the copy (`jit::copied_applications`; "Speculation",
-"Invalidation") -- and a slide that moves one of the feedback
-bases (`invalidate_copies_of_moved_bases`). The code ids never change under a
+"Invalidation"). A slide of the feedback sites frees none: it rewrites
+the copy ("The code of a moved range is rewritten"). The code ids never change under a
 live copy: a full collection names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
 its id. The zone drops a copy's metadata, dependencies and poll entries when it
@@ -16474,7 +16474,8 @@ observer simple, and it costs:
    (`deoptimizer/deoptimizer.cc:413`) do the same. A full collection that
    slides the feedback sites rewrites the places in the code that hold a
    cell's displacement or a feedback base, from a list each installed
-   body keeps, so that it frees no code and no frame leaves for it. A
+   body keeps, so that it frees no code and no frame leaves for it
+   ("The code of a moved range is rewritten"). A
    compaction of the code zone moves every body and adjusts the return
    addresses of standing frames, as Cog does (`cointerp.c:25573`).
    Rejected: never moving code, which breaks the zone into gaps, and
@@ -16569,7 +16570,7 @@ These rules are rewritten in the commits that make them untrue:
 - `r[vm.machine.zone-compacted-at-safepoint]`,
   `r[vm.machine.compaction-remaps-every-holder]`,
   `r[vm.machine.stale-copies-freed]`,
-  `r[vm.machine.moved-base-frees-code]`,
+  `r[vm.machine.moved-base-rewrites-code]`,
   `r[vm.machine.code-ids-kept-with-code]`,
   `r[vm.machine.frame-names-body-by-code]` and
   `r[vm.machine.written-frame-goes-on-interpreted]` (decision 9);
@@ -19658,30 +19659,66 @@ placement takes no account of the processor;
 [issue 411](../issues/0411-a-loop-head-is-aligned-however-rarely-it.md),
 a loop head is aligned however rarely its loop runs a second time.
 
-#### The code of a moved range is freed
+#### The code of a moved range is rewritten
 
 A full collection that slides the site ranges
 ([dispatch.md](dispatch.md), "Code families", "The ranges slide at a
-full collection") frees the machine code
-(`r[vm.machine.moved-base-frees-code]`) of every body compiled against
-a feedback base that moved, or against one no live range holds
-(`JitState::unlink_bodies_with_moved_bases`): a body's compiled sends
-address their cells from the base it was compiled against
-(`InstalledBody.feedback_base`), and its closure templates write that
-base into every closure they make, so its code is stale once the base
-moves. It runs after `unlink_dead_bodies` and after the caches and the
-heap took the new bases (`Mutator::free_code_of_moved_bases`): each body
-is unlinked and reclaimed as a dead one is, and its slot, when
-it still names it, put back to counting, so that the body is compiled
-again against its family's new base at its second entry after the
-collection. Its machine entry row is cleared (`Heap::forget_machine_entry`)
-and every cell whose entry address named it is written afresh from its
-entry (`InlineCaches::refresh_cells_entering_any`), which names the miss
-stub; a frame stopped in it resumes interpreted (`jit::resumed`). The
-freed bytes count towards the quarter at which the collection asks for a
-compaction. Nothing else in the zone holds a base: a closure site and an
-outer-local site name code ids and epochs, and neither the entry block's
-words nor the machine words name one.
+full collection") frees no machine code and moves none: it rewrites the
+places that name a site (`r[vm.machine.moved-base-rewrites-code]`,
+`JitState::rewrite_moved_bases`).
+
+**The places.** A body's code names its feedback sites in two ways: a
+send or an initializer's invocation adds its cell's offset,
+`(base + site) * 32`, to the cells' address, and a closure's template
+moves the base, as a tagged integer, into the closure's field. Each is
+one idiom of the macro assembler (`load_site_cell`,
+`move_feedback_base`), which notes the place, so that a body's list
+(`InstalledBody::site_places`, eight bytes a place, an offset and a
+`SitePlaceKind`) is written where the code is, for a baseline body, a
+twin, an optimized copy and its twin alike, the sends of the bodies it
+inlined among them. The cell's guard, chain, level and entry are read at
+small offsets from the address so made, which a slide leaves.
+
+**The length** is fixed when the code is assembled
+(`Assembler::add_rewritable`, `move_rewritable`): on x64 a `lea` with a
+32-bit displacement and a `mov` of a 32-bit immediate; on AArch64 two
+`add`s of twelve bits each below 2^24, which is 524,288 sites, a `movz`,
+a `movk` and an `add` from there on, and a `movz` and a `movk` for the
+closure's base. A range only slides down, so the length its first value
+took holds every later one. A send of x64 takes as many instructions as
+one that addressed the cell from the table's start; one of AArch64 one
+more where the cell lies in the table's first 4 KiB, whose offset one
+`add` holds, and none past that.
+
+**Beside the code** a body holds its base, the base of every scope it
+inlined, which an exit writes into the frames it makes, and the sites it
+trapped at, all rewritten in the same pass; and its machine entry row,
+which the closure stubs compare with a closure's base
+(`Heap::slide_machine_entry_bases`). The stubs, the entry block, the
+machine words and the bodies' data words name no base: a closure site
+and an outer-local site name code ids and epochs. The base the code was
+assembled at is kept too, since a listing assembles the body again and a
+place's length is its first value's (`frame_code_listing`).
+
+**The rewriting** runs in the collection, between entries, after the
+caches and the heap took the new bases: every body not reclaimed, also
+one unlinked in which a frame stands, is read once, its places written
+in the copy, and written back once through the zone's one writer, which
+flushes the instruction cache. It is linear in the bodies, their places
+and the bytes of the code that moved, each place one binary search over
+the live ranges.
+
+**A place left out** would send through another family's cell without
+anything failing at once, so two checks find it that take nothing from
+the list. After every slide a debug build searches every body's bytes
+for each load of the cells' address and each move into a closure's
+feedback-base field, refuses a body whose list is not exactly what it
+found, and compares every place with the base of the scope the
+instruction belongs to and the number of its site
+(`site_places::check`). And two tests assemble the shipped modules', the
+goldens' and the inlining corpus's bodies at two sets of bases, for all
+three conventions, and require that rewriting the one gives the other,
+byte for byte.
 
 Every free of a body's machine code is traced in the category
 `code-zone` with its cause and tier, each compaction summed up with how

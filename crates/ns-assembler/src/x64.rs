@@ -23,7 +23,7 @@
 
 use crate::{
     BranchForm, BranchKind, Condition, Encoder, FloatArithmetic, FloatRegister, LabelReference,
-    Memory, Operation, Register, Rounding, Width,
+    Memory, Operation, Register, Rewritable, Rounding, Width,
 };
 
 /// `rax`: register number 0, as ModRM, SIB and opcode fields name it.
@@ -964,6 +964,46 @@ fn load_address(code: &mut Vec<u8>, target: Register, source: Memory) {
     );
 }
 
+/// Where the number of the `rewritable` operation `code` starts with lies in
+/// it: the 32-bit displacement of a `lea` whose ModRM mode is the
+/// doubleword one whatever the displacement, or the immediate of a `mov` to
+/// a doubleword register. `None` for any other instruction.
+fn rewritable_number(rewritable: Rewritable, code: &[u8]) -> Option<std::ops::Range<usize>> {
+    let mut bytes = code.iter().copied().enumerate();
+    let mut next = || bytes.next();
+    let (_, first) = next()?;
+    let extensions = REX_REG_EXTENSION | REX_RM_EXTENSION;
+    let last = match rewritable {
+        Rewritable::Add => {
+            let (_, opcode) = next()?;
+            let (position, modrm) = next()?;
+            if first & !extensions != REX_BASE | REX_WIDE
+                || [opcode] != LOAD_EFFECTIVE_ADDRESS
+                || modrm >> MODRM_MODE_SHIFT != MODRM_MODE_DOUBLEWORD_DISPLACEMENT
+            {
+                return None;
+            }
+            if modrm & LOW_BITS == SIB_FOLLOWS {
+                let (position, index) = next()?;
+                (index == SIB_BASE_ONLY).then_some(position)?
+            } else {
+                position
+            }
+        }
+        Rewritable::Move => {
+            let (position, opcode) = if first == REX_BASE | REX_RM_EXTENSION {
+                next()?
+            } else {
+                (0, first)
+            };
+            (opcode & !LOW_BITS == MOVE_IMMEDIATE_TO_REGISTER_BASE).then_some(position)?
+        }
+    };
+    let start = last + 1;
+    let range = start..start + size_of::<u32>();
+    (range.end <= code.len()).then_some(range)
+}
+
 /// `opcode` with a register or opcode extension `reg_field` and a memory
 /// operand.
 fn register_memory(
@@ -1093,6 +1133,23 @@ impl Encoder for X64 {
     fn instruction_alignment(&self) -> u32 {
         // Instructions have any address.
         1
+    }
+
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32> {
+        let number = rewritable_number(rewritable, code)?;
+        Some(u32::from_le_bytes(code[number].try_into().ok()?))
+    }
+
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool {
+        // A displacement is sign-extended to the address's 64 bits.
+        if rewritable == Rewritable::Add && i32::try_from(value).is_err() {
+            return false;
+        }
+        let Some(number) = rewritable_number(rewritable, code) else {
+            return false;
+        };
+        code[number].copy_from_slice(&value.to_le_bytes());
+        true
     }
 
     fn fill_with_stops(&self, length: usize, code: &mut Vec<u8>) {
@@ -1522,6 +1579,33 @@ impl Encoder for X64 {
                 load_address(code, RSP, stack);
             }
             Operation::LoadAddress { target, source } => load_address(code, target, source),
+            Operation::AddRewritable {
+                target,
+                base,
+                offset,
+            } => {
+                assert!(
+                    i32::try_from(offset).is_ok(),
+                    "a rewritable offset fits a doubleword displacement: {offset}"
+                );
+                // The doubleword form whatever the offset, so that every
+                // other one takes its place.
+                let (target, base) = (number(target), number(base));
+                rex(code, true, target, base, false);
+                code.extend_from_slice(&LOAD_EFFECTIVE_ADDRESS);
+                code.push(modrm(MODRM_MODE_DOUBLEWORD_DISPLACEMENT, target, base));
+                if base & LOW_BITS == SIB_FOLLOWS {
+                    code.push(SIB_BASE_ONLY);
+                }
+                code.extend_from_slice(&offset.to_le_bytes());
+            }
+            Operation::MoveRewritable { target, value } => {
+                // A write of a doubleword register clears the upper half.
+                let target = number(target);
+                rex(code, false, 0, target, false);
+                code.push(MOVE_IMMEDIATE_TO_REGISTER_BASE + (target & LOW_BITS));
+                code.extend_from_slice(&value.to_le_bytes());
+            }
             Operation::LoadCodeAddress { target } => {
                 // `lea target, [rip + 0]`: the displacement counts from the
                 // end of this instruction, so 0 names the next one.

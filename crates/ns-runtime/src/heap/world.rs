@@ -452,7 +452,7 @@ impl World {
         // the compaction, while the mark bits still say what lives.
         // Before `reclaim_ids` clears the rows of the ids it frees.
         let mut budgets = crate::jit::budgets_before_collection(&self.mutator);
-        self.mutator.reclaim_ids(gathered, &mut budgets);
+        let freed_ranges = self.mutator.reclaim_ids(gathered, &mut budgets);
         // After `reclaim_ids`, which may have freed the code ids budget
         // rows are indexed by, and before `shrink_committed_memory` gives
         // the rows past the code table back: every body's machine code
@@ -463,15 +463,18 @@ impl World {
         // live ranges slide down, and every holder of a base is rewritten
         // within this collection -- the caches' now, the heap's by the
         // compaction's walk, and the machine code compiled against a moved
-        // base freed after both, so that no freed body is ever entered at a
-        // stale base (`docs/design/dispatch.md`, "Code families").
+        // base after both, so that no body is ever entered at a stale base
+        // (`docs/design/dispatch.md`, "Code families").
         let slide = self.mutator.caches.plan_slide();
         if let Some(slide) = &slide {
             self.mutator.caches.apply_slide(slide);
         }
         // After `reclaim_ids`, which let the bodies of freed code rows die:
-        // their machine code is freed now, not when the zone fills.
+        // their machine code is freed now, not when the zone fills. And
+        // before the slide's rewriting, which holds every base left to a
+        // live range.
         self.mutator.jit.unlink_dead_bodies();
+        self.mutator.free_code_of_freed_ranges(&freed_ranges);
         self.mutator.reclaim_unlinked();
         // After `reclaim_ids`, which let the bodies of freed code rows and
         // dead families die, and before the compaction, which then
@@ -481,7 +484,7 @@ impl World {
         self.forward_step_state(&mut forwarder);
         self.mutator.heap.recycle_forwarding(forwarder);
         if let Some(slide) = &slide {
-            self.mutator.free_code_of_moved_bases(slide);
+            self.mutator.rewrite_code_of_moved_bases(slide);
         }
         self.mutator.heap.reset_collection_limits();
         // A code zone full of active code is tried again: what the
