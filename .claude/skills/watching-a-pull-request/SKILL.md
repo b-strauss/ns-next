@@ -1,6 +1,6 @@
 ---
 name: watching-a-pull-request
-description: Use when an ns-next pull request has just been opened or pushed to, when CI is running on one, when a check of one has failed, or when the user asks how a pull request, its checks or its review comments are going.
+description: Use when an ns-next pull request has just been opened or pushed to, when CI is running on one, when a check of one has failed, when stress runs are about to run locally on a branch that has an open one, or when the user asks how a pull request, its checks or its review comments are going.
 ---
 
 # Watching a pull request
@@ -62,6 +62,22 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
 A push notification is German, one line under 200 characters, what to act
 on first. Never merge, and never act on a review comment, without the
 user's word.
+
+## Pushing beside local stress runs
+
+While a pull request is open and stress runs run locally on its branch,
+the committed state is pushed too, without asking, so that the CI runs
+them beside the local ones (decided with the user 2026-12-26):
+
+1. Commit first; what is not committed is not pushed.
+2. Bring the description up to date (next section), then `git push`, a
+   bare command. The controller pushes, never a subagent; a subagent at
+   work on the branch is told that the pushed commits are neither amended
+   nor rebased.
+3. Start the watch, if none runs.
+4. Go on working. Neither the next task nor a review waits for the
+   pipeline; a check that fails is handled when the watch reports it. Only
+   a merge waits for the checks.
 
 ## Keeping the description true
 
@@ -135,6 +151,7 @@ one push, the question it leads to is another, unless one line says both.
 |---|---|
 | A pull request was just opened | Start the watch at once |
 | Something was pushed to an open pull request whose job is gone | Start it again |
+| Stress runs run locally and the pull request is open | Push the committed state, watch, go on working |
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
 | A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished |
 | A check failed for another infrastructure reason | Report and push; no code change |
