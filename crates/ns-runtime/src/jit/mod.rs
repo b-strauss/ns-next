@@ -16031,16 +16031,38 @@ mod tests {
         // spec: vm.machine.native-stack-room
         #[test]
         fn the_deepest_leaves_fit_the_room_an_entry_checks_for() {
-            /// Of a body near the largest a zone takes, and of one whose twin
-            /// it takes beside it.
-            const LONGEST: usize = 8_000;
-            const LONG: usize = 4_000;
-            const WIDE: usize = 20_000;
+            /// How long the bodies are: in statements, one near the largest a
+            /// zone takes and one whose twin it takes beside it; in slots and
+            /// in locals, one long and one wide. On AArch64 a conditional
+            /// branch reaches 1 MiB and a longer body is refused, so that no
+            /// leaf would compile it: a statement takes about 920 bytes there,
+            /// a slot 980 and a local 90, by which each body, lean or twin,
+            /// stays under half of that.
+            const LONGEST: usize = if cfg!(target_arch = "aarch64") {
+                500
+            } else {
+                8_000
+            };
+            const LONG: usize = if cfg!(target_arch = "aarch64") {
+                500
+            } else {
+                4_000
+            };
+            const SLOTS: usize = if cfg!(target_arch = "aarch64") {
+                500
+            } else {
+                2_000
+            };
+            const WIDE: usize = if cfg!(target_arch = "aarch64") {
+                5_000
+            } else {
+                20_000
+            };
             let long = statements(LONG);
             let locals: String = (0..WIDE)
                 .map(|local| format!("l{local} ::= {local}. "))
                 .collect();
-            let slots: String = (0..2_000)
+            let slots: String = (0..SLOTS)
                 .map(|slot| format!("s{slot} = value max: {slot}. "))
                 .collect();
             let method = |locals: &str, body: &str| {
@@ -16091,11 +16113,16 @@ mod tests {
             };
             for (what, members, last) in programs {
                 let source = compiling_in_a_leaf(&members, last);
-                let (used, (bodies, twins)) = on_a_thread(move || deepest_compiling_leaf(&source));
+                let (used, [bodies, twins, refused]) =
+                    on_a_thread(move || deepest_compiling_leaf(&source));
                 eprintln!("{what}: {used} bytes, {bodies} bodies and {twins} twins compiled");
                 assert!(used > 0, "{what}: no leaf compiled");
                 // `last:` and the body itself, besides what `long` sends.
-                assert!(bodies >= if what == "miss, long" { 3 } else { 2 }, "{what}");
+                let least = if what == "miss, long" { 3 } else { 2 };
+                assert!(
+                    bodies >= least,
+                    "{what}: {bodies} bodies compiled of at least {least}, and {refused} refused"
+                );
                 if what.starts_with("twin") {
                     assert!(twins > 0, "{what}: no leaf compiled the twin");
                 }
@@ -16150,8 +16177,8 @@ mod tests {
 
         /// How deep the leaves went on the thread's stack in the run of
         /// `source` that evaluates `last` first (`compiling_in_a_leaf`), and
-        /// the bodies and the twins compiled in it.
-        fn deepest_compiling_leaf(source: &str) -> (usize, (u64, u64)) {
+        /// the bodies and the twins compiled in it and the bodies refused.
+        fn deepest_compiling_leaf(source: &str) -> (usize, [u64; 3]) {
             use super::super::leaf_stack::{Over, deepest_over};
             let (mut interpreter, subject) = loaded(source);
             interpreter.set_jit_enabled(true);
@@ -16170,8 +16197,12 @@ mod tests {
                 send_quietly(&mut interpreter, &subject, "run", &[]);
             });
             let after = interpreter.jit_statistics();
-            let bodies = after.compiled_bodies - before.compiled_bodies;
-            (used, (bodies, after.compiled_twins - before.compiled_twins))
+            let counts = [
+                after.compiled_bodies - before.compiled_bodies,
+                after.compiled_twins - before.compiled_twins,
+                after.refused_bodies - before.refused_bodies,
+            ];
+            (used, counts)
         }
 
         /// Turns off the environment's stress modes that decide by
