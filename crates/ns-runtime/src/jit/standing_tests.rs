@@ -548,31 +548,120 @@ crate::for_each_lowering! {
     }
 }
 
+/// `run:` binds a block that is never made to a register whose word holds
+/// the last argument of a call, and allocates before anything has written
+/// the block's `nil` there: where the allocation finds eden full, only a
+/// machine register holds it.
+const AN_UNMADE_BLOCK_IN_A_REGISTER: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      weigh: value with: other = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        ^last
+      )
+
+      apply: block with: array = (
+        ^(block value: 1) + array size
+      )
+
+      public run: count = (
+        | index ::= 0. sum ::= 0. arrays = Array. |
+        [index < count] whileTrue: [
+          sum:: sum + (self weigh: index with: index).
+          sum:: sum + (self apply: [:value | value + 1] with: (arrays new: (arrays new: 5) size)).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// What its `run:` answers.
+fn sum_beside_a_register(count: i64) -> i64 {
+    (0..count).map(|index| index.max(4) + 7).sum()
+}
+
+/// Whether a stretch of `stood` found eden full in a frame that held a
+/// block it never made.
+fn found_eden_full_with_an_unmade_block(stood: &[Vec<Stood>]) -> bool {
+    stood.iter().any(|stretch| {
+        let innermost = &stretch[0];
+        innermost.asked_by == AskedBy::FullEden
+            && innermost.point.as_ref().is_some_and(|point| {
+                point.scopes.iter().any(|scope| {
+                    scope
+                        .registers
+                        .iter()
+                        .any(|(_, place)| matches!(place, DescribedPlace::Virtual(_)))
+                })
+            })
+    })
+}
+
+crate::for_each_lowering! {
+    /// An allocation that finds eden full has written nothing back, so that
+    /// the word of a block the code never made still holds what lay there
+    /// before: the frame stands, and goes on with the `nil` in its register.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.standing-registers-traced
+    fn a_full_eden_finds_the_word_of_an_unmade_block_unwritten(lowering) {
+        let mut subject = Subject::new(AN_UNMADE_BLOCK_IN_A_REGISTER, lowering, true);
+        subject.warm("run:", 40, sum_beside_a_register(40));
+        subject.interpreter.set_scavenge_threshold(16 * 1024);
+        let ran = subject.send("run:", 20_000);
+        assert_eq!(ran.answer, sum_beside_a_register(20_000));
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        assert!(found_eden_full_with_an_unmade_block(&ran.stood), "{:?}", ran.after);
+    }
+}
+
 crate::for_each_lowering! {
     /// Every body compiled at its first entry and optimized as soon as it
     /// has feedback answers the same where a stress mode collects or moves
     /// at the safepoints its frames stand through: the modes the gates set
-    /// one at a time, set together.
+    /// one at a time, set together. Under each an allocation finds eden full
+    /// where the word of a block never made is unwritten.
     // spec: vm.machine.standing-frames
     // spec: vm.machine.standing-registers-traced
     fn optimized_code_answers_alike_under_each_collecting_mode(lowering) {
-        let modes: [fn(&mut Interpreter); 3] = [
-            |interpreter| interpreter.set_stress_scavenge(true),
-            |interpreter| interpreter.set_stress_moves(true),
-            |interpreter| interpreter.set_stress_collect(true),
+        type SetMode = fn(&mut Interpreter);
+        let modes: [(&str, SetMode); 3] = [
+            ("SCAVENGE", |interpreter| interpreter.set_stress_scavenge(true)),
+            ("MOVES", |interpreter| interpreter.set_stress_moves(true)),
+            ("COLLECT", |interpreter| interpreter.set_stress_collect(true)),
         ];
-        for set in modes {
+        for (mode, set) in modes {
             for (source, selector, count, expected) in [
                 (UNMADE_BLOCKS, "two:", 100, sum_of_two(100)),
                 (UNMADE_BLOCKS, "nested:", 100, sum_of_nested(100)),
                 (A_CALLER, "run:", 100, 93),
                 (A_DEAD_SLOT, "run:", 100, 9),
+                (AN_UNMADE_BLOCK_IN_A_REGISTER, "run:", 100, sum_beside_a_register(100)),
             ] {
                 let mut subject = Subject::new(source, lowering, true);
                 subject.interpreter.set_optimize_stress(true);
                 set(&mut subject.interpreter);
+                if source == AN_UNMADE_BLOCK_IN_A_REGISTER {
+                    // Room for one of the two arrays a round makes, since
+                    // each mode empties eden at every safepoint.
+                    subject.interpreter.set_scavenge_threshold(96);
+                }
+                let mut stood = Vec::new();
                 for _ in 0..6 {
-                    assert_eq!(subject.send(selector, count).answer, expected, "{selector}");
+                    let ran = subject.send(selector, count);
+                    assert_eq!(ran.answer, expected, "{selector}");
+                    stood.extend(ran.stood);
+                }
+                if source == AN_UNMADE_BLOCK_IN_A_REGISTER
+                    && lowering == Lowering::Optimized
+                    && !a_stress_mode_is_on()
+                {
+                    println!("{mode}: {} stretches stood", stood.len());
+                    assert!(found_eden_full_with_an_unmade_block(&stood), "{mode}");
                 }
             }
         }

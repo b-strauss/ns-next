@@ -31,6 +31,7 @@ use super::materialize::{WalkCompiled, WalkedFrame, return_address_of};
 use super::optimizing::description::NotedWord;
 #[cfg(debug_assertions)]
 use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
+use super::optimizing::emit::StandingExit;
 use super::stubs::{BlockWord, ExitKind, REFUSED_AT_THE_BOUND, SavedRegisters};
 use super::{BodyIndex, Called, OptimizedMetadata, Resumption, ReturnCall};
 use ns_memory::CodeOffset;
@@ -292,7 +293,8 @@ struct FrameMap {
     /// The words it needs where it says so itself: a range of
     /// `Description::noted`.
     noted: Range<usize>,
-    /// The words that stand for a block the code did not make.
+    /// The words that stand for a block the code did not make, but for those
+    /// the exit left unwritten.
     #[cfg(debug_assertions)]
     unmade: Vec<u32>,
 }
@@ -874,18 +876,12 @@ fn mark_refused_send(
     });
 }
 
-/// Marks what the code of the innermost frame goes on reading that no
-/// description lists: words of its frame, and machine registers.
-fn mark_beyond_the_map(
-    mutator: &Mutator<'_>,
-    standing: &mut StandingFrames,
-    registers: StackPosition,
+/// The exit the innermost frame, one of optimized code, stands at.
+fn exit_stood_at<'mutator>(
+    mutator: &'mutator Mutator<'_>,
     map: &FrameMap,
-) {
+) -> &'mutator StandingExit {
     let body = &mutator.jit.bodies[map.body as usize];
-    if body.tier == super::Tier::Baseline {
-        return;
-    }
     let stand = mutator.jit.offset_in(body, map.address).and_then(|offset| {
         let place = body
             .stands
@@ -896,6 +892,21 @@ fn mark_beyond_the_map(
     let Some(stand) = stand else {
         unreachable!("internal: a frame of optimized code stands at an exit that says how");
     };
+    stand
+}
+
+/// Marks what the code of the innermost frame goes on reading that no
+/// description lists: words of its frame, and machine registers.
+fn mark_beyond_the_map(
+    mutator: &Mutator<'_>,
+    standing: &mut StandingFrames,
+    registers: StackPosition,
+    map: &FrameMap,
+) {
+    if mutator.jit.bodies[map.body as usize].tier == super::Tier::Baseline {
+        return;
+    }
+    let stand = exit_stood_at(mutator, map);
     for number in &stand.words {
         standing.mark(registers.register(*number));
     }
@@ -990,9 +1001,13 @@ fn copy_and_offset(mutator: &Mutator<'_>, map: &FrameMap) -> (Rc<OptimizedMetada
 /// that are none, the words of the callee, and those of a block the code did
 /// not make --, and those last. Such a word is described as the block and not
 /// as tagged, and the code may go on reading it, to hand the block on to a
-/// scope it inlined: it holds `nil`, which names no object, on every way
-/// there (`Node::EliminatedBlock`), which `Description::apply` checks, so
-/// that no collection has to know it.
+/// scope it inlined. Where the code wrote it before it stopped, it holds
+/// `nil` (`Node::EliminatedBlock`), which names no object, so that no
+/// collection has to know it, and `Description::apply` checks that it does.
+/// An allocation that finds eden full writes nothing: a word it left
+/// unwritten (`StandingExit::unwritten`) holds what lay there before, while a
+/// machine register holds the `nil`. Nothing reads such a word before the
+/// code or the exit writes it, and neither answer names it.
 #[cfg(debug_assertions)]
 fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> (Vec<u32>, Vec<u32>) {
     let body = &mutator.jit.bodies[map.body as usize];
@@ -1001,8 +1016,14 @@ fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> (Vec<u32>, Vec<u32>) {
     let Some(point) = copy.descriptions.point(offset) else {
         unreachable!("internal: every address optimized code is left at is described");
     };
-    let unmade = unmade_words(&copy, &point);
+    let mut unmade = unmade_words(&copy, &point);
     let mut kept = unmade.clone();
+    if map.waits == Awaits::Nothing {
+        let unwritten = &exit_stood_at(mutator, map).unwritten;
+        unmade.retain(|number| {
+            !u16::try_from(*number).is_ok_and(|number| unwritten.binary_search(&number).is_ok())
+        });
+    }
     for scope in &point.scopes {
         let Some(inlined) = copy.inlined_scope(scope.scope) else {
             kept.extend(argument_count..argument_count + u32::from(HEADER_REGISTERS));

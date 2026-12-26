@@ -423,6 +423,8 @@ fn compile_planned(
                 resume: bound(stand.resume),
                 registers: values.registers,
                 words,
+                #[cfg(debug_assertions)]
+                unwritten: values.unwritten.as_slice().into(),
             }
         })
         .collect();

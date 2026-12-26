@@ -385,6 +385,12 @@ pub(crate) struct StandingValues {
     pub(crate) words: Vec<u16>,
     /// The raw slots of the values bound to no register.
     pub(crate) raw_slots: Vec<u16>,
+    /// The bytecode registers whose values a trap leaves in machine
+    /// registers (`DirtyPoint::left_in_registers`), ascending: their frame
+    /// words hold whatever lay there before. None at a poll, which stores
+    /// them on its way out.
+    #[cfg(debug_assertions)]
+    pub(crate) unwritten: Vec<u16>,
 }
 
 /// The allocatable registers that hold a value live at each position,
@@ -1320,9 +1326,13 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// Records the trap at `position` of `block`, at its node `node` or at
     /// its end: what no frame word holds there, and where it is.
     fn trap_point(&mut self, position: u32, block: BlockId, node: Option<usize>) {
-        let standing = self.standing_values(position);
-        self.allocation.standing_at.insert(position, standing);
         let stores = self.dirty_stores();
+        let standing = StandingValues {
+            #[cfg(debug_assertions)]
+            unwritten: stores.iter().map(|(register, ..)| *register).collect(),
+            ..self.standing_values(position)
+        };
+        self.allocation.standing_at.insert(position, standing);
         let raw_registers = self.raw_registers(true);
         self.allocation.dirty_at.push(DirtyPoint {
             position,
@@ -1366,6 +1376,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             registers,
             words,
             raw_slots,
+            #[cfg(debug_assertions)]
+            unwritten: Vec::new(),
         }
     }
 

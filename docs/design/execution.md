@@ -16647,10 +16647,16 @@ use, so that code which reads one all the same finds no handle.
 
 The word of a register that stands for a block the code never made is the one
 that is unlisted and still read. The description names the block there and no
-tagged word, and the code hands the value on to a scope it inlined. It is `nil`
-on every way to the point (`Node::EliminatedBlock`), so that it names no object
-a collection could move. The debug build leaves it as it is and checks that it
-is `nil`.
+tagged word, and the code hands the value on to a scope it inlined. At a call
+and at a poll it is `nil` (`Node::EliminatedBlock`), so that it names no object
+a collection could move. An allocation that finds eden full leaves the code as
+a trap does, without writing anything back, so that at the innermost frame
+the `nil` may be in a machine register alone and the word still hold what lay
+there before, a handle the collection leaves stale. No one reads it: the code
+goes on with the register, which it stores before anything needs the word, and
+the exit writes the block it makes over the word. The debug build leaves the
+word of such a register as it is, wherever it stands, and checks that it is
+`nil` but where the exit left it unwritten (`StandingExit::unwritten`).
 
 **What the collector reads.** `Heap::trace_stack` begins with the marked words
 and the saved registers (`trace_standing`) and goes on below the entry with the

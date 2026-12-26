@@ -792,6 +792,11 @@ impl Replay<'_> {
             && self.machine.get(&Spot::Machine(held)) == value.as_ref()
     }
 
+    /// Whether a machine register holds `value` at a trap's exit there.
+    fn left_in_any(&self, value: Option<ValueId>) -> bool {
+        self.at_trap && value.is_some_and(|value| self.machine.values().any(|held| *held == value))
+    }
+
     /// Whether the register bound to `value` finds its double in the float
     /// register `held` at an exit there.
     fn double_left_in(&self, held: FloatRegister, value: Option<ValueId>) -> bool {
@@ -2435,9 +2440,12 @@ fn interrupt(
             Some(Location::ShadowOrFloatRegister(held)) => {
                 stopped.double_left_in(*held, value) && stopped.holds_shadow_or_mark(register)
             }
-            // A trap leaves the block's `nil` where it is, which the exit
-            // writes over with the block it makes.
-            Some(Location::EliminatedBlock(_)) => stopped.at_trap || stopped.in_sync(register),
+            // A trap leaves the block's `nil` where it is, in the frame word
+            // or in a machine register, which the exit writes over with the
+            // block it makes.
+            Some(Location::EliminatedBlock(_)) => {
+                stopped.in_sync(register) || stopped.left_in_any(value)
+            }
             Some(Location::FrameWord) => false,
         };
         if !found {

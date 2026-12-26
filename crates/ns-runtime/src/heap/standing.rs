@@ -345,6 +345,7 @@ mod tests {
 
     /// A frame's map lands on the frame's words wherever the frame begins,
     /// a bit past the last word of the map's and of the stretch's included.
+    // spec: vm.machine.standing-frames
     #[test]
     fn a_map_is_laid_over_the_words_from_its_frame_on() {
         for map in [vec![1u64 << 63 | 1], vec![1 << 63 | 5, 1 << 63 | 2]] {

@@ -197,6 +197,10 @@ pub(crate) struct StandingExit {
     /// registers of the physical frame, the raw area's among them, which
     /// lie past every register.
     pub(crate) words: Box<[u32]>,
+    /// The registers of the physical frame whose values the exit left in
+    /// machine registers, ascending (`StandingValues::unwritten`).
+    #[cfg(debug_assertions)]
+    pub(crate) unwritten: Box<[u16]>,
 }
 
 /// A `StandingExit` as the emitter lays it out, before the code's offsets
