@@ -22,7 +22,9 @@ Create a todo for each item.
 1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
    "The gates" against `git diff --stat master...HEAD` (or the batch's
    commits): every pull request that changes more than Markdown the commit
-   gate on Linux, Windows and macOS; one that changes a path under
+   gate on Linux on x64 and AArch64 and on Windows, and one that changes the
+   JIT, the memory layer or the assembler once by hand on macOS before the
+   merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites
    archived once, every stress run under the optimized lowering a job,
    `images`, `caches`, `benchmarks`, `release-checks` and `codegen`; one
@@ -74,7 +76,7 @@ Create a todo for each item.
    those that compile; `docs/design/README.md`, "The tests a gate leaves
    out"), and `run-corpus` reports "ran 6, failed 0, skipped 205". The
    pull request runs them under the optimized lowering only; the nightly
-   run on `master` runs both lowerings on Linux, macOS and Windows, so a
+   run on `master` runs both lowerings on Linux on x64 and AArch64 and on Windows, so a
    failure there after the merge is the batch's too, and is fixed at once
    on a branch of its own. `cargo xtask gates <group>` still runs any
    group by hand, `end-of-batch` all of the runtime's at once, for a

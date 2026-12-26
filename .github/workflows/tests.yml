@@ -1,9 +1,11 @@
 # Runs the commit gate (`cargo xtask gates commit`; CLAUDE.md, "The
-# gates") on Linux x64, Windows x64 and macOS on Apple silicon at every push
-# to master and every pull request -- the last the one place the AArch64
-# JIT runs natively rather than under QEMU -- and, on a pull request that
-# changes the runtime or the plugin, the end-of-batch gates the
-# development machine ran before (decided with the user on 2026-11-30):
+# gates") on Linux x64, Linux on AArch64, where the AArch64 JIT runs
+# natively, and Windows x64 at every push to master and every pull request
+# -- on macOS on Apple silicon only by hand, since GitHub's macOS runners
+# were too often not to be had (decided with the user on 2026-12-26) --
+# and, on a pull request that changes the runtime or the plugin, the
+# end-of-batch gates the development machine ran before (decided with the
+# user on 2026-11-30):
 #
 # - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
 #   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
@@ -13,13 +15,15 @@
 #   `stress.yml` runs both lowerings), run-corpus under both -- and the
 #   image round trips, the cache contention and the benchmark programs;
 #   the release checks and the codegen budgets build profiles of their
-#   own. All on Linux: none of them depends on the
-#   host, and the commit gate runs the platform-dependent code on all three.
+#   own. All on Linux x64: none of them depends on the
+#   host, and the commit gate runs the platform-dependent code on each.
 # - The plugin's: its verification against several IDEs.
 #
 # A push to master runs the commit gate and the release checks and codegen
 # budgets, the last two so that their builds are cached on master; a run
-# by hand runs the commit gate alone; the pull request ran the rest on the
+# by hand runs the commit gate alone, on the runner its input `os` names
+# (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`) or on all
+# four; the pull request ran the rest on the
 # same tree, and the nightly stress runs cover master. Every cache is
 # saved on master only and only read on a pull request (decided with the
 # user on 2026-11-30): the repository's caches are held to 10 GB, the
@@ -40,6 +44,12 @@ on:
     paths-ignore:
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      os:
+        description: The runner the commit gate runs on.
+        type: choice
+        default: macos-latest
+        options: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest, all]
 
 # Debug builds here carry line tables only, not the full debug info a
 # developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
@@ -68,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"]' || inputs.os == 'all' && '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -91,12 +101,12 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Only Linux renders the specification's book (the step
-      # "Specification" below), so only Linux installs mdBook: on Windows its
+      # Only Linux x64 renders the specification's book (the step
+      # "Specification" below), so only it installs mdBook: on Windows its
       # archive is a zip, which the action unpacks with an `unzip` the
       # runner image no longer carries (2026-12-09).
       - uses: taiki-e/install-action@v2
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ matrix.os == 'ubuntu-latest' }}
         with:
           tool: mdbook@0.5.4
 
@@ -144,8 +154,8 @@ jobs:
       # The commit group one step at a time (`--only`), each a check of its
       # own on the pull request; the group stays defined once, in xtask.
       # Formatting, the specification's book, the issues and the corpus's parse ask
-      # the platform nothing, so they run on Linux alone; the lint, the
-      # suite, the doctests and the plugin's tests run on all three, since
+      # the platform nothing, so they run on Linux x64 alone; the lint, the
+      # suite, the doctests and the plugin's tests run on every one, since
       # each compiles or runs code a platform decides (the memory layer,
       # the JIT, starting a process).
       # Every call but formatting runs the shipped-code step first, at once
@@ -153,13 +163,13 @@ jobs:
       # Each step runs however the ones before it ended, once the tasks are
       # built, so that a run reports every check, not only the first failure.
       - name: Format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
         run: cargo xtask gates commit --only format
 
       # Formatting rewrites the sources in place; a diff means a commit
       # that was not formatted.
       - name: Sources are formatted
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
         run: git diff --exit-code
 
       - name: Shipped code
@@ -196,15 +206,15 @@ jobs:
         run: cargo xtask gates commit --only doctests
 
       - name: Specification
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
         run: cargo xtask gates commit --only "spec book"
 
       - name: Issues
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
         run: cargo xtask gates commit --only issues
 
       - name: Corpus parse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
         run: cargo xtask gates commit --only "corpus parse"
 
       - name: Plugin

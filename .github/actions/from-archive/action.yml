@@ -20,7 +20,7 @@ runs:
 
     - uses: actions/download-artifact@v8
       with:
-        name: suite-${{ runner.os }}
+        name: suite-${{ runner.os }}-${{ runner.arch }}
 
     # An artifact keeps no file modes.
     - name: Make the tasks' binary executable

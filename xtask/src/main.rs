@@ -2435,7 +2435,11 @@ mod tests {
             })
             .collect();
         let nightly = stress_matrices("stress.yml");
-        assert_eq!(nightly.len(), 3, "Linux, macOS and Windows");
+        assert_eq!(
+            nightly.len(),
+            4,
+            "Linux on x64 and AArch64, macOS and Windows"
+        );
         for matrix in &nightly {
             assert_eq!(matrix, &in_parts);
         }

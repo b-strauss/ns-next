@@ -1,6 +1,6 @@
 # Builds the suites once into a nextest archive for one platform
 # (`cargo xtask archive`; `xtask/src/archive.rs`) and uploads it with the
-# tasks' binary as the artifact `suite-<runner.os>`, which every job that
+# tasks' binary as the artifact `suite-<runner.os>-<runner.arch>`, which every job that
 # runs a gate from it downloads (`.github/actions/from-archive`), so that
 # those jobs build nothing: measured on PR #14, the suite's build was most
 # of every stress job's time, about ten of a Windows job's thirteen
@@ -87,7 +87,7 @@ jobs:
       # failed job re-run after a weekend still finds it.
       - uses: actions/upload-artifact@v7
         with:
-          name: suite-${{ runner.os }}
+          name: suite-${{ runner.os }}-${{ runner.arch }}
           path: |
             suite.tar.zst
             tasks/

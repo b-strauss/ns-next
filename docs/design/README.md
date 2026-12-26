@@ -626,8 +626,8 @@ convention and Linux's memory layer, and the Newspeak benchmark programs
 (the profile `benchmarks-newspeak`, without their Java and Python
 counterparts, which run nothing of ns-next's), and `aarch64` the suite
 cross-compiled for `aarch64-unknown-linux-gnu` and run through the image's
-own pinned `qemu-aarch64` as the target's runner, the only run of
-AArch64's machine code -- both suites without the tests that reach no
+own pinned `qemu-aarch64` as the target's runner, the only run
+here of AArch64's machine code -- both suites without the tests that reach no
 platform-dependent code (below), and `linux` the doctests besides, since
 those of `Interpreter::enter` boot an interpreter and reserve memory
 (`aarch64` runs none: `cargo test --doc` would build them for the host);
@@ -654,12 +654,21 @@ batch can be skipped by hand -- `release-checks`, run only locally, was
 once, and a broken build reached `master`.
 
 - **Every push and pull request** (`.github/workflows/tests.yml`): the
-  commit gate on Linux x64, Windows x64 and macOS on Apple silicon, a step
+  commit gate on Linux x64, Linux on AArch64 (`ubuntu-24.04-arm`), where
+  the AArch64 JIT runs natively, and Windows x64, a step
   of the job's log for each xtask step (`--only`); formatting, the
   specification's book and the corpus's parse ask the platform nothing
-  and run on Linux alone, while the lint, the suite, the doctests and the
-  plugin's tests compile or run code a platform decides and run on all
-  three.
+  and run on Linux x64 alone, while the lint, the suite, the doctests and the
+  plugin's tests compile or run code a platform decides and run on each.
+- **By hand, macOS on Apple silicon**: `gh workflow run tests.yml --ref
+  <branch> -f os=macos-latest`, or "Run workflow" on the workflow's page,
+  and `stress.yml` alike, whose input `os` names the runner. No run starts
+  one by itself (decided with the user on 2026-12-26), since GitHub's macOS
+  runners were too often not to be had and Linux on AArch64 runs the same
+  JIT. What only Apple's system decides -- its pages of 16 KiB, its rules
+  for executable memory, its signals -- is checked by such a run alone, once
+  before a branch that changes the JIT, the memory layer or the assembler is
+  merged.
 - **A pull request that changes the runtime**: its `changes` job matches
   the changed paths, a renamed file by its old path too, against
   `.github/runtime-paths.txt` -- the crates `ns-next` is built from, which
@@ -719,12 +728,13 @@ once, and a broken build reached `master`.
   default.
 - **Every night that `master` changed, and by hand**
   (`.github/workflows/stress.yml`): `stress` under both lowerings on
-  Linux, macOS and Windows, an archive each, each platform's runs
+  Linux on x64 and AArch64 and on Windows, an archive each, each platform's runs
   waiting only for its own archive, COLLECT in two jobs a platform, each
   half its suite by nextest's hash partition, `run-corpus` under it in
   the first, since whole it outgrew its job's timeout (decided with the
-  user on 2026-12-22); and `release-checks` on macOS, where
-  the size tests pin the types of Apple's JIT. What the reference
+  user on 2026-12-22); and `release-checks` on AArch64, where
+  the size tests pin the types of its JIT. A run by hand takes the platform
+  its input names, or all with macOS among them. What the reference
   lowering checks under stress is found a night later than at the pull
   request, which is the price of the pull request's time.
   `.github/workflows/benchmarks.yml` times the Are We Fast Yet

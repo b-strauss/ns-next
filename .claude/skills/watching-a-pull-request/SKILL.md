@@ -41,8 +41,7 @@ review, not a draft, while its checks run (`finishing-a-batch`, step 8):
    > changed as the table in the skill watching-a-pull-request says. If
    > nothing changed, say nothing and send nothing. When a check failed,
    > read why first: a job GitHub cancelled because no runner was free
-   > keeps this cron job and is re-run once, and a macOS job that finds
-   > none again counts as passed, as the skill says. Once a check failed for any
+   > keeps this cron job and is re-run once, as the skill says. Once a check failed for any
    > other reason, none is left, or the pull request is merged or closed,
    > delete this cron job (CronDelete) first. Never merge, and never act on a review
    > comment, without the user's word.
@@ -87,10 +86,11 @@ cancelled because no runner was free is no failure of the branch, though
 `gh pr checks` lists it as `fail`: its conclusion is `cancelled` and its
 annotation says that no runner acquired it. Keep the watch running, tell
 the user, and re-run that job once with `gh run rerun <run> --job <id>`
-when the run has finished. If a macOS job finds no runner again, ignore it
-(the user, 2026-12-24): it counts as passed for everything that waits for
-the checks, and the message that they passed names it as not run. If
-another job finds none again, ask the user.
+when the run has finished. If it finds none again, ask the user. macOS is
+in no pull request's checks (the user, 2026-12-26): it runs by hand, `gh
+workflow run tests.yml --ref <branch> -f os=macos-latest`, once before a
+branch that changes the JIT, the memory layer or the assembler is merged,
+and a run of it that finds no runner twice is ignored and named as not run.
 
 For every other failure:
 
@@ -107,7 +107,7 @@ For every other failure:
    gates `CLAUDE.md`'s table names for what the fix changes, the commit
    gate at least; a commit of its own, conventional (`fix:`, `test:`,
    `chore:`), with the attribution trailer. A failure only the CI's
-   platform shows (macOS on Apple silicon, Linux) and the local machine
+   platform shows (Linux on x64 or AArch64, macOS) and the local machine
    cannot reproduce is fixed from the log and the code; say so.
 4. **Push** it: `git push`, a bare command, never piped.
 5. **Start the watch again**, and tell the user and push what failed, what the fix was and
@@ -136,7 +136,7 @@ one push, the question it leads to is another, unless one line says both.
 | A pull request was just opened | Start the watch at once |
 | Something was pushed to an open pull request whose job is gone | Start it again |
 | A check failed | "When a check fails": stop, read, fix, commit, push, restart |
-| A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished; a macOS job without a runner again is ignored |
+| A job was cancelled because no runner was free | Keep the watch, tell the user, re-run the job once when the run has finished |
 | A check failed for another infrastructure reason | Report and push; no code change |
 | A review comment or a conflict | Report and push; wait for the user's word |
 | A question only the user can decide | Push the question, then ask it; wait for the user's word |
@@ -147,7 +147,7 @@ one push, the question it leads to is another, unless one line says both.
 ## Common mistakes
 
 - **Not watching at all.** Opening the pull request is not the end of the
-  step. The checks that run there (Linux, Windows, macOS on Apple silicon)
+  step. The checks that run there (Linux on x64 and AArch64, Windows)
   are the only place the AArch64 JIT runs natively, so they can fail where
   the local gates passed.
 - **Asking before fixing a failed check.** The user's standing decision is
