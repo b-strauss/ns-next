@@ -732,21 +732,57 @@ fn allocate_closure(
 }
 
 /// Where the feedback base of each closure `code` makes is moved into a
-/// register, `code` a body of `argument_count` arguments: past the store of
-/// the closure's captured frame, loaded from the frame's reified word, where
-/// the store of the base follows. Found by the bytes of what
-/// `allocate_closure` stores around it, for a debug build's check of the
-/// places a slide of the sites rewrites (`site_places::check`).
+/// register, `code` a body of `argument_count` arguments whose operations
+/// start at `operations` (`Assembled::operation_starts`): the operation past
+/// the store of the closure's captured frame, loaded from the frame's
+/// reified word. Found by the bytes of what `allocate_closure` stores around
+/// it, for a debug build's check of the places a slide of the sites rewrites
+/// (`site_places::check`).
+///
+/// # Panics
+///
+/// Where the store of a base does not follow that one operation: no other
+/// code stores a frame's reified word so, and a base this did not find
+/// would go stale unnoticed.
 #[cfg(debug_assertions)]
 pub(super) fn feedback_base_moves(
     abi: super::macro_assembler::Abi,
     argument_count: u16,
     code: &[u8],
+    operations: &[u32],
 ) -> Vec<u32> {
-    use super::macro_assembler::{encoded, ends_of_any};
+    use super::macro_assembler::operations_matching;
 
-    /// More than any encoding of a move of 32 bits takes.
-    const LONGEST_MOVE: usize = 16;
+    /// The load and the store of the captured frame.
+    const OPERATIONS_BEFORE_THE_MOVE: usize = 2;
+    let (captured, stored) = stores_around_the_feedback_base(abi, argument_count);
+    operations_matching(&[captured], code, operations)
+        .into_iter()
+        .map(|operation| {
+            let after = &operations[operation + OPERATIONS_BEFORE_THE_MOVE..];
+            let [moved, store, ..] = after else {
+                panic!("internal: a body ends where it stores a closure's captured frame");
+            };
+            assert!(
+                code[*store as usize..].starts_with(&stored),
+                "internal: no store of a closure's feedback base follows that of its captured \
+                 frame at {moved}"
+            );
+            *moved
+        })
+        .collect()
+}
+
+/// The bytes `allocate_closure` stores a closure's captured frame with,
+/// loaded from the reified word of the frame of a body of `argument_count`
+/// arguments, and those it stores the feedback base with.
+#[cfg(debug_assertions)]
+fn stores_around_the_feedback_base(
+    abi: super::macro_assembler::Abi,
+    argument_count: u16,
+) -> (Vec<u8>, Vec<u8>) {
+    use super::macro_assembler::encoded;
+
     let layout = Heap::machine_layout();
     let reified = Heap::machine_divorce(argument_count).reified_register;
     let macro_assembler = MacroAssembler::new(abi);
@@ -771,14 +807,7 @@ pub(super) fn feedback_base_moves(
             registers.value,
         );
     });
-    let mut moves = ends_of_any(abi, &[captured], code);
-    moves.retain(|start| {
-        let rest = &code[*start as usize..];
-        rest.windows(stored.len())
-            .take(LONGEST_MOVE)
-            .any(|window| window == stored)
-    });
-    moves
+    (captured, stored)
 }
 
 /// The displacement of a future's field `field` from its offset
@@ -1545,5 +1574,36 @@ mod tests {
             );
         }
         assert_ne!(future_field(COMPUTATION_FIELD), future_field(STATE_FIELD));
+    }
+
+    /// The search for the feedback bases closures are made with takes no
+    /// constant whose bytes are the stores around one for those stores,
+    /// which a load into any register may hold.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_constant_is_no_closure_s_feedback_base() {
+        use crate::jit::macro_assembler::Abi;
+        use ns_assembler::Assembler;
+        for abi in [Abi::Windows64, Abi::SystemV] {
+            let (captured, stored) = super::stores_around_the_feedback_base(abi, 1);
+            let constant = |bytes: &[u8]| {
+                let mut word = [0; 8];
+                word[..bytes.len()].copy_from_slice(bytes);
+                u64::from_le_bytes(word)
+            };
+            let register = ns_assembler::Register(0);
+            let mut assembler = Assembler::with_encoder(abi.encoding());
+            assembler.move_immediate(register, constant(&captured));
+            assembler.move_immediate(register, constant(&stored));
+            let assembled = assembler.finish().expect("it assembles");
+            let (code, operations) = (assembled.bytes, assembled.operation_starts);
+            assert!(
+                code.windows(captured.len())
+                    .any(|window| window == captured),
+                "the constant holds the stores' bytes"
+            );
+            assert_eq!(super::feedback_base_moves(abi, 1, &code, &operations), []);
+        }
     }
 }

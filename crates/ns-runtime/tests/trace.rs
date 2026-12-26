@@ -1420,8 +1420,7 @@ fn a_compaction_is_traced() {
 
 /// A retired copy's free is its `Retired` event alone: with both
 /// categories on, no `Freed` event of optimized code stands beside it.
-/// Nothing else frees a copy of `TRAPPING`'s once the collect stress mode,
-/// whose collections free copies by their feedback bases, is off too.
+/// Nothing else frees a copy of `TRAPPING`'s, a collection neither.
 #[test]
 fn a_retired_copy_is_one_event() {
     let events = traced_spending(
@@ -1429,8 +1428,6 @@ fn a_retired_copy_is_one_event() {
         &[TraceCategory::Deoptimize, TraceCategory::CodeZone],
         |interpreter| {
             trapping_stress_off(interpreter);
-            #[cfg(debug_assertions)]
-            interpreter.set_stress_collect(false);
         },
     );
     assert!(

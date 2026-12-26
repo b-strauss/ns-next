@@ -1181,3 +1181,57 @@ fn no_other_operation_is_taken_for_a_rewritable_one() {
         "it would be negative"
     );
 }
+
+/// The code says where each operation but a branch starts, past branches,
+/// whose length only the layout decides, and past an alignment, so that a
+/// constant holding an instruction's bytes is told from the instruction.
+#[cfg(debug_assertions)]
+#[test]
+fn the_code_says_where_its_operations_start() {
+    let register = Register(0);
+    let copy = |assembler: &mut Assembler<X64>| assembler.move_register(register, Register(1));
+    let copied = bytes(copy);
+    let mut word = [0; 8];
+    word[..copied.len()].copy_from_slice(&copied);
+    word[7] = 1;
+    let constant = |assembler: &mut Assembler<X64>| {
+        assembler.move_immediate(register, u64::from_le_bytes(word))
+    };
+    let assembled = assembled(|assembler| {
+        let (behind, ahead) = (assembler.label(), assembler.label());
+        assembler.bind(behind);
+        constant(assembler);
+        assembler.jump_if(Condition::Equal, behind);
+        copy(assembler);
+        copy(assembler);
+        assembler.jump(ahead);
+        assembler.align_data(64);
+        constant(assembler);
+        assembler.bind(ahead);
+        copy(assembler);
+    });
+    let starts: Vec<usize> = assembled
+        .operation_starts
+        .iter()
+        .map(|start| *start as usize)
+        .collect();
+    let expected = [
+        bytes(constant),
+        copied.clone(),
+        copied.clone(),
+        bytes(constant),
+        copied.clone(),
+    ];
+    assert_eq!(starts.len(), expected.len());
+    assert!(starts.is_sorted());
+    assert_eq!(starts[3], 64, "past the alignment");
+    for (start, operation) in starts.iter().zip(&expected) {
+        assert!(
+            assembled.bytes[*start..].starts_with(operation),
+            "at {start}"
+        );
+    }
+    let found = assembled.bytes.windows(copied.len());
+    let found = found.filter(|window| *window == copied).count();
+    assert_eq!(found, 5, "three moves and two constants that hold one");
+}

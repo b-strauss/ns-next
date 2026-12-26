@@ -714,10 +714,14 @@ impl JitState {
             let Ok(number) = BodyIndex::try_from(index) else {
                 unreachable!("internal: a body's index fits its slot's map");
             };
-            if self.named_body(&code) == Some(index) {
+            // Its slot is asked before and settled after: while it names the
+            // body, the optimized code beside it is found through it
+            // (`optimized_copies_of`), and is freed with it.
+            let named = self.named_body(&code) == Some(index);
+            self.unlink(number, Some(FreeCause::DeadBody));
+            if named {
                 code.jit.forget();
             }
-            self.unlink(number, Some(FreeCause::DeadBody));
             unlinked.push(code);
         }
         unlinked
@@ -2729,15 +2733,36 @@ mod tests {
 
     /// A block's body outlives the range a decoded closure of it brought
     /// (`InlineCaches::fresh_loose_range`), its method holding it: once
-    /// nothing names the range its machine code goes with it, though nothing
-    /// slides, since the next family in the range would share its sites.
+    /// nothing names the range its machine code goes with it, its optimized
+    /// copy and the copy's twin among it, though nothing slides, since the
+    /// next family in the range would share its sites.
     #[cfg(all(ns_jit, debug_assertions))]
     // spec: vm.machine.moved-base-rewrites-code
     #[test]
     fn a_freed_range_frees_the_code_compiled_against_it() {
+        free_the_range_of_a_compiled_block(false);
+    }
+
+    /// The same where the collection slides the ranges above the freed one:
+    /// the slide's rewriting finds no body compiled against it.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn a_range_a_slide_closes_over_frees_the_code_compiled_against_it() {
+        free_the_range_of_a_compiled_block(true);
+    }
+
+    /// Compiles a block against a range of its own, its optimized copy and
+    /// the copy's twin with it, and collects, which frees the range: with
+    /// `slides`, the ranges of a module loaded since slide down over it.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn free_the_range_of_a_compiled_block(slides: bool) {
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
         interpreter.set_jit_enabled(true);
+        // Whose collections, while the module runs, would free the range
+        // before the one that slides.
+        interpreter.set_stress_collect(false);
         let block = {
             use crate::bytecode::{
                 CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction,
@@ -2781,13 +2806,74 @@ mod tests {
             let body = mutator.jit.named_body(&block).expect("compiled");
             assert_eq!(mutator.jit.bodies[body].feedback_base, base);
             assert!(!mutator.jit.bodies[body].site_places.is_empty());
+            mutator
+                .jit
+                .optimization_requests
+                .push(crate::jit::OptimizationRequest::uncustomized(&block));
+            crate::jit::optimize_requested(mutator);
+            let copy = block.jit.optimized.get();
+            crate::jit::optimized_twin(mutator, copy).expect("the copy's twin");
+            assert_eq!(live_bodies_of(mutator, &block), 3);
         });
+        let _subject = slides.then(|| {
+            let subject = instance_of(&mut interpreter, AN_INLINED_CALLEE_WITH_A_LITERAL);
+            let run = crate::Symbol::intern("run");
+            assert!(interpreter.send(&subject, run, &[]).is_ok());
+            subject
+        });
+        interpreter.enter(|mutator| mutator.caches.set_eager_slides(slides));
+        let before = interpreter.cache_statistics().site_slides;
         interpreter.collect_now();
+        let slid = interpreter.cache_statistics().site_slides > before;
+        assert_eq!(slid, slides, "whether the ranges above slid");
         interpreter.enter(|mutator| {
             assert!(mutator.jit.named_body(&block).is_none(), "nothing names it");
             assert!(mutator.jit.installed(&block).is_none());
+            assert_eq!(live_bodies_of(mutator, &block), 0, "all of it is freed");
             assert!(mutator.jit.unlinked.is_empty(), "and it is reclaimed");
         });
+    }
+
+    /// How many bodies something still enters were compiled from `code`,
+    /// copies and twins among them.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn live_bodies_of(
+        mutator: &crate::interpreter::Mutator<'_>,
+        code: &std::rc::Rc<crate::bytecode::CompiledCode>,
+    ) -> usize {
+        let bodies = mutator.jit.bodies.iter();
+        bodies
+            .filter(|body| {
+                body.is_entrant() && std::ptr::eq(body.code.as_ptr(), std::rc::Rc::as_ptr(code))
+            })
+            .count()
+    }
+
+    /// The check takes no operand for an instruction it searches for: a
+    /// program's constant may hold the bytes of a load of the site cells'
+    /// address.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.moved-base-rewrites-code
+    #[test]
+    fn the_check_takes_no_constant_for_an_instruction() {
+        let mut interpreter = optimizing_interpreter();
+        // On x64 252236137 is an immediate of the bytes 49 8B 46 78, which
+        // are `mov rax, [r14 + 78h]`.
+        let subject = instance_of(
+            &mut interpreter,
+            indoc::indoc! {"
+                class Subject = Object new () (
+                  public run = (
+                    ^252236137 yourself.
+                  )
+                ) : ()
+            "},
+        );
+        for _ in 0..3 {
+            let run = crate::Symbol::intern("run");
+            assert!(interpreter.send(&subject, run, &[]).is_ok());
+        }
+        interpreter.enter(|mutator| mutator.jit.verify_site_places());
     }
 
     /// The check that every body still unlinked has a frame standing in it

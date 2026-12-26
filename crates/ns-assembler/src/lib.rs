@@ -576,6 +576,12 @@ pub struct Assembled {
     /// [`Encoder::instruction_alignment`] to hold: the largest asked
     /// for, 1 when none was.
     pub alignment: u32,
+    /// Where each operation's instructions start in `bytes`, ascending,
+    /// but for the branches and the label references: a debug build's, for
+    /// a search of the bytes for an operation, which on an architecture of
+    /// instructions of any length would else take an operand for one.
+    #[cfg(debug_assertions)]
+    pub operation_starts: Vec<u32>,
 }
 
 /// Why [`Assembler::finish`] produced no code.
@@ -643,6 +649,10 @@ pub struct Assembler<E: Encoder> {
     encoder: E,
     /// Every operation's bytes, encoded as it was emitted.
     encoded: Vec<u8>,
+    /// Where each operation starts in `encoded`
+    /// ([`Assembled::operation_starts`]).
+    #[cfg(debug_assertions)]
+    operation_starts: Vec<usize>,
     items: Vec<Item>,
     /// Whether each label is bound yet, by number.
     bound: Vec<bool>,
@@ -672,6 +682,8 @@ impl<E: Encoder> Assembler<E> {
         Self {
             encoder,
             encoded: Vec::new(),
+            #[cfg(debug_assertions)]
+            operation_starts: Vec::new(),
             items: Vec::new(),
             bound: Vec::new(),
             alignment: 1,
@@ -714,6 +726,8 @@ impl<E: Encoder> Assembler<E> {
 
     fn emit(&mut self, operation: Operation) {
         let start = self.encoded.len();
+        #[cfg(debug_assertions)]
+        self.operation_starts.push(start);
         self.encoder.encode(operation, &mut self.encoded);
         let end = self.encoded.len();
         if let Some(Item::Code { end: last_end, .. }) = self.items.last_mut()
@@ -1245,9 +1259,24 @@ impl<E: Encoder> Assembler<E> {
         let mut label_offsets: Vec<Option<u32>> = vec![None; self.bound.len()];
         let mut forward = Vec::new();
         let mut forward_references = Vec::new();
+        // The runs of code are laid out in the order they were emitted in,
+        // so their operations are met in theirs.
+        #[cfg(debug_assertions)]
+        let mut emitted_starts = self.operation_starts.iter().copied().peekable();
+        #[cfg(debug_assertions)]
+        let mut operation_starts = Vec::with_capacity(self.operation_starts.len());
         for item in self.items {
             match item {
-                Item::Code { start, end } => bytes.extend_from_slice(&self.encoded[start..end]),
+                Item::Code { start, end } => {
+                    #[cfg(debug_assertions)]
+                    while let Some(operation) = emitted_starts.next_if(|operation| *operation < end)
+                    {
+                        let offset = bytes.len() + (operation - start);
+                        operation_starts
+                            .push(u32::try_from(offset).map_err(|_| AssemblyError::CodeTooLarge)?);
+                    }
+                    bytes.extend_from_slice(&self.encoded[start..end]);
+                }
                 Item::Align(alignment) => {
                     let alignment = alignment as usize;
                     bytes.resize(bytes.len().next_multiple_of(alignment), 0);
@@ -1356,6 +1385,8 @@ impl<E: Encoder> Assembler<E> {
             bytes,
             label_offsets,
             alignment: self.alignment.max(self.encoder.instruction_alignment()),
+            #[cfg(debug_assertions)]
+            operation_starts,
         })
     }
 }

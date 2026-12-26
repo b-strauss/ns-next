@@ -118,11 +118,14 @@ pub(super) mod check {
     ///   cell's place follows such a load;
     /// - each closure's base, found by the two stores around it, is a place
     ///   of the list;
+    /// - neither is searched for but where an operation starts, as the
+    ///   assembler says and not the list, so that a constant whose bytes
+    ///   are an instruction's is none;
     /// - each cell's place names the cell of the instruction whose call
     ///   follows it, at the base of the scope the call is made in, and each
     ///   closure's base is the body's.
     ///
-    /// One pass over the bytes and one over the places, each a binary
+    /// One pass over the operations and one over the places, each a binary
     /// search over the body's returns.
     pub(in crate::jit) fn verify(body: &InstalledBody, bytes: &[u8]) {
         let kept = body.kept.as_ref().map(|(code, _)| Rc::clone(code));
@@ -131,7 +134,7 @@ pub(super) mod check {
             return;
         };
         let abi = Abi::host();
-        let mut found: Vec<SitePlace> = loads_of_the_cells(abi, bytes)
+        let mut found: Vec<SitePlace> = loads_of_the_cells(abi, bytes, &body.operation_starts)
             .into_iter()
             .map(|offset| SitePlace {
                 offset,
@@ -140,12 +143,17 @@ pub(super) mod check {
             .collect();
         if body.feedback_base != FeedbackBase::NOT_ASSIGNED {
             found.extend(
-                closures::feedback_base_moves(abi, code.argument_count, bytes)
-                    .into_iter()
-                    .map(|offset| SitePlace {
-                        offset,
-                        kind: SitePlaceKind::ClosureBase,
-                    }),
+                closures::feedback_base_moves(
+                    abi,
+                    code.argument_count,
+                    bytes,
+                    &body.operation_starts,
+                )
+                .into_iter()
+                .map(|offset| SitePlace {
+                    offset,
+                    kind: SitePlaceKind::ClosureBase,
+                }),
             );
         }
         found.sort_unstable_by_key(|place| place.offset);

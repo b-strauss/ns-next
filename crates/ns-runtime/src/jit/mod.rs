@@ -514,7 +514,7 @@ pub struct JitStatistics {
     /// changed: the copies keyed on an application an install rebuilt
     /// (`invalidate_applications`) or whose id a full collection reclaimed
     /// (`forget_freed_copies`), every copy whose recorded dependencies an
-    /// install, a reclaim or a slide changed (`CopyDependencies`), every
+    /// install or a reclaim changed (`CopyDependencies`), every
     /// copy at a bulk forward
     /// (`invalidate_all_optimized`), and those the invalidate stress mode's
     /// rounds free (`invalidate_optimized_for_stress`). Neither a trap nor
@@ -1697,6 +1697,12 @@ struct InstalledBody {
     /// and one a closure made.
     #[cfg(ns_jit)]
     site_places: Vec<site_places::SitePlace>,
+    /// Where each operation of the code starts, from the body's start
+    /// (`Assembled::operation_starts`): what the check of `site_places`
+    /// searches (`site_places::check`), which so takes no operand for an
+    /// instruction and nothing from the list it checks.
+    #[cfg(all(ns_jit, debug_assertions))]
+    operation_starts: Vec<u32>,
     /// Whether the body is a twin, which reifies its frame and keeps the
     /// words its transfer and its templates wrote
     /// (`baseline::BodyCopy::Twin`, `MachineFrame::reifies`): whether a
@@ -3229,11 +3235,9 @@ impl JitState {
     }
 
     /// For each installed body, a return address into it -- the address
-    /// one past its start -- the body, while it lives, and whether it is
-    /// reclaimed: a reclaimed body's returns are gone, though its code may live
-    /// on, as a retired copy's does.
+    /// one past its start -- and the body, while it lives.
     #[cfg(all(test, debug_assertions))]
-    pub(crate) fn installed_bodies_for_test(&self) -> Vec<(usize, Option<Rc<CompiledCode>>, bool)> {
+    pub(crate) fn installed_bodies_for_test(&self) -> Vec<(usize, Option<Rc<CompiledCode>>)> {
         let Some(zone) = self.zone.as_ref() else {
             return Vec::new();
         };
@@ -3244,7 +3248,7 @@ impl JitState {
                     .writer
                     .zone()
                     .executable_address(CodeOffset(body.start));
-                (start + 1, body.code.upgrade(), body.is_reclaimed())
+                (start + 1, body.code.upgrade())
             })
             .collect()
     }
@@ -6355,6 +6359,8 @@ fn install_body(
         assembled_base: feedback_base,
         #[cfg(ns_jit)]
         site_places: body.site_places,
+        #[cfg(all(ns_jit, debug_assertions))]
+        operation_starts: body.code.operation_starts,
         reifies: body.reifies,
         twin: None,
         lean: None,
@@ -9922,9 +9928,14 @@ fn switch_refusal<'gc>(
     if facts.refused {
         return Some(OptimizedSwitchRefusal::EliminatedBlock);
     }
-    let (physical, inner) = chain.split_last()?;
-    let physical = *physical;
-    let inlined = u16::try_from(inner.len()).ok()?;
+    // `None` says that the frame enters, so whatever is missing here is an
+    // error, never a `?`.
+    let Some((&physical, inner)) = chain.split_last() else {
+        unreachable!("internal: the frame at the backward jump is in its own chain");
+    };
+    let Ok(inlined) = u16::try_from(inner.len()) else {
+        unreachable!("internal: the search is bounded");
+    };
     // An inlined scope's frame is never reified in optimized code, and the
     // copy's own only in its optimized twin.
     if inner
@@ -9962,11 +9973,14 @@ fn switch_refusal<'gc>(
         let feedback_base = if own {
             body.feedback_base
         } else {
-            let metadata = body.metadata.as_ref()?;
-            metadata.scopes[scope.scope.0 as usize]
-                .as_ref()?
-                .feedback_base
-                .get()
+            let Some(inlined) = body
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.scopes[scope.scope.0 as usize].as_ref())
+            else {
+                unreachable!("internal: a poll stops in scopes its copy describes");
+            };
+            inlined.feedback_base.get()
         };
         let at_scope = heap.activation_code_id(*activation) == scope.code_id
             && (index == 0
@@ -12210,7 +12224,7 @@ impl JitState {
     /// The body and key of every installed optimized copy, and the
     /// installation of every optimized twin, whose dependencies `depends`
     /// answers true for: the scan for what the dependency index does not
-    /// list, the inlined code ids and the feedback bases.
+    /// list, the inlined code ids.
     #[cfg(ns_jit)]
     fn copies_depending(&self, depends: impl Fn(&CopyDependencies) -> bool) -> Dependents {
         let mut dependents = Dependents::default();
@@ -12363,8 +12377,8 @@ pub(crate) fn forget_freed_copies(
 /// id at every collection would free the copy that names its scopes by
 /// it, throwing the tier's work away. Named, the id cannot go stale while
 /// the copy lives, or a frame may still stand in it after it was unlinked;
-/// once the copy is reclaimed -- freed by its applications, its
-/// feedback bases or its key -- nothing names the id, and a later
+/// once the copy is reclaimed -- freed by its applications or its key,
+/// or with its baseline code -- nothing names the id, and a later
 /// collection frees it.
 #[cfg(ns_jit)]
 pub(crate) fn inlined_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {

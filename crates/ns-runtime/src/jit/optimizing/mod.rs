@@ -1646,6 +1646,19 @@ mod tests {
         use crate::jit::site_places::{self, SitePlaceKind};
 
         const SLID_BY: u32 = 100_000;
+        // A tree of more instructions than this, its bodies' together, is
+        // large. Every small tree is compiled, and every tenth large one in
+        // the corpus's order: a place depends on its own instruction and its
+        // base alone, never on the size of the code around it, and the large
+        // trees, a quarter of the corpus, take most of the time.
+        const LARGE: usize = 1_000;
+        const LARGE_TREES_A_COMPILED_ONE: usize = 10;
+        let instructions = |tree: &super::tree::SnapshotTree| {
+            let blocks = tree.blocks.values().map(|block| block.instructions.len());
+            let callees = tree.callees.values();
+            let callees = callees.map(|callee| callee.instructions.len());
+            tree.root.instructions.len() + blocks.chain(callees).sum::<usize>()
+        };
         // One set of bases whose cells AArch64 names in two additions, and
         // one past 2^24 bytes, whose cells it names through a register.
         const FIRST_BASES: [u32; 2] = [1, 700_000];
@@ -1672,6 +1685,17 @@ mod tests {
             super::corpus_of_bodies()
                 .into_iter()
                 .map(super::tree::SnapshotTree::alone),
+        );
+        let (mut small, mut large) = (0usize, 0usize);
+        trees.retain(|tree| {
+            let is_large = instructions(tree) > LARGE;
+            let count = if is_large { &mut large } else { &mut small };
+            *count += 1;
+            !is_large || *count % LARGE_TREES_A_COMPILED_ONE == 1
+        });
+        assert!(
+            small > 0 && large > LARGE_TREES_A_COMPILED_ONE,
+            "{small} small trees, {large} large ones"
         );
         let (mut inlined_cells, mut closures) = (0usize, 0usize);
         let mut settings = FIRST_BASES

@@ -2756,8 +2756,7 @@ A frame goes back into its optimized code at a poll only if its inlined
 scopes are still the stack's innermost chain and none is reified -- nor
 the copy's own frame, unless the code it left is the copy's optimized
 twin -- its code is the same copy, or the same copy's twin, by install
-serial, its feedback base unchanged,
-and both stacks and the depth limit leave room;
+serial, and both stacks and the depth limit leave room;
 the poll's entry restores every value the code past it reads from a
 frame word the frame kept or a constant -- a `Float64` decoded from the
 word its exit boxed it into, or from its constant's `SmallFloat64`, into
@@ -4027,7 +4026,7 @@ rules whose breach it finds.
 | dispatching row check | debug | Every dispatching row is checked against the copies of its body after every compaction and slide. | `vm.machine.dispatching-rows` |
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
 | unlinked body check | debug | Every entry into machine code, collection and compaction checks that the frames were asked about every body unlinked before it, and every collection, compaction and slide that a frame stands in each body it leaves unlinked. | `vm.machine.code-ids-kept-with-code` |
-| feedback place check | debug | After every slide, every body's code is searched for the instructions that name a feedback site, which must be exactly the places the body lists, and each is compared with the base and the site number it stands for. | `vm.machine.moved-base-rewrites-code` |
+| feedback place check | debug | After every slide, every body's code is searched, where the assembler placed an operation, for the instructions that name a feedback site, which must be exactly the places the body lists, and each is compared with the base and the site number it stands for. | `vm.machine.moved-base-rewrites-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
 | optimized twin pair check | debug | After every compaction, slide and invalidation, every live optimized twin is checked to name a live copy that names it back, and every copy to name no freed twin and none of another copy. | `vm.machine.reify-only-in-twin`, `vm.machine.stale-copies-freed` |
 | lean transfer check | debug | As lean code transfers its frame into the body's twin, it traps on a frame that is reified already. | `vm.machine.reify-only-in-twin` |

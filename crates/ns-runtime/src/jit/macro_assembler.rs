@@ -71,11 +71,11 @@ pub(crate) fn stop_bytes(abi: Abi, length: usize) -> Vec<u8> {
 }
 
 /// Where each load of the site cells' address in `code` ends
-/// (`BlockWord::Cells`), into whichever register: found by its bytes, for a
-/// debug build's check of the places that follow one
-/// (`site_places::check`).
+/// (`BlockWord::Cells`), into whichever register: found by its bytes among
+/// the code's `operations` (`Assembled::operation_starts`), for a debug
+/// build's check of the places that follow one (`site_places::check`).
 #[cfg(debug_assertions)]
-pub(crate) fn loads_of_the_cells(abi: Abi, code: &[u8]) -> Vec<u32> {
+pub(crate) fn loads_of_the_cells(abi: Abi, code: &[u8], operations: &[u32]) -> Vec<u32> {
     let cells = Memory {
         base: Roles::of_abi(abi).context,
         displacement: BlockWord::Cells.displacement(),
@@ -90,7 +90,11 @@ pub(crate) fn loads_of_the_cells(abi: Abi, code: &[u8]) -> Vec<u32> {
             })
         })
         .collect();
-    ends_of_any(abi, &loads, code)
+    let length = u32::try_from(loads[0].len()).expect("internal: a load is a few bytes");
+    operations_matching(&loads, code, operations)
+        .into_iter()
+        .map(|operation| operations[operation] + length)
+        .collect()
 }
 
 /// The bytes of what `emit` emits.
@@ -104,11 +108,18 @@ pub(crate) fn encoded(abi: Abi, emit: impl FnOnce(&mut Assembler<Encoding>)) -> 
     }
 }
 
-/// Where each occurrence in `code` of one of `patterns`, all of one length,
-/// ends. A window is compared with every pattern only where it holds the
-/// bytes they all share, so the search is one pass over the code.
+/// The operations of `code`, by their index in `operations`, where each
+/// starts (`Assembled::operation_starts`), that begin with one of
+/// `patterns`, all of one length. Only the starts are tried, so that no
+/// operand -- a program's constant is one -- is taken for an operation.
+/// The bytes are compared with every pattern only where they hold those the
+/// patterns all share, so the search is one pass over the operations.
 #[cfg(debug_assertions)]
-pub(crate) fn ends_of_any(abi: Abi, patterns: &[Vec<u8>], code: &[u8]) -> Vec<u32> {
+pub(crate) fn operations_matching(
+    patterns: &[Vec<u8>],
+    code: &[u8],
+    operations: &[u32],
+) -> Vec<usize> {
     let Some(first) = patterns.first() else {
         return Vec::new();
     };
@@ -120,15 +131,18 @@ pub(crate) fn ends_of_any(abi: Abi, patterns: &[Vec<u8>], code: &[u8]) -> Vec<u3
                 .all(|pattern| pattern[*index] == first[*index])
         })
         .collect();
-    let step = abi.encoding().instruction_alignment() as usize;
-    code.windows(first.len())
-        .enumerate()
-        .step_by(step)
-        .filter(|(_, window)| {
+    let begins_with_one = |start: u32| {
+        let start = start as usize;
+        code.get(start..start + first.len()).is_some_and(|window| {
             shared.iter().all(|index| window[*index] == first[*index])
                 && patterns.iter().any(|pattern| pattern == window)
         })
-        .filter_map(|(start, window)| u32::try_from(start + window.len()).ok())
+    };
+    operations
+        .iter()
+        .enumerate()
+        .filter(|(_, start)| begins_with_one(**start))
+        .map(|(operation, _)| operation)
         .collect()
 }
 

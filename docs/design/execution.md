@@ -14406,8 +14406,9 @@ budget is armed at the longest wait the freed copies' versions earned,
 so that the next copy waits for feedback gathered since. The caches go
 on being flushed whole ([dispatch.md](dispatch.md), "Invalidation").
 Each copy an invalidation frees is traced in the category `deoptimize`
-with its cause -- an edit, a bulk forward, a reclaimed id, a moved
-feedback base, a breakpoint or the invalidate stress mode's round
+with its cause -- an edit, a bulk forward, a reclaimed id, a
+breakpoint, a debugger attached or gone, or the invalidate stress mode's
+round
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
 ### Verification
@@ -15044,8 +15045,7 @@ still the stack's innermost chain and none of them reified
 (`Heap::inlined_scopes_stand`), the frame's code the same, its copy found
 again by body and key with the same install serial
 (`InstalledBody::installation`) -- a copy freed, or freed and installed again,
-has another -- and the same feedback base, and room on both stacks
-and against the depth limit
+has another --, and room on both stacks and against the depth limit
 (`Heap::machine_frame_fits_without`). Then the scopes are folded back into the
 physical frame (`Heap::fold_inlined_scopes`), the depth count less the scopes,
 and the frame enters the poll's entry as the copy now lies, past the poll's
@@ -16190,10 +16190,10 @@ value object is always allocated.
 
 What is built frees the copies an install, a bulk forward or a
 reclaimed id makes stale, by their keys, at once ("Speculation",
-"Invalidation"), and those whose recorded dependencies -- the
-applications an arm or a customized read relied on, the inlined
-bodies' code ids and feedback bases -- an install, a reclaim or a
-slide changes ("Inlining", "Dependencies"): each runs after an exit or
+"Invalidation"), and those whose recorded dependencies change -- the
+applications an arm or a customized read relied on, by an install or a
+reclaim, and the inlined bodies, by a breakpoint that patches one
+("Inlining", "Dependencies"): each runs after an exit or
 at a safepoint, so a frame below the top that stands for several
 activations is one already. The copies an application makes stale are found through a list per
 application of the copies that depend on it, by their recorded
@@ -16206,8 +16206,8 @@ Strongtalk marks by class (`code/zone.cpp:634-650`), HotSpot by its
 dependency kinds (`code/dependencies.hpp:105-170`;
 `oops/instanceKlass.cpp:1778-1799`), V8 by its `DependentCode` groups
 (`objects/dependent-code.h:37-70`); the lists are closest to the last
-two. The inlined bodies' code ids and feedback bases, which only a full
-collection changes, are still found by a scan of every copy
+two. The copies that inlined a body a breakpoint patches are found by a
+scan of every copy's inlined code ids
 (`JitState::copies_depending`). Each application's epoch, which a
 compile on its own thread would check, comes with that thread
 ([issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md)).
@@ -19715,7 +19715,11 @@ for each load of the cells' address and each move into a closure's
 feedback-base field, refuses a body whose list is not exactly what it
 found, and compares every place with the base of the scope the
 instruction belongs to and the number of its site
-(`site_places::check`). And two tests assemble the shipped modules', the
+(`site_places::check`). The bytes are searched only where an operation
+starts, which the assembler records in a debug build
+(`Assembled::operation_starts`) and the body keeps: an instruction of
+x64 has any length, and a constant of the program may hold the bytes of
+such a load. And two tests assemble the shipped modules', the
 goldens' and the inlining corpus's bodies at two sets of bases, for all
 three conventions, and require that rewriting the one gives the other,
 byte for byte.
@@ -20164,8 +20168,8 @@ the second time only on demand (`jit::baseline::BodyCopy`):
   (`JitState::returned_into`, `body_of`, `returns`) answer the copy's
   `reifies` (`MachineFrame::reifies`). No cell and no machine entry row
   names a twin. The pair is one body to the zone (`jit::zone`): a twin is
-  freed whenever its lean body is -- by death, abandonment, a moved
-  feedback base or usage -- and never alone, takes its lean body's usage,
+  freed whenever its lean body is -- by death, abandonment, a freed
+  feedback range or usage -- and never alone, takes its lean body's usage,
   and both are marked active when an activation runs the body; each copy
   moves on its own in a compaction, after which the lean body's transfer
   words are written afresh, and a debug build checks every pair and
