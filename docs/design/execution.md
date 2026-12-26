@@ -15599,9 +15599,10 @@ from the first `MakeClosure` on, since a frame may come in at a loop's head
 with a block made before. A register no block names is kept as ever, in the
 same copy, and a copy whose blocks name none shares none.
 
-The `MakeClosure` marks the frame as one that retains its registers
-(`closures::make_closure`, by the snapshot's `retains`) before the object is
-made, so that the object has room for them and the divorce copies them.
+The `MakeClosure` of such a block, by the snapshot's `retains`
+(`closures::make_closure`), makes the frame's object, if it has none yet, with
+room for the registers, and then marks the frame as one that retains them, so
+that the divorce copies them.
 
 **A frame that has its object enters a copy that tests for one.** A reified
 frame -- its block made in the interpreter or in the baseline twin -- switches
@@ -15610,8 +15611,13 @@ at a loop's head into its own copy where that reifies
 the plan put no block it eliminated, and no value such a block copies, into a
 register a block names (`build::takes_kept_blocks`): the plan holds that of
 the blocks the copy makes, and a frame may bring one the copy eliminates. A
-frame that left the copy at a poll goes back in under the same condition
-(`poll_reentry`). A copy without the node refuses such a frame, for good
+frame that left the copy at a poll goes back in where the copy reifies
+(`poll_reentry`); the other condition is not asked again there. A block that
+names the frame's registers needs the frame's object, and none is made while
+the frame is stopped, which runs no code then: so the copy made it, and the
+plan kept the blocks it eliminated out of its registers, or the frame brought
+it in at a loop's head, where the condition was asked. A copy without the node
+refuses such a frame, for good
 (`frame-reified`, `registers-retained`; `refusal_lasts`): the frame goes on in
 the baseline twin and is not sent to try at its run-outs
 (`reified_beyond_its_copy`), so that it neither exits in vain nor asks for the

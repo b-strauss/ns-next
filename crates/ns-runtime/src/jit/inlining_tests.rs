@@ -48,9 +48,10 @@ pub(crate) struct Recorder {
     reentered_objects: Vec<Vec<ObjectsAcross>>,
     /// Each frame that switched into optimized code at a backward jump
     /// (`jit::switch_into_optimized`): the body of the frame at the jump,
-    /// the body of the copy's frame and how many activations between them
-    /// the copy inlined.
-    optimized_switches: Vec<(CodeId, CodeId, u16)>,
+    /// the body of the copy's frame, how many activations between them
+    /// the copy inlined, and whether the copy's frame came marked to retain
+    /// its registers.
+    optimized_switches: Vec<(CodeId, CodeId, u16, bool)>,
     /// Each walk an exit made over the compiled frames of its stretch
     /// (`materialize::walk_exit`).
     walks: Vec<RecordedWalk>,
@@ -396,6 +397,7 @@ pub(crate) fn record_optimized_switch(
         mutator.heap.activation_code_id(innermost),
         mutator.heap.activation_code_id(physical),
         inlined,
+        mutator.heap.retains_registers(physical),
     );
     if let Some(recorder) = mutator.jit.recorder.as_mut() {
         recorder.optimized_switches.push(switch);
@@ -6461,6 +6463,90 @@ fn a_reified_frame_whose_copy_makes_no_block_is_not_sent_again() {
         before.optimized_switches_reified
     );
     assert!(exits < 10, "not sent at every run-out: {exits} exits");
+}
+
+/// `tagged:` keeps a fallback block that reads and writes its `shared`, made
+/// once, before the loop that reads and writes it too and runs the block at
+/// each turn; `run` runs the block once more after `tagged:` has returned.
+const A_LOOP_THAT_RUNS_A_KEPT_BLOCK: &str = indoc! {"
+    class Subject = Object new (
+      | keeping = Keeping new. |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      tagged: limit = (
+        |
+          shared ::= 0.
+          sum ::= 0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [index < limit] whileTrue: [
+          shared:: shared + index.
+          keeping value.
+          sum:: sum + shared.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public run = (
+        ^(self tagged: 20000) + keeping value
+      )
+    ) : ()
+"};
+
+/// A frame that made a block naming its registers before its copy was
+/// compiled goes on in the copy from its loop on, marked and with its
+/// object as it is, and answers what the interpreter does. The block is
+/// made once, before the loop, so that the mark is none the copy set.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_marked_frame_enters_the_copy_at_its_loop() {
+    let source = A_LOOP_THAT_RUNS_A_KEPT_BLOCK;
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    for lowering in [Lowering::Optimized, Lowering::Reference] {
+        let run = |jit: bool| {
+            let mut interpreter = Interpreter::bootstrap_with(lowering);
+            #[cfg(debug_assertions)]
+            {
+                interpreter.set_stress_breakpoints(false);
+                interpreter.set_stress_step(false);
+            }
+            interpreter.set_jit_enabled(jit);
+            interpreter.set_optimization_budget(5_000);
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+            let answer = send_for_integer(&mut interpreter, &instance, "run");
+            let reified = interpreter.jit_statistics().optimized_switches_reified;
+            let marked = interpreter.enter(|mutator| {
+                let recorder = mutator.jit.recorder.as_ref().expect("recording");
+                let switches = &recorder.optimized_switches;
+                switches.iter().filter(|(.., marked)| *marked).count()
+            });
+            (answer, reified, marked)
+        };
+        let (interpreted, ..) = run(false);
+        let (answer, reified, marked) = run(true);
+        assert_eq!(answer, interpreted, "{lowering:?}");
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(reified >= 1, "the frame enters with its object");
+            assert!(marked >= 1, "the frame enters marked");
+        }
+    }
 }
 
 /// What an optimizing compile's internal failure leaves: the copy refused

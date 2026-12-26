@@ -1273,12 +1273,11 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
 #[cfg(ns_jit)]
 pub(crate) fn named_by_any_block(code: &CompiledCode) -> SortedRanges {
     let named = named_by_blocks(code, &code.instructions());
-    let mut opened_or_closed = vec![0_i64; usize::from(u16::MAX) + 1];
-    let mut end = 0;
+    let end = named.all().map(|range| range.end).max().unwrap_or(0);
+    let mut opened_or_closed = vec![0_i64; usize::from(end) + 1];
     for range in named.all() {
         opened_or_closed[usize::from(range.start)] += 1;
         opened_or_closed[usize::from(range.end)] -= 1;
-        end = end.max(range.end);
     }
     let mut ranges = Vec::new();
     let (mut open, mut start) = (0_i64, None);

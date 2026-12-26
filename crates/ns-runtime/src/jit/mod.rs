@@ -9857,6 +9857,11 @@ fn poll_reentry(
         Some(key) => mutator.jit.copy_of(&code, key),
         None => mutator.jit.optimized(&code),
     }?;
+    // Only the test for the object is asked again, not `takes_kept_blocks`
+    // as at a loop's head (`switch_refusal`). A block that names the frame's
+    // registers was made by this copy, whose plan keeps the blocks it
+    // eliminated out of them, or came in at a loop's head, where that was
+    // asked; and the frame runs nothing while it is stopped.
     if !body.reifies && heap.activation_reified(stopped.physical).is_some() {
         return None;
     }

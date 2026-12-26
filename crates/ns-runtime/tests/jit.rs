@@ -2632,20 +2632,6 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-ns_runtime::for_each_lowering! {
-    /// A frame that made a block naming its registers before its copy was
-    /// compiled, so that it is marked and has its object, goes on in the
-    /// copy from its loop on.
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_marked_frame_enters_the_copy_at_its_loop(lowering) {
-        let source = A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE;
-        let (_, statistics) = send_optimizing(source, lowering, &["tagged"]);
-        if pins_the_tiers(lowering) {
-            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
-        }
-    }
-}
-
 /// `ending:`, called in `run`'s loop, keeps a fallback block that names
 /// `shared`, writes `shared`, and returns by the `^` of a block its copy
 /// inlines, before anything but the copy's own registers has the last value

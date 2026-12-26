@@ -433,20 +433,27 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                     DescribedPlace::Tagged(FrameSlot(scope.offset + closure))
                 }),
             };
+            let retaining = noted_word(graph, stopped.scope)
+                .map(|noted| (noted, unneeded(Some(stopped.scope))));
             let mut registers = Vec::with_capacity(stopped.locations.len());
-            registers.extend(
-                stopped
-                    .locations
-                    .iter()
-                    .filter(|(register, _)| !header.contains(register))
-                    .map(|(register, location)| (*register, scope.offset + *register, *location))
-                    .filter(|(_, physical, _)| !dead.contains(*physical))
-                    .map(|(register, physical, location)| {
-                        (register, place_of(location, physical, &mut number_of))
-                    }),
-            );
-            let retained = noted_word(graph, stopped.scope).map(|noted| {
-                let dead_retaining = unneeded(Some(stopped.scope));
+            // Those only a block naming them by reference still reads, found
+            // in the same walk: a scope has as many locations as registers.
+            let mut only_for_blocks: Vec<(u16, Location)> = Vec::new();
+            for (register, location) in &stopped.locations {
+                if header.contains(register) {
+                    continue;
+                }
+                let physical = scope.offset + *register;
+                if !dead.contains(physical) {
+                    let place = place_of(*location, physical, &mut number_of);
+                    registers.push((*register, place));
+                } else if let Some((_, dead_retaining)) = &retaining
+                    && !dead_retaining.contains(physical)
+                {
+                    only_for_blocks.push((physical, *location));
+                }
+            }
+            let retained = retaining.map(|(noted, dead_retaining)| {
                 // The arguments of the callee it waits for are its own
                 // registers as well.
                 let callee = depth.checked_sub(1).map(|within| &point.scopes[within]);
@@ -457,18 +464,15 @@ fn described_point(graph: &Graph, point: &InterruptPoint, delivered: Option<Resu
                         .iter()
                         .filter(move |(register, _)| *register < argument_count)
                         .map(|(register, location)| (callee.offset + *register, *location))
-                });
-                RetainedRegisters {
-                    noted,
-                    registers: stopped
-                        .locations
-                        .iter()
-                        .filter(|(register, _)| !header.contains(register))
-                        .map(|(register, location)| (scope.offset + *register, *location))
-                        .chain(shared)
                         .filter(|(physical, _)| {
                             dead.contains(*physical) && !dead_retaining.contains(*physical)
                         })
+                });
+                RetainedRegisters {
+                    noted,
+                    registers: only_for_blocks
+                        .into_iter()
+                        .chain(shared)
                         .map(|(physical, location)| {
                             let place = place_of(location, physical, &mut number_of);
                             (physical - scope.offset, place)
