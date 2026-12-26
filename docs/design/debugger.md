@@ -1283,10 +1283,10 @@ There the two lowerings differ, and the difference is accepted: the reference
 lowering's block reaches every variable by reference, so the returned frame
 keeps its registers and the stop shows the value.
 
-A debugger's restart of that frame begins the activation again, the same one,
-so where the frame stands no longer tells the evaluation a block made before
-the restart from the restarted run's: the debugger records every frame a stop
-restarts (`unwinding::RestartedFrames`), and a block whose lowering frame is
+A debugger's restart of the lowering frame begins its activation again, the
+same one, so where the frame stands no longer tells the evaluation a block
+made before the restart from the restarted run's: the debugger records every
+frame a stop restarts (`unwinding::RestartedFrames`), and a block whose lowering frame is
 one of them shows no such entry, whenever it was made. The record names the
 frame object, never the activation's offset, which a popped activation leaves
 for the next push (`r[vm.handle.activation-never-stored]`), and holds it in a
