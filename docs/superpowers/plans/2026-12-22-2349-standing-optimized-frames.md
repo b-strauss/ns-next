@@ -405,7 +405,12 @@ A reified frame switches only into a copy that tests the word; Task 22 lets ever
 
 ### Task 22: Optimized frames survive a collection
 
-One commit; between any two of its parts a collection would meet a frame nobody can read.
+Four commits, 22a to 22d, each a task of its own with its review (changed on 2026-12-26; it said one commit, since between two of its parts a collection would meet a frame nobody can read). What makes the cut possible: until Task 24 an optimized frame has the interpreter's layout, so today's full exit, which writes every frame of the stretch, stays for whatever a commit does not cover yet, and no commit leaves a frame its readers cannot read. That exit is not built for the purpose; each commit takes cases from it, and 22d removes what no case is left for. Nothing below changes in what is built.
+
+- **22a, a collection finds the frames standing.** *A poll is a call* and *The collector*, for a safepoint that does nothing but collect or move objects; every other request takes the full exit. A push refused because a safepoint is asked for, and an allocation that finds eden full, are such safepoints too. A full collection that frees code unlinks a body a frame stands in, and reclaims it when none does. Tests 1, 2, 3, 12, 13. `feat(jit): optimized frames survive a collection`.
+- **22b, code is left at the return, and moves under its frames.** `leave_at_return`, `LeavingFrame`, the exit stub's rebuilding with a result, *The compaction*, the stress mode LEAVE, and a reified frame let into a copy that does not test for its object. What is invalidated, retired or compacted at a safepoint is so with frames standing; when a leaving frame goes on in slower code, the frames below it take the full exit there. Tests 4 (by a retired and an invalidated copy), 6, 7, 10 (by the cut). `feat(jit): a frame of invalid code leaves at its return`.
+- **22c, every reader reads a standing frame.** An exit rebuilds the frame on top alone and its callers stand; so the interpreter runs above them, and every reader of report 3's table 2.5, *Before* an install, the debugger's writes and *A block made for a standing frame* come here. Tests 4 (by an install, a `become:` and a breakpoint), 5, 8, 9, 10 (by the unwinder), 11, 14, 15. `feat(runtime): the interpreter runs above standing optimized frames`.
+- **22d, what goes.** The list under *What goes*, with its trace events, tools, plugin, documents and rules; the switch at a loop's head gets a way of its own to the state the poll holds before `poll_restores` goes. `refactor(jit): no frame leaves its code for a poll`.
 
 **Files:**
 - Modify: `heap/walk.rs`, `heap.rs` (`trace_stack`, `forward_everything`), `heap/reclaim.rs`, `jit/{mod,stubs,macro_assembler,materialize,zone,cut}.rs`, `jit/optimizing/{emit,build}.rs`, `vm.rs` (`run_from`, `run_stretch`, `take_safepoint`), `interpreter/{safepoint,install,unwind}.rs`, `builtins/{reflection,activation}.rs`, every reader of report 3's table 2.5
@@ -470,8 +475,8 @@ The note on `lost_at_frame` stays. **Rules**, add: `r[vm.machine.eliminated-bloc
   11. `a_rebuilt_frame_fits_at_the_depth_limit`.
   12. `a_baseline_frame_stands_through_a_collection`.
   13. `a_dead_argument_is_dropped_when_its_frame_is_rebuilt`: an argument dead across the call, a scavenge under it, then a debugger attached and the frame shown; the same with an argument the sender still reads, which keeps its value.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement** in the order: return stub and polls, collector, leaving, readers, compaction, then what goes. The branch need not pass between them; the commit does.
-- [ ] **Step 4: Run** the suite; `codegen`; every stress mode, LEAVE among them. **Step 5: Commit:** `feat(jit): optimized frames survive a collection`.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement**, in the four commits above, each passing every gate.
+- [ ] **Step 4: Run** the suite; `codegen`; every stress mode, LEAVE among them from 22b on. **Step 5: Commit**, with the message of each part.
 
 ### Task 23: A callee without machine code leaves its caller standing
 
