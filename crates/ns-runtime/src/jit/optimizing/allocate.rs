@@ -19,10 +19,12 @@
 //! step and reused while no frame node or leaf call comes between, a
 //! constant, the receiver on its way to its `Copy` -- has no frame word to
 //! go to: in a graph that holds a `Float64` it goes to a raw slot of its
-//! own, a word of the raw area (`r[vm.machine.raw-area]`), which the
-//! collector never reads and needs not: such a value lives across no frame
-//! node, so no collection runs while it is there, and no description of an
-//! interrupt point names it. A graph without a `Float64` has no raw area
+//! own, a word of the raw area (`r[vm.machine.raw-area]`), and no
+//! description of an interrupt point names it, since such a value lives
+//! across no frame node. It may live across a poll or an allocation, at
+//! which the frame stands while a collection runs: a tagged one's slot is
+//! named there (`StandingValues`), and the collector reads no other word of
+//! the area. A graph without a `Float64` has no raw area
 //! (`allocate`), and none of those values but a constant or the receiver,
 //! each used at the very next node: never chosen while a bound value is.
 //! A `Copy` of a value in its frame word reloads it, so that the new

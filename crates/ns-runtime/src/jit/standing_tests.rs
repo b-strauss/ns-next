@@ -602,6 +602,64 @@ crate::for_each_lowering! {
     }
 }
 
+/// A loop of allocations at the bottom of a recursion.
+const A_DEEP_LOOP: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      down: depth count: count = (
+        | index ::= 0. last |
+        depth = 0 ifFalse: [^(self down: depth - 1 count: count) + 1].
+        [index < count] whileTrue: [
+          last:: Array new: 300.
+          index:: index + 1.
+        ].
+        ^0
+      )
+
+      public shallow: count = (
+        ^self down: 10 count: count
+      )
+
+      public deep: count = (
+        ^self down: 4000 count: count
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A mode that collects or moves has its turn as much rarer as each
+    /// costs more, the frames that stand counted: a loop at the bottom of a
+    /// deep recursion does not walk it at every other poll.
+    // spec: vm.machine.standing-frames
+    fn a_deep_stretch_spaces_the_collecting_modes_out(lowering) {
+        type Mode = (fn(&mut Interpreter), fn(&Interpreter) -> usize);
+        let modes: [Mode; 3] = [
+            (|run| run.set_stress_collect(true), Interpreter::stress_collections),
+            (|run| run.set_stress_scavenge(true), Interpreter::stress_scavenges),
+            (|run| run.set_stress_moves(true), |run| run.moves() as usize),
+        ];
+        // Another mode's stops, or every safepoint's exit, are others.
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        for (set, turns) in modes {
+            let mut subject = Subject::new(A_DEEP_LOOP, lowering, true);
+            subject.warm("shallow:", 10, 10);
+            assert_eq!(subject.send("deep:", 10).answer, 4_000);
+            set(&mut subject.interpreter);
+            let mut had = |selector, depth| {
+                let before = turns(&subject.interpreter);
+                let ran = subject.send(selector, 20_000);
+                assert_eq!(ran.answer, depth);
+                let stood = ran.stood.iter().map(Vec::len).max();
+                assert!(stood.is_some_and(|frames| frames as i64 >= depth), "{stood:?}");
+                turns(&subject.interpreter) - before
+            };
+            let (shallow, deep) = (had("shallow:", 10), had("deep:", 4_000));
+            assert!(deep > 0 && deep * 3 < shallow, "{deep} at depth, {shallow} without");
+        }
+    }
+}
+
 /// `work:` and `shared:` each call a method that fills eden once they have
 /// read their argument for the last time. Its sender passed `work:` one it
 /// needs no more; the value of an assignment is what `shared:`'s was passed.

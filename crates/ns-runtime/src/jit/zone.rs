@@ -5,9 +5,9 @@
 //!
 //! A compile that finds no room asks for a compaction and puts its body
 //! back to counting (`compile_into_slot`); the run loop's next safepoint
-//! serves the request (`Interpreter::safepoint`), where machine code is
-//! not running and so no return address into the zone exists: moving a
-//! body needs no walk of the compiled frames. The compaction marks the
+//! serves the request (`Interpreter::safepoint`), which no compiled frame
+//! stands through (`jit::standing`), so that no return address into the
+//! zone exists: moving a body needs no walk of the compiled frames. The compaction marks the
 //! bodies activations run, frees what is always freed and then the least
 //! used until a quarter of the bodies' room past the stubs is free, and
 //! at least what the compile that found no room needed, plans each

@@ -22,7 +22,7 @@ use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{StandingEntry, StandingFrames};
 use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, CodeId, Heap, Word};
-use crate::interpreter::{FeedbackBase, Mutator};
+use crate::interpreter::Mutator;
 
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::return_address_of;
@@ -85,7 +85,6 @@ struct NamedByFrames {
     /// The bodies they stand in, ascending, each once.
     bodies: Vec<BodyIndex>,
     codes: Vec<CodeId>,
-    feedback_bases: Vec<FeedbackBase>,
     guards: Vec<crate::mixin::DispatchId>,
     levels: Vec<crate::heap::ApplicationIndex>,
 }
@@ -483,9 +482,8 @@ fn mark_beyond_the_map(mutator: &Mutator<'_>, standing: &mut StandingFrames, fra
     }
 }
 
-/// Adds what `frame` names by number: its body, the ids and the feedback
-/// bases its code runs under, its inlined scopes' among them, and the guard
-/// and the level its header records.
+/// Adds what `frame` names by number: its body, the id its code runs under,
+/// and the guard and the level its header records.
 fn note_names(mutator: &mut Mutator<'_>, names: &mut NamedByFrames, frame: &Frame) {
     let body = &mutator.jit.bodies[frame.body as usize];
     let Some(code) = body.code.upgrade() else {
@@ -494,13 +492,6 @@ fn note_names(mutator: &mut Mutator<'_>, names: &mut NamedByFrames, frame: &Fram
     let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
     let argument_count = body.argument_count;
     names.bodies.push(frame.body);
-    names.feedback_bases.push(body.feedback_base);
-    if let Some(metadata) = &body.metadata {
-        let scopes = metadata.scopes.iter().flatten();
-        names
-            .feedback_bases
-            .extend(scopes.map(|scope| scope.feedback_base.get()));
-    }
     if code.addresses_own_slots {
         let header = frame.registers.header(argument_count);
         let (guard, level) = mutator.heap.walked_own_slot_ids(header);
@@ -846,17 +837,41 @@ fn unmade_words(copy: &OptimizedMetadata, point: &Point) -> Vec<u32> {
     words
 }
 
+/// How many words of the activation stack the stretch that stands lies on,
+/// past those of the frames below it: a collection reads it as it reads
+/// them, though the stack's top lies below it.
+#[cfg(debug_assertions)]
+pub(crate) fn words(mutator: &Mutator<'_>) -> usize {
+    let below = mutator.heap.activation_stack_top();
+    let innermost = mutator
+        .jit
+        .standing
+        .as_ref()
+        .and_then(|standing| below.register_at(standing.innermost));
+    innermost.map_or(0, |words| words as usize)
+}
+
 /// Adds what the frames that stand name by number to the roots a full
-/// collection reads off the stack (`Mutator::reclaim_ids`).
+/// collection reads off the stack (`Mutator::reclaim_ids`). The feedback
+/// bases, those of the bodies and of the scopes they inlined, are read off
+/// the bodies at each collection, since one that slides the ranges rewrites
+/// them there, and a debug build may make another at the same safepoint.
 pub(crate) fn roots_into(mutator: &Mutator<'_>, roots: &mut StackRoots) {
     let Some(standing) = &mutator.jit.standing else {
         return;
     };
     let names = &standing.names;
     roots.codes.extend_from_slice(&names.codes);
-    roots
-        .feedback_bases
-        .extend_from_slice(&names.feedback_bases);
+    for index in &names.bodies {
+        let body = &mutator.jit.bodies[*index as usize];
+        roots.feedback_bases.push(body.feedback_base);
+        if let Some(metadata) = &body.metadata {
+            let scopes = metadata.scopes.iter().flatten();
+            roots
+                .feedback_bases
+                .extend(scopes.map(|scope| scope.feedback_base.get()));
+        }
+    }
     roots.recorded_guards.extend_from_slice(&names.guards);
     roots.entered_levels.extend_from_slice(&names.levels);
 }

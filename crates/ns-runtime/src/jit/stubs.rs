@@ -220,10 +220,10 @@ impl BlockWord {
 /// in, past the block's named words: a word for each general-purpose
 /// register, by its number, then one for each float register, by its. The
 /// exit that rebuilds the frames reads a place a description says to be a
-/// register from there (`SavedRegisters`), and nothing else reads them:
-/// they are of the last exit alone, and a word among them that names an
-/// object is not traced, since no collection runs before the exit has read
-/// it.
+/// register from there (`SavedRegisters`) before anything can collect.
+/// Frames that stand through a collection go on with all of them, which the
+/// resume stub loads again, and those that hold a tagged value are roots of
+/// it (`standing::describe`). They are of the last exit alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SavedRegisters;
 

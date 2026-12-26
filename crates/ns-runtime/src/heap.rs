@@ -3019,6 +3019,9 @@ pub struct Heap<'gc> {
     scavenges: usize,
     scavenge_pause: std::time::Duration,
     longest_scavenge_pause: std::time::Duration,
+    /// What reading the frames that stand took (`jit::standing::describe`),
+    /// until the pause it belongs to is recorded.
+    description_time: std::time::Duration,
     /// The kernel-private `Activation` class, every frame object's class
     /// (`set_activation_class`). A handle the heap holds, so a collection
     /// marks it as a root and forwards it.
@@ -3646,6 +3649,7 @@ impl<'gc> Heap<'gc> {
             scavenges: 0,
             scavenge_pause: std::time::Duration::ZERO,
             longest_scavenge_pause: std::time::Duration::ZERO,
+            description_time: std::time::Duration::ZERO,
             activation_class: None,
             mixin_objects: Vec::new(),
             canonical_symbols: Vec::new(),
@@ -15400,6 +15404,7 @@ impl<'gc> Heap<'gc> {
     /// this only updates three fields, so neither costs anything per
     /// allocation or per instruction.
     pub(crate) fn record_collection(&mut self, pause: std::time::Duration) {
+        let pause = pause + std::mem::take(&mut self.description_time);
         self.collections += 1;
         self.total_pause += pause;
         self.longest_pause = self.longest_pause.max(pause);
@@ -15409,8 +15414,15 @@ impl<'gc> Heap<'gc> {
     /// as `record_collection` records a collection's; `Heap::scavenge`
     /// itself counts it, so a bare heap's scavenge is counted too.
     pub(crate) fn record_scavenge(&mut self, pause: std::time::Duration) {
+        let pause = pause + std::mem::take(&mut self.description_time);
         self.scavenge_pause += pause;
         self.longest_scavenge_pause = self.longest_scavenge_pause.max(pause);
+    }
+
+    /// Counts `time` towards the next pause recorded.
+    #[cfg(ns_jit)]
+    pub(crate) fn note_description(&mut self, time: std::time::Duration) {
+        self.description_time += time;
     }
 
     /// The collector's counts and pauses since the process started, plus the
@@ -16078,6 +16090,24 @@ mod tests {
         let class = named_class(&mut heap, "Activation");
         heap.set_activation_class(class);
         heap
+    }
+
+    /// The time the standing frames were read in belongs to the pause of the
+    /// one collection it was spent for.
+    #[cfg(ns_jit)]
+    #[test]
+    fn a_description_counts_towards_the_next_pause_alone() {
+        let seconds = std::time::Duration::from_secs;
+        let mut heap = Heap::new();
+        heap.note_description(seconds(3));
+        heap.record_scavenge(seconds(1));
+        heap.record_scavenge(seconds(1));
+        heap.note_description(seconds(5));
+        heap.record_collection(seconds(1));
+        let statistics = heap.collector_statistics();
+        assert_eq!(statistics.scavenge_pause, seconds(5));
+        assert_eq!(statistics.longest_scavenge_pause, seconds(4));
+        assert_eq!(statistics.longest_pause, seconds(6));
     }
 
     /// The marks tell an object made after them, young or old, from one

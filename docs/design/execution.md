@@ -15365,14 +15365,17 @@ withheld arming is one more entry of that list (`JitState::owed_after_exit`,
 its pop reads the frame's continuation word, as every pop does: the leaf
 wraps the frame's continuation in `Continuation::ArmingWithheld`, which
 `vm::finish` applies by making the arming again and then what it wraps. An
-exit takes the wrapper off, so that it lives only while one stretch runs,
-and no unwind, suspension, collection or image meets one. Whoever asks for
+exit takes the wrapper off, so that it lives only while one stretch lasts,
+and no unwind, suspension or image meets one; a collection the stretch stands
+through does, and traces what it wraps. Whoever asks for
 the continuation meanwhile -- a leaf, as the handler search's walk of the
 senders, or the exit itself before it settles, which asks whether a
 caller's copy takes the frames above it -- looks through it
 (`Heap::activation_settled_continuation`). An unwind past the frame, a
-safepoint with what it collects, moves or frees, and a non-local return out
-of the stretch each come after an exit; one the cut carries inside the
+safepoint the frames do not stand through, with what it moves or frees, and a
+non-local return out of the stretch each come after an exit; a collection they
+stand through leaves the entry frame, its code and the arming where they are;
+one the cut carries inside the
 stretch ends at the entry frame at the latest, whose return is the one
 above. No other return or exit tests anything for it.
 

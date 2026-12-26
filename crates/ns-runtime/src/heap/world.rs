@@ -364,6 +364,13 @@ impl World {
         self.mutator.heap.record_scavenge(start.elapsed());
     }
 
+    /// Counts the time the frames that stand were read in towards the pause
+    /// of the collection they were read for, the next one timed.
+    #[cfg(ns_jit)]
+    pub(crate) fn note_description(&mut self, time: std::time::Duration) {
+        self.mutator.heap.note_description(time);
+    }
+
     /// Halves the JIT's exit counts (`JitState::decay_exits`) after a
     /// scavenge or a full collection, the run's periodic events, and
     /// writes the cells that name the refusing stub afresh from their
@@ -519,8 +526,10 @@ impl World {
     /// back").
     fn shrink_committed_memory(&mut self) {
         let pairs = self.mutator.heap.shrink_pairs();
-        // First: it asserts that no machine code runs, whose frames would
-        // lie above the stack's top.
+        // First: it asserts that no entry into machine code is in progress.
+        // The frames of one that left them standing lie above the stack's
+        // top, which then gives nothing back (`Heap::shrink_reservations`),
+        // and in bodies the zone keeps.
         let bytes = self.mutator.jit.shrink_zone(pairs.code_zone, pairs.damped);
         self.mutator.heap.count_decommit(bytes);
         self.mutator.heap.shrink_reservations();

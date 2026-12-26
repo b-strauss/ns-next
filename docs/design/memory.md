@@ -1221,7 +1221,10 @@ every safepoint moves; above it, a safepoint moves once the safepoints since
 the last move reach the traced size over a budget of 250, rounded up
 (`Pacing::HEAP_WALK`, `StressMoves::due`, `interpreter/safepoint.rs`). That
 spends about 250 handle rewrites per safepoint on average above the floor,
-the size-proportional pacing a collector's allocation-driven trigger has. The
+the size-proportional pacing a collector's allocation-driven trigger has. Where
+compiled frames stand through the safepoint, the words they lie on are counted
+too, past the stack's top (`jit::standing::words`), for this mode, the collect
+and the scavenge stress mode, each of whose turns reads every such frame. The
 floor and the budget are two numbers because they decide two things: the
 shipped world alone traces about 1,000, so a floor at the budget's 1,000
 left almost no program within it -- measured over the 529 goldens that reach
@@ -3981,7 +3984,9 @@ A Cheney copy of the nursery's survivors (`heap/scavenge.rs`), as Spur's
   the plan).
 
 `World::scavenge` lends the heap and `StepRoots` side
-by side, and times the scavenge as `World::collect` times a collection;
+by side, and times the scavenge as `World::collect` times a collection. Where
+compiled frames stand through either, reading them by their maps comes before it
+(`jit::standing::describe`) and is counted towards its pause;
 `--collector-statistics` reports the scavenges and their pauses beside the
 full collections and the table collections ("The gates the collector
 needs").

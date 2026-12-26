@@ -3594,9 +3594,10 @@ impl MacroAssembler {
     }
 
     /// The raw area's word `slot` := the word in `source`: a value bound to no
-    /// frame register, kept in memory the collector never reads while no
-    /// register is free for it -- which it may be only because no collection
-    /// runs before it is loaded back (`allocate`'s "Where a value is").
+    /// frame register, kept there while no register is free for it. The
+    /// collector reads the word only where the code may stop with a tagged
+    /// value in it, which the exit there names (`allocate`'s "Where a value
+    /// is").
     /// `source` is kept; keeps the flags.
     #[cfg_attr(
         not(any(ns_jit, test)),

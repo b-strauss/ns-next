@@ -6974,8 +6974,9 @@ fn entry_frame_is_held(mutator: &Mutator<'_>, frame_address: u64) -> bool {
 /// are made there anyway, so that no other return or exit pays for a frame
 /// that is held, and none has to be known as held when it is entered: a
 /// cut inside the stretch ends at the entry frame at the latest, and
-/// whatever unwinds past it, collects, moves the code or frees it comes
-/// after an exit.
+/// whatever unwinds past it, moves the code or frees it comes after an
+/// exit. A collection the stretch stands through leaves its frames, their
+/// code and what is owed where they are, and the stretch ends later.
 #[cfg(ns_jit)]
 #[cold]
 fn withhold_until_the_stretch_ends(mutator: &mut Mutator<'_>, code: &CompiledCode) {

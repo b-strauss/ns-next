@@ -195,7 +195,12 @@ impl Interpreter {
         self.flush_trace();
         #[cfg(debug_assertions)]
         let (moves, collects, scavenges) = {
-            let traced_size = self.world.traced_size();
+            // Each walks the stretch as well, whose words the traced size
+            // does not count, since the stack's top lies below it: without
+            // them a mode would take a deep recursion for a small program,
+            // and have its turn at nearly every push of it.
+            let traced_size = self.world.traced_size()
+                + self.enter(|mutator| crate::jit::standing::words(mutator));
             let stress = &mut self.stress;
             (
                 stress
@@ -220,7 +225,9 @@ impl Interpreter {
             || self.world.collection_requested()
             || self.world.scavenge_requested()
         {
+            let start = std::time::Instant::now();
             self.enter(crate::jit::standing::describe);
+            self.world.note_description(start.elapsed());
         }
         self.world.rotate_deoptimization_countdown();
         #[cfg(debug_assertions)]
