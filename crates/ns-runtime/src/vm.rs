@@ -19,16 +19,19 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal,
 };
+use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
 use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
-use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
+use crate::interpreter::instantiate::{
+    FeedbackSlot, initialize_checked_slot, non_value_slot_error,
+};
 use crate::interpreter::literals::{
-    BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
-    unbuilt_error, unresolved_identifier_error,
+    body_too_large_error, literal_object, made_once, make_literal, unbuilt_error,
+    unresolved_identifier_error,
 };
 use crate::interpreter::locals::{
     check_own_slots, filled_own_slot, load_own_slot, load_vector, read_local, read_outer_local,
@@ -261,7 +264,7 @@ impl RunMode for Counting {
 /// Nothing resumes a raising activation, since an `Error` is not resumable
 /// and a handler's `retry` or `return:` pops it, but it stays on the stack
 /// below the error's `signal` while the handler runs, and a collection
-/// meanwhile nils its registers as of the instruction its header stores
+/// meanwhile drops its registers as of the instruction its header stores
 /// (`Heap::trace_stack`): as of an earlier send, the registers that send's
 /// callee covered and the frame wrote before it would be kept as live,
 /// and whatever the callee left in them with them. Nothing reads
@@ -283,7 +286,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     let (floor, frame, counting) = interpreter.enter_in_run(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
         (
-            mutator.heap.activation_position(base),
+            mutator.heap.position_of(base),
             frame,
             mutator.jit.profile.is_some(),
         )
@@ -313,7 +316,11 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
 /// Out of line and cold: only a profiled run runs it.
 #[cold]
 #[inline(never)]
-fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usize) -> HostResult {
+fn run_counting(
+    interpreter: &mut Interpreter,
+    frame: FrameRegisters,
+    floor: StackPosition,
+) -> HostResult {
     run_from::<Counting>(interpreter, frame, floor)
 }
 
@@ -323,7 +330,7 @@ fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usi
 fn run_from<Mode: RunMode>(
     interpreter: &mut Interpreter,
     mut frame: FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> HostResult {
     // The base activation is a push too, the host's, so the JIT counts its
     // entry and runs its machine code as the stretch does for a push of
@@ -378,7 +385,7 @@ fn run_from<Mode: RunMode>(
 fn run_checked(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> AfterSafepoint {
     let mut arrival = None;
     loop {
@@ -432,7 +439,7 @@ enum AfterSafepoint {
 fn take_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
 ) -> AfterSafepoint {
     match served_safepoint(interpreter, frame, floor, at_loop_head) {
@@ -446,7 +453,7 @@ fn take_safepoint(
 fn served_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     mut at_loop_head: bool,
 ) -> (AfterSafepoint, bool) {
     loop {
@@ -468,7 +475,7 @@ fn served_safepoint(
 fn safepoint_once(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
 ) -> Option<AfterSafepoint> {
     let after = match interpreter.safepoint(floor) {
@@ -617,7 +624,7 @@ fn after_safepoint(
 fn unwind_at_safepoint<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     signal: Signal<'gc>,
 ) -> Option<HostResult> {
     let mut handoff = Handoff {
@@ -673,7 +680,7 @@ fn unwind_at_safepoint<'gc>(
 fn run_stretch<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     arrival: &mut Option<Arrival>,
 ) -> Leave {
     let mut activation = frame.activation;
@@ -2123,7 +2130,7 @@ fn run_wide<'gc, Mode: RunMode>(
     register_base: RegisterBase,
     program_counter: usize,
     feedback_base: FeedbackBase,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> WideOutcome {
     let transfer = match instruction {
@@ -2530,7 +2537,7 @@ fn run_wide<'gc, Mode: RunMode>(
 /// evaluation, which makes it afresh and fills no row; every other literal
 /// made by `make_value`.
 #[inline(always)]
-pub(crate) fn load_literal_into<'gc>(
+fn load_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2553,7 +2560,7 @@ pub(crate) fn load_literal_into<'gc>(
 /// body: its row is past the narrow literals' (`EncodedBody::literal_row`),
 /// and a literal no row holds -- one an opcode of its own loads, for a
 /// destination past a narrow register -- is made by `make_value`.
-pub(crate) fn load_wide_literal_into<'gc>(
+fn load_wide_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2593,7 +2600,7 @@ fn load_self_into(
 }
 
 #[inline(always)]
-pub(crate) fn load_enclosing_object_into(
+fn load_enclosing_object_into(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2664,7 +2671,7 @@ fn send_mirror<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     destination: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Option<Transfer> {
     let mirror = mutator.heap.register(register_base, mirror_register);
@@ -2807,11 +2814,9 @@ pub(crate) fn load_vector_into<'gc>(
 /// `own_index` is relative to the executing mixin's own slots; the
 /// activation's slot base, that of the application it was entered at
 /// (`Heap::activation_slot_base`), turns it into this instance's absolute
-/// field index. Machine code's generic leaf runs it for an `InitializeSlot`
-/// whose value §3.1.1's check must look at (`jit::leaves`), so the two
-/// cannot drift.
+/// field index.
 #[inline(always)]
-pub(crate) fn initialize_slot<'gc>(
+fn initialize_slot<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2820,18 +2825,27 @@ pub(crate) fn initialize_slot<'gc>(
 ) -> Result<(), Signal<'gc>> {
     check_own_slots(mutator, activation)?;
     let value = mutator.heap.register(register_base, source);
+    store_initial_value(mutator, activation, own_index, value)
+}
+
+/// `initialize_slot` of `value` once the receiver is known to have the
+/// slot. §3.1.1's rule about what a value's slot may hold is decided in
+/// `interpreter/`, as every error is; this only calls it.
+#[inline(always)]
+fn store_initial_value<'gc>(
+    mutator: &mut Mutator<'gc>,
+    activation: ActivationReference,
+    own_index: u32,
+    value: Value<'gc>,
+) -> Result<(), Signal<'gc>> {
     let receiver = mutator.heap.activation_receiver(activation);
     let base = mutator.heap.activation_slot_base(activation);
-    // §3.1.1's rule about what a value's slot may hold is decided in
-    // `interpreter/`, as every error is; this only calls it.
-    check_value_slot(mutator, activation, receiver, own_index as usize, value)?;
-    store_instance_field(
-        &mut mutator.heap,
-        receiver,
-        base + own_index as usize,
-        value,
-    );
-    Ok(())
+    let own_index = own_index as usize;
+    initialize_checked_slot(mutator, receiver, base + own_index, value).map_err(|class| {
+        Signal::Error(non_value_slot_error(
+            mutator, activation, class, receiver, own_index, value,
+        ))
+    })
 }
 
 #[inline(always)]
@@ -2840,7 +2854,7 @@ fn return_from(
     activation: ActivationReference,
     register_base: RegisterBase,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -2854,7 +2868,7 @@ fn non_local_return(
     register_base: RegisterBase,
     program_counter: usize,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -3020,7 +3034,7 @@ fn send<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3065,7 +3079,7 @@ fn invoke<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3095,7 +3109,7 @@ fn deliver<'gc, Mode: RunMode>(
     decided: Result<Step<'gc>, Signal<'gc>>,
     send_arguments: Arguments<'_, 'gc>,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match decided {
@@ -3177,7 +3191,7 @@ fn finish<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let popped = mutator.heap.pop_activation(activation);
@@ -3196,7 +3210,7 @@ fn apply_continuation<'gc>(
     then: Continuation<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = match then {
@@ -3277,7 +3291,7 @@ fn return_to_suspended<'gc>(
     suspended: ReturnToSuspended<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ReturnToSuspended { sender, then } = suspended;
@@ -3297,7 +3311,7 @@ fn arming_withheld<'gc>(
     withheld: ArmingWithheld<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ArmingWithheld { code, then } = withheld;
@@ -3357,22 +3371,23 @@ enum Switched {
 
 /// The loop's way into machine code at a switch to `activation`, which runs
 /// `code` from `program_counter`, as it `arrives` there: a push -- the JIT
-/// counts the body's entry and runs its machine code, if any
-/// (`jit::entered`) -- a frame returned to that stopped in machine code
-/// (`jit::resumed`), or an interpreted backward jump to the loop's head
-/// (`jit::at_back_edge`), which goes on interpreted there when the body has
-/// no machine code to switch to. When the machine code returns the frame it
-/// was entered at, the frame is finished here as a return the loop ran is
-/// (`finish`), and the frame that switches to, if it is one machine code
-/// takes again, is entered in turn: a loop, never a recursion, however many
-/// frames an exit materialized. Out of line, so that a switch to a frame
-/// without machine code pays only the tests before the call.
+/// counts the body's entry and runs its machine code, if any (`jit::entered`)
+/// -- a frame returned to that stopped in machine code (`jit::resumed`), or
+/// an interpreted backward jump to the loop's head (`jit::at_back_edge`),
+/// which goes on interpreted there when the body has no machine code to
+/// switch to. When the machine code returns the frame it was entered at, the
+/// frame is popped here by what was taken of it before the entry
+/// (`Heap::pop_returned`) and its continuation applied
+/// (`apply_continuation`), and the frame that switches to, if it is one
+/// machine code takes again, is entered in turn: a loop, never a recursion,
+/// however many frames an exit materialized. Out of line, so that a switch to
+/// a frame without machine code pays only the tests before the call.
 #[cold]
 #[inline(never)]
 fn machine_code_switch<'gc>(
     mutator: &mut Mutator<'gc>,
     handoff: &mut Handoff,
-    floor: usize,
+    floor: StackPosition,
     mut activation: ActivationReference,
     mut code: Rc<CompiledCode>,
     mut program_counter: usize,
@@ -3397,12 +3412,7 @@ fn machine_code_switch<'gc>(
                     arrived_at,
                     floor,
                 ) {
-                    // The frame entered: its own, or a caller's whose
-                    // optimized copy took the activations above it in.
-                    Some((entered, resumption)) => {
-                        activation = entered;
-                        resumption
-                    }
+                    Some(resumption) => resumption,
                     None => Resumption::Interpreted {
                         activation,
                         program_counter: arrived_at,
@@ -3433,19 +3443,16 @@ fn machine_code_switch<'gc>(
                 ));
             }
             Resumption::Returned { value } => {
-                // Every return machine code makes divorces a reified frame
-                // itself, so that a frame it returns from anywhere -- a
-                // called one, which no run loop pops, among them -- is
-                // divorced as the interpreter's pop divorces it. Held here
-                // for the frame the run loop entered machine code at, and
-                // in `jit::call_through` for one an interpreter's send
-                // called.
-                debug_assert!(
-                    mutator.heap.activation_reified(activation).is_none(),
-                    "internal: machine code returned from a frame it left reified"
-                );
+                mutator.jit.count_returned(|counts| match arrives {
+                    Arrival::Pushed => &mut counts.at_a_push,
+                    Arrival::ReturnedTo => &mut counts.after_a_send,
+                    Arrival::BackEdge => &mut counts.at_a_loop_head,
+                    Arrival::AtPoll => &mut counts.at_a_poll,
+                });
                 let value = mutator.heap.machine_value(value);
-                match finish(mutator, activation, value, floor, handoff) {
+                let popped = mutator.heap.pop_returned();
+                let (then, counted) = (popped.then, popped.counted);
+                match apply_continuation(mutator, then, counted, value, floor, handoff) {
                     Transfer::Switched => {
                         activation = handoff.activation;
                         code = handoff
@@ -3498,7 +3505,11 @@ fn machine_code_switch<'gc>(
 /// instruction again interpreted, as it met the future. A breakpoint at
 /// the instruction lets it past again, since it went past it once
 /// (`interpreter::breakpoint::reexecuting`).
-fn reexecute<'gc>(mutator: &mut Mutator<'gc>, floor: usize, handoff: &mut Handoff) -> Transfer {
+fn reexecute<'gc>(
+    mutator: &mut Mutator<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
     if mutator.heap.activation_stack_top() == floor {
         let error = crate::interpreter::future::host_passed_a_future();
         return handoff.exit(mutator.to_host(Err(error)));
@@ -3521,13 +3532,14 @@ fn reexecute<'gc>(mutator: &mut Mutator<'gc>, floor: usize, handoff: &mut Handof
 
 /// `AllocateInstance`: a fresh instance of the factory's receiver.
 #[inline(never)]
-pub(crate) fn allocate_instance_into<'gc>(
+fn allocate_instance_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
     destination: u16,
 ) -> Result<(), Signal<'gc>> {
-    let instance = mutator.allocate_instance(activation)?;
+    let receiver = mutator.heap.activation_receiver(activation);
+    let instance = mutator.allocate_instance(receiver)?;
     mutator
         .heap
         .set_register(register_base, destination, instance);
@@ -3559,7 +3571,7 @@ fn initialize_instance<Mode: RunMode>(
     argument_count: u16,
     instance: u16,
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let instance = mutator.heap.register(sender.register_base, instance);
@@ -3575,7 +3587,8 @@ fn initialize_instance<Mode: RunMode>(
         handoff,
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
-            mutator.initialize_instance(sender.activation, instance, arguments, slot)
+            let receiver = mutator.heap.activation_receiver(sender.activation);
+            mutator.initialize_instance(receiver, instance, arguments.len(), slot)
         },
     )
 }
@@ -3595,7 +3608,7 @@ fn initialize_superclass<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3619,10 +3632,12 @@ fn initialize_superclass<Mode: RunMode>(
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
             mutator.decide_superclass_initializer_cached(
-                sender.activation,
+                mutator
+                    .heap
+                    .activation_receiver_and_current_class(sender.activation),
                 steps,
                 selector,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },
@@ -3643,7 +3658,7 @@ fn initialize_applied_level<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3667,9 +3682,11 @@ fn initialize_applied_level<Mode: RunMode>(
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
             mutator.decide_applied_level_initializer_cached(
-                sender.activation,
+                mutator
+                    .heap
+                    .activation_receiver_and_current_class(sender.activation),
                 steps,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },
@@ -3700,7 +3717,7 @@ fn initialize_slot_refused<'gc>(
     source: u16,
     own_index: u32,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     // A receiver that no longer has the slot is refused whatever the
@@ -3714,18 +3731,8 @@ fn initialize_slot_refused<'gc>(
     match value_for_a_value_slot(mutator, value) {
         None => raise(mutator, program_counter, signal, floor, handoff),
         Some(Resolution::Value(resolved)) => {
-            let receiver = mutator.heap.activation_receiver(activation);
-            let base = mutator.heap.activation_slot_base(activation);
-            match check_value_slot(mutator, activation, receiver, own_index as usize, resolved) {
-                Ok(()) => {
-                    store_instance_field(
-                        &mut mutator.heap,
-                        receiver,
-                        base + own_index as usize,
-                        resolved,
-                    );
-                    Transfer::Next
-                }
+            match store_initial_value(mutator, activation, own_index, resolved) {
+                Ok(()) => Transfer::Next,
                 Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
             }
         }
@@ -3747,7 +3754,7 @@ fn simultaneous_clause_instruction<'gc, Mode: RunMode>(
     activation: ActivationReference,
     program_counter: usize,
     slot: CompactInstruction,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> OutOfLine {
     let transfer = match slot {
@@ -3834,7 +3841,7 @@ fn make_future<'gc>(
     program_counter: usize,
     destination: u16,
     closure: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match make_future_into(mutator, activation, destination, closure) {
@@ -3843,29 +3850,34 @@ fn make_future<'gc>(
     }
 }
 
-/// `MakeFuture`'s effect, shared with machine code's generic leaf
-/// (`jit::leaves`), which makes a future the inline bump does not: the
-/// future of the closure in `closure` into `destination`, or the error of
-/// an operand that is no closure, before anything is written.
-pub(crate) fn make_future_into<'gc>(
+/// `MakeFuture`'s effect: the future of the closure in `closure` into
+/// `destination`, or the error of an operand that is no closure, before
+/// anything is written.
+fn make_future_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     destination: u16,
     closure: u16,
 ) -> Result<(), Signal<'gc>> {
     let operand = read_local(&mutator.heap, activation, closure);
-    let closure = match operand.as_object() {
-        Some(object) if mutator.heap.is_closure(object) => object,
-        _ => return Err(not_a_closure(operand)),
-    };
-    let future = mutator.new_future(closure);
-    write_local(
-        &mut mutator.heap,
-        activation,
-        destination,
-        Value::object(future),
-    );
+    let future = future_of(mutator, operand)?;
+    write_local(&mut mutator.heap, activation, destination, future);
     Ok(())
+}
+
+/// The future `MakeFuture` makes of its operand, or the error of one that
+/// is no closure: shared with machine code's generic leaf (`jit::leaves`),
+/// which makes a future the inline bump does not.
+pub(crate) fn future_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    operand: Value<'gc>,
+) -> Result<Value<'gc>, Signal<'gc>> {
+    match operand.as_object() {
+        Some(object) if mutator.heap.is_closure(object) => {
+            Ok(Value::object(mutator.new_future(object)))
+        }
+        _ => Err(not_a_closure(operand)),
+    }
 }
 
 /// `ResolveFuture`: the value `source` holds, seen through a future:
@@ -3880,7 +3892,7 @@ fn resolve_future<'gc, Mode: RunMode>(
     program_counter: usize,
     destination: u16,
     source: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = read_local(&mutator.heap, activation, source);
@@ -3913,7 +3925,7 @@ fn load_own_slot_into<'gc>(
     program_counter: usize,
     destination: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match load_own_slot(mutator, activation, own_index) {
@@ -3934,7 +3946,7 @@ fn initialize_slot_provisionally<'gc, Mode: RunMode>(
     program_counter: usize,
     source: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     if Mode::CHECKED
@@ -3969,7 +3981,7 @@ fn force_and_reexecute<'gc>(
     activation: ActivationReference,
     program_counter: usize,
     step: Step<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -3994,7 +4006,7 @@ fn raise<'gc>(
     mutator: &mut Mutator<'gc>,
     program_counter: usize,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     handoff.program_counter = program_counter;
@@ -4006,7 +4018,7 @@ fn raise<'gc>(
 fn raise_from_handoff<'gc>(
     mutator: &mut Mutator<'gc>,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -4029,7 +4041,7 @@ fn raise_from_handoff<'gc>(
 fn unwind<'gc>(
     mutator: &mut Mutator<'gc>,
     mut signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     loop {
@@ -4169,14 +4181,8 @@ fn make_value<'gc>(
         }
         Literal::BodyTooLarge(limit) => {
             let receiver = mutator.heap.activation_receiver(activation);
-            // The activation of an inlined block a leaf runs in names no
-            // closure yet: a block's body is named without it.
-            let named = if mutator.heap.activation_runs_a_block(activation) {
-                BLOCK_BODY
-            } else {
-                body_named(mutator.heap.activation_kind(activation))
-            };
-            return Err(body_too_large_error_named(named, receiver, *limit));
+            let kind = mutator.heap.activation_kind(activation);
+            return Err(body_too_large_error(kind, receiver, *limit));
         }
         Literal::Unbuilt(unbuilt) => {
             let receiver = mutator.heap.activation_receiver(activation);

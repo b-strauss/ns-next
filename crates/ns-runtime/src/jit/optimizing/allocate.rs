@@ -33,22 +33,25 @@
 //! does not hold its value yet is stored (`DirtyPoint`), so that the frame
 //! is the interpreter's (decision 2); a back edge's poll records the same
 //! stores for its cold path alone ("A poll writes nothing back",
-//! `execution.md`, "Safepoints and the depth limit"), and so does a trap,
-//! where a guard fails (`PointKind::Trap`); a way into a merge
-//! stores each binding the merge does not carry on. A store left out would
-//! leave a word the collector traces other than the interpreter's -- an
-//! object kept alive that a `WeakArray` would show gone.
+//! `execution.md`, "Safepoints and the depth limit"). A trap, where a guard
+//! fails (`PointKind::Trap`), stores nothing: its description says which
+//! machine register holds a value its frame word does not, and the exit
+//! reads it there. A way into a merge stores each binding the merge does not
+//! carry on. A store left out would leave a word the collector traces other
+//! than the interpreter's -- an object kept alive that a `WeakArray` would show
+//! gone.
 //!
 //! **A `Float64`** (`r[vm.machine.raw-area]`). A raw double never lies in
 //! a frame word: it is in one of `Roles::float_allocatable`, or in its
-//! raw slot, a word of the frame's raw area on the native stack, which
+//! raw slot, a word of the frame's raw area past its registers, which
 //! the collector never reads. A value gets its slot the first time it is
 //! stored, one no value it is live beside holds -- a phi's none a value
 //! live where its merge's ways leave holds either. It is stored where its
 //! register would not keep it -- before a frame node it lives past, and
 //! for every register bound to it at an interrupt point, whose
-//! description names it by the slot (`DirtyPoint::raw_stores`; a trap's
-//! and a poll's on their ways out alone) -- before a leaf call that
+//! description names it by the slot (`DirtyPoint::raw_stores`; a poll's
+//! on its way out alone), but for a trap's, which names the float register
+//! of one its slot does not hold -- before a leaf call that
 //! clobbers its register with no survivor free, and on the way into a
 //! merge, whose top finds every `Float64` in its slot; it is loaded back
 //! where a node reads it. No frame word is ever stored from a float
@@ -101,6 +104,9 @@ pub(crate) enum Location {
     /// holds, unless it holds the mark, where the value has none and is
     /// in this raw slot (`r[vm.machine.float-shadow]`).
     ShadowOrRawSlot(u16),
+    /// `ShadowOrRawSlot` for a value that is in this float register, at a
+    /// trap, which stores nothing on its way out.
+    ShadowOrFloatRegister(FloatRegister),
     /// The frame word of every bytecode register bound to the value.
     FrameWord,
     /// A block the compile never creates, which an exit that finds it
@@ -250,30 +256,54 @@ pub(crate) enum PointKind {
     Poll,
     /// A trap: the failure of the integer fast path at this index of
     /// the block's nodes, or, for `None`, of the block's end
-    /// (`Graph::end_trap`). Its write-back, like a poll's, lies on its
-    /// way out alone.
+    /// (`Graph::end_trap`). It writes nothing back: the exit reads every
+    /// value where the trap left it, in a machine register as well.
     Trap { node: Option<usize> },
 }
 
-/// The write-back an interrupt point owes the frame: every binding whose
-/// frame word does not hold its value there.
+/// Where an interrupt point finds the double of a `Float64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoubleAt {
+    /// In its raw slot.
+    Slot(u16),
+    /// In a float register, at a trap alone, whose exit reads it there.
+    Register(FloatRegister),
+}
+
+/// What an interrupt point's frame words do not hold: every binding whose
+/// frame word does not hold its value there. A frame node and a poll
+/// store it before the point; a trap stores nothing, and its description
+/// says in which register the value is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirtyPoint {
     pub(crate) position: u32,
     pub(crate) block: BlockId,
     pub(crate) kind: PointKind,
-    /// Each register to store, its value and where the value is.
+    /// Each register whose word does not hold its value, the value and
+    /// where it is.
     pub(crate) stores: Vec<(u16, ValueId, Location)>,
     /// Each `Float64` to store into its raw slot there: the value, the
     /// float register it is in and its slot. A frame node's are stored
-    /// before it, a trap's and a poll's on their ways out alone.
+    /// before it, a poll's on its way out alone, and a trap has none.
     pub(crate) raw_stores: Vec<(ValueId, FloatRegister, u16)>,
     /// Each register bound to a `Float64` whose frame word does not hold
-    /// its shadow for certain there, its value, the raw slot that holds
-    /// the value, and whether the word holds the shadow or the mark: what
-    /// the metadata describes as the register's raw slot, or as its
-    /// shadow unless the word holds the mark.
-    pub(crate) raw_registers: Vec<(u16, ValueId, u16, bool)>,
+    /// its shadow for certain there, its value, where the double is, and
+    /// whether the word holds the shadow or the mark: what the metadata
+    /// describes as that place, or as its shadow unless the word holds the
+    /// mark. One value is in one place, however many registers it is
+    /// bound to.
+    pub(crate) raw_registers: Vec<(u16, ValueId, DoubleAt, bool)>,
+}
+
+impl DirtyPoint {
+    /// The registers whose values the point leaves where they are: a
+    /// trap's, every other point storing them into their frame words.
+    pub(crate) fn left_in_registers(&self) -> &[(u16, ValueId, Location)] {
+        match self.kind {
+            PointKind::Trap { .. } => &self.stores,
+            PointKind::Frame { .. } | PointKind::Poll => &[],
+        }
+    }
 }
 
 /// Where every value is at every position, and the moves and stores the
@@ -301,9 +331,7 @@ pub(crate) struct Allocation {
     /// register (`Location::RawSlot`), by its id, `None` for a value never
     /// stored.
     pub(crate) raw_slot_of: Vec<Option<u16>>,
-    /// The raw area's size in words: one past the highest slot, rounded
-    /// up to an even count, so that the native stack stays aligned to 16
-    /// bytes below it.
+    /// The raw area's size in words: one past the highest slot.
     pub(crate) raw_slots: u16,
     /// Each back edge's poll, by its position: every value live there, as
     /// a frame going back into the code at the poll after its safepoint
@@ -396,6 +424,20 @@ impl Allocation {
         records[before - 1].1
     }
 
+    /// The machine register that holds `value` at `position`, if one does:
+    /// none past the value's last range, where another value may be in the
+    /// register it was in, so that a frame node's read of a value its frame
+    /// word holds asks here before it reads the register instead.
+    pub(crate) fn register_holding(&self, value: ValueId, position: u32) -> Option<Register> {
+        let live = self.ranges[value.index()]
+            .iter()
+            .any(|(start, end)| *start <= position && position < *end);
+        match live.then(|| self.location_of(value, position)) {
+            Some(Location::Register(register)) => Some(register),
+            _ => None,
+        }
+    }
+
     /// How many values live at `position` are in their frame words.
     #[cfg(test)]
     pub(crate) fn in_frame_word_at(&self, position: u32) -> usize {
@@ -433,7 +475,8 @@ impl Allocation {
                     | Location::EliminatedBlock(_)
                     | Location::FloatRegister(_)
                     | Location::RawSlot(_)
-                    | Location::ShadowOrRawSlot(_) => {}
+                    | Location::ShadowOrRawSlot(_)
+                    | Location::ShadowOrFloatRegister(_) => {}
                 }
             }
         }
@@ -525,7 +568,8 @@ impl Allocation {
                             Location::FrameWord
                             | Location::EliminatedBlock(_)
                             | Location::RawSlot(_)
-                            | Location::ShadowOrRawSlot(_),
+                            | Location::ShadowOrRawSlot(_)
+                            | Location::ShadowOrFloatRegister(_),
                         ) => {}
                         None => {
                             unplaced.insert(value);
@@ -626,7 +670,7 @@ fn allocate_with<const FLOATS: bool>(
     );
     let used = u16::try_from(allocator.slot_users.len())
         .expect("internal: a raw area's slots are counted in 16 bits");
-    allocator.allocation.raw_slots = used.next_multiple_of(2);
+    allocator.allocation.raw_slots = used;
     allocator.allocation
 }
 
@@ -1018,7 +1062,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                     Location::EliminatedBlock(_)
                     | Location::FloatRegister(_)
                     | Location::RawSlot(_)
-                    | Location::ShadowOrRawSlot(_),
+                    | Location::ShadowOrRawSlot(_)
+                    | Location::ShadowOrFloatRegister(_),
                 )
                 | None => {
                     panic!("internal: a value live into a merge is placed on every way in")
@@ -1198,7 +1243,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
                 | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_),
+                | Location::ShadowOrRawSlot(_)
+                | Location::ShadowOrFloatRegister(_),
             )
             | None => {
                 panic!("internal: {value:?} is used where it is not placed")
@@ -1250,6 +1296,21 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             .collect()
     }
 
+    /// Records the trap at `position` of `block`, at its node `node` or at
+    /// its end: what no frame word holds there, and where it is.
+    fn trap_point(&mut self, position: u32, block: BlockId, node: Option<usize>) {
+        let stores = self.dirty_stores();
+        let raw_registers = self.raw_registers(true);
+        self.allocation.dirty_at.push(DirtyPoint {
+            position,
+            block,
+            kind: PointKind::Trap { node },
+            stores,
+            raw_stores: Vec::new(),
+            raw_registers,
+        });
+    }
+
     /// Every value live at a poll, here, where it is and the registers
     /// bound to it (`PolledValue`).
     fn polled_values(&self, block: BlockId) -> Vec<PolledValue> {
@@ -1294,7 +1355,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                         | Location::EliminatedBlock(_)
                         | Location::FloatRegister(_)
                         | Location::RawSlot(_)
-                        | Location::ShadowOrRawSlot(_) => None,
+                        | Location::ShadowOrRawSlot(_)
+                        | Location::ShadowOrFloatRegister(_) => None,
                     },
                     float: match location {
                         Location::FloatRegister(register) => Some(*register),
@@ -1366,8 +1428,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// `Float64` in a float register that a register is bound to, or that
     /// `lives_past` says lives past the point, and that its slot does not
     /// hold yet. `inline` stores precede the point -- a frame node's --
-    /// and so leave the values in their slots; a trap's or a poll's lie on
-    /// its way out alone.
+    /// and so leave the values in their slots; a poll's lie on its way out
+    /// alone.
     fn raw_stores(
         &mut self,
         inline: bool,
@@ -1427,16 +1489,17 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     }
 
     /// Each register bound to a `Float64` whose frame word does not hold
-    /// its shadow for certain, with the value, its raw slot, which the
-    /// point's raw stores have filled (`raw_stores`), and whether the word
-    /// holds the shadow or the mark.
+    /// its shadow for certain, with the value, where its double is, and
+    /// whether the word holds the shadow or the mark. The double is in its
+    /// raw slot, which the point's raw stores have filled (`raw_stores`),
+    /// but at a trap (`at_trap`) in its float register where no store has.
     ///
     /// A register that holds the shadow of a value another register
     /// holds nothing of, or the shadow or the mark, is described among
     /// them, as holding the shadow or the mark: the exit finds the shadow
     /// there and gives it to the others rather than box the value again
-    /// (`materialize_floats`; `r[vm.machine.float-shadow]`).
-    fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16, bool)> {
+    /// (`materialize::rebuild`; `r[vm.machine.float-shadow]`).
+    fn raw_registers(&mut self, at_trap: bool) -> Vec<(u16, ValueId, DoubleAt, bool)> {
         // Allocated over no float register: no binding is a `Float64`'s.
         if !FLOATS {
             return Vec::new();
@@ -1483,11 +1546,18 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         bound
             .into_iter()
             .map(|(register, value, shadow_or_mark)| {
-                assert!(
-                    self.state.placed.contains_key(&value),
-                    "internal: a Float64 bound to a register is placed"
-                );
-                (register, value, self.slot_for(value), shadow_or_mark)
+                let Some(location) = self.state.placed.get(&value).copied() else {
+                    panic!("internal: a Float64 bound to a register is placed");
+                };
+                let double = match location {
+                    Location::FloatRegister(register)
+                        if at_trap && !self.state.in_slot.contains(&value) =>
+                    {
+                        DoubleAt::Register(register)
+                    }
+                    _ => DoubleAt::Slot(self.slot_for(value)),
+                };
+                (register, value, double, shadow_or_mark)
             })
             .collect()
     }
@@ -1741,7 +1811,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             // that lives past it, into its raw slot before it: the
             // instruction may clobber every float register.
             let raw_stores = self.raw_stores(true, |value| intervals.live_at(value, definition));
-            let raw_registers = self.raw_registers();
+            let raw_registers = self.raw_registers(false);
             self.allocation.dirty_at.push(DirtyPoint {
                 position: use_position,
                 block,
@@ -1781,9 +1851,9 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 self.record(value, definition, Location::RawSlot(slot));
             }
             bind(graph, &mut self.state.bindings, node);
-            // The pre-pass nils only registers no instruction reads before
-            // it writes them, and a value the code reads on is read through
-            // a register bound to it: so the shadow a register drops at
+            // The shadow is lost only in registers nothing reads before it
+            // writes them, and a value the code reads on is read through a
+            // register bound to it: so the shadow a register drops at
             // the node is one another register keeps (`liveness::bind`).
             #[cfg(debug_assertions)]
             for value in shadowed_before {
@@ -1820,17 +1890,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         }
         // A trap is taken where a fallback would be.
         if node.trap().is_some() {
-            let stores = self.dirty_stores();
-            let raw_stores = self.raw_stores(false, |_| false);
-            let raw_registers = self.raw_registers();
-            self.allocation.dirty_at.push(DirtyPoint {
-                position: use_position,
-                block,
-                kind: PointKind::Trap { node: Some(index) },
-                stores,
-                raw_stores,
-                raw_registers,
-            });
+            self.trap_point(use_position, block, Some(index));
         }
         self.push_moves(use_position, moves);
         if calls_leaf {
@@ -2032,7 +2092,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             self.push_moves(use_position, marks);
             let stores = self.dirty_stores();
             let raw_stores = self.raw_stores(false, |_| false);
-            let raw_registers = self.raw_registers();
+            let raw_registers = self.raw_registers(false);
             self.allocation.dirty_at.push(DirtyPoint {
                 position: use_position,
                 block,
@@ -2045,17 +2105,7 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             self.allocation.poll_values.insert(use_position, values);
         }
         if graph.end_trap(block).is_some() {
-            let stores = self.dirty_stores();
-            let raw_stores = self.raw_stores(false, |_| false);
-            let raw_registers = self.raw_registers();
-            self.allocation.dirty_at.push(DirtyPoint {
-                position: use_position,
-                block,
-                kind: PointKind::Trap { node: None },
-                stores,
-                raw_stores,
-                raw_registers,
-            });
+            self.trap_point(use_position, block, None);
         }
         for successor in graph.block(block).end.successors() {
             let merges = graph.block(successor).predecessors.len() > 1;

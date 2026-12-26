@@ -994,31 +994,63 @@ fn assemble(build: impl FnOnce(&mut Assembler<X64>)) -> Assembled {
     assembler.finish().expect("the code assembles")
 }
 
+/// The word of a frame its return address lies in.
+const PLACE: Memory = Memory {
+    base: x64::RBX,
+    displacement: -24,
+};
+
 #[test]
 fn entering_a_called_address_emits_nothing() {
     let assembled = assemble(|assembler| {
-        assembler.enter_called();
+        assembler.enter_called(PLACE);
         assembler.return_();
     });
     assert_eq!(assembled.bytes, [0xC3]);
 }
 
+/// A call into a body pushes where the stack pointer stands and moves the
+/// return address into its place from there, the callee returning to the
+/// jump over both.
 #[test]
-fn a_jump_into_a_called_address_is_a_register_jump() {
-    for register in registers() {
-        let into = assemble(|assembler| assembler.jump_into_called(register));
-        let plain = assemble(|assembler| assembler.jump_register(register));
-        assert_eq!(into.bytes, plain.bytes);
+fn a_call_into_a_body_keeps_the_stack_pointer_where_it_stands() {
+    for register in registers().filter(|register| ![x64::RBX, x64::RSP].contains(register)) {
+        let unentered = assemble(|assembler| assembler.call_unentered(register, PLACE));
+        let instructions = decode(&unentered.bytes);
+        let mnemonics: Vec<_> = instructions.iter().map(Instruction::mnemonic).collect();
+        assert_eq!(
+            mnemonics,
+            [Mnemonic::Call, Mnemonic::Jmp, Mnemonic::Pop, Mnemonic::Jmp]
+        );
+        let [call, skip, save, jump] = instructions[..] else {
+            panic!("four instructions");
+        };
+        assert_eq!(call.near_branch_target(), save.ip());
+        assert_eq!(skip.near_branch_target(), jump.next_ip());
+        assert_eq!(save.memory_base(), iced_x86::Register::RBX);
+        assert_eq!(
+            save.memory_displacement64().cast_signed(),
+            i64::from(PLACE.displacement)
+        );
+        assert_eq!(save.memory_size(), iced_x86::MemorySize::UInt64);
+        let expected = assemble(|assembler| assembler.jump_register(register));
+        assert!(unentered.bytes.ends_with(&expected.bytes));
     }
 }
 
+/// Restoring a return address moves the stack pointer to its word, from
+/// which `ret` returns; an address is a `lea`, which keeps the flags.
 #[test]
-fn a_call_into_a_body_is_a_register_call() {
-    for register in registers() {
-        let unentered = assemble(|assembler| assembler.call_unentered(register));
-        let plain = assemble(|assembler| assembler.call_register(register));
-        assert_eq!(unentered.bytes, plain.bytes);
-    }
+fn a_restored_return_address_has_the_stack_pointer_at_its_word() {
+    let returned = assemble(|assembler| {
+        assembler.restore_return_address(PLACE);
+        assembler.return_();
+    });
+    // `lea rsp, [rbx-24]` and `ret`.
+    assert_eq!(returned.bytes, [0x48, 0x8D, 0x63, 0xE8, 0xC3]);
+    let loaded = assemble(|assembler| assembler.load_return_address(x64::RAX));
+    // `mov rax, [rsp]`.
+    assert_eq!(loaded.bytes, [0x48, 0x8B, 0x04, 0x24]);
 }
 
 #[test]

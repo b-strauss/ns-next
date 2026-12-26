@@ -31,6 +31,7 @@ use super::remote::{BreakpointId, Event, LogPart, StopReason};
 use super::stack::StackFrame;
 use crate::Value;
 use crate::heap::ActivationReference;
+use crate::heap::walk::StackPosition;
 use crate::interpreter::Mutator;
 use crate::interpreter::unwind::UnwindOutcome;
 use crate::types::{Continuation, PendingUnwind};
@@ -57,7 +58,7 @@ pub(crate) struct Deciding {
     aborted: bool,
     /// The run's base, which the stop made once the conditions are
     /// decided stands on (`stack.rs`).
-    pub(crate) floor: usize,
+    pub(crate) floor: StackPosition,
     /// For a step into's stop at a pushed frame's first statement, which
     /// is made whatever the conditions say, whether the step stopped in
     /// a factory by undoing its initializer's push
@@ -103,7 +104,7 @@ pub(crate) struct Decision {
 impl Deciding {
     /// The decision of the conditions `stop` leaves to the safepoint, none
     /// evaluated yet; `floor` the run's base.
-    pub(crate) fn new(mut stop: PendingStop, floor: usize) -> Deciding {
+    pub(crate) fn new(mut stop: PendingStop, floor: StackPosition) -> Deciding {
         // Taken from the end, in the order the arm found them.
         stop.conditions.reverse();
         Deciding {
@@ -122,7 +123,7 @@ impl Deciding {
     /// at a pushed frame's first statement: `stop` that frame's reach, a
     /// step's stop whatever they say, `rebuilt` whether the step stopped
     /// in a factory by undoing its initializer's push.
-    pub(crate) fn at_push(stop: PendingStop, floor: usize, rebuilt: bool) -> Deciding {
+    pub(crate) fn at_push(stop: PendingStop, floor: StackPosition, rebuilt: bool) -> Deciding {
         Deciding {
             pushed: Some(rebuilt),
             ..Deciding::new(stop, floor)

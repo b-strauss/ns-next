@@ -7,7 +7,11 @@
 pub(crate) mod allocate;
 pub(crate) mod build;
 #[cfg(ns_jit)]
+pub(crate) mod description;
+#[cfg(ns_jit)]
 pub(crate) mod emit;
+#[cfg(ns_jit)]
+pub(crate) mod evidence;
 pub(crate) mod graph;
 #[cfg(ns_jit)]
 pub(crate) mod internal_failures;
@@ -20,6 +24,8 @@ pub(crate) mod snapshot;
 pub(crate) mod tree;
 pub(crate) mod verify;
 
+#[cfg(ns_jit)]
+use crate::jit::FrameLayout;
 #[cfg(ns_jit)]
 use crate::jit::baseline::BodyCopy;
 
@@ -312,8 +318,7 @@ fn compile_planned(
     let declined = std::mem::take(&mut plan.declined);
     let plan = &plan;
     body.deepest_chain = plan.deepest_chain;
-    body.deepest_extent = plan.deepest_extent;
-    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
+    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin)?;
     // A twin's frame is reified, and a closure it makes reads every
     // register of it from its frame word, so it keeps no `Float64` across
     // a frame node (`Graph::reifying`, `represent::repair_across_frames`).
@@ -340,8 +345,13 @@ fn compile_planned(
         arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
     });
-    let (allocation, metadata) = metadata::allocate_and_describe(&graph, &roles);
-    body.raw_words = allocation.raw_slots;
+    let (allocation, mut metadata) = metadata::allocate_and_describe(&graph, &roles);
+    let layout = frame_layout(
+        plan.deepest_extent.max(snapshot.facts.window_end().into()),
+        allocation.raw_slots,
+        || most_arguments_of_a_call(&graph, snapshot, tree),
+    );
+    body.macro_assembler.set_frame_layout(layout);
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
     let scopes: Vec<emit::EmittedScope<'_>> = graph
@@ -410,7 +420,7 @@ fn compile_planned(
         .map(|start| start..start + word_bytes);
     let push_entry =
         code.label_offsets[push_entry.index()].expect("internal: the first block is bound");
-    let sites = site_labels
+    let sites: Vec<(u32, u32)> = site_labels
         .iter()
         .map(|(label, point)| {
             let offset =
@@ -418,6 +428,18 @@ fn compile_planned(
             (offset, *point)
         })
         .collect();
+    let mut return_offsets: Vec<u32> = returns
+        .iter()
+        .map(|(label, _)| {
+            code.label_offsets[label.index()].expect("internal: every return's label is bound")
+        })
+        .collect();
+    return_offsets.sort_unstable();
+    let descriptions = description::Descriptions::of_code(
+        std::mem::take(&mut metadata.descriptions),
+        &sites,
+        &return_offsets,
+    );
     let bound = |label: ns_assembler::Label| {
         code.label_offsets[label.index()].expect("internal: every poll's labels are bound")
     };
@@ -459,6 +481,7 @@ fn compile_planned(
         instructions_end,
         twin_transfers,
         metadata,
+        descriptions,
         sites,
         scopes: scopes
             .iter()
@@ -470,12 +493,12 @@ fn compile_planned(
                     code_id: scope.snapshot.code_id,
                     feedback_base: scope.snapshot.feedback_base,
                     block: graph_scope.block,
+                    offset: graph_scope.offset,
                 })
             })
             .collect(),
         deepest_chain: plan.deepest_chain,
-        deepest_extent: plan.deepest_extent,
-        raw_words: allocation.raw_slots,
+        layout,
         relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated, tree),
         eliminated,
         push_entry,
@@ -487,6 +510,58 @@ fn compile_planned(
         #[cfg(test)]
         small_integer_tag_tests,
     })
+}
+
+/// How the frame of a copy is laid out whose scopes' registers end before
+/// `registers` and whose raw area takes `raw_words`: past the area lie the
+/// arguments of its calls, as many as `most_arguments` says any has, whose
+/// callees' frames go on from them (`r[vm.machine.raw-area]`).
+#[cfg(ns_jit)]
+fn frame_layout(
+    registers: u32,
+    raw_words: u16,
+    most_arguments: impl FnOnce() -> u16,
+) -> FrameLayout {
+    if raw_words == 0 {
+        return FrameLayout::of_registers(registers);
+    }
+    FrameLayout {
+        extent: registers + u32::from(raw_words) + u32::from(most_arguments()),
+        raw_start: registers,
+        raw_words,
+    }
+}
+
+/// The most arguments any call the code of `graph` makes lays for its
+/// callee: one pass over the graph's nodes.
+#[cfg(ns_jit)]
+fn most_arguments_of_a_call(
+    graph: &graph::Graph,
+    root: &snapshot::Snapshot,
+    tree: &tree::SnapshotTree,
+) -> u16 {
+    graph
+        .blocks
+        .iter()
+        .flat_map(|block| &block.nodes)
+        .filter_map(|node| {
+            let graph::Node::Frame {
+                scope, instruction, ..
+            } = node
+            else {
+                return None;
+            };
+            let snapshot = if *scope == graph::ScopeId::ROOT {
+                root
+            } else {
+                tree.snapshot_of(graph.scope(*scope).code_id)
+                    .expect("internal: every inlined scope's body is snapshotted")
+            };
+            crate::jit::sends::call_slots_of(&snapshot.facts, instruction)
+        })
+        .map(|slots| slots.argument_count)
+        .max()
+        .unwrap_or(0)
 }
 
 /// A listing's positions of `code`: each recorded at a label of
@@ -576,9 +651,8 @@ fn laid_out_scopes(graph: &graph::Graph) -> Vec<bool> {
     laid_out
 }
 
-/// Every block `plan` eliminates, by its `EliminatedId`, as the exit makes
-/// it (`emit::EliminatedBlock`): its body, its home and the registers its
-/// `MakeClosure` copies.
+/// Every block `plan` eliminates, by its `EliminatedId`
+/// (`emit::EliminatedBlock`): its body and its home.
 #[cfg(ns_jit)]
 fn eliminated_blocks(
     plan: &plan::InliningPlan,
@@ -594,7 +668,7 @@ fn eliminated_blocks(
             let snapshot = tree
                 .snapshot_of(plan.scopes[home.0 as usize].code_id)
                 .expect("internal: the tree holds every planned scope's snapshot");
-            let snapshot::SnapshotInstruction::MakeClosure { block, copied, .. } =
+            let snapshot::SnapshotInstruction::MakeClosure { block, .. } =
                 &snapshot.instructions[*program_counter as usize]
             else {
                 panic!("internal: an eliminated block is a `MakeClosure`'s");
@@ -604,7 +678,6 @@ fn eliminated_blocks(
                 emit::EliminatedBlock {
                     code_id: *block,
                     home: *home,
-                    copied: copied.clone(),
                 },
             ))
         })
@@ -686,7 +759,8 @@ fn relied_on(
 
 /// The snapshot of a method of `instructions`, none of which makes a
 /// closure, with registers to spare: the hand-written bodies the passes'
-/// tests compile.
+/// tests compile. A body that no test runs may name the header's numbers
+/// too, which a pass takes as it takes any other register.
 #[cfg(test)]
 pub(crate) fn test_snapshot(instructions: Vec<crate::bytecode::Instruction>) -> snapshot::Snapshot {
     test_snapshot_with_arguments(instructions, 0)
@@ -698,15 +772,32 @@ pub(crate) fn test_snapshot_with_arguments(
     instructions: Vec<crate::bytecode::Instruction>,
     argument_count: u16,
 ) -> snapshot::Snapshot {
+    test_snapshot_within(30, instructions, argument_count)
+}
+
+/// `test_snapshot_with_arguments` of a body of `register_count` registers.
+#[cfg(test)]
+pub(crate) fn test_snapshot_within(
+    register_count: u16,
+    instructions: Vec<crate::bytecode::Instruction>,
+    argument_count: u16,
+) -> snapshot::Snapshot {
     let code = crate::bytecode::CompiledCode::new(
         crate::bytecode::CodeKind::Method,
         instructions,
         argument_count,
-        30,
+        register_count,
         0,
         Vec::new(),
         ns_syntax::Span::new(0, 0),
     );
+    let (dead, nilled) = snapshot::dead_sets_of(
+        &code,
+        false,
+        &crate::bytecode::leftovers::KeptSets::default(),
+        &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
+    )
+    .expect("a compiled body is snapshotted");
     snapshot::Snapshot {
         code_id: crate::heap::CodeId::from_raw(0),
         facts: snapshot::BodyFacts::of_code(&code),
@@ -718,13 +809,44 @@ pub(crate) fn test_snapshot_with_arguments(
                 snapshot::SnapshotInstruction::of_unclosed(instruction).expect("no closure")
             })
             .collect(),
-        tainted_before: snapshot::tainted_before_each(&code),
+        dead,
+        nilled,
+        #[cfg(ns_jit)]
+        evidence: snapshot::evidence_of(&code, false),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
         entries_trapped: Vec::new(),
         fallback_taken: vec![false; code.instructions().len()],
         sites: vec![None; code.instructions().len()],
         customization: None,
         literal_rows: Vec::new(),
+    }
+}
+
+/// Fails where an instruction of `snapshot` names a register its frame's
+/// header takes (`bytecode::HEADER_REGISTERS`), as no lowering makes one:
+/// what holds a hand-written body among the sweeps' to a body a compiler
+/// could have made.
+#[cfg(test)]
+fn assert_names_no_header_word(snapshot: &snapshot::Snapshot) {
+    let first = snapshot.facts.argument_count;
+    let header = first..first.saturating_add(crate::bytecode::HEADER_REGISTERS);
+    for (index, instruction) in snapshot.instructions.iter().enumerate() {
+        let slots = instruction
+            .argument_slots()
+            .into_iter()
+            .flat_map(|(base, sources)| (base..).take(sources.len().max(1)));
+        for register in instruction
+            .registers_read()
+            .into_iter()
+            .chain(instruction.register_written())
+            .chain(slots)
+        {
+            assert!(
+                !header.contains(&register),
+                "instruction {index} of the body {:?} names r{register}, a word of its header",
+                snapshot.code_id
+            );
+        }
     }
 }
 
@@ -843,11 +965,12 @@ pub(crate) fn test_tree(
         blocks: std::collections::HashMap::new(),
         callees: callees
             .into_iter()
-            .map(|callee| (callee.code_id, callee))
+            .map(|callee| (callee.code_id, std::sync::Arc::new(callee)))
             .collect(),
         budgets: std::collections::HashMap::new(),
         root_receiver: None,
         root_entered: None,
+        left: snapshot::RangesLeft::of_a_compile(),
     }
 }
 
@@ -904,6 +1027,7 @@ pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
             None,
             &plan::Limits::STANDARD,
         )
+        .expect("a compiled body is snapshotted")
     })
 }
 
@@ -945,16 +1069,21 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
     let mut lazy_getter = test_snapshot(vec![
         crate::bytecode::Instruction::ReturnSlotIfFilled { own_index: 0 },
         crate::bytecode::Instruction::LoadLiteral {
-            destination: 13,
+            destination: crate::bytecode::HEADER_REGISTERS,
             literal: crate::bytecode::Literal::SmallInteger(1),
         },
         crate::bytecode::Instruction::InitializeSlot {
-            source: 13,
+            source: crate::bytecode::HEADER_REGISTERS,
             own_index: 0,
         },
-        crate::bytecode::Instruction::Return { register: 13 },
+        crate::bytecode::Instruction::Return {
+            register: crate::bytecode::HEADER_REGISTERS,
+        },
     ]);
     lazy_getter.code_id = CodeId::from_raw(u32::MAX - 1);
+    for body in bodies.iter().chain([&lazy_getter]) {
+        assert_names_no_header_word(body);
+    }
     let by_id: HashMap<CodeId, &Snapshot> =
         bodies.iter().map(|body| (body.code_id, body)).collect();
     let mut methods: HashMap<u16, Vec<CodeId>> = HashMap::new();
@@ -1056,7 +1185,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                         facts.push((
                             test_receiver(raw(*callee) * 4 + turn, 0, 2),
                             CalleeFacts::Method {
-                                snapshot: Box::new(fed_callee),
+                                snapshot: std::sync::Arc::new(fed_callee),
                                 level: 0,
                             },
                         ));
@@ -1077,7 +1206,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                         Some((0, false)) => vec![
                             slot(AccessorKind::Getter),
                             CalleeFacts::Method {
-                                snapshot: Box::new(lazy_getter.clone()),
+                                snapshot: std::sync::Arc::new(lazy_getter.clone()),
                                 level: 0,
                             },
                         ],
@@ -1198,7 +1327,9 @@ fn snapshots_of(modules: &[std::rc::Rc<crate::ResolvedModule>]) -> Vec<snapshot:
                     &mutator.caches,
                     FeedbackBase::NOT_ASSIGNED,
                     None,
+                    &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
                 )
+                .expect("a compiled body is snapshotted")
             })
             .collect()
     })
@@ -1349,7 +1480,15 @@ mod tests {
             )
             .expect("the method");
             let base = mutator.caches.known_base(&code).expect("it ran");
-            super::snapshot::Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None)
+            super::snapshot::Snapshot::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &mut crate::jit::optimizing::snapshot::RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted")
         });
         let taken = snapshot
             .fallback_taken
@@ -1372,7 +1511,7 @@ mod tests {
         // before the loop, on its way in, and once in the loop, right where
         // the interpreter's `StoreLocal` writes it, and reloaded only on
         // the way back from the counter's two fallbacks.
-        let floats = 13..=16;
+        let floats = 14..=17;
         let before_the_loop = allocation
             .positions
             .end_definition(super::graph::BlockId::of_index(0));
@@ -1415,7 +1554,7 @@ mod tests {
             let write_backs = allocation
                 .dirty_at
                 .iter()
-                // A trap's write-back lies on its cold way alone.
+                // A trap stores nothing.
                 .filter(|point| !matches!(point.kind, super::allocate::PointKind::Trap { .. }))
                 .filter(|point| {
                     point
@@ -1471,6 +1610,87 @@ mod tests {
               index:: index + 1.
             ].
             ^sum
+          )
+        )
+    "};
+
+    /// A `Float64` that only registers two activations keep for a block of
+    /// their own each hold is in no word a frame going back in may take it
+    /// from: one of the activations may have dropped its word at the poll's
+    /// collection while the other keeps the `Float`. No frame goes back in
+    /// there.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn no_frame_goes_back_in_where_two_scopes_retain_a_float() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+
+        let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
+        let plan = super::plan::plan(&tree, super::Speculation::Traps);
+        let mut graph =
+            super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps, false)
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        super::represent::choose_representations(&mut graph, super::Speculation::Traps);
+        let (allocation, metadata) =
+            super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()));
+        let entries = super::metadata::entries_where_two_scopes_retain_a_float(
+            &graph,
+            &allocation,
+            &metadata,
+        );
+        assert!(!entries.is_empty(), "a poll holds such a Float64");
+        assert!(entries.iter().all(|entered| !entered), "{entries:?}");
+    }
+
+    /// `run:`'s loop hands `inner:turns:` its `x`, which the variable `y`
+    /// there names too: `x` and `y` are each named by a block of their own
+    /// scope by reference and read by nothing else at `inner:turns:`'s
+    /// loop.
+    const A_FLOAT_TWO_SCOPES_HOLD: &str = indoc! {"
+        class Subject = Object new (
+          |
+            keeper = Keeper new.
+            yes = true.
+          |
+        ) (
+          class Keeper = Object new () (
+            public ifTrue: block = (
+              ^nil.
+            )
+          )
+          public inner: value turns: turns = (
+            |
+              y ::= value.
+              turn ::= 0.
+            |
+            yes ifTrue: [
+              y:: value.
+              y
+            ].
+            [turn < turns] whileTrue: [turn:: turn + 1].
+            ^3.
+          )
+          public run: count = (
+            |
+              x ::= 0.5.
+              base ::= 0.5.
+              sum ::= 0.
+              index ::= 0.
+            |
+            keeper ifTrue: [
+              x:: x + 0.0.
+              (x * 2.0) asInteger
+            ].
+            [index < count] whileTrue: [
+              index:: index + 1.
+              base:: base + 1.0.
+              x:: base * 2.0.
+              sum:: sum + (self inner: x turns: 4).
+            ].
+            ^sum.
+          )
+          public run = (
+            ^run: 50.
           )
         )
     "};
@@ -1696,7 +1916,7 @@ mod tests {
                     .words
                     .iter()
                     .filter(|fact| fact.holds == super::metadata::Holds::Float)
-                    .map(|fact| fact.register)
+                    .map(|fact| fact.register.register)
                     .collect()
             })
             .collect()
@@ -1707,7 +1927,8 @@ mod tests {
     fn keeps_none_across_frames(tree: &super::tree::SnapshotTree) -> bool {
         let plan = super::plan::plan(tree, super::Speculation::Traps);
         let mut graph =
-            super::build::build_inlined_copy(tree, &plan, super::Speculation::Traps, false);
+            super::build::build_inlined_copy(tree, &plan, super::Speculation::Traps, false)
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         super::represent::choose_representations(&mut graph, super::Speculation::Traps);
         graph.blocks.iter().all(|block| {
             block.nodes.iter().all(|node| match node {

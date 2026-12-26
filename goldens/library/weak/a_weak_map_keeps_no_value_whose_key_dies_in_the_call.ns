@@ -1,0 +1,68 @@
+/// A key whose last read is the `at:put:` that stores under it may die
+/// inside the call, and a collection there clears the entry. The value is
+/// let go of then as well, whether the entry was made for the key, held a
+/// value under it already or was reused from a key removed before: a
+/// WeakArray that watches the values has forgotten every one after a
+/// collection. Each is stored a hundred times, so that a stress mode that
+/// collects at every safepoint collects inside the calls.
+class AWeakMapKeepsNoValueWhoseKeyDiesInTheCall = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      map = kernel WeakMap new.
+      made = kernel WeakArray new: 100.
+      replaced = kernel WeakArray new: 100.
+      reused = kernel WeakArray new: 100.
+    |
+    1 to: 100 do: [:index |
+      storeUnderANewKeyIn: map watching: made at: index.
+      replaceIn: map watching: replaced at: index.
+      reuseIn: map watching: reused at: index.
+    ].
+    kernel garbageCollect.
+    {made. replaced. reused} do: [:watch |
+      |
+        kept ::= 0.
+      |
+      1 to: 100 do: [:index | (watch at: index) isNil ifFalse: [kept:: kept + 1]].
+      transcript
+          show: kept printString;
+          newLine.
+    ].
+    /// The read that keeps the map through the collection.
+    map isNil.
+  )
+
+  /// Stores a new value under a key that has replaced a value once.
+  replaceIn: map watching: watch at: index = (
+    |
+      key = Object new.
+      value = Object new.
+    |
+    watch at: index put: value.
+    map at: key put: 'before'.
+    map at: key put: value.
+  )
+
+  /// Stores a new value where an entry was removed.
+  reuseIn: map watching: watch at: index = (
+    |
+      key = Object new.
+      value = Object new.
+    |
+    watch at: index put: value.
+    map at: key put: 'before'.
+    map removeKey: key.
+    map at: key put: value.
+  )
+
+  /// Stores a new value under a new key.
+  storeUnderANewKeyIn: map watching: watch at: index = (
+    |
+      value = Object new.
+    |
+    watch at: index put: value.
+    map at: Object new put: value.
+  )
+)

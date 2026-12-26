@@ -21,6 +21,8 @@ class AFloatTwoVariablesHoldIsOneFloat = Object new () (
       index:: index + 1.
     ].
     kernel garbageCollect.
+    /// The read that keeps the `Float` through the collection.
+    x isNil.
     ^(weak at: 1) isNil.
   )
 

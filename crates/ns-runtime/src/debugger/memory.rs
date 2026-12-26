@@ -14,6 +14,7 @@ use super::metadata::again::declaration_path;
 use super::remote::{ClassName, InstanceCount, ModuleName, Referrer, Variable, VariableValue};
 use super::stack::{self, StackFrame, is_named_register};
 use super::values::StopValues;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, ClassReference, ObjectReference};
 use crate::interpreter::Mutator;
 use crate::mixin::Mixin;
@@ -445,7 +446,8 @@ fn object_is_withheld<'gc>(
 /// numbers below the first scratch register -- holds `target`, read as
 /// the variables view reads a frame's: only a register the leftover
 /// analysis does not find tainted at the activation's program counter,
-/// since a tainted one may hold a word a callee or a popped frame left.
+/// since a tainted one may hold a word a callee or a popped frame left,
+/// and only one that was not dropped after its last read.
 fn registers_refer_to<'gc>(
     mutator: &Mutator<'gc>,
     holder: ObjectReference<'gc>,
@@ -458,17 +460,14 @@ fn registers_refer_to<'gc>(
     let Some(activation) = heap.frame_activation(frame) else {
         return false;
     };
-    let code = heap.activation_code(activation);
-    let Ok(program_counter) = u32::try_from(heap.activation_program_counter(activation)) else {
-        return false;
-    };
-    let tainted = code.tainted_before(program_counter);
+    let scope = ScopeCursor::standing(activation);
+    let code = scope.code(heap);
     (0..code.local_count)
         .filter(|register| is_named_register(&code, *register))
-        .filter(|register| !tainted.iter().any(|range| range.contains(register)))
         .any(|register| {
-            heap.frame_local(frame, register)
-                .as_object()
+            scope
+                .shown(heap, register)
+                .and_then(Value::as_object)
                 .is_some_and(|object| object.same(target))
         })
 }

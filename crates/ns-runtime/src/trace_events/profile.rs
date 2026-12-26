@@ -869,7 +869,7 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
 /// stop an unchecked evaluation comes back to is entered again through a
 /// safepoint whose first flush named what the evaluation counted at. A
 /// code-zone
-/// compaction, `free_dead_bodies` and a moved feedback base free machine
+/// compaction, `unlink_dead_bodies` and a moved feedback base free machine
 /// code, never a body; an install's commit supersedes a mixin without
 /// dropping it.
 pub(crate) fn at_flush(

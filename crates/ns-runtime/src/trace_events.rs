@@ -560,6 +560,13 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
+    /// The registers dead at each instruction of the body and of what it
+    /// inlines come to more than an optimizing compile takes, as only a body
+    /// of tens of thousands of registers makes them.
+    TooManyDeadRegisters,
+    /// The registers of the body and of what it inlines, times the steps of
+    /// their graph, are more than an optimizing compile takes.
+    TooManyRegisters,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:
     /// the check's source file and line (`check`).
@@ -577,6 +584,8 @@ impl CompileRefusal {
             crate::jit::Refusal::ZoneFull => CompileRefusal::ZoneFull,
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
+            crate::jit::Refusal::TooManyDeadRegisters => CompileRefusal::TooManyDeadRegisters,
+            crate::jit::Refusal::TooManyRegisters => CompileRefusal::TooManyRegisters,
             crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
@@ -586,6 +595,8 @@ impl CompileRefusal {
         match self {
             CompileRefusal::JitOff => "jit-off",
             CompileRefusal::TooManyInstructions => "too-many-instructions",
+            CompileRefusal::TooManyDeadRegisters => "too-many-dead-registers",
+            CompileRefusal::TooManyRegisters => "too-many-registers",
             CompileRefusal::Unassembled => "unassembled",
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",
@@ -627,8 +638,12 @@ impl HoldReason {
 /// at a backward jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsrRefusal {
-    /// The native stack has no room for machine code's frames.
+    /// The thread's stack has no room for the entry and machine code's
+    /// leaves.
     NativeStackFull,
+    /// The activation stack has too little room left past the frame, which
+    /// the depth limit's reserve pushed at the stack's end.
+    ActivationStackFull,
     /// The body has no machine code in this zone any more.
     NoMachineCode,
     /// The frame runs against another feedback base than the one the
@@ -656,6 +671,10 @@ pub enum OptimizedSwitchRefusal {
     /// A frame among the poll's scopes is reified, which optimized code
     /// keeps no word for.
     FrameReified,
+    /// A frame -- the copy's own, or one a caller's copy would inline --
+    /// made a block that reads its registers by reference, which the
+    /// copy's code never does there and does not describe.
+    RegistersRetained,
     /// An activation is not the scope the poll stops in: another body,
     /// instruction, position, feedback base or continuation.
     ScopeChain,
@@ -668,8 +687,9 @@ pub enum OptimizedSwitchRefusal {
     Constant,
     /// Two words of one value of the copy's hold different values.
     SharedValue,
-    /// The room the copy's frame needs -- on the stack, within the depth
-    /// limit or on the native stack -- is not there.
+    /// The room the copy's frame needs on the activation stack and within
+    /// the depth limit is not there, or the room its leaves need on the
+    /// thread's stack.
     NoRoom,
     /// The frame runs against another feedback base than its copy.
     FeedbackBase,
@@ -682,6 +702,7 @@ impl OptimizedSwitchRefusal {
             OptimizedSwitchRefusal::NoPoll => "no-poll",
             OptimizedSwitchRefusal::EliminatedBlock => "eliminated-block",
             OptimizedSwitchRefusal::FrameReified => "frame-reified",
+            OptimizedSwitchRefusal::RegistersRetained => "registers-retained",
             OptimizedSwitchRefusal::ScopeChain => "scope-chain",
             OptimizedSwitchRefusal::ReceiverClass => "receiver-class",
             OptimizedSwitchRefusal::ValueKind => "value-kind",
@@ -698,6 +719,7 @@ impl OsrRefusal {
     pub fn name(self) -> &'static str {
         match self {
             OsrRefusal::NativeStackFull => "native-stack-full",
+            OsrRefusal::ActivationStackFull => "activation-stack-full",
             OsrRefusal::NoMachineCode => "no-machine-code",
             OsrRefusal::OtherFeedbackBase => "other-feedback-base",
             OsrRefusal::TwinHeld => "twin-held",
@@ -933,6 +955,9 @@ pub enum InvalidationCause {
     /// A breakpoint patched or restored a body the copy inlined, or
     /// switched a method's fast path.
     Breakpoint,
+    /// A debugger was attached, or the run it was attached in ended: which
+    /// variables a frame keeps changed for every body.
+    Debugger,
     /// The invalidate stress mode's round.
     Stress,
 }
@@ -946,6 +971,7 @@ impl InvalidationCause {
             InvalidationCause::ReclaimedId => "reclaimed-id",
             InvalidationCause::MovedFeedbackBase => "moved-feedback-base",
             InvalidationCause::Breakpoint => "breakpoint",
+            InvalidationCause::Debugger => "debugger",
             InvalidationCause::Stress => "stress",
         }
     }

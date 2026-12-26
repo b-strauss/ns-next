@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-22
 origin: "The design of standing optimized frames, ten decisions with the user on 2026-12-22"
-related: [3, 10, 17, 75, 82]
+related: [3, 10, 17, 75, 82, 445]
 ---
 
 ### Motivation

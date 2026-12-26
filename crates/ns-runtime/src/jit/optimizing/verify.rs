@@ -42,12 +42,15 @@ pub(crate) enum VerifyError {
     /// word where it does not hold the value it is taken for.
     StaleFrameWord { register: u16, position: u32 },
     /// At the interrupt point at `program_counter`, `register`, which the
-    /// leftover analysis does not taint, does not hold in its frame word
+    /// frame still needs, does not hold in its frame word
     /// what the interpreter's frame would, after the write-back.
     NotWrittenBack { register: u16, program_counter: u32 },
     /// The metadata of the interrupt point at `program_counter` is not
     /// what the allocation leaves there.
     MetadataDisagrees { program_counter: u32 },
+    /// The description of the interrupt point at `program_counter`, read
+    /// back, is not what the frame is there.
+    DescriptionDisagrees { program_counter: u32 },
     /// Control from `predecessor` enters `successor` with a value, a
     /// binding or a frame word other than `successor`'s entry assumes.
     EdgeDisagrees {
@@ -1019,7 +1022,7 @@ mod tests {
         Block {
             scope: crate::jit::optimizing::graph::ScopeId::ROOT,
             program_counter,
-            taint_point: (
+            stands_at: (
                 crate::jit::optimizing::graph::ScopeId::ROOT,
                 program_counter,
             ),

@@ -5,7 +5,10 @@
     reason = "a test's values are small literals and lengths it built"
 )]
 
-use std::path::{Path, PathBuf};
+mod common;
+use common::ScratchDirectory;
+
+use std::path::Path;
 use std::time::Duration;
 
 use indoc::indoc;
@@ -433,17 +436,6 @@ fn shut_down_within(
     assert!(outcome.is_ok(), "{outcome:?}");
 }
 
-/// A directory of its own under the system's temporary directory, empty.
-fn scratch_directory(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!(
-        "ns-analyzer-protocol-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).expect("create the scratch directory");
-    directory
-}
-
 /// The `file` URI of an absolute path, as an editor writes it: `/`
 /// separators, a Windows drive letter after a third slash, and every byte
 /// outside the unreserved set percent-encoded -- so a name with a space or
@@ -477,7 +469,7 @@ fn root_names(symbols: &Value) -> Vec<&str> {
 /// selected in the project view and never opened is read from disk.
 #[test]
 fn a_file_never_opened_answers_its_symbols_from_disk() {
-    let directory = scratch_directory("never-opened");
+    let directory = ScratchDirectory::new("never-opened");
     let path = directory.join("Grüße Module.ns");
     std::fs::write(
         &path,
@@ -523,14 +515,13 @@ fn a_file_never_opened_answers_its_symbols_from_disk() {
         json!({ "line": 0, "character": 6 })
     );
     shut_down(&client, server_thread);
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// An open document may hold text not yet saved, so it is answered over
 /// the file on disk; once closed, the file on disk is answered again.
 #[test]
 fn an_open_document_wins_over_the_file_on_disk() {
-    let directory = scratch_directory("open-wins");
+    let directory = ScratchDirectory::new("open-wins");
     let path = directory.join("Module.ns");
     std::fs::write(&path, "class OnDisk = Object new () ()\n").expect("write the module");
     let uri = file_uri_of(&path);
@@ -564,7 +555,6 @@ fn an_open_document_wins_over_the_file_on_disk() {
     );
     assert_eq!(root_names(&symbols), ["OnDisk"]);
     shut_down(&client, server_thread);
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// A document typed from a valid version into a half-written class keeps
@@ -626,12 +616,12 @@ fn a_document_changed_while_typed_keeps_its_members_from_the_last_valid_version(
 /// symbols, as before: the answer is empty, not an error.
 #[test]
 fn an_unreadable_file_or_a_uri_that_names_no_file_answers_no_symbols() {
-    let directory = scratch_directory("unreadable");
+    let directory = ScratchDirectory::new("unreadable");
     let (client, server_thread) = initialized_server();
     for (id, uri) in [
         file_uri_of(&directory.join("Missing.ns")),
         // A directory exists but is no file to read.
-        file_uri_of(&directory),
+        file_uri_of(directory.path()),
         "untitled:Module.ns".to_string(),
         "https://example.org/Module.ns".to_string(),
     ]
@@ -647,7 +637,6 @@ fn an_unreadable_file_or_a_uri_that_names_no_file_answers_no_symbols() {
         assert_eq!(symbols, json!([]), "{uri}");
     }
     shut_down(&client, server_thread);
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// Opening a FIFO blocks until a writer comes; the server, serving every
@@ -655,7 +644,7 @@ fn an_unreadable_file_or_a_uri_that_names_no_file_answers_no_symbols() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_answers_no_symbols_without_blocking() {
-    let directory = scratch_directory("fifo");
+    let directory = ScratchDirectory::new("fifo");
     let fifo = directory.join("Module.ns");
     let status = std::process::Command::new("mkfifo")
         .arg(&fifo)
@@ -671,7 +660,6 @@ fn a_fifo_answers_no_symbols_without_blocking() {
     );
     assert_eq!(symbols, json!([]));
     shut_down(&client, server_thread);
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// Opens `text` as `uri` and waits for the diagnostics the open publishes.
@@ -1419,7 +1407,7 @@ fn a_parameter_s_expectation_is_shown_on_hover() {
 #[test]
 fn a_reserved_id_is_the_core_library_s_by_the_document_s_place() {
     let (client, server_thread) = initialized_server();
-    let directory = scratch_directory("core-library-place");
+    let directory = ScratchDirectory::new("core-library-place");
     let kernel = ns_runtime::shipped_module_source("Kernel").expect("the kernel's text");
     let edited = format!("/// An edit.\n{kernel}");
     let reserved = |uri: &str| -> Vec<String> {

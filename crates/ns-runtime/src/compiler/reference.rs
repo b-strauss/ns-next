@@ -1635,7 +1635,7 @@ fn check_shape(instructions: &[Instruction], first_scratch: u16) {
 /// follows the control flow, back edges and the entry state included --
 /// and with it the optimized lowering's inlined lifetimes, `lifetimes`:
 /// no instruction reads an inlined block's register where the collector's
-/// pre-pass may have nilled it (`r[vm.compiler.inlined-temporaries-fresh]`).
+/// pre-pass may have dropped it (`r[vm.compiler.inlined-temporaries-fresh]`).
 pub(super) fn check_leftovers(
     instructions: &[Instruction],
     local_count: u16,
@@ -1912,33 +1912,33 @@ mod tests {
         assert!(matches!(
             code.instruction(0),
             Instruction::SendLexical {
-                destination: 14,
+                destination: 15,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(1),
-            Instruction::LoadSelf { destination: 15 }
+            Instruction::LoadSelf { destination: 16 }
         );
         assert_eq!(
             code.instruction(2),
             Instruction::Move {
-                destination: 16,
+                destination: 17,
                 source: 0
             }
         );
         assert!(matches!(
             code.instruction(3),
             Instruction::MakeClosure {
-                destination: 17,
+                destination: 18,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(4),
-            inlinable("string:concatenate:ifFail:", 14, 15, vec![15, 16, 17], 18)
+            inlinable("string:concatenate:ifFail:", 15, 16, vec![16, 17, 18], 19)
         );
-        assert_eq!(code.instruction(5), Instruction::Return { register: 18 });
+        assert_eq!(code.instruction(5), Instruction::Return { register: 19 });
     }
 
     /// A failure argument that is not a literal block is not lowered inline
@@ -1967,13 +1967,13 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::Move {
-                    destination: 14,
+                    destination: 15,
                     source: 0
                 },
-                Instruction::Return { register: 14 }
+                Instruction::Return { register: 15 }
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
     }
 
     #[test]
@@ -1983,19 +1983,19 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
-                Instruction::LoadSelf { destination: 15 },
-                Instruction::ImplicitReturn { register: 15 },
+                Instruction::LoadSelf { destination: 16 },
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
         assert_eq!(code.statement_program_counter, vec![(0, 0..1), (1, 1..2)]);
-        assert_eq!(code.register_count, 16);
+        assert_eq!(code.register_count, 17);
     }
 
     #[test]
@@ -2006,37 +2006,37 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::Move {
-                destination: 14,
+                destination: 15,
                 source: 0
             }
         );
         assert!(matches!(
             code.instruction(1),
             Instruction::MakeClosure {
-                destination: 15,
+                destination: 16,
                 ..
             }
         ));
         assert!(matches!(
             code.instruction(2),
             Instruction::MakeClosure {
-                destination: 16,
+                destination: 17,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(3),
-            inlinable("ifTrue:ifFalse:", 14, 15, vec![15, 16], 17)
+            inlinable("ifTrue:ifFalse:", 15, 16, vec![16, 17], 18)
         );
-        assert_eq!(code.instruction(4), Instruction::Return { register: 17 });
+        assert_eq!(code.instruction(4), Instruction::Return { register: 18 });
         assert_eq!(
             closure_code(&code.instruction(1)).instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -2050,67 +2050,67 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::LoadLiteral {
-                destination: 14,
+                destination: 15,
                 literal: BytecodeLiteral::SmallInteger(0)
             }
         );
         assert_eq!(
             code.instruction(1),
             Instruction::StoreLocal {
-                source: 14,
-                slot: 13
+                source: 15,
+                slot: 14
             }
         );
         assert!(matches!(
             code.instruction(2),
             Instruction::MakeClosure {
-                destination: 15,
+                destination: 16,
                 ..
             }
         ));
         assert!(matches!(
             code.instruction(3),
             Instruction::MakeClosure {
-                destination: 16,
+                destination: 17,
                 ..
             }
         ));
-        assert_eq!(code.instruction(4), inlinable("value", 15, 17, vec![], 17));
+        assert_eq!(code.instruction(4), inlinable("value", 16, 18, vec![], 18));
         assert_eq!(
             code.instruction(5),
             Instruction::JumpIfNotBoolean {
-                register: 17,
+                register: 18,
                 target: 9
             }
         );
         assert_eq!(
             code.instruction(6),
             Instruction::BranchIfFalse {
-                register: 17,
+                register: 18,
                 target: 10
             }
         );
-        assert_eq!(code.instruction(7), inlinable("value", 16, 18, vec![], 18));
+        assert_eq!(code.instruction(7), inlinable("value", 17, 19, vec![], 19));
         assert_eq!(code.instruction(8), Instruction::Jump { target: 4 });
         assert_eq!(
             code.instruction(9),
-            Instruction::SignalNonBoolean { register: 17 }
+            Instruction::SignalNonBoolean { register: 18 }
         );
         assert_eq!(
             code.instruction(10),
             Instruction::LoadLiteral {
-                destination: 19,
+                destination: 20,
                 literal: BytecodeLiteral::Nil
             }
         );
         assert_eq!(
             code.instruction(11),
             Instruction::Move {
-                destination: 20,
-                source: 13
+                destination: 21,
+                source: 14
             }
         );
-        assert_eq!(code.instruction(12), Instruction::Return { register: 20 });
+        assert_eq!(code.instruction(12), Instruction::Return { register: 21 });
         assert_eq!(
             code.statement_program_counter,
             vec![(0, 0..2), (1, 2..11), (2, 11..13)]
@@ -2119,37 +2119,37 @@ mod tests {
             closure_code(&code.instruction(2)).instructions(),
             vec![
                 Instruction::LoadOuterLocal {
-                    destination: 13,
+                    destination: 14,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
-                send("<", 13, 14, vec![14], 15),
-                Instruction::ImplicitReturn { register: 15 },
+                send("<", 14, 15, vec![15], 16),
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
         assert_eq!(
             closure_code(&code.instruction(3)).instructions(),
             vec![
                 Instruction::LoadOuterLocal {
-                    destination: 13,
+                    destination: 14,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                send("+", 13, 14, vec![14], 15),
+                send("+", 14, 15, vec![15], 16),
                 Instruction::StoreOuterLocal {
-                    source: 15,
+                    source: 16,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
-                Instruction::ImplicitReturn { register: 15 },
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
     }
@@ -2163,10 +2163,10 @@ mod tests {
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::NonLocalReturn { register: 13 },
+                Instruction::NonLocalReturn { register: 14 },
             ]
         );
     }
@@ -2178,14 +2178,14 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ]
         );
     }
@@ -2197,12 +2197,12 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::Move {
-                    destination: 14,
+                    destination: 15,
                     source: 0
                 },
-                send("foo", 14, 15, vec![], 15),
-                send("bar", 14, 16, vec![], 16),
-                Instruction::Return { register: 16 },
+                send("foo", 15, 16, vec![], 16),
+                send("bar", 15, 17, vec![], 17),
+                Instruction::Return { register: 17 },
             ]
         );
     }
@@ -2283,10 +2283,10 @@ mod tests {
             closure_code(&code.instruction(0)).instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::Nil
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }

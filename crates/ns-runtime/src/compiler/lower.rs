@@ -3112,7 +3112,7 @@ impl<'a> Lowerer<'a> {
                 // The evaluation's vector is the copy's alone, and dead
                 // past the evaluation's stretch: a later evaluation starts
                 // in the first copy, which never reads it, and the
-                // collector's pre-pass nils it wherever a frame stands
+                // collector's pre-pass drops it wherever a frame stands
                 // outside every stretch.
                 self.vectorized.pop();
                 let join = self.here();
@@ -3432,14 +3432,14 @@ impl<'a> Lowerer<'a> {
     /// its result, or tested it: from the instructions with which each
     /// evaluation writes its temporaries afresh to here its temporaries and
     /// its vector register live, and nowhere past it,
-    /// so that the collector's pre-pass nils what an ended evaluation left
+    /// so that the collector's pre-pass drops what an ended evaluation left
     /// in them, as a real block's activation keeps nothing once it returned
     /// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`,
-    /// `r[runtime.memory.weak]`). No instruction nils them: the next
+    /// `r[runtime.memory.weak]`). No instruction clears them: the next
     /// evaluation writes them afresh before it reads them, and no reader of
     /// a frame's registers but the program -- the debugger, a frame object,
-    /// an evaluation at a stop -- reads one where the pre-pass would nil it
-    /// (`CompiledCode::tainted_before`). Answers the blocks closed.
+    /// an evaluation at a stop -- reads one where the pre-pass would drop it
+    /// (`Heap::tainted_before`). Answers the blocks closed.
     fn close_inlined_evaluations(&mut self, mark: usize) -> Vec<Span> {
         let end = self.here();
         let closed: Vec<OpenEvaluation> = self.ended_inlined.drain(mark..).collect();
@@ -3875,7 +3875,7 @@ impl<'a> Lowerer<'a> {
 
     /// `lower_while`'s loop, its back edge to its own head and its exit to
     /// its own end where `own`, and otherwise, for a fragment, both left
-    /// for the caller to patch, and no temporary nilled at its end, which
+    /// for the caller to patch, and no temporary cleared at its end, which
     /// no path reaches.
     fn lower_loop(
         &mut self,
@@ -4833,16 +4833,16 @@ mod tests {
         );
         let mut lowerer = method_lowerer(&method, &bindings); // 0 parameters, 0 temporaries -> base 0
         let register = lowerer.lower_expression(return_expression(&method));
-        assert_eq!(register, 13);
+        assert_eq!(register, 14);
         let code = lowerer.finish(method.span);
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::SmallInteger(42)
             }]
         );
-        assert_eq!(code.register_count, 14);
+        assert_eq!(code.register_count, 15);
         assert_eq!(code.kind, CodeKind::Method);
     }
 
@@ -4888,7 +4888,7 @@ mod tests {
             "},
             1,
         );
-        let mut lowerer = method_lowerer(&method, &bindings); // temporary `t` is register 13
+        let mut lowerer = method_lowerer(&method, &bindings); // temporary `t` is register 14
         for statement in &method.body.statements {
             lowerer.lower_statement(statement, ValueUse::Discarded);
         }
@@ -4904,13 +4904,13 @@ mod tests {
             panic!("expected the keyword send");
         };
         assert_ne!(
-            argument_sources[0], 13,
-            "`t` is register 13; the first argument must not be its live register"
+            argument_sources[0], 14,
+            "`t` is register 14; the first argument must not be its live register"
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_sources[0],
-                source: 13
+                source: 14
             }),
             "the copy out of `t` is a Move emitted before the assignment"
         );
@@ -4952,7 +4952,7 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>(),
-            vec![(0, vec![1, 16])],
+            vec![(0, vec![1, 17])],
             "receiver and first argument are read straight out of their own registers, the literal out of its slot"
         );
     }
@@ -4993,12 +4993,12 @@ mod tests {
               m = ( | local = 1. | ^local foo: self bar )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `local` is register 13
+        let code = lower_whole_method(source, 0); // `local` is register 14
         assert!(
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "an immutable local needs no copy: {:?}",
             code.instructions()
         );
@@ -5031,18 +5031,18 @@ mod tests {
               m = ( | t ::= 1. | ^t + self foo )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `t` is register 13
+        let code = lower_whole_method(source, 0); // `t` is register 14
         assert!(
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "nothing the `foo` send runs can write `t`'s register: {:?}",
             code.instructions()
         );
         assert_eq!(
             public_receiver(&code, "+"),
-            13,
+            14,
             "the `+` send reads `t`'s own register"
         );
     }
@@ -5058,18 +5058,18 @@ mod tests {
               m: c = ( | t ::= 1. | c ifTrue: [t:: 9]. ^t + self foo )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `c` is register 0, `t` register 14
+        let code = lower_whole_method(source, 0); // `c` is register 0, `t` register 15
         let receiver = public_receiver(&code, "+");
         assert_ne!(
             receiver,
-            14,
+            15,
             "the `ifTrue:` fallback closure can write `t` from inside `foo`: {:?}",
             code.instructions()
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: receiver,
-                source: 14
+                source: 15
             }),
             "the copy out of `t` is a Move: {:?}",
             code.instructions()
@@ -5087,7 +5087,7 @@ mod tests {
               m = ( | t ::= 1. | ^self first: t second: (t:: 9) )
             ) : ()
         "};
-        let code = lower_whole_method(source, 1); // `t` is register 13
+        let code = lower_whole_method(source, 1); // `t` is register 14
         // An explicit `self` receiver is a depth-0 lexical send.
         let instructions = code.instructions();
         let Some(Instruction::SendLexical {
@@ -5098,11 +5098,11 @@ mod tests {
         else {
             panic!("expected the keyword send: {:?}", code.instructions());
         };
-        assert_ne!(argument_sources[0], 13, "`t` is register 13");
+        assert_ne!(argument_sources[0], 14, "`t` is register 14");
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_sources[0],
-                source: 13
+                source: 14
             }),
             "the copy out of `t` is a Move: {:?}",
             code.instructions()
@@ -5122,13 +5122,13 @@ mod tests {
                      outerDone:: true]. 1} at: 2)";
 
     /// The register the `+` send reads its receiver out of, and the register
-    /// the copy out of `t` (register 13) went into.
+    /// the copy out of `t` (register 14) went into.
     fn receiver_and_copy_of_the_binary_send(code: &CompiledCode) -> (u16, u16) {
         let receiver = public_receiver(code, "+");
         let instructions = code.instructions();
         let Some(Instruction::Move { destination, .. }) = instructions
             .iter()
-            .find(|instruction| matches!(instruction, Instruction::Move { source: 13, .. }))
+            .find(|instruction| matches!(instruction, Instruction::Move { source: 14, .. }))
         else {
             panic!(
                 "expected a copy out of `t`'s register: {:?}",
@@ -5152,9 +5152,9 @@ mod tests {
               )
             ) : ()
         "};
-        let code = lower_whole_method(&source, 0); // `t` is register 13
+        let code = lower_whole_method(&source, 0); // `t` is register 14
         let (receiver, copy) = receiver_and_copy_of_the_binary_send(&code);
-        assert_ne!(receiver, 13, "`t` is written before the `+` send reads it");
+        assert_ne!(receiver, 14, "`t` is written before the `+` send reads it");
         assert_eq!(
             receiver,
             copy,
@@ -5186,10 +5186,10 @@ mod tests {
         };
         assert_eq!(
             block.copied_count, 0,
-            "the block reads nothing of its method, so `t` is its register 13"
+            "the block reads nothing of its method, so `t` is its register 14"
         );
         let (receiver, copy) = receiver_and_copy_of_the_binary_send(block);
-        assert_ne!(receiver, 13, "`t` is written before the `+` send reads it");
+        assert_ne!(receiver, 14, "`t` is written before the `+` send reads it");
         assert_eq!(
             receiver,
             copy,
@@ -5216,16 +5216,16 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(7)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
         assert_eq!(code.statement_program_counter, vec![(0, 0..2)]);
     }
 
@@ -5250,24 +5250,24 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
         assert_eq!(code.statement_program_counter, vec![(0, 0..2), (1, 2..4)]);
     }
 
@@ -5288,7 +5288,7 @@ mod tests {
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::LargeInteger(
                     crate::ArbitraryInteger::parse("99999999999999999999", 10).unwrap()
                 ),
@@ -5313,7 +5313,7 @@ mod tests {
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::SmallInteger(255)
             }]
         );
@@ -5340,21 +5340,21 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::SendPublic {
                     selector: crate::Symbol::intern("~="),
-                    receiver_register: 14,
-                    argument_base: 15,
+                    receiver_register: 15,
+                    argument_base: 16,
                     argument_sources: vec![0],
-                    destination: 16,
+                    destination: 17,
                     call_site: CallSite { number: 0 },
                 },
             ]
         );
-        assert_eq!(destination, 16);
-        assert_eq!(code.register_count, 17);
+        assert_eq!(destination, 17);
+        assert_eq!(code.register_count, 18);
         assert_eq!(code.family_size, 1);
     }
 
@@ -5378,13 +5378,13 @@ mod tests {
             vec![Instruction::SendLexical {
                 depth: 0,
                 selector: crate::Symbol::intern("bar"),
-                argument_base: 13,
+                argument_base: 14,
                 argument_sources: vec![],
-                destination: 13,
+                destination: 14,
                 call_site: CallSite { number: 0 },
             }]
         );
-        assert_eq!(destination, 13);
+        assert_eq!(destination, 14);
     }
 
     #[test]
@@ -5414,7 +5414,7 @@ mod tests {
         let code = lowerer.finish(foo.span);
         assert!(matches!(
             &code.instruction(0),
-            Instruction::SendSuper { selector, argument_sources, destination: 13, .. }
+            Instruction::SendSuper { selector, argument_sources, destination: 14, .. }
                 if selector.as_str() == "printString" && argument_sources.is_empty()
         ));
     }
@@ -5485,13 +5485,13 @@ mod tests {
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "nothing reads the assignment's value, so it needs no copy: {:?}",
             code.instructions()
         );
         assert_eq!(
             setter_arguments(&code),
-            vec![13],
+            vec![14],
             "the setter takes `t`'s own register"
         );
     }
@@ -5512,7 +5512,7 @@ mod tests {
         assert_ne!(copy, 0, "the setter can write `t` before `Return` reads");
         assert!(code.instructions().contains(&Instruction::Move {
             destination: copy,
-            source: 13
+            source: 14
         }));
         assert_eq!(
             code.instructions().last(),
@@ -5572,7 +5572,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: copy,
-                source: 14
+                source: 15
             }),
             "the copy out of `p` is a Move: {:?}",
             code.instructions()
@@ -5623,9 +5623,9 @@ mod tests {
                 Instruction::SendLexical {
                     depth: 0,
                     selector: crate::Symbol::intern("n:"),
-                    argument_base: 14,
+                    argument_base: 15,
                     argument_sources: vec![0],
-                    destination: 15,
+                    destination: 16,
                     call_site: CallSite { number: 0 },
                 },
                 Instruction::InitializeSlot {
@@ -5644,7 +5644,7 @@ mod tests {
     /// write, and so the copy possible at all
     /// (`a_slot_assignment_in_statement_position_does_not_copy_its_value`);
     /// its receiver is a literal so that the block captures nothing and `t`
-    /// stays the block's register 13, its first above the header's numbers.
+    /// stays the block's register 14, its first above the header's numbers.
     #[test]
     fn a_blocks_last_slot_assignment_copies_its_value_and_an_earlier_one_does_not() {
         let source = indoc! {"
@@ -5662,13 +5662,13 @@ mod tests {
             panic!("expected two setter sends: {:?}", block.instructions());
         };
         assert_eq!(
-            discarded, 13,
+            discarded, 14,
             "the first value is discarded: `t`'s own register"
         );
-        assert_ne!(read, 13, "the block answers the second value");
+        assert_ne!(read, 14, "the block answers the second value");
         assert!(block.instructions().contains(&Instruction::Move {
             destination: read,
-            source: 13
+            source: 14
         }));
         assert_eq!(
             block.instructions().last(),
@@ -5725,15 +5725,15 @@ mod tests {
               loop = ( | t | true ifTrue: [t:: 1]. [n:: t] whileTrue: [n:: t] )
             ) : ()
         "};
-        // `c` is register 0 and `t` register 14; `loop`'s `t` is register 13.
+        // `c` is register 0 and `t` register 15; `loop`'s `t` is register 14.
         let discarded = lower_whole_method(source, 0);
-        assert_eq!(setter_arguments(&discarded), vec![14, 14, 14]);
+        assert_eq!(setter_arguments(&discarded), vec![15, 15, 15]);
         for (index, count) in [(1, 2), (2, 1)] {
             let returned = lower_whole_method(source, index);
             let arguments = setter_arguments(&returned);
             assert_eq!(arguments.len(), count);
             assert!(
-                arguments.iter().all(|&argument| argument > 14),
+                arguments.iter().all(|&argument| argument > 15),
                 "the send's value is read, so each branch's is: {:?}",
                 returned.instructions()
             );
@@ -5742,8 +5742,8 @@ mod tests {
         let [condition, body] = setter_arguments(&loop_code)[..] else {
             panic!("expected two setter sends: {:?}", loop_code.instructions());
         };
-        assert_ne!(condition, 13, "the guard reads the condition's value");
-        assert_eq!(body, 13, "nothing reads the loop body's value");
+        assert_ne!(condition, 14, "the guard reads the condition's value");
+        assert_eq!(body, 14, "nothing reads the loop body's value");
     }
 
     /// §5.7: a name no enclosing declaration declares is `self
@@ -5790,7 +5790,7 @@ mod tests {
             ) : ()
         "};
         let (foo, bindings) = resolve_method(source, 0);
-        let mut lowerer = method_lowerer(&foo, &bindings); // temporary `c` is register 13
+        let mut lowerer = method_lowerer(&foo, &bindings); // temporary `c` is register 14
         lowerer.lower_statement(&foo.body.statements[0], ValueUse::Discarded);
         lowerer.lower_statement(&foo.body.statements[1], ValueUse::Discarded);
         let code = lowerer.finish(foo.span);
@@ -5811,7 +5811,7 @@ mod tests {
         // reaches it -- so the cascade reads `c` itself.
         assert_eq!(
             receiver_registers[1],
-            13,
+            14,
             "the cascade receiver is `c`'s own register: {:?}",
             code.instructions()
         );
@@ -5870,7 +5870,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: first,
-                source: 13
+                source: 14
             }),
             "the copy out of `c` is a Move: {:?}",
             code.instructions()
@@ -5900,7 +5900,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: first,
-                source: 13
+                source: 14
             }),
             "the copy out of `c` is a Move: {:?}",
             code.instructions()
@@ -5950,8 +5950,8 @@ mod tests {
         assert_eq!(
             &code.instructions()[code.instructions().len() - 2..],
             &[
-                Instruction::LoadSelf { destination: 16 },
-                Instruction::ImplicitReturn { register: 16 }
+                Instruction::LoadSelf { destination: 17 },
+                Instruction::ImplicitReturn { register: 17 }
             ]
         );
     }
@@ -5971,10 +5971,10 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ]
         );
     }
@@ -5993,7 +5993,7 @@ mod tests {
         );
         let instructions = code.instructions();
         let Some(Instruction::MakeClosure {
-            destination: 13,
+            destination: 14,
             parameters,
             code: block,
             copied,
@@ -6085,12 +6085,12 @@ mod tests {
             "},
             0,
         );
-        // `x` is r0, `t` is r14 (unused: it lives in the vector), the
-        // vector is r15.
+        // `x` is r0, `t` is r15 (unused: it lives in the vector), the
+        // vector is r16.
         assert_eq!(
             code.instruction(0),
             Instruction::MakeVector {
-                destination: 15,
+                destination: 16,
                 size: 1
             }
         );
@@ -6105,18 +6105,18 @@ mod tests {
         };
         // The parameter's own register, then the vector register, which
         // the block holds in its first two registers above the header.
-        assert_eq!(*copied, vec![0, 15]);
+        assert_eq!(*copied, vec![0, 16]);
         assert_eq!(block.copied_count, 2);
         assert_eq!(block.outer_reach, 0);
         assert_eq!(
             block.instructions(),
             vec![
                 Instruction::StoreVector {
-                    vector: 14,
+                    vector: 15,
                     index: 0,
-                    source: 13
+                    source: 14
                 }, // t:: x
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -6145,7 +6145,7 @@ mod tests {
         assert_eq!(block.copied_count, 1);
         assert_eq!(
             block.instructions(),
-            vec![Instruction::ImplicitReturn { register: 13 }]
+            vec![Instruction::ImplicitReturn { register: 14 }]
         );
         assert_eq!(block.outer_reach, 0);
     }
@@ -6164,7 +6164,7 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::MakeVector {
-                destination: 14,
+                destination: 15,
                 size: 1
             }
         );
@@ -6177,20 +6177,20 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(*copied, vec![14]); // the vector register
+        assert_eq!(*copied, vec![15]); // the vector register
         assert_eq!(
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::StoreVector {
-                    vector: 13,
+                    vector: 14,
                     index: 0,
-                    source: 14
+                    source: 15
                 },
-                Instruction::ImplicitReturn { register: 14 },
+                Instruction::ImplicitReturn { register: 15 },
             ]
         );
     }
@@ -6349,10 +6349,10 @@ mod tests {
             panic!()
         };
         // The middle block holds it in its own first copied register.
-        assert_eq!(*inner_copied, vec![13]);
+        assert_eq!(*inner_copied, vec![14]);
         assert_eq!(
             inner.instructions(),
-            vec![Instruction::ImplicitReturn { register: 13 }]
+            vec![Instruction::ImplicitReturn { register: 14 }]
         );
     }
 
@@ -6386,7 +6386,7 @@ mod tests {
             instruction,
             Instruction::StoreOuterLocal {
                 depth: 1,
-                index: 14,
+                index: 15,
                 ..
             }
         )));
@@ -6419,10 +6419,10 @@ mod tests {
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::NonLocalReturn { register: 13 },
+                Instruction::NonLocalReturn { register: 14 },
             ]
         );
     }
@@ -6446,10 +6446,10 @@ mod tests {
             empty.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::Nil
                 },
-                Instruction::ImplicitReturn { register: 13 }
+                Instruction::ImplicitReturn { register: 14 }
             ]
         );
         let instructions = code.instructions();
@@ -6460,14 +6460,14 @@ mod tests {
             two.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -6512,24 +6512,24 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
                 Instruction::LoadLiteral {
-                    destination: 15,
+                    destination: 16,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::MakeArray {
-                    destination: 16,
-                    element_registers: vec![13, 14, 15]
+                    destination: 17,
+                    element_registers: vec![14, 15, 16]
                 },
             ]
         );
-        assert_eq!(destination, 16);
+        assert_eq!(destination, 17);
     }
 
     #[test]
@@ -6558,11 +6558,11 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::LoadSelf { destination: 14 },
-                Instruction::ImplicitReturn { register: 14 },
+                Instruction::LoadSelf { destination: 15 },
+                Instruction::ImplicitReturn { register: 15 },
             ]
         );
     }
@@ -6595,7 +6595,7 @@ mod tests {
         assert!(matches!(
             code.instructions().last(),
             Some(Instruction::InitializeSlot {
-                source: 15,
+                source: 16,
                 own_index: 4
             })
         ));
@@ -6672,38 +6672,38 @@ mod tests {
             Instruction::SendLexical {
                 depth: 1,
                 selector: crate::Symbol::intern("vmMirror"),
-                argument_base: 14,
+                argument_base: 15,
                 argument_sources: vec![],
-                destination: 14,
+                destination: 15,
                 call_site: CallSite { number: 0 },
             },
-            Instruction::LoadSelf { destination: 15 },
+            Instruction::LoadSelf { destination: 16 },
             // The leaf's argument is the parameter, which the send copies
             // into its slot, r3.
             Instruction::SendMirror {
                 primitive,
-                mirror_register: 14,
-                subject_register: 15,
-                argument_base: 16,
+                mirror_register: 15,
+                subject_register: 16,
+                argument_base: 17,
                 argument_sources: vec![0],
-                destination: 17,
+                destination: 18,
                 failure: 4,
             },
             Instruction::Jump { target: 8 },
             Instruction::LoadLiteral {
-                destination: 18,
-                literal: BytecodeLiteral::Nil,
-            },
-            Instruction::Return { register: 18 },
-            Instruction::LoadLiteral {
                 destination: 19,
                 literal: BytecodeLiteral::Nil,
             },
-            Instruction::Move {
-                destination: 17,
-                source: 19,
+            Instruction::Return { register: 19 },
+            Instruction::LoadLiteral {
+                destination: 20,
+                literal: BytecodeLiteral::Nil,
             },
-            Instruction::Return { register: 17 },
+            Instruction::Move {
+                destination: 18,
+                source: 20,
+            },
+            Instruction::Return { register: 18 },
         ];
         assert_eq!(code.instructions(), expected, "{:#?}", code.instructions());
         // The one call site is `vmMirror`'s lexical send: `SendMirror`
@@ -7100,7 +7100,7 @@ mod tests {
             1,
         );
         // `foo` takes no parameters, so its only local `total` is register
-        // 13, the first above the header's numbers.
+        // 14, the first above the header's numbers.
         let instructions = code.instructions();
         let Some(Instruction::IntegerBinary { left, .. }) = instructions
             .iter()
@@ -7109,13 +7109,13 @@ mod tests {
             panic!("expected the fast path: {:#?}", code.instructions())
         };
         assert_ne!(
-            *left, 13,
+            *left, 14,
             "`total` can be written before the guard reads it"
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: *left,
-                source: 13
+                source: 14
             }),
             "the guard reads the copy of `total`: {:#?}",
             code.instructions()
@@ -7263,7 +7263,7 @@ mod tests {
         assert_eq!(*copied, vec![0], "handed the method's own register for x");
         assert_eq!(
             inlined_arm_block.instruction(0),
-            Instruction::ImplicitReturn { register: 13 }
+            Instruction::ImplicitReturn { register: 14 }
         );
         assert_eq!(inlined_arm_block.outer_reach, 0);
         // Inside the fallback closure the nested `[ x ]` reaches two frames
@@ -7283,7 +7283,7 @@ mod tests {
         assert_eq!(
             nested.instruction(0),
             Instruction::LoadOuterLocal {
-                destination: 13,
+                destination: 14,
                 depth: 2,
                 index: 0
             }
@@ -7401,10 +7401,10 @@ mod tests {
         // arm, not grow with the sum of all three arms' code size. Before the
         // `emit_guarded_branch` scratch-allocator reset, this body compiled to
         // 15 registers; the arms now share scratch space and it compiles to
-        // 20: `x`, the header's thirteen numbers, the guard and the
+        // 21: `x`, the header's fourteen numbers, the guard and the
         // destination, and the costliest arm's own scratch registers.
         let code = compile_foo("x ifTrue: [(x + 1) + (x + 2)] ifFalse: [(x + 3) + (x + 4)]");
-        assert_eq!(code.register_count, 20, "{:#?}", code.instructions());
+        assert_eq!(code.register_count, 21, "{:#?}", code.instructions());
     }
 
     #[test]
@@ -7750,17 +7750,17 @@ mod tests {
               m = ( | x ::= 1. | ^self foo: x bar: (x:: 3) )
             ) : ()
         "};
-        let code = lower_whole_method(source, 1); // `x` is register 13
+        let code = lower_whole_method(source, 1); // `x` is register 14
         let (argument_base, sources) = assert_contiguous_slots(&code, "foo:bar:", 2, 1);
         assert_ne!(
-            sources[0], 13,
-            "`x` is register 13, which the second argument writes"
+            sources[0], 14,
+            "`x` is register 14, which the second argument writes"
         );
         assert_eq!(sources[0], argument_base, "the copy is the first slot");
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_base,
-                source: 13
+                source: 14
             }),
             "the copy out of `x` is a Move into the slot: {:?}",
             code.instructions()

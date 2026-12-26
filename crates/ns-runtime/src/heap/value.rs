@@ -49,7 +49,7 @@ pub(crate) const CANONICAL_NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
 /// `0b001`; `nil`, `false` and `true` the payloads 0, 1 and 2 over `0b010`;
 /// a `SmallFloat` Spur's rotated float over `0b100`. Tags `0b011`, `0b101`,
 /// `0b110` and `0b111` are never made, so bit 0 alone tells a
-/// `SmallInteger`; a debug build writes `0b110` into a dead register
+/// `SmallInteger`; a register nothing needs any more holds `0b110`
 /// (`Word::DEAD_REGISTER`), and no value carries it.
 #[derive(Clone, Copy)]
 pub struct Value<'gc> {
@@ -85,18 +85,17 @@ const SMALL_FLOAT_EXPONENT_OFFSET: u64 = 896 << 53;
 #[derive(Clone, Copy)]
 pub struct Word(u64);
 
-/// The tag of the debug build's dead register (`Word::DEAD_REGISTER`):
+/// The tag of a dead register (`Word::DEAD_REGISTER`):
 /// `0b110`, the one never-made tag whose bit 0 is clear, so that the word
 /// is neither a `SmallInteger` -- every odd tag reads as one -- nor an
 /// object, a constant or a float.
-#[cfg(debug_assertions)]
 const DEAD_REGISTER_TAG: u64 = 0b110;
 
 impl Word {
     pub(crate) const NIL: Word = Word(NIL_WORD);
 
     /// A word no `Value` is in any build -- the never-made tag `0b110`
-    /// over a payload of 0, which is not the debug build's dead register
+    /// over a payload of 0, which is not a dead register's
     /// either -- that a leaf answering a value or nothing answers for
     /// nothing (`jit::leaves`).
     #[cfg(ns_jit)]
@@ -106,50 +105,53 @@ impl Word {
     /// bound to a `Float64` that has no shadow yet, where ways that bring
     /// a shadow meet ways that bring none (`r[vm.machine.float-shadow]`):
     /// a word no `Value` is in any build -- the never-made tag `0b110` over
-    /// a payload of 1, neither `NO_VALUE_BITS` nor the debug build's dead
-    /// register -- so that no `Float` is ever taken for it, and that every
+    /// a payload of 1, neither `NO_VALUE_BITS` nor a dead
+    /// register's -- so that no `Float` is ever taken for it, and that every
     /// tracer passes over as a word that names no object. Only optimized
     /// code and the exit that boxes the value in its place read it; the
-    /// exit writes `nil` over every mark it leaves
-    /// (`Heap::clear_shadow_marks`), so no reader of an interpreter's frame
-    /// finds one.
+    /// exit writes a value or the dead word over every mark it finds
+    /// (`jit::materialize::rebuild`), so no reader of an interpreter's
+    /// frame finds one.
     #[cfg(ns_jit)]
     pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
 
-    /// What a debug build writes into a register no instruction has
-    /// written since its frame was pushed or its callee returned
-    /// (`heap.rs`'s `dead_register`): a word no `Value` can be, under the
-    /// tag no constructor makes. Every tracer passes over it as a word
-    /// that names no object (`object_offset` answers `None`), and the
+    /// What the mirror leaf answers machine code for a row whose leaf
+    /// declined (`jit::leaves::mirror`), beside a value and
+    /// `NO_VALUE_BITS`: a word no `Value` is in any build, the never-made tag
+    /// `0b110` over a payload of 2.
+    #[cfg(ns_jit)]
+    pub(crate) const ROW_DECLINED_BITS: u64 = (2 << TAG_BITS) | 0b110;
+
+    /// What the collector's pre-pass writes into a register its frame needs
+    /// no more (`Heap::trace_stack`), and a suspension and a divorce into
+    /// such a register's field, so that a debugger attached later can say
+    /// that the variable there was dropped; and what a debug build writes
+    /// besides into a register no instruction has written since its frame
+    /// was pushed or its callee returned (`heap/frames.rs`'s
+    /// `FrameStack::give_back_dead_registers`): a word no `Value` can be,
+    /// under the tag no constructor makes. Every tracer passes over it as a
+    /// word that names no object (`object_offset` answers `None`), and the
     /// header checks as one that is no number, so the collector and the
-    /// stack's own checks meet it safely; only an instruction's read of
-    /// it is refused.
-    #[cfg(debug_assertions)]
+    /// stack's own checks meet it safely; an instruction's read of it, which
+    /// the analysis says there is none of, is refused in a debug build.
     pub(super) const DEAD_REGISTER: Word = Word((0x5EAD_5EAD << TAG_BITS) | DEAD_REGISTER_TAG);
 
     /// `DEAD_REGISTER`'s bits, which machine code compares a loaded
     /// register with, so that a compiled read of a dead register is
     /// refused as the interpreter's is (`jit::macro_assembler`'s
-    /// `load_frame_register`).
-    #[cfg(debug_assertions)]
-    #[cfg_attr(
-        not(ns_jit),
-        expect(
-            dead_code,
-            reason = "machine code is emitted only where `cfg(ns_jit)` is set"
-        )
-    )]
+    /// `load_frame_register`), and an exit a `Float64`'s frame word, which
+    /// is no shadow then (`jit::materialize`).
+    #[cfg(ns_jit)]
     pub(crate) const DEAD_REGISTER_BITS: u64 = Word::DEAD_REGISTER.0;
 
-    /// Whether this is the debug build's dead register word.
-    #[cfg(debug_assertions)]
+    /// Whether this is a dead register's word.
     pub(super) fn is_dead_register(self) -> bool {
         self.0 == Word::DEAD_REGISTER.0
     }
 
     /// The offset of the object this word names, for the collector. An
     /// object's word is its offset itself, which is never 0, so the zero
-    /// word -- never stored -- answers `None` like an immediate.
+    /// word, which is no value, answers `None` like an immediate.
     pub(super) fn object_offset(self) -> Option<NonZeroU64> {
         (self.0 & TAG_MASK == OBJECT_TAG)
             .then(|| NonZeroU64::new(self.0))
@@ -176,6 +178,14 @@ impl Word {
     /// test for a frame married to a stack frame, whose registers it skips.
     pub(super) fn is_non_negative_small_integer(self) -> bool {
         self.0 & SMALL_INTEGER_TAG == SMALL_INTEGER_TAG && self.0.cast_signed() >= 0
+    }
+
+    /// Whether the word reads as a number the program may have computed, so
+    /// that every bit past the tag is the program's: a `SmallInteger` as one
+    /// is made, by its whole tag, or a `SmallFloat64`.
+    #[cfg(debug_assertions)]
+    pub(super) fn is_tagged_number(self) -> bool {
+        matches!(self.0 & TAG_MASK, SMALL_INTEGER_TAG | SMALL_FLOAT_TAG)
     }
 
     /// Whether the word is a `SmallInteger`.
@@ -785,8 +795,8 @@ mod tests {
         }
     }
 
-    /// The zero word is never stored, so it names no object: an object word
-    /// is its offset, which is never 0.
+    /// The zero word is no value and names no object: an object's word is
+    /// its offset, which is never 0.
     #[test]
     fn the_zero_word_names_no_object() {
         assert!(super::Word::from_bits(0).object_offset().is_none());

@@ -406,7 +406,14 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
         source,
         &[TraceCategory::Osr, TraceCategory::Optimize],
         // The stress switch exists in a debug build only.
-        |#[cfg_attr(not(debug_assertions), expect(unused_variables))] interpreter| {
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
             #[cfg(debug_assertions)]
             interpreter.set_stress_suspend(false);
         },
@@ -432,6 +439,181 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
         )),
         "the frame switches into its own copy: {events:?}"
     );
+}
+
+/// `keep:turns:in:whileAway:` makes a block that names `object` by reference,
+/// for `keeper`, no Boolean, and loops. `run` has its copy inline the one
+/// `ifTrue:` it has seen, and so eliminate the block. Its last send runs a
+/// frame of that copy which leaves it at a branch that never ran, below
+/// which `away` brings five more classes of keeper, so that the copy is
+/// retired and the next one sends `ifTrue:`, making the block in its twin.
+/// `object` is read by nothing but the block, whose frame keeps it to its
+/// end: the frame asks a weak array before it returns.
+const A_BLOCK_OF_A_RETIRED_COPY: &str = indoc! {"
+    class Test usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        unread = kernel WeakArray new: 1.
+        first = First new.
+      |
+    ) (
+      class First = Object new () (
+        public ifTrue: block = (
+          ^nil.
+        )
+      )
+      class Second = First new () ()
+      class Third = First new () ()
+      class Fourth = First new () ()
+      class Fifth = First new () ()
+      class Sixth = First new () ()
+
+      keep: keeper turns: turns in: weak whileAway: isAway = (
+        |
+          object ::= {nil}.
+          index ::= 0.
+        |
+        weak at: 1 put: object.
+        keeper ifTrue: [object:: object].
+        [index < turns] whileTrue: [
+          index:: index + 1.
+          index = 20 ifTrue: [isAway ifTrue: [away]].
+        ].
+        isAway ifTrue: [kernel garbageCollect].
+        ^(weak at: 1) isNil.
+      )
+
+      away = (
+        | keepers = {Second new. Third new. Fourth new. Fifth new. Sixth new}. |
+        1 to: 4000 do: [:turn |
+          self keep: (keepers at: turn \\\\ 5 + 1) turns: 40 in: unread whileAway: false.
+        ].
+      )
+
+      public run = (
+        1 to: 4000 do: [:turn | self keep: first turns: 40 in: unread whileAway: false].
+        (self keep: first turns: 1000000 in: (kernel WeakArray new: 1) whileAway: true)
+          ifTrue: [self theBlockSVariableIsGone].
+        ^nil.
+      )
+    )
+"};
+
+/// `keep:turns:` makes a block that names `count` by reference, for a
+/// `keeper` that is no Boolean, in the interpreter, which reifies its
+/// frame, and loops long enough to be optimized within that one call. The
+/// keeper stores the block, so that no copy eliminates it.
+const A_BLOCK_OF_A_REIFIED_FRAME: &str = indoc! {"
+    class Test = Object new () (
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+        |
+      ) (
+        public ifTrue: block = (
+          kept:: block.
+          ^nil.
+        )
+      )
+
+      keep: keeper turns: turns = (
+        |
+          count ::= 1.
+          index ::= 0.
+        |
+        keeper ifTrue: [count:: count + 1].
+        [index < turns] whileTrue: [index:: index + 1].
+        ^index.
+      )
+
+      public run = (
+        ^self keep: Keeper new turns: 1000000.
+      )
+    )
+"};
+
+/// The reasons the frames of `body`, a method of `source`'s, were refused
+/// an optimized copy for while `run` ran, and how many reified frames of
+/// any body entered an optimized twin.
+fn optimized_switches_of(
+    body: &str,
+    source: &str,
+    factory: Factory,
+) -> (Vec<OptimizedSwitchRefusal>, u64) {
+    let mut into_twins = 0;
+    let events = traced_made_by(
+        source,
+        factory,
+        &[TraceCategory::Osr],
+        TraceFilter::everything(),
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_suspend(false);
+        },
+        |interpreter| {
+            into_twins = interpreter.jit_statistics().optimized_switches_into_twins;
+            false
+        },
+    );
+    let refused = about(&events, body)
+        .iter()
+        .filter_map(|event| match event.kind {
+            TraceEventKind::OsrOptimizedRefused { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    (refused, into_twins)
+}
+
+/// A frame that made a block naming its registers by reference in a copy
+/// that eliminated it, and so is marked but not reified, is refused a copy
+/// whose code notes no such block: that copy's descriptions name none of
+/// the registers the block keeps. The variable the block reads stays with
+/// the frame to its end.
+// spec: vm.machine.switch-into-optimized-code
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_marked_frame_enters_no_copy_that_notes_no_block() {
+    let (refused, _) = optimized_switches_of(
+        "Test>>keep:turns:in:whileAway:",
+        A_BLOCK_OF_A_RETIRED_COPY,
+        Factory::UsingPlatform,
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert!(!refused.is_empty(), "the marked frame is refused");
+    assert!(
+        refused
+            .iter()
+            .all(|reason| *reason == OptimizedSwitchRefusal::RegistersRetained),
+        "for its mark alone: {refused:?}"
+    );
+}
+
+/// A frame that made the block in the interpreter is reified, and enters
+/// its copy's optimized twin marked as it is: the twin's own
+/// `MakeClosure`s decide the mark, though it eliminates no block.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_marked_reified_frame_enters_its_copys_twin() {
+    let (refused, into_twins) = optimized_switches_of(
+        "Test>>keep:turns:",
+        A_BLOCK_OF_A_REIFIED_FRAME,
+        Factory::Plain,
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert_eq!(refused, []);
+    assert!(into_twins >= 1, "the reified frame enters the twin");
 }
 
 /// Whether a stress mode changes which copy a frame at a backward jump
@@ -1199,10 +1381,12 @@ fn a_compaction_is_traced() {
         TraceFilter::everything(),
         |interpreter| {
             // The room past the stubs, not the zone's size, is what the
-            // test fixes, since the stubs' size is the architecture's.
+            // test fixes, since the stubs' size is the architecture's: two
+            // of the program's methods, 704 bytes each on x64 with debug
+            // assertions, so that one can be freed while the other is kept.
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
-            interpreter.set_jit_zone_bytes(stubs + 1_344);
+            interpreter.set_jit_zone_bytes(stubs + 1_472);
             interpreter.set_jit_stress(true);
         },
     );
@@ -2045,7 +2229,7 @@ fn a_compile_the_exhausted_zone_holds_is_traced_once() {
 /// optimizing tier's lines do.
 #[test]
 fn a_freed_copy_is_traced_with_its_key() {
-    let mut remote: Option<DebugRemote> = None;
+    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
     let events = traced_made_by(
         HOT_LOOP,
         Factory::Plain,
@@ -2057,19 +2241,21 @@ fn a_freed_copy_is_traced_with_its_key() {
             // the breakpoint does.
             #[cfg(debug_assertions)]
             interpreter.set_stress_zone(false);
+            // Before the run: attaching frees every copy there is.
+            remote.replace(Some(interpreter.attach_debugger()));
         },
-        |interpreter| {
-            let attached = interpreter.attach_debugger();
+        |_| {
             let offset = HOT_LOOP
                 .find("^0].")
                 .expect("the statement no turn reaches");
+            let remote = remote.borrow();
+            let attached = remote.as_ref().expect("attached before the run");
             attached.send(Command::SetBreakpoints {
                 module: ModuleName::named("Test"),
                 breakpoints: vec![LineBreakpoint::at_offset(
                     u32::try_from(offset).expect("a small source"),
                 )],
             });
-            remote = Some(attached);
             true
         },
     );
@@ -2090,6 +2276,41 @@ fn a_freed_copy_is_traced_with_its_key() {
                 entered: None,
                 tier: CodeTier::Optimized,
                 cause: FreeCause::Breakpoint,
+            } if key == "Test"
+        )),
+        "{events:?}"
+    );
+}
+
+/// Attaching a debugger frees every optimized copy, whose frames would
+/// not keep what a debugger shows, and says so.
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
+    let mut remote: Option<DebugRemote> = None;
+    let events = traced_made_by(
+        HOT_LOOP,
+        Factory::Plain,
+        &[TraceCategory::Deoptimize],
+        TraceFilter::everything(),
+        |interpreter| {
+            hot_loop_stress_off(interpreter);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_zone(false);
+        },
+        |interpreter| {
+            remote = Some(interpreter.attach_debugger());
+            false
+        },
+    );
+    drop(remote);
+    assert!(
+        about(&events, "Test>>run").iter().any(|event| matches!(
+            &event.kind,
+            TraceEventKind::Invalidated {
+                key: Some(key),
+                cause: InvalidationCause::Debugger,
+                ..
             } if key == "Test"
         )),
         "{events:?}"
@@ -2124,7 +2345,7 @@ const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
 // spec: vm.machine.reify-only-in-twin
 #[test]
 fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
-    let mut remote: Option<DebugRemote> = None;
+    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
     let mut twins = 0;
     let events = traced_made_by(
         HOT_LOOP_MAKING_BLOCKS,
@@ -2135,20 +2356,22 @@ fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
             hot_loop_stress_off(interpreter);
             #[cfg(debug_assertions)]
             interpreter.set_stress_zone(false);
+            // Before the run: attaching frees every copy there is.
+            remote.replace(Some(interpreter.attach_debugger()));
         },
         |interpreter| {
             twins = interpreter.jit_statistics().optimized_twins;
-            let attached = interpreter.attach_debugger();
             let offset = HOT_LOOP_MAKING_BLOCKS
                 .find("^0].")
                 .expect("the statement no turn reaches");
+            let remote = remote.borrow();
+            let attached = remote.as_ref().expect("attached before the run");
             attached.send(Command::SetBreakpoints {
                 module: ModuleName::named("Test"),
                 breakpoints: vec![LineBreakpoint::at_offset(
                     u32::try_from(offset).expect("a small source"),
                 )],
             });
-            remote = Some(attached);
             true
         },
     );

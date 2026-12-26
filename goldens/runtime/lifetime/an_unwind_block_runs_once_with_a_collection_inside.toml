@@ -1,0 +1,9 @@
+rules = ["runtime.memory.variable-lifetime", "semantics.exception.ensure", "runtime.unwind"]
+stdout = '''
+ensure: by ^ -- ran 50, answered 50
+ensure: by return: -- ran 50, answered 100
+ensure: by the depth limit -- ran 1, answered 3
+ifCurtailed: by ^ -- ran 50, answered 50
+ifCurtailed: by return: -- ran 50, answered 100
+ifCurtailed: by the depth limit -- ran 1, answered 3
+'''

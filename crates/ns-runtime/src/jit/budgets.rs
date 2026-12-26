@@ -32,7 +32,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::bytecode::CompiledCode;
-use crate::heap::{Heap, OPTIMIZATION_BUDGET_PARKED};
+use crate::heap::{CodeId, Heap, OPTIMIZATION_BUDGET_PARKED};
 use crate::interpreter::Mutator;
 
 /// The leave to write a budget row, which only this module gives
@@ -364,6 +364,26 @@ pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
         return;
     };
     let id = heap.activation_code_id(activation);
+    raise_wait(heap, id, |heap| heap.activation_code(activation), at_least);
+}
+
+/// `raise_running` for `code`, the body of a send machine code makes, an
+/// inlined scope's own among them: the miss leaf decides the send in no
+/// activation. Code without an id has no row.
+pub(crate) fn raise_wait_of(heap: &mut Heap<'_>, code: &Rc<CompiledCode>, at_least: i64) {
+    if let Some(id) = heap.minted_code_id(code) {
+        raise_wait(heap, id, |_| Rc::clone(code), at_least);
+    }
+}
+
+/// Raises the wait of the body `code` answers, whose id is `id`, to
+/// `at_least`, if its row is armed.
+fn raise_wait<'gc>(
+    heap: &mut Heap<'gc>,
+    id: CodeId,
+    code: impl FnOnce(&Heap<'gc>) -> Rc<CompiledCode>,
+    at_least: i64,
+) {
     // A row armed for a switch holds no more than 0, so that one at or above
     // `at_least`, or not armed at all, leaves nothing to raise beside it
     // either: most fills find that, and ask the body nothing.
@@ -373,7 +393,7 @@ pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
     {
         return;
     }
-    let code = heap.activation_code(activation);
+    let code = code(heap);
     let slot = &code.jit.budget;
     if slot.raise_replaced_wait(at_least) {
         return;
@@ -409,7 +429,12 @@ pub(super) fn rearm_all(mutator: &mut Mutator<'_>, budget: i64) {
     mutator
         .heap
         .rearm_optimization_budgets(budget, RowWrite(()));
-    for body in mutator.jit.bodies.iter().filter(|body| !body.free) {
+    for body in mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.is_reclaimed())
+    {
         if let Some(code) = body.code.upgrade() {
             code.jit.budget.arming.set(BudgetArming {
                 armed: budget,

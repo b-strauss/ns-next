@@ -3017,6 +3017,8 @@ fn assemble_send(
 
 #[cfg(test)]
 mod tests {
+    // The bodies here are encoded, compared and listed and never run, so
+    // their registers are numbers alone, the header's among them.
     #![expect(
         clippy::cast_possible_truncation,
         reason = "a test's values are small literals and lengths it built"

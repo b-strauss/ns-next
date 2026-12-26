@@ -73,15 +73,15 @@ r[bytecode.register.layout]
 A frame's registers are numbered from 0 in this order:
 
 1. the arguments, `0 .. argument count`;
-2. the thirteen numbers of the frame's header,
-   `argument count .. argument count + 13`, which no instruction names;
+2. the fourteen numbers of the frame's header,
+   `argument count .. argument count + 14`, which no instruction names;
 3. a block's copied values, `copied count` of them;
 4. the named temporaries;
 5. one register holding the body's indirection vector, when a block
    writes one of its variables;
 6. the scratch registers, from the local count up to the register count.
 
-The register count is at least the argument count plus 13, but for a body
+The register count is at least the argument count plus 14, but for a body
 past the register ceiling whose arguments leave no room for the header
 ([`bytecode.limit.registers`](#r-bytecode.limit.registers)), whose
 registers are its arguments alone. The local count is at most the
@@ -96,18 +96,23 @@ A send and an initializer invocation pass their arguments in a *window*
 of contiguous registers, `argument base .. argument base + n` for *n*
 arguments, each with its *source* register. Before it decides anything,
 the instruction copies each source into its slot of the window where the
-two differ. The window starts at or above the argument count plus 13 and
+two differ. The window starts at or above the argument count plus 14 and
 at or above the local count, and lies below the register count; no source
 is another slot of the same window. The callee's frame lies on the window:
-its arguments are the window's registers, its header where they end.
+its arguments are the window's registers, its header where they end. An
+initializer an invocation reaches past levels that run nothing takes none
+of the window's arguments, and its header may lie anywhere from the
+window's first register on.
 `InitializeInstance` passes its own body's arguments and names no window.
 
 r[bytecode.register.leftovers]
 A register the frame did not write since it was last overwritten by a
-callee is dead. When an instruction with a window executes -- a send but
-`SendMirror`, `InitializeSuperclass`, `InitializeAppliedLevel` -- every
-register from the end of its window, or from the local count when that
-is higher, is dead: the callee's header and registers lie over them. No instruction
+callee is dead. When a send but `SendMirror` executes, every register from
+the end of its window, or from the local count when that is higher, is
+dead: the callee's header and registers lie over them. When an
+`InitializeSuperclass` or an `InitializeAppliedLevel` executes, every
+register from the start of its window is dead, since its callee may take
+none of the arguments and lie on them. No instruction
 reads a register that is dead along any path from the body's entry to it
 -- a loop's back edges and the entry included, where every scratch
 register is dead -- and a reference lowering, an image and every
@@ -124,7 +129,7 @@ at an instruction outside all of them -- the instruction it runs next,
 or the one it stopped at below a callee or a signal -- holds nothing in
 those registers that it reads again. They are dead there, as a callee's
 leftovers are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
-and the collector nils them before it traces the frame, as does every
+and the collector drops them before it traces the frame, as does every
 copy of the frame's registers
 ([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
 An entry's instructions begin where its evaluation writes the block's
@@ -133,9 +138,13 @@ dead: outside every entry of its registers, at an instruction a path
 reaches from outside them -- a jump from outside, or a loop's back edge
 when an entry of them inside the loop ends inside it -- before a write
 of it inside the entry, or after a write of it outside every entry,
-which the collector may nil before the next instruction. A compiled body
-and an image are held to this rule
-([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes)).
+which the collector may drop before the next instruction. No
+`LoadOuterLocal` or `StoreOuterLocal` of the body or of a block nested in
+it names one of them at all: a block is handed the temporary, or the
+vector it lives in, when it is made. A body of an image, and every body
+compiled from a declaration, is held to this rule
+([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes),
+[`bytecode.verify.outer-locals`](#r-bytecode.verify.outer-locals)).
 The entries are in canonical order: by their registers' start, then by
 their instructions' start; two entries with the same registers have
 instruction ranges apart -- not even touching, since two that touch are
@@ -1319,8 +1328,12 @@ r[bytecode.verify.outer-locals]
 8. An outer local's index, counted in the body `depth` steps out -- the
    outermost body when the depth exceeds the nesting -- is below that
    body's local count, and so below its register count, is none of its
-   header's numbers, and, for `StoreOuterLocal`, is not one of its
-   arguments.
+   header's numbers, is in no inlined lifetime's range of registers, and,
+   for `StoreOuterLocal`, is not one of its arguments. An inlined block's
+   register is refused wherever the access or the `MakeClosure` stands,
+   within an entry's instructions too: the block may be stored and run
+   once they ended, where the register is dead
+   ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
 
 r[bytecode.verify.leftovers]
 9. No instruction reads a dead register
@@ -1350,7 +1363,7 @@ r[bytecode.verify.send-arity]
 
 r[bytecode.verify.inlined-lifetimes]
 13. Every inlined lifetime names a non-empty range of registers at or
-    above the argument count plus 13 plus the copied count and at most
+    above the argument count plus 14 plus the copied count and at most
     the local count -- never an argument, the header's numbers, a copied
     value or a scratch register a callee may lie on -- and a non-empty
     range of instructions within the body, and the lifetimes are in
@@ -1359,9 +1372,9 @@ r[bytecode.verify.inlined-lifetimes]
     where the lifetimes leave it dead, along any path, the back edges
     included
     ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
-    the collector nils it there, and a debug build, which poisons what it
-    nils, would refuse the read. The leftover analysis checks it in the
-    same pass and within the same bound
+    the collector drops it there, writing a word that no value is, which a
+    read would answer and a debug build refuses. The leftover analysis
+    checks it in the same pass and within the same bound
     ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
 r[bytecode.verify.not-checked]

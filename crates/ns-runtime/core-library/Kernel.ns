@@ -6784,7 +6784,11 @@ class Kernel vmMirror: mirror = Value (
   ///
   /// The finalizer is held, never run. A key that is nil, the state an
   /// ephemeron is made in and the one a collected key leaves it in, keeps
-  /// the value and the finalizer alive as any slot does.
+  /// the value and the finalizer alive as any slot does. A key may be
+  /// collected as soon as it was read for the last time, by `key:` itself
+  /// where nothing reads it later, so the value and the finalizer are best
+  /// stored before the key: stored after, they may reach an ephemeron whose
+  /// key is gone, and be kept.
   ///
   /// A subclass inherits the protocol but not the property: its instance
   /// is an ordinary object whose three slots hold strongly.
@@ -6938,9 +6942,17 @@ class Kernel vmMirror: mirror = Value (
     public at: key = (
       |
         entry = self entryAt: key.
+        stored
       |
       entry isNil ifTrue: [^nil].
-      ^entry value.
+      stored:: entry value.
+      /// This activation may be all that reaches `key`, and a collection
+      /// clears the entry once nothing does. Reading `key` here, after the
+      /// value, keeps the entry until the value is out. The answer is of no
+      /// use, and nil is asked, not `key`, whose class may declare `=`, so
+      /// that none of the program's code runs.
+      nil = key.
+      ^stored.
     )
 
     /// Tells whether the receiver holds an entry under `key`.
@@ -6964,6 +6976,9 @@ class Kernel vmMirror: mirror = Value (
       |
       entry isNil ifTrue: [^nil].
       removed:: entry value.
+      /// `key` is read after the value, as in `at:`, so that no collection
+      /// clears the entry before its value is out.
+      nil = key.
       entry
           key: nil;
           value: nil.
@@ -7014,22 +7029,30 @@ class Kernel vmMirror: mirror = Value (
         |
         entryKey == key ifTrue: [
           entry value: value.
+          /// This activation may be all that reaches `key`, and an entry
+          /// a collection has cleared would hold a value stored after for
+          /// good. Reading `key` after the store keeps the entry until
+          /// then, as in `at:`.
+          nil = key.
           ^value.
         ].
         (entryKey isNil and: [reusable isNil]) ifTrue: [reusable:: entry].
         index:: 1 + (index bitAnd: mask).
         entry:: table at: index.
       ].
+      /// The value goes in before the key: storing the key is the last read
+      /// of it, so a value stored after could reach an entry a collection
+      /// has cleared, which would hold it for good.
       reusable isNil ifFalse: [
         reusable
-            key: key;
-            value: value.
+            value: value;
+            key: key.
         ^value.
       ].
       entry:: outer Kernel Ephemeron new.
       entry
-          key: key;
-          value: value.
+          value: value;
+          key: key.
       table at: index put: entry.
       used:: used + 1.
       used > (table size // 4 * 3) ifTrue: [self rehash].
@@ -7068,8 +7091,9 @@ class Kernel vmMirror: mirror = Value (
     ///
     /// The entries are counted again as they are moved rather than taken
     /// from the first count, since a collection can kill an entry between
-    /// the two passes; each key is read once and held while its entry is
-    /// placed, so that one cannot die halfway.
+    /// the two passes. Each key is read once, so that an entry is placed by
+    /// the hash of a key that lived then; one whose key dies before it is
+    /// placed is a dead entry like any other, which the next `rehash` drops.
     ///
     /// @answers the receiver.
     private rehash = (

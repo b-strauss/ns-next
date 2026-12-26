@@ -56,7 +56,15 @@ const IMMEDIATE_CLASSES: usize = 4;
 const IMMEDIATE_GUARDS: usize = IMMEDIATE_CLASSES + IMMEDIATE_COUNT;
 
 /// Where the first `BuiltinClassWord` lies: past every word before it.
-const BUILTIN_CLASSES: usize = 38;
+const BUILTIN_CLASSES: usize = LEAF_OPERANDS + LEAF_OPERAND_COUNT;
+
+/// How many operands machine code hands a leaf beside the one its call
+/// carries: as many as an `InitializeSlot` needs, its receiver and the
+/// level its frame was entered at beside the value.
+pub(crate) const LEAF_OPERAND_COUNT: usize = 2;
+
+/// Where the first `LeafOperand` lies.
+const LEAF_OPERANDS: usize = 37;
 
 /// The words of the area. Every word's index is fixed: the fieldless words
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
@@ -68,9 +76,9 @@ const BUILTIN_CLASSES: usize = 38;
 /// machine entry table's bound 28, the callee closure and whether it
 /// counts 29 and 30, a future's class word and header 31 and 32, the
 /// unpointed budget 33, the deopt stress mode's countdown 34, a wide
-/// `String`'s header 35, a boxed `Float`'s header 36, the native stack's
-/// limit 37, and the builtin classes 38 to 75, in `BuiltinClass::ALL`'s
-/// order; the rest are free for the later stages.
+/// `String`'s header 35, a boxed `Float`'s header 36, a leaf's further
+/// operands 37 and 38, and the builtin classes 39 to 76, in
+/// `BuiltinClass::ALL`'s order; the rest are free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow
@@ -92,8 +100,11 @@ pub(crate) enum MachineWord {
     /// callee's one compare refuses its push for the request too
     /// (`Heap::synchronize_depth_limit`).
     DepthLimit,
-    /// Where an ordinary push may end without a growth, in words from the
-    /// activation stack's base (`FrameStack::ordinary_end`).
+    /// Where an ordinary push may end without a growth
+    /// (`FrameStack::ordinary_end`), as the address of that position: the
+    /// lowest one the first position past a frame may have, since the
+    /// stack grows downwards, so that a prologue compares its frame's
+    /// address less its extent with it.
     OrdinaryStackEnd,
     /// The class object of immediate `index`, as the word a heap object
     /// stores for it: rewritten by the heap after every scavenge,
@@ -113,8 +124,8 @@ pub(crate) enum MachineWord {
     /// A compiled call's receiver, as a stored word, handed between
     /// machine code and a leaf: the miss leaf writes the receiver it
     /// decided, which the miss stub hands the callee's machine entry
-    /// (`Roles::callee_receiver`), and the leaf stub and the mirror method
-    /// stub write the send's, which their leaves read
+    /// (`Roles::callee_receiver`), and the miss stub, the leaf stub and the
+    /// mirror method stub write the send's, which their leaves read
     /// (`Heap::machine_callee_receiver`). Read only right after it was
     /// written.
     CalleeReceiver,
@@ -217,13 +228,17 @@ pub(crate) enum MachineWord {
     /// field after it -- as `Heap::allocate_float` writes it: a boxed
     /// `Float`'s size never varies, so no count is added to it.
     FloatHeader,
-    /// The lowest native stack address a frame of optimized code may
-    /// reserve its raw area down to: the running thread's lowest usable
-    /// address and `jit::NATIVE_STACK_NEED` above it, written at every
-    /// entry into machine code, so that every activation the depth limit
-    /// allows still finds its return address's room below it
-    /// (`jit::sends::prologue`, `r[vm.machine.native-stack-room]`).
-    NativeStackLimit,
+    /// An operand of an instruction, as a stored word, which machine code
+    /// hands the instruction's leaf beside the one the call's own argument
+    /// carries (`MacroAssembler::hand_leaf_operand`): a value of the frame
+    /// or the level the frame was entered at, so that the leaf reads no
+    /// word of the frame. Read only right after it was written, as
+    /// `CalleeReceiver` is.
+    #[cfg_attr(
+        all(not(ns_jit), not(test)),
+        expect(dead_code, reason = "only machine code hands a leaf an operand")
+    )]
+    LeafOperand(usize),
     /// The builtin class object of that kind, as the class word of an
     /// object stores it: rewritten after every scavenge, compaction and
     /// move, as `ImmediateClass` is (`Heap::set_builtin_classes`). What a
@@ -281,17 +296,21 @@ impl MachineWord {
             MachineWord::DeoptCountdown => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 20,
             MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
-            MachineWord::NativeStackLimit => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 23,
+            MachineWord::LeafOperand(index) => {
+                assert!(index < LEAF_OPERAND_COUNT);
+                LEAF_OPERANDS + index
+            }
             MachineWord::BuiltinClassWord(class) => BUILTIN_CLASSES + class as usize,
         }
     }
 }
 
 /// The words the area holds: `MachineWord`'s, and room for the words the
-/// later stages put here, so that adding one moves none.
+/// later stages put here, so that adding one moves none. The builtin
+/// classes lie last, so every word past them is free.
 pub(super) const WORD_COUNT: usize = 80;
 
-const _: () = assert!(MachineWord::NativeStackLimit.index() < BUILTIN_CLASSES);
+const _: () = assert!(MachineWord::FloatHeader.index() < LEAF_OPERANDS);
 const _: () = assert!(BUILTIN_CLASSES + BuiltinClass::ALL.len() <= WORD_COUNT);
 
 /// The area. One per heap, created with it and never replaced; a clone
@@ -428,7 +447,12 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::UnpointedBudget));
         offsets.push(MachineWords::offset(MachineWord::DeoptCountdown));
         offsets.push(MachineWords::offset(MachineWord::FloatHeader));
-        offsets.push(MachineWords::offset(MachineWord::NativeStackLimit));
+        for index in 0..LEAF_OPERAND_COUNT {
+            offsets.push(MachineWords::offset(MachineWord::LeafOperand(index)));
+        }
+        // The numbers `MachineWord`'s comment gives.
+        assert_eq!(LEAF_OPERANDS..BUILTIN_CLASSES, 37..39);
+        assert_eq!(BUILTIN_CLASSES + BuiltinClass::ALL.len(), 77);
         for class in BuiltinClass::ALL {
             offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
         }
@@ -436,7 +460,7 @@ mod tests {
         offsets.dedup();
         assert_eq!(
             offsets.len(),
-            28 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
+            27 + 2 * IMMEDIATE_COUNT + LEAF_OPERAND_COUNT + BuiltinClass::ALL.len()
         );
     }
 

@@ -40,6 +40,7 @@ import io.github.bstrauss.newspeak.devtool.model.Bytecode
 import io.github.bstrauss.newspeak.devtool.model.IndexedTrace
 import io.github.bstrauss.newspeak.devtool.model.TraceRecord
 import io.github.bstrauss.newspeak.devtool.model.TraceRun
+import io.github.bstrauss.newspeak.devtool.temporaryDirectory
 import java.awt.Container
 import java.awt.Rectangle
 import java.nio.file.Files
@@ -65,7 +66,7 @@ class CodeTabTest : BasePlatformTestCase() {
     override fun setUp() {
         super.setUp()
         allowTheTemporaryDirectory(testRootDisposable)
-        source = Files.createTempDirectory("newspeak-code-tab").resolve("Demo.ns")
+        source = temporaryDirectory("newspeak-code-tab", testRootDisposable).resolve("Demo.ns")
         Files.writeString(source, DEMO)
         // Runs and decorations of the test's own, never the project's services, which outlive a test.
         tracedRuns = TracedRuns(project) { null }
@@ -1207,7 +1208,7 @@ class CodeTabTest : BasePlatformTestCase() {
 
     fun testAFileFoundAfterTheToggleWentOffIsNotOpened() {
         // A file made after the file system listed its directory, which it then does not hold until a refresh.
-        val directory = Files.createTempDirectory("newspeak-code-tab-unseen")
+        val directory = temporaryDirectory("newspeak-code-tab-unseen", testRootDisposable)
         checkNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(directory)).children
         source = directory.resolve("Demo.ns")
         Files.writeString(source, DEMO)

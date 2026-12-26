@@ -51,6 +51,9 @@ impl Mutator<'_> {
         // And a live copy of optimized code names every body it inlined,
         // which no activation may run (`jit::inlined_code_ids`).
         gathered.running_codes(&crate::jit::inlined_code_ids(self));
+        // And machine code that was unlinked names its own body, in which a
+        // frame may still stand (`jit::unlinked_code_ids`).
+        gathered.running_codes(&crate::jit::unlinked_code_ids(self));
         // And a breakpoint's patched body, which the table holds by the
         // body itself: its id stays the one it was patched under, which
         // machine code and the optimized copies that inlined it know it
@@ -61,7 +64,7 @@ impl Mutator<'_> {
         // an activation recorded -- a receiver forwarded under it must
         // never meet the guard reused -- and, transitively, superclass
         // links and successors; then what a live customized copy relied
-        // on, once its key lives without it.
+        // on, once its key lives without it, and what an unlinked one did.
         let rows = self.heap.application_rows();
         // The buffers of the last collection, emptied when it ended: a
         // collection at every safepoint, as the collect stress mode makes,
@@ -126,7 +129,10 @@ impl Mutator<'_> {
                     .is_some_and(|index| live.get(index.index()).copied().unwrap_or(false))
             };
             copies.retain(|copy| {
-                if !(lives(copy.receiver) && lives(copy.entered)) {
+                if copy
+                    .rooted_by
+                    .is_some_and(|key| !(lives(key.receiver) && lives(key.entered)))
+                {
                     return true;
                 }
                 work.extend(
@@ -795,6 +801,8 @@ mod tests {
     /// instance caches `Maker`, never an `A`. `drive` leaves `probe:`
     /// monomorphic on `A`, `poly:` polymorphic on `A`, `B` and `D`, and
     /// `mega:` megamorphic, so that the global cache holds `A`'s entry.
+    /// `drive` answers `a` so that `A` lives until it returns: a collection
+    /// inside it would free the guard, and a later class of it mint it.
     const GUARDS: &str = indoc! {"
         Newspeak3
         'Test'
@@ -863,6 +871,7 @@ mod tests {
             mega: D new.
             mega: E new.
             mega: F new.
+            ^a
           )
         )
     "};

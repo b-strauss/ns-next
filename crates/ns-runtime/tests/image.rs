@@ -24,7 +24,7 @@ use ns_runtime::image::{decode, encode, mixins, symbols};
 use ns_runtime::modules::{ModuleId, ModuleIdentity, Version};
 use ns_runtime::{
     ArbitraryInteger, BuiltinClass, ClassReference, DispatchId, FrameKind, Heap, HostResult,
-    HostSignal, Interpreter, Mixin, MixinApplication, Mutator, NewClass, NewClosure,
+    HostSignal, Interpreter, MethodSide, Mixin, MixinApplication, Mutator, NewClass, NewClosure,
     ObjectReference, ObjectShape, Root, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, SourceOrigin, Symbol,
     Value, ValueKind,
 };
@@ -93,6 +93,26 @@ fn a_version_mismatch_is_rejected_not_migrated() {
             expected: encode::FORMAT_VERSION
         })
     );
+}
+
+/// An image of version 1 is refused, whatever it holds: its register
+/// numbers are those of a frame header one word shorter, so that its code
+/// would read and write other registers than it was compiled for.
+// spec: image.header
+#[test]
+fn an_image_of_the_old_version_is_refused() {
+    let current = nested_module_with_source();
+    assert!(image::load(&current).is_ok(), "today's version loads");
+    let version = u32::from_le_bytes(current[4..8].try_into().expect("four bytes"));
+    assert_eq!(version, encode::FORMAT_VERSION);
+    let Err(error) = image::load(&with_u32_at(&current, 4, 1)) else {
+        panic!("an image of version 1 is loaded")
+    };
+    let expected = decode::DecodeError::VersionMismatch {
+        found: 1,
+        expected: encode::FORMAT_VERSION,
+    };
+    assert!(error.contains(&expected.to_string()), "{error}");
 }
 
 // spec: image.untrusted
@@ -557,6 +577,9 @@ const RICH: &str = indoc! {"
     ) : ()
 "};
 
+/// A body holding each instruction, which is encoded and decoded and never
+/// run or verified: its registers are numbers alone, the header's among
+/// them.
 fn every_instruction_once() -> CompiledCode {
     let block = Rc::new(CompiledCode::new(
         CodeKind::Block,
@@ -2166,6 +2189,427 @@ fn an_own_slot_past_its_receivers_fields_is_read_as_nil_and_written_nowhere() {
     }
 }
 
+/// `Derived`, whose own slots are `b` and `c`, over `Base`, whose slot is
+/// `a`. `store` stands for the body a test puts there. `run:` first sends a
+/// message whose fourteen arguments are all `number` and that is too heavy
+/// to be inlined, so that its frame leaves `number` in every word a frame
+/// pushed there after it has its header in, then `store`. It answers the
+/// three slots' digits.
+const OWN_SLOTS_OVER_A_BASE: &str = indoc! {"
+    class X = Object new () (
+      public class Base = Object new (
+        | public a ::= 1. |
+      ) ()
+      public class Derived = Base new (
+        | public b ::= 2. public c ::= 3. |
+      ) (
+        p: a1 p: a2 p: a3 p: a4 p: a5 p: a6 p: a7 p: a8 p: a9 p: a10 p: a11 p: a12 p: a13 p: a14 = (
+          a1 isNil ifTrue: [
+            ^{0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0}
+          ].
+          ^a14
+        )
+        store = (
+          ^1
+        )
+        public run: number = (
+          | index ::= 0. |
+          [index < 60] whileTrue: [
+            self p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number p: number.
+            self store.
+            index:: index + 1.
+          ].
+          ^a * 1000000 + (b * 1000) + c
+        )
+      )
+      public derived = (
+        ^Derived new
+      )
+    ) : ()
+"};
+
+/// `source`, `OWN_SLOTS_OVER_A_BASE` or a variant of it, as `image::load`
+/// answers it with `doctor`'s edit of the nested class `doctored`, its bodies
+/// optimized after a few turns where `optimized` says so and interpreted
+/// otherwise, with an instance of `Derived` and that class.
+fn loaded_over_a_base(
+    source: &str,
+    doctored: &str,
+    doctor: impl FnOnce(Mixin) -> Mixin,
+    optimized: bool,
+) -> (image::LoadedImage, Root, Root) {
+    let (mut interpreter, class) = load(source);
+    let bytes = interpreter.enter(|mutator| {
+        let class = class_reference(mutator, &class);
+        let doctored = with_nested(mutator.heap(), class, doctored, doctor);
+        install_mixin(mutator, class, doctored);
+        snapshot_one(mutator, false, "t.ns", class, &[]).expect("snapshot")
+    });
+    let mut loaded = image::load(&bytes).expect("load");
+    // What is inlined follows from the caches' feedback, which the cache
+    // stress mode would vacate; a body the breakpoint or step stress mode
+    // patched is neither optimized nor inlined; the zone stress mode frees
+    // the copies, and a frame the suspension one reified leaves them.
+    #[cfg(debug_assertions)]
+    {
+        loaded.interpreter.set_stress_caches(false);
+        loaded.interpreter.set_stress_breakpoints(false);
+        loaded.interpreter.set_stress_step(false);
+        loaded.interpreter.set_stress_zone(false);
+        loaded.interpreter.set_stress_suspend(false);
+    }
+    loaded.interpreter.set_jit_enabled(optimized);
+    if optimized {
+        loaded.interpreter.set_jit_stress(true);
+        loaded.interpreter.set_optimization_budget(200);
+    }
+    let module = expect_ok(
+        loaded
+            .interpreter
+            .instantiate(&loaded.modules[0].class, &[]),
+        "instantiate",
+    );
+    let derived = expect_ok(
+        loaded
+            .interpreter
+            .send(&module, Symbol::intern("derived"), &[]),
+        "derived",
+    );
+    let class = expect_ok(
+        loaded
+            .interpreter
+            .send(&module, Symbol::intern("Derived"), &[]),
+        "Derived",
+    );
+    (loaded, derived, class)
+}
+
+/// `run: number`'s answer.
+fn run_over_a_base(loaded: &mut image::LoadedImage, derived: &Root, number: i64) -> Option<i64> {
+    let number = loaded
+        .interpreter
+        .enter(|mutator| mutator.stash(Value::small_integer(number)));
+    let answer = expect_ok(
+        loaded
+            .interpreter
+            .send(derived, Symbol::intern("run:"), &[number]),
+        "run:",
+    );
+    loaded
+        .interpreter
+        .enter(|mutator| mutator.fetch(&answer).as_small_integer())
+}
+
+/// `source` loaded with a `store` in its class `declaring` that stores each
+/// number of `stores` into the own slot beside it and answers the last.
+fn loaded_storing(
+    (source, declaring): (&str, &str),
+    stores: &[(u32, i64)],
+    optimized: bool,
+) -> (image::LoadedImage, Root, Root) {
+    let mut instructions = Vec::new();
+    for (own_index, number) in stores {
+        instructions.push(Instruction::LoadLiteral {
+            destination: HEADER_REGISTERS,
+            literal: Literal::SmallInteger(*number),
+        });
+        instructions.push(Instruction::InitializeSlot {
+            source: HEADER_REGISTERS,
+            own_index: *own_index,
+        });
+    }
+    instructions.push(Instruction::Return {
+        register: HEADER_REGISTERS,
+    });
+    let end = instructions.len();
+    let body = Rc::new(CompiledCode::new(
+        CodeKind::Method,
+        instructions,
+        0,
+        HEADER_REGISTERS + 1,
+        0,
+        vec![(0, 0..end)],
+        Span::new(0, 0),
+    ));
+    loaded_over_a_base(
+        source,
+        declaring,
+        |mixin| with_method_code(mixin, "store", body),
+        optimized,
+    )
+}
+
+/// Holds an optimized `run:` of `source`, `store` of its class `declaring`
+/// inlined in it with every body on the way there, `bodies` in all, to the
+/// interpreter's answer for each of `numbers`, which is `answer`. `store`
+/// stores 99 into the first slot its class declares.
+fn an_inlined_store_stays_in_its_level(
+    (source, declaring): (&str, &str),
+    bodies: usize,
+    answer: i64,
+    numbers: impl Iterator<Item = i64>,
+) {
+    let stores = [(0, 99)];
+    let (mut interpreted, reference, _) = loaded_storing((source, declaring), &stores, false);
+    let (mut optimized, derived, class) = loaded_storing((source, declaring), &stores, true);
+    let mut inlined = false;
+    for number in numbers {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(answer), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+        // Asked after each run: a stress mode may free the copy later.
+        inlined |= optimized.interpreter.jit_inlined_bodies(
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("run:"),
+        ) >= bodies;
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        assert!(inlined, "`store` is inlined into `run:`");
+    }
+}
+
+/// A method that addresses its own slots, which only an image can hold,
+/// inlined where a popped frame left a number in the word its entered level
+/// lies in: it stores into its own class's slot though the number is an
+/// application's id, an ancestor's among them.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_ignores_an_ancestor_s_id_a_popped_frame_left() {
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    an_inlined_store_stays_in_its_level(store, 1, 1_099_003, 0..700);
+}
+
+/// The same where the number is no application's id, one past 32 bits.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_ignores_a_number_past_every_id_a_popped_frame_left() {
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    let numbers = [1 << 40, 1 << 32, -1].into_iter();
+    an_inlined_store_stays_in_its_level(store, 1, 1_099_003, numbers);
+}
+
+/// `OWN_SLOTS_OVER_A_BASE` with a `store` in `Base` too, `run:` sending
+/// `send` where it sends `self store`.
+fn with_a_store_in_the_base(send: &str) -> String {
+    OWN_SLOTS_OVER_A_BASE
+        .replacen(
+            "public a ::= 1. |\n  ) ()",
+            "public a ::= 1. |\n  ) (\n    store = (\n      ^1\n    )\n  )",
+            1,
+        )
+        .replace("self store.", send)
+}
+
+/// The same where the lookup finds the method in the superclass: it stores
+/// into the slot of its own class, `a`, never into the receiver's class's,
+/// whose id a popped frame left there among the numbers.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_found_in_a_superclass_takes_the_superclass_s_level() {
+    let source = with_a_store_in_the_base("self store.").replace(
+        "    store = (\n      ^1\n    )\n    public run:",
+        "    public run:",
+    );
+    assert_eq!(source.matches(" store = (").count(), 1, "`Base`'s alone");
+    an_inlined_store_stays_in_its_level((&source, "Base"), 1, 99_002_003, 0..700);
+}
+
+/// The same where a `super` send finds it, past the receiver's class's own
+/// method of the selector.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_a_super_send_finds_takes_the_level_above() {
+    let source = with_a_store_in_the_base("super store.");
+    assert_eq!(source.matches(" store = (").count(), 2, "one in each class");
+    an_inlined_store_stays_in_its_level((&source, "Base"), 1, 99_002_003, 0..700);
+}
+
+/// `Storing`, whose own slot is `b`, applied twice below `Derived`: over
+/// `Base` by `Once`, whose `below` answers and `storeBelow` stores into the
+/// lower application's `b`, and over `Once` by `Derived`. `run:` sends what
+/// stands for `self store` and answers the digits of `a`, the lower `b` and
+/// the upper one.
+fn with_a_mixin_applied_twice(send: &str) -> String {
+    let derived = "public class Derived = Base new (\n    \
+                   | public b ::= 2. public c ::= 3. |\n  ) (";
+    let own_store = "    store = (\n      ^1\n    )\n";
+    let source = OWN_SLOTS_OVER_A_BASE;
+    assert!(source.contains(derived) && source.contains(own_store));
+    let twice = indoc! {"
+        public class Storing = Object new (
+          | public b ::= 2. |
+        ) (
+          store = (
+            ^1
+          )
+        )
+        public class Once = Base new <: Storing new () (
+          below = (
+            ^super b
+          )
+          storeBelow = (
+            ^super store
+          )
+        )
+        public class Derived = Once new <: Storing new () (
+    "};
+    source
+        .replace(own_store, "")
+        .replace(derived, twice.trim_end())
+        .replace("(b * 1000) + c", "(self below * 1000) + b")
+        .replace("self store.", send)
+}
+
+/// The same where the method's mixin is applied twice in the chain: a send
+/// to `self` finds the upper application, whose slot alone it stores into.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_of_a_mixin_applied_twice_takes_the_upper_level() {
+    let source = with_a_mixin_applied_twice("self store.");
+    an_inlined_store_stays_in_its_level((&source, "Storing"), 1, 1_002_099, 0..700);
+}
+
+/// And a `super` send from between the two applications finds the lower one,
+/// its scope inlined in an inlined scope whose own level is another.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_inlined_own_slot_store_of_a_mixin_applied_twice_takes_the_lower_level() {
+    let source = with_a_mixin_applied_twice("self storeBelow.");
+    an_inlined_store_stays_in_its_level((&source, "Storing"), 2, 1_099_002, 0..700);
+}
+
+/// `code`, each block in it at any depth that only answers a literal made to
+/// store 99 into the own slot 0 instead.
+fn with_storing_blocks(code: &CompiledCode) -> CompiledCode {
+    let mut instructions = code.instructions().to_vec();
+    for instruction in &mut instructions {
+        if let Instruction::MakeClosure { code, .. } = instruction {
+            *code = Rc::new(with_storing_blocks(code));
+        }
+    }
+    if let [
+        Instruction::LoadLiteral { destination, .. },
+        answer @ Instruction::ImplicitReturn { .. },
+    ] = &instructions[..]
+    {
+        instructions = vec![
+            Instruction::LoadLiteral {
+                destination: *destination,
+                literal: Literal::SmallInteger(99),
+            },
+            Instruction::InitializeSlot {
+                source: *destination,
+                own_index: 0,
+            },
+            answer.clone(),
+        ];
+    }
+    let end = instructions.len();
+    let mut storing = CompiledCode::new(
+        code.kind,
+        instructions,
+        code.argument_count,
+        code.register_count,
+        code.copied_count,
+        vec![(0, 0..end)],
+        code.source,
+    );
+    storing.local_count = code.local_count;
+    storing.inlined_lifetimes = code.inlined_lifetimes.clone();
+    storing
+}
+
+/// A block that addresses its home's own slots, inlined into a block
+/// optimized on its own, whose compile knows no receiver and so no level:
+/// the level is that of its current class, whatever a popped frame left.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.inlined-scope-current-class
+#[test]
+fn an_own_slot_store_of_an_inlined_block_takes_its_current_class_s_level() {
+    let source = OWN_SLOTS_OVER_A_BASE
+        .replace("public c ::= 3. |", "public c ::= 3. kept |")
+        .replace("p: number", "p: given")
+        .replace("self store.", "[1] value.")
+        .replace("| index ::= 0. |", "kept:: [:given | | index ::= 0. |")
+        .replace("^a * 1000000", "]. kept value: number. ^a * 1000000");
+    let load = |optimized| {
+        loaded_over_a_base(
+            &source,
+            "Derived",
+            |derived| {
+                let selector = Symbol::intern("run:");
+                let run =
+                    with_storing_blocks(&derived.compiled_method(selector).expect("run:").code);
+                with_method_code(derived, "run:", Rc::new(run))
+            },
+            optimized,
+        )
+    };
+    let (mut interpreted, reference, _) = load(false);
+    let (mut optimized, derived, _) = load(true);
+    for number in (0..200).chain([1 << 32, 1 << 40, -1]) {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(1_099_003), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        let inlined = optimized.interpreter.jit_statistics().inlined_sites;
+        assert!(inlined > 0, "the inner block is inlined");
+    }
+}
+
+/// The same scope left by an exit between two stores: the interpreter goes
+/// on in the frame the exit wrote, at the level the first store took.
+// spec: vm.machine.own-slot-access-guarded
+// spec: vm.machine.exit-writes-every-scope
+#[test]
+fn an_exit_out_of_an_inlined_own_slot_scope_goes_on_at_its_level() {
+    let stores = [(0, 99), (1, 77), (0, 98), (1, 76)];
+    let store = (OWN_SLOTS_OVER_A_BASE, "Derived");
+    let (mut interpreted, reference, _) = loaded_storing(store, &stores, false);
+    let (mut optimized, derived, _) = loaded_storing(store, &stores, true);
+    // The caches say what each send reaches before the first body is
+    // optimized.
+    optimized.interpreter.set_optimization_budget(i64::MAX);
+    run_over_a_base(&mut optimized, &derived, 0);
+    optimized.interpreter.set_deopt_stress(true);
+    let before = optimized
+        .interpreter
+        .jit_statistics()
+        .inlined_frames_materialized;
+    for number in (0..200).chain([1 << 32, 1 << 40, -1]) {
+        let expected = run_over_a_base(&mut interpreted, &reference, number);
+        assert_eq!(expected, Some(1_098_076), "interpreted, {number}");
+        assert_eq!(
+            run_over_a_base(&mut optimized, &derived, number),
+            expected,
+            "optimized, {number}"
+        );
+    }
+    if optimized.interpreter.jit_unavailable().is_none() {
+        let materialized = optimized
+            .interpreter
+            .jit_statistics()
+            .inlined_frames_materialized;
+        assert!(materialized > before, "an exit inside `store`'s scope");
+    }
+}
+
 /// A send passes exactly as many arguments as its selector takes, so a
 /// crafted body that sends `==` with no argument -- which `Object`'s leaf
 /// would read past -- or `printString` with one, which its leaf would
@@ -3256,7 +3700,7 @@ fn code_table_with_nested_blocks(levels: usize) -> Vec<u8> {
         match creates {
             Some(block) => {
                 writer.write_u32(2); // two instructions ...
-                writer.write_u8(OPCODE_MAKE_CLOSURE); // ... r13 <- the next block in,
+                writer.write_u8(OPCODE_MAKE_CLOSURE); // ... r14 <- the next block in,
                 writer.write_u16(HEADER_REGISTERS);
                 writer.write_u16(0); // taking no parameters,
                 writer.write_u32(u32::try_from(block).expect("a test-sized code id"));
@@ -3264,11 +3708,11 @@ fn code_table_with_nested_blocks(levels: usize) -> Vec<u8> {
             }
             None => {
                 writer.write_u32(2); // the innermost: two instructions ...
-                writer.write_u8(OPCODE_LOAD_SELF); // ... r13 <- self,
+                writer.write_u8(OPCODE_LOAD_SELF); // ... r14 <- self,
                 writer.write_u16(HEADER_REGISTERS);
             }
         }
-        writer.write_u8(OPCODE_RETURN); // ... then ^r13
+        writer.write_u8(OPCODE_RETURN); // ... then ^r14
         writer.write_u16(HEADER_REGISTERS);
     };
     let mut writer = encode::Writer::new();
@@ -3819,9 +4263,9 @@ const WEAK_HOLDER: &str = indoc! {"
       public fillMourned: platform = (
         first:: platform kernel Ephemeron new.
         first
-            key: Object new;
             value: 'the' , ' value';
-            finalizer: 'the' , ' finalizer'.
+            finalizer: 'the' , ' finalizer';
+            key: Object new.
       )
 
       public fillWeakFirst: platform = (
@@ -3996,7 +4440,9 @@ fn an_ephemeron_round_trips_with_its_value_while_its_key_is_reached() {
 }
 
 /// A key nothing but the ephemeron reaches is one a collection would
-/// mourn: the ephemeron is written with all three fields `nil`.
+/// mourn: the ephemeron is written with all three fields `nil`. The key is
+/// stored last, since a collection may mourn it from then on, and a value
+/// stored after that would stay.
 // spec: image.write.weak
 #[test]
 fn an_ephemeron_whose_key_is_not_reached_is_written_mourned() {
@@ -7553,7 +7999,8 @@ fn a_frame_body_its_kind_does_not_spell_is_refused() {
 
 /// A block `CompiledCode` taking `argument_count` arguments and
 /// `copied_count` copied values, in one register more than the two together
-/// -- enough for the graph decoder, which never runs it.
+/// -- enough for the graph decoder, which never runs it, so that the register
+/// it returns may be a number of its header.
 fn block_code(argument_count: u16, copied_count: u16) -> Rc<CompiledCode> {
     Rc::new(CompiledCode::new(
         CodeKind::Block,
@@ -8796,7 +9243,9 @@ fn a_module_record_s_unknown_tags_are_refused() {
 // ---------------------------------------------------------------------------
 
 /// A `CompiledCode` the compiler would never emit: the verification tests
-/// craft bodies directly rather than round-tripping a module.
+/// craft bodies directly rather than round-tripping a module. A register the
+/// header takes is refused too (`DecodeError::HeaderRegister`), so a body
+/// that names one is about another refusal, met before it, or about that.
 fn code_with(
     kind: CodeKind,
     argument_count: u16,
@@ -8886,9 +9335,9 @@ fn a_statement_map_leaving_its_body_is_refused() {
     for (range, start, end) in [(0..5, 0, 5), (backwards, 1, 0)] {
         let code = Rc::new(CompiledCode::new(
             CodeKind::Method,
-            vec![Instruction::Return { register: 13 }],
+            vec![Instruction::Return { register: 14 }],
             0,
-            14,
+            15,
             0,
             vec![(0, range)],
             Span::new(0, 0),
@@ -8913,22 +9362,22 @@ fn a_statement_map_leaving_its_body_is_refused() {
     }
 }
 
-/// A method of one argument, eighteen registers and a local count of 16,
+/// A method of one argument, nineteen registers and a local count of 17,
 /// whose three instructions are two `nil` loads into a scratch register
-/// and a return of it, with `lifetimes`: registers 14 and 15 are its only
+/// and a return of it, with `lifetimes`: registers 15 and 16 are its only
 /// named locals past its argument and its header's numbers.
 fn body_with_lifetimes(lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
     body_of(
         vec![
             Instruction::LoadLiteral {
-                destination: 16,
+                destination: 17,
                 literal: Literal::Nil,
             },
             Instruction::LoadLiteral {
-                destination: 16,
+                destination: 17,
                 literal: Literal::Nil,
             },
-            Instruction::Return { register: 16 },
+            Instruction::Return { register: 17 },
         ],
         lifetimes,
     )
@@ -8941,12 +9390,12 @@ fn body_of(instructions: Vec<Instruction>, lifetimes: Vec<InlinedLifetime>) -> R
         CodeKind::Method,
         instructions,
         1,
-        18,
+        19,
         0,
         vec![(0, 0..count)],
         Span::new(0, 0),
     );
-    code.local_count = 16;
+    code.local_count = 17;
     code.inlined_lifetimes = lifetimes.into_boxed_slice();
     Rc::new(code)
 }
@@ -8965,9 +9414,9 @@ fn lifetime(
 #[test]
 fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
     let code = body_with_lifetimes(vec![
-        lifetime(14..15, 0..1),
-        lifetime(14..15, 2..3),
-        lifetime(15..16, 0..3),
+        lifetime(15..16, 0..1),
+        lifetime(15..16, 2..3),
+        lifetime(16..17, 0..3),
     ]);
     assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
 }
@@ -8975,20 +9424,20 @@ fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
-    // Each would have the collector's pre-pass nil what no inlined block
+    // Each would have the collector's pre-pass drop what no inlined block
     // holds: an argument, a header's number, a scratch register a callee
     // lies on, or nothing at all, or stand at no instruction of the body.
     // A backwards range is built field by field: clippy refuses the
     // literal.
-    let no_registers = std::ops::Range { start: 15, end: 14 };
+    let no_registers = std::ops::Range { start: 16, end: 15 };
     let no_instructions = std::ops::Range { start: 1, end: 1 };
     for (registers, instructions) in [
         (0..1, 0..1),
-        (13..15, 0..1),
-        (15..17, 0..1),
+        (14..16, 0..1),
+        (16..18, 0..1),
         (no_registers, 0..1),
-        (14..15, no_instructions),
-        (14..15, 1..4),
+        (15..16, no_instructions),
+        (15..16, 1..4),
     ] {
         let code = body_with_lifetimes(vec![lifetime(registers.clone(), instructions.clone())]);
         let error = decode::verify_code_table(&table_of(vec![code]))
@@ -8999,14 +9448,14 @@ fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
                 index: 0,
                 registers: registers.clone(),
                 instructions: instructions.clone(),
-                local_count: 16,
+                local_count: 17,
                 instruction_count: 3,
             }
         );
         assert_eq!(
             error.to_string(),
             format!(
-                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 16 over a body of 3 instruction(s)",
+                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 17 over a body of 3 instruction(s)",
                 registers.start, registers.end, instructions.start, instructions.end
             )
         );
@@ -9021,11 +9470,11 @@ fn inlined_lifetimes_out_of_canonical_order_are_refused() {
     // for another's, or none for its own. Two stretches of one block that
     // touch are one, which has one encoding.
     for lifetimes in [
-        vec![lifetime(15..16, 0..1), lifetime(14..15, 0..1)],
-        vec![lifetime(14..15, 0..2), lifetime(14..15, 1..2)],
-        vec![lifetime(14..15, 0..1), lifetime(14..15, 1..2)],
-        vec![lifetime(14..15, 1..2), lifetime(14..15, 0..1)],
-        vec![lifetime(14..16, 0..1), lifetime(15..16, 1..2)],
+        vec![lifetime(16..17, 0..1), lifetime(15..16, 0..1)],
+        vec![lifetime(15..16, 0..2), lifetime(15..16, 1..2)],
+        vec![lifetime(15..16, 0..1), lifetime(15..16, 1..2)],
+        vec![lifetime(15..16, 1..2), lifetime(15..16, 0..1)],
+        vec![lifetime(15..17, 0..1), lifetime(16..17, 1..2)],
     ] {
         let code = body_with_lifetimes(lifetimes);
         let error =
@@ -9044,10 +9493,10 @@ fn inlined_lifetimes_out_of_canonical_order_are_refused() {
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
-    // Each reads register 14 where the collector's pre-pass may have set
-    // it to nil -- which a debug build poisons, whose read it refuses: past
+    // Each reads register 15 where the collector's pre-pass may have
+    // dropped it, whose read a debug build refuses: past
     // its stretch; in one entered without a write of it; after a write
-    // outside it, where the pre-pass may nil it before the next
+    // outside it, where the pre-pass may drop it before the next
     // instruction; and at a loop's head, which its back edge reaches from
     // past the stretch.
     let load = |destination| Instruction::LoadLiteral {
@@ -9055,28 +9504,28 @@ fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
         literal: Literal::Nil,
     };
     let read = Instruction::Move {
-        destination: 16,
-        source: 14,
+        destination: 17,
+        source: 15,
     };
     let cases = [
         (
-            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
-            vec![lifetime(14..15, 0..1)],
+            vec![load(15), read.clone(), Instruction::Return { register: 17 }],
+            vec![lifetime(15..16, 0..1)],
             1,
         ),
         (
-            vec![load(16), read.clone(), Instruction::Return { register: 16 }],
-            vec![lifetime(14..15, 1..2)],
+            vec![load(17), read.clone(), Instruction::Return { register: 17 }],
+            vec![lifetime(15..16, 1..2)],
             1,
         ),
         (
-            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
-            vec![lifetime(14..15, 1..3)],
+            vec![load(15), read.clone(), Instruction::Return { register: 17 }],
+            vec![lifetime(15..16, 1..3)],
             1,
         ),
         (
-            vec![load(14), read.clone(), Instruction::Jump { target: 1 }],
-            vec![lifetime(14..15, 0..2)],
+            vec![load(15), read.clone(), Instruction::Jump { target: 1 }],
+            vec![lifetime(15..16, 0..2)],
             1,
         ),
     ];
@@ -9088,13 +9537,13 @@ fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
             error,
             decode::DecodeError::EndedTemporaryRead {
                 instruction,
-                register: 14,
+                register: 15,
             }
         );
         assert_eq!(
             error.to_string(),
             format!(
-                "register r14, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+                "register r15, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector drop it"
             )
         );
     }
@@ -9106,11 +9555,11 @@ fn a_read_inside_a_stretch_that_wrote_the_register_is_accepted() {
     // The write and the read in one stretch, a loop whose back edge stays
     // inside it among them.
     let read = Instruction::Move {
-        destination: 16,
-        source: 14,
+        destination: 17,
+        source: 15,
     };
     let load = Instruction::LoadLiteral {
-        destination: 14,
+        destination: 15,
         literal: Literal::Nil,
     };
     for (instructions, lifetimes) in [
@@ -9118,13 +9567,13 @@ fn a_read_inside_a_stretch_that_wrote_the_register_is_accepted() {
             vec![
                 load.clone(),
                 read.clone(),
-                Instruction::Return { register: 16 },
+                Instruction::Return { register: 17 },
             ],
-            vec![lifetime(14..15, 0..2)],
+            vec![lifetime(15..16, 0..2)],
         ),
         (
             vec![load.clone(), read.clone(), Instruction::Jump { target: 1 }],
-            vec![lifetime(14..15, 0..3)],
+            vec![lifetime(15..16, 0..3)],
         ),
     ] {
         let code = body_of(instructions, lifetimes);
@@ -9136,7 +9585,7 @@ fn a_read_inside_a_stretch_that_wrote_the_register_is_accepted() {
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn inlined_lifetimes_round_trip_through_the_code_table() {
-    let code = body_with_lifetimes(vec![lifetime(14..15, 0..1), lifetime(15..16, 0..3)]);
+    let code = body_with_lifetimes(vec![lifetime(15..16, 0..1), lifetime(16..17, 0..3)]);
     let mut writer = encode::Writer::new();
     let mut table = symbols::Builder::new();
     encode::encode_code_table(&mut writer, &[], std::slice::from_ref(&code), &mut table)
@@ -9155,30 +9604,30 @@ fn every_conditional_jump_target_is_checked_too() {
     // `Jump` would leave three unchecked `program_counter` writes in the VM.
     for instruction in [
         Instruction::JumpIfNotBoolean {
-            register: 13,
+            register: 14,
             target: 9,
         },
         Instruction::BranchIfFalse {
-            register: 13,
+            register: 14,
             target: 9,
         },
         Instruction::BranchIfTrue {
-            register: 13,
+            register: 14,
             target: 9,
         },
         Instruction::IntegerBinary {
             operation: IntegerOperation::Add,
-            destination: 13,
-            left: 13,
-            right: 13,
+            destination: 14,
+            left: 14,
+            right: 14,
             target: 9,
         },
     ] {
         let table = table_of(vec![code_with(
             CodeKind::Method,
             0,
-            14,
-            vec![instruction, Instruction::Return { register: 13 }],
+            15,
+            vec![instruction, Instruction::Return { register: 14 }],
         )]);
         assert_eq!(
             decode::verify_code_table(&table),
@@ -9228,24 +9677,24 @@ fn a_register_in_a_send_argument_list_is_checked_too() {
     let table = table_of(vec![code_with(
         CodeKind::Method,
         0,
-        14,
+        15,
         vec![
             Instruction::SendPublic {
                 selector: Symbol::intern("foo:"),
-                receiver_register: 13,
-                argument_base: 13,
-                argument_sources: vec![13, 17],
-                destination: 13,
+                receiver_register: 14,
+                argument_base: 14,
+                argument_sources: vec![14, 18],
+                destination: 14,
                 call_site: CallSite { number: 0 },
             },
-            Instruction::Return { register: 13 },
+            Instruction::Return { register: 14 },
         ],
     )]);
     assert_eq!(
         decode::verify_code_table(&table),
         Err(decode::DecodeError::RegisterOutOfRange {
-            register: 17,
-            register_count: 14
+            register: 18,
+            register_count: 15
         })
     );
 }
@@ -9289,44 +9738,44 @@ fn a_send_whose_argument_slots_leave_the_body_is_refused() {
         table_of(vec![code_with(
             CodeKind::Method,
             0,
-            15,
+            16,
             vec![
-                Instruction::LoadSelf { destination: 13 },
                 Instruction::LoadSelf { destination: 14 },
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::SendLexical {
                     depth: 0,
                     selector: Symbol::intern("foo:bar:"),
                     argument_base,
                     argument_sources,
-                    destination: 13,
+                    destination: 14,
                     call_site: CallSite { number: 0 },
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
         )])
     };
     assert_eq!(
-        decode::verify_code_table(&send(15, vec![])),
+        decode::verify_code_table(&send(16, vec![])),
         Err(decode::DecodeError::RegisterOutOfRange {
-            register: 15,
-            register_count: 15
+            register: 16,
+            register_count: 16
         })
     );
-    let error = decode::verify_code_table(&send(14, vec![13, 14]))
-        .expect_err("the second slot is r15, past fifteen registers");
+    let error = decode::verify_code_table(&send(15, vec![14, 15]))
+        .expect_err("the second slot is r16, past sixteen registers");
     assert_eq!(
         error,
         decode::DecodeError::ArgumentSlotsOutOfRange {
-            argument_base: 14,
+            argument_base: 15,
             argument_count: 2,
-            register_count: 15
+            register_count: 16
         }
     );
     assert_eq!(
         error.to_string(),
-        "2 argument slot(s) from r14 run past a body with 15 register(s)"
+        "2 argument slot(s) from r15 run past a body with 16 register(s)"
     );
-    assert_eq!(decode::verify_code_table(&send(13, vec![13, 14])), Ok(()));
+    assert_eq!(decode::verify_code_table(&send(14, vec![14, 15])), Ok(()));
 }
 
 /// The register numbers between a body's arguments and the rest of its
@@ -9361,7 +9810,7 @@ fn a_register_naming_the_frame_header_is_refused() {
         "register r5 at depth 0 names the frame header of a body taking 1 argument(s)"
     );
     assert_eq!(
-        decode::verify_code_table(&outer_local_table(17, 1, 4)),
+        decode::verify_code_table(&outer_local_table(18, 1, 4)),
         Err(decode::DecodeError::HeaderRegister {
             depth: 1,
             register: 4,
@@ -9505,7 +9954,7 @@ fn a_block_storing_into_its_homes_scratch_under_a_live_callee_is_refused_at_load
 /// `[block, parent]` as the encoder writes them (post-order), where
 /// `parent` takes `parent_arguments` arguments in `parent_registers`
 /// registers, the first `parent_local_count` of them its locals, and
-/// `block` runs `access` -- an outer load or store -- and answers r13.
+/// `block` runs `access` -- an outer load or store -- and answers r14.
 fn outer_access_table(
     parent_arguments: u16,
     parent_registers: u16,
@@ -9702,7 +10151,7 @@ fn an_outer_local_in_the_enclosing_frames_scratch_is_refused() {
     );
     assert_eq!(
         error.to_string(),
-        "outer local r14 at depth 1 is a scratch register of the enclosing body, whose first is r14"
+        "outer local r15 at depth 1 is a scratch register of the enclosing body, whose first is r15"
     );
     assert_eq!(
         decode::verify_code_table(&table(store(local_count + 2))),
@@ -9712,6 +10161,218 @@ fn an_outer_local_in_the_enclosing_frames_scratch_is_refused() {
             local_count
         })
     );
+}
+
+/// The register of `inlined_naming_table`'s method that is an inlined
+/// block's, live in the first two of its instructions alone, and the one
+/// after it, a named local no lifetime covers.
+const INLINED: u16 = HEADER_REGISTERS + 1;
+const OUTLIVING: u16 = HEADER_REGISTERS + 2;
+
+/// A table whose last body is a method that writes register `INLINED`, runs
+/// `within`, both inside that register's one lifetime, and then `past`,
+/// outside it, and whose other bodies are `blocks`, a block before the body
+/// that makes it.
+fn inlined_naming_table(
+    blocks: Vec<Rc<CompiledCode>>,
+    within: Instruction,
+    past: Instruction,
+) -> decode::DecodedCodeTable {
+    let nil = |destination| Instruction::LoadLiteral {
+        destination,
+        literal: Literal::Nil,
+    };
+    let mut method = (*code_with(
+        CodeKind::Method,
+        0,
+        HEADER_REGISTERS + 4,
+        vec![
+            nil(INLINED),
+            within,
+            past,
+            nil(HEADER_REGISTERS),
+            Instruction::Return {
+                register: HEADER_REGISTERS,
+            },
+        ],
+    ))
+    .clone();
+    method.local_count = HEADER_REGISTERS + 3;
+    method.inlined_lifetimes = vec![lifetime(INLINED..INLINED + 1, 0..2)].into_boxed_slice();
+    let mut codes = blocks;
+    codes.push(Rc::new(method));
+    table_of(codes)
+}
+
+/// The block that makes `access`, and nothing else, of an outer local.
+fn block_making(access: Instruction) -> Rc<CompiledCode> {
+    code_with(
+        CodeKind::Block,
+        0,
+        HEADER_REGISTERS + 1,
+        vec![
+            Instruction::LoadSelf {
+                destination: HEADER_REGISTERS,
+            },
+            access,
+            Instruction::ImplicitReturn {
+                register: HEADER_REGISTERS,
+            },
+        ],
+    )
+}
+
+fn closure_of(block: &Rc<CompiledCode>) -> Instruction {
+    Instruction::MakeClosure {
+        destination: HEADER_REGISTERS,
+        parameters: Rc::new(vec![]),
+        code: Rc::clone(block),
+        copied: Vec::new(),
+    }
+}
+
+/// An outer load and an outer store of `index`, `depth` levels out.
+fn outer_accesses(depth: u16, index: u16) -> [Instruction; 2] {
+    [
+        Instruction::LoadOuterLocal {
+            destination: HEADER_REGISTERS,
+            depth,
+            index,
+        },
+        Instruction::StoreOuterLocal {
+            source: HEADER_REGISTERS,
+            depth,
+            index,
+        },
+    ]
+}
+
+/// The tables in which `access` names a register of the method it reaches:
+/// from a block the method makes, from a block that block makes, and from
+/// the method itself -- a depth past the nesting ends there too --, each
+/// where the method's inlined register is live and where it is dead.
+fn tables_naming(index: u16) -> Vec<(u16, decode::DecodedCodeTable)> {
+    let idle = Instruction::LoadSelf {
+        destination: HEADER_REGISTERS,
+    };
+    let mut tables = Vec::new();
+    let mut both_places = |depth, blocks: Vec<Rc<CompiledCode>>, naming: Instruction| {
+        for (within, past) in [
+            (naming.clone(), idle.clone()),
+            (idle.clone(), naming.clone()),
+        ] {
+            tables.push((depth, inlined_naming_table(blocks.clone(), within, past)));
+        }
+    };
+    for access in outer_accesses(1, index) {
+        let block = block_making(access);
+        both_places(1, vec![Rc::clone(&block)], closure_of(&block));
+    }
+    for access in outer_accesses(2, index) {
+        let inner = block_making(access);
+        let outer = block_making(closure_of(&inner));
+        both_places(2, vec![inner, Rc::clone(&outer)], closure_of(&outer));
+    }
+    for depth in [0, 3] {
+        for access in outer_accesses(depth, index) {
+            both_places(depth, vec![], access);
+        }
+    }
+    tables
+}
+
+/// An inlined block's register is dead outside its lifetimes, and a block
+/// that names it by reference may be stored and run there, after the
+/// collector dropped it: a body that names one is refused wherever the
+/// name stands, a load or a store, from a block, from a block inside a
+/// block and from the body's own frame. A named local beside it is not.
+// spec: bytecode.verify.outer-locals
+// spec: bytecode.register.inlined-lifetimes
+#[test]
+fn an_inlined_register_named_by_reference_is_refused() {
+    for (depth, table) in tables_naming(INLINED) {
+        let error = decode::verify_code_table(&table).expect_err("an inlined register named");
+        assert_eq!(
+            error,
+            decode::DecodeError::OuterLocalInlined {
+                depth,
+                index: INLINED,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "outer local r15 at depth {depth} is an inlined block's temporary, which is dead outside its inlined lifetimes"
+            )
+        );
+    }
+    for (_, table) in tables_naming(OUTLIVING) {
+        assert_eq!(decode::verify_code_table(&table), Ok(()));
+    }
+}
+
+/// The body's lifetimes are searched for the register an outer access
+/// names, before the check of their order has read the body when a block
+/// names it: each of several is found, the registers between them are not,
+/// and lifetimes out of order are refused as such.
+// spec: bytecode.verify.outer-locals
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn every_inlined_register_is_found_among_several_lifetimes() {
+    let first = HEADER_REGISTERS;
+    let table = |index, lifetimes: Vec<InlinedLifetime>| {
+        let block = block_making(outer_accesses(1, index)[0].clone());
+        let mut method = (*code_with(
+            CodeKind::Method,
+            0,
+            first + 9,
+            vec![
+                Instruction::MakeClosure {
+                    destination: first + 8,
+                    parameters: Rc::new(vec![]),
+                    code: Rc::clone(&block),
+                    copied: Vec::new(),
+                },
+                Instruction::LoadSelf {
+                    destination: first + 8,
+                },
+                Instruction::LoadSelf {
+                    destination: first + 8,
+                },
+                Instruction::Return {
+                    register: first + 8,
+                },
+            ],
+        ))
+        .clone();
+        method.local_count = first + 8;
+        method.inlined_lifetimes = lifetimes.into_boxed_slice();
+        table_of(vec![block, Rc::new(method)])
+    };
+    let lifetimes = vec![
+        lifetime(first + 1..first + 3, 0..1),
+        lifetime(first + 1..first + 3, 2..3),
+        lifetime(first + 3..first + 4, 0..2),
+        lifetime(first + 6..first + 7, 1..2),
+    ];
+    for offset in 0..8 {
+        let expected = if [1, 2, 3, 6].contains(&offset) {
+            Err(decode::DecodeError::OuterLocalInlined {
+                depth: 1,
+                index: first + offset,
+            })
+        } else {
+            Ok(())
+        };
+        assert_eq!(
+            decode::verify_code_table(&table(first + offset, lifetimes.clone())),
+            expected,
+            "offset {offset}"
+        );
+        let mut reversed = lifetimes.clone();
+        reversed.reverse();
+        assert!(decode::verify_code_table(&table(first + offset, reversed)).is_err());
+    }
 }
 
 /// What makes the refusal above sound: a send's slots, and so its callee's
@@ -9755,7 +10416,7 @@ fn a_send_whose_slots_start_below_the_scratch_is_refused() {
     );
     assert_eq!(
         error.to_string(),
-        "argument slots from r13 lie below the first scratch register r14"
+        "argument slots from r14 lie below the first scratch register r15"
     );
     assert_eq!(
         decode::verify_code_table(&body(HEADER_REGISTERS + 1, HEADER_REGISTERS + 1)),
@@ -9772,7 +10433,7 @@ fn a_send_whose_slots_start_below_the_scratch_is_refused() {
     );
     assert_eq!(
         error.to_string(),
-        "a local count of 17 is past a body with 16 register(s)"
+        "a local count of 18 is past a body with 17 register(s)"
     );
 }
 
@@ -9825,7 +10486,7 @@ fn a_send_whose_source_is_another_of_its_slots_is_refused() {
     );
     assert_eq!(
         error.to_string(),
-        "the source of argument 0 of a send with slots from r14 is r15, another of its slots"
+        "the source of argument 0 of a send with slots from r15 is r16, another of its slots"
     );
     assert_eq!(
         decode::verify_code_table(&send(vec![HEADER_REGISTERS, HEADER_REGISTERS + 1])),
@@ -9872,10 +10533,10 @@ fn a_body_that_ends_in_a_non_boolean_signal_is_terminated() {
     let table = table_of(vec![code_with(
         CodeKind::Method,
         0,
-        14,
+        15,
         vec![
-            Instruction::LoadSelf { destination: 13 },
-            Instruction::SignalNonBoolean { register: 13 },
+            Instruction::LoadSelf { destination: 14 },
+            Instruction::SignalNonBoolean { register: 14 },
         ],
     )]);
     assert_eq!(decode::verify_code_table(&table), Ok(()));
@@ -10064,30 +10725,30 @@ fn a_make_closure_copying_a_register_its_own_body_lacks_is_refused() {
     let block = code_with_copied(
         CodeKind::Block,
         0,
-        15,
+        16,
         1,
-        vec![Instruction::ImplicitReturn { register: 13 }],
+        vec![Instruction::ImplicitReturn { register: 14 }],
     );
     let parent = code_with(
         CodeKind::Method,
         0,
-        14,
+        15,
         vec![
             Instruction::MakeClosure {
-                destination: 13,
+                destination: 14,
                 parameters: Rc::new(vec![]),
                 code: block.clone(),
-                copied: vec![17],
+                copied: vec![18],
             },
-            Instruction::Return { register: 13 },
+            Instruction::Return { register: 14 },
         ],
     );
     let table = table_of(vec![block, parent]);
     assert_eq!(
         decode::verify_code_table(&table),
         Err(decode::DecodeError::RegisterOutOfRange {
-            register: 17,
-            register_count: 14
+            register: 18,
+            register_count: 15
         })
     );
 }
@@ -10221,14 +10882,14 @@ fn outer_local_table(
     let block = code_with(
         CodeKind::Block,
         0,
-        14,
+        15,
         vec![
             Instruction::LoadOuterLocal {
-                destination: 13,
+                destination: 14,
                 depth: outer_depth,
                 index: outer_index,
             },
-            Instruction::ImplicitReturn { register: 13 },
+            Instruction::ImplicitReturn { register: 14 },
         ],
     );
     // Every register of the parent a local, so that the bound the test
@@ -10239,12 +10900,12 @@ fn outer_local_table(
         parent_registers,
         vec![
             Instruction::MakeClosure {
-                destination: 13,
+                destination: 14,
                 parameters: Rc::new(vec![]),
                 code: block.clone(),
                 copied: Vec::new(),
             },
-            Instruction::Return { register: 13 },
+            Instruction::Return { register: 14 },
         ],
     ))
     .clone();
@@ -10254,8 +10915,8 @@ fn outer_local_table(
 
 #[test]
 fn an_outer_local_within_its_lexical_parents_register_file_verifies() {
-    decode::verify_code_table(&outer_local_table(17, 1, 16))
-        .expect("r16 of a seventeen-register parent");
+    decode::verify_code_table(&outer_local_table(18, 1, 17))
+        .expect("r17 of an eighteen-register parent");
 }
 
 // spec: bytecode.verify.outer-locals
@@ -10264,18 +10925,18 @@ fn an_outer_local_past_its_lexical_parents_register_file_is_refused() {
     // `LoadOuterLocal`'s index addresses the *outer* frame, so the body's
     // own `register_count` says nothing about it: the bound is the register
     // file of the body one `MakeClosure` hop out.
-    let error = decode::verify_code_table(&outer_local_table(15, 1, 16)).expect_err("out of range");
+    let error = decode::verify_code_table(&outer_local_table(16, 1, 17)).expect_err("out of range");
     assert_eq!(
         error,
         decode::DecodeError::OuterLocalOutOfRange {
             depth: 1,
-            index: 16,
-            register_count: 15
+            index: 17,
+            register_count: 16
         }
     );
     assert_eq!(
         error.to_string(),
-        "outer local r16 at depth 1 is outside the enclosing body's 15 register(s)"
+        "outer local r17 at depth 1 is outside the enclosing body's 16 register(s)"
     );
 }
 
@@ -10284,11 +10945,11 @@ fn an_outer_local_past_its_lexical_parents_register_file_is_refused() {
 fn an_outer_local_at_depth_zero_is_bounded_by_its_own_register_file() {
     // `frame_at_depth(frame, 0)` is the frame itself.
     assert_eq!(
-        decode::verify_code_table(&outer_local_table(17, 0, 16)),
+        decode::verify_code_table(&outer_local_table(18, 0, 17)),
         Err(decode::DecodeError::OuterLocalOutOfRange {
             depth: 0,
-            index: 16,
-            register_count: 14
+            index: 17,
+            register_count: 15
         })
     );
 }
@@ -10300,11 +10961,11 @@ fn an_outer_local_deeper_than_the_lexical_nesting_is_bounded_by_the_outermost_bo
     // depth past the nesting lands on the outermost frame -- the method's,
     // with two registers here, not the block's own.
     assert_eq!(
-        decode::verify_code_table(&outer_local_table(15, 9, 16)),
+        decode::verify_code_table(&outer_local_table(16, 9, 17)),
         Err(decode::DecodeError::OuterLocalOutOfRange {
             depth: 9,
-            index: 16,
-            register_count: 15
+            index: 17,
+            register_count: 16
         })
     );
 }
@@ -10316,7 +10977,7 @@ fn an_outer_local_naming_its_outer_bodys_header_is_refused() {
     // frame header, which holds no variable: a block reading it through an
     // outer local would read a header word.
     assert_eq!(
-        decode::verify_code_table(&outer_local_table(15, 1, 0)),
+        decode::verify_code_table(&outer_local_table(16, 1, 0)),
         Err(decode::DecodeError::HeaderRegister {
             depth: 1,
             register: 0,
@@ -10331,37 +10992,37 @@ fn a_store_to_an_outer_local_is_checked_like_a_load() {
     let block = code_with(
         CodeKind::Block,
         0,
-        14,
+        15,
         vec![
-            Instruction::LoadSelf { destination: 13 },
+            Instruction::LoadSelf { destination: 14 },
             Instruction::StoreOuterLocal {
-                source: 13,
+                source: 14,
                 depth: 1,
-                index: 19,
+                index: 20,
             },
-            Instruction::ImplicitReturn { register: 13 },
+            Instruction::ImplicitReturn { register: 14 },
         ],
     );
     let parent = code_with(
         CodeKind::Method,
         0,
-        15,
+        16,
         vec![
             Instruction::MakeClosure {
-                destination: 13,
+                destination: 14,
                 parameters: Rc::new(vec![]),
                 code: block.clone(),
                 copied: Vec::new(),
             },
-            Instruction::Return { register: 13 },
+            Instruction::Return { register: 14 },
         ],
     );
     assert_eq!(
         decode::verify_code_table(&table_of(vec![block, parent])),
         Err(decode::DecodeError::OuterLocalOutOfRange {
             depth: 1,
-            index: 19,
-            register_count: 15
+            index: 20,
+            register_count: 16
         })
     );
 }
@@ -10877,15 +11538,15 @@ fn a_frame_whose_register_file_is_too_small_for_its_code_is_refused() {
         );
         assert_eq!(
             error.to_string(),
-            "a decoded frame holds 0 argument(s) and 1 local(s), but the code that runs in it takes 0 argument(s) and 2 local(s) beside its header in 15 register(s)"
+            "a decoded frame holds 0 argument(s) and 1 local(s), but the code that runs in it takes 0 argument(s) and 2 local(s) beside its header in 16 register(s)"
         );
     });
 }
 
 /// A frame record written with a field for each of the header's numbers,
-/// as frame objects were laid out before they left them out, holds 13
-/// registers too many for its body: refused rather than read with its
-/// registers above the header shifted by 13.
+/// as frame objects were laid out before they left them out, holds a
+/// register too many for each of them: refused rather than read with its
+/// registers above the header shifted.
 // spec: image.verify.frames
 #[test]
 fn a_frame_with_fields_for_the_header_numbers_is_refused() {
@@ -12485,8 +13146,10 @@ fn the_superclass_clause_frame_kind_decodes() {
     fixture.codes = vec![code_with(
         CodeKind::SuperclassClause,
         0,
-        1,
-        vec![Instruction::Return { register: 0 }],
+        HEADER_REGISTERS + 1,
+        vec![Instruction::Return {
+            register: HEADER_REGISTERS,
+        }],
     )];
     fixture.decoded(&bytes, "a superclass clause frame", |heap, decoded| {
         let frame = decoded.frames.first().expect("the one frame");
@@ -15401,8 +16064,10 @@ fn a_snapshot_taken_while_an_activation_is_running_is_refused() {
                     code: code_with(
                         CodeKind::Method,
                         0,
-                        1,
-                        vec![Instruction::Return { register: 0 }],
+                        HEADER_REGISTERS + 1,
+                        vec![Instruction::Return {
+                            register: HEADER_REGISTERS,
+                        }],
                     ),
                     then: ns_runtime::Continuation::Deliver,
                     counted: true,
@@ -15916,7 +16581,7 @@ fn every_path_that_builds_a_factory_attaches_the_body_its_arity_synthesizes() {
 /// numbered from its end, so it is one size in every build: the golden
 /// fixture, which a build with debug assertions writes, loads and runs in
 /// whichever build runs this test -- the release-checks gate's, without
-/// debug assertions, among them -- and the header is thirteen words in
+/// debug assertions, among them -- and the header is fourteen words in
 /// each.
 // spec: vm.activation.header-one-size
 #[test]
@@ -15943,7 +16608,7 @@ fn an_image_a_build_with_debug_assertions_wrote_runs_in_every_build() {
             "the fixture's code runs as written"
         );
     });
-    assert_eq!(HEADER_REGISTERS, 13, "the header is thirteen words");
+    assert_eq!(HEADER_REGISTERS, 14, "the header is fourteen words");
 }
 
 /// `NESTED_MODULE` written with source, outside any run: a root declaration
@@ -21982,6 +22647,69 @@ fn an_image_reading_unwritten_scratch_is_refused() {
             register: above,
         })
     );
+}
+
+/// A body that reads an argument slot of an initializer's invocation after
+/// it is refused: the initializer may take none of the arguments and lie on
+/// the slots, its header's words where they were. One that reads the
+/// invocation's answer verifies, as does a send's slot read after the send.
+// spec: bytecode.register.leftovers
+// spec: bytecode.verify.leftovers
+// spec: vm.activation.only-senders-callee-on-slots
+#[test]
+fn an_image_reading_a_slot_after_an_initializers_invocation_is_refused() {
+    let slot = HEADER_REGISTERS;
+    let answer = HEADER_REGISTERS + 1;
+    let call_site = CallSite { number: 0 };
+    let send = Instruction::SendPublic {
+        receiver_register: slot,
+        selector: Symbol::intern("foo:"),
+        argument_base: slot,
+        argument_sources: vec![slot],
+        destination: answer,
+        call_site,
+    };
+    let invocations = [
+        Instruction::InitializeSuperclass {
+            steps: 1,
+            selector: Symbol::intern("foo:"),
+            argument_base: slot,
+            argument_sources: vec![slot],
+            destination: answer,
+            call_site,
+        },
+        Instruction::InitializeAppliedLevel {
+            steps: 1,
+            argument_base: slot,
+            argument_sources: vec![slot],
+            destination: answer,
+            call_site,
+        },
+    ];
+    let verified = |instruction: &Instruction, register| {
+        decode::verify_code_table(&table_of(vec![code_with(
+            CodeKind::Initializer,
+            0,
+            HEADER_REGISTERS + 2,
+            vec![
+                Instruction::LoadSelf { destination: slot },
+                instruction.clone(),
+                Instruction::Return { register },
+            ],
+        )]))
+    };
+    assert_eq!(verified(&send, slot), Ok(()));
+    for invocation in &invocations {
+        assert_eq!(verified(invocation, answer), Ok(()));
+        assert_eq!(
+            verified(invocation, slot),
+            Err(decode::DecodeError::LeftoverRead {
+                instruction: 2,
+                register: slot,
+            }),
+            "{invocation:?}"
+        );
+    }
 }
 
 /// A body keeping 258 forward branch targets pending at once, one more

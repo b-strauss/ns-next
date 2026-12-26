@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use indoc::indoc;
 use ns_runtime::JitStatistics;
 use ns_runtime::debugger::FrameKind;
 use ns_runtime::debugger::{
-    BreakpointId, BreakpointState, ClassName, HitCondition, LineBreakpoint, MethodBreakpoint,
-    MethodBreakpointState, ModuleName, ModuleTextAnswer,
+    BreakpointId, BreakpointState, ClassName, HitCondition, LineBreakpoint, LogPart,
+    MethodBreakpoint, MethodBreakpointState, ModuleName, ModuleTextAnswer,
 };
 use ns_runtime::trace_events::CodeListing;
 #[cfg(ns_jit)]
@@ -181,15 +181,15 @@ fn continue_stopped(remote: &DebugRemote) {
     }
 }
 
-/// The remote's thread pauses the running program after a while, waits
-/// for the stop and terminates it.
-fn pause_and_terminate(remote: DebugRemote) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        remote.pause();
-        expect_paused(&remote);
-        remote.send(Command::Terminate);
-    })
+/// Returns while the program runs in `source`'s loop that never ends, so
+/// that what the agent sends from here on finds it there, however late the
+/// host began its send and however slow the machine is. A stop leaves the
+/// loop interpreted for a while: the wait after it is for the loop to be
+/// back in machine code, which a slow machine need not reach by then.
+fn run_into_endless_loop(remote: &DebugRemote, source: &str) {
+    pause_in_endless_loop(remote, source);
+    continue_stopped(remote);
+    thread::sleep(PAUSE_DELAY);
 }
 
 #[test]
@@ -312,9 +312,15 @@ fn a_remote_split_in_two_serves_from_two_threads() {
 #[test]
 fn a_pause_from_another_thread_stops_a_running_loop() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
-    let agent = pause_and_terminate(interpreter.attach_debugger());
-    let result = run(&mut interpreter, &instance);
-    agent.join().expect("the remote's thread");
+    let ((), result) = debugged_in(
+        &mut interpreter,
+        &instance,
+        |_| {},
+        |remote| {
+            pause_in_endless_loop(remote, FOREVER);
+            remote.send(Command::Terminate);
+        },
+    );
     assert_terminated(result);
 }
 
@@ -322,9 +328,15 @@ fn a_pause_from_another_thread_stops_a_running_loop() {
 #[test]
 fn terminate_runs_the_pending_ensure_blocks() {
     let (mut interpreter, instance) = instance_of(ENSURING, Lowering::Optimized);
-    let agent = pause_and_terminate(interpreter.attach_debugger());
-    let result = run(&mut interpreter, &instance);
-    agent.join().expect("the remote's thread");
+    let ((), result) = debugged_in(
+        &mut interpreter,
+        &instance,
+        |_| {},
+        |remote| {
+            pause_in_endless_loop(remote, ENSURING);
+            remote.send(Command::Terminate);
+        },
+    );
     assert_terminated(result);
     let ensured = expect_ok(
         interpreter.send(&instance, Symbol::intern("ensured"), &[]),
@@ -340,7 +352,7 @@ fn a_terminate_queued_while_running_ends_the_run() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        run_into_endless_loop(&remote, FOREVER);
         remote.send(Command::Terminate);
         // Held until the run ended, so that the termination is not taken
         // for the remote's departure.
@@ -383,11 +395,11 @@ fn a_pause_while_a_collection_is_requested_is_served() {
     let (mut interpreter, instance) = instance_of(ALLOCATING, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(PAUSE_DELAY);
         remote.pause();
         expect_paused(&remote);
         continue_stopped(&remote);
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(PAUSE_DELAY);
         remote.pause();
         expect_paused(&remote);
         remote.send(Command::Terminate);
@@ -402,7 +414,7 @@ fn a_stop_only_command_while_running_is_refused() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        run_into_endless_loop(&remote, FOREVER);
         remote.send(Command::StackTrace);
         remote.send(Command::FrameCode { frame: 0 });
         for expected in ["StackTrace", "FrameCode"] {
@@ -524,7 +536,7 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
     let (mut interpreter, instance) = instance_of(RUNS, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        run_into_endless_loop(&remote, RUNS);
         remote.send(Command::Terminate);
         remote.send(Command::Terminate);
         remote
@@ -599,14 +611,105 @@ fn request(remote: &DebugRemote, command: Command) -> Event {
         .expect("the stopped program answers")
 }
 
-/// How long a test waits before it pauses the run, when the stop need not
-/// find compiled code.
+/// How long an agent lets the program run before it stops or aborts it,
+/// where any stop will do: whatever the program has reached by then, on
+/// however slow a machine, the test holds. A stop that must find the
+/// program in a certain state is `pause_until`'s, for which this is only
+/// the first wait.
 const PAUSE_DELAY: Duration = Duration::from_millis(50);
 
-/// Runs `source`'s `run`, pauses it from another thread, answers what
-/// `query` answers while it is stopped, and terminates it. The run is
-/// terminated whatever `query` does, so that a failing assertion fails the
-/// test rather than leaving the loop running.
+/// The next wait of an agent that found the program short of the state it
+/// waits for after `wait`: twice as long, so that a slow program is
+/// stopped a few times rather than at each of its safepoints, and never
+/// past `deadline`.
+fn longer_wait(wait: Duration, deadline: Instant) -> Duration {
+    (wait * 2)
+        .max(Duration::from_millis(1))
+        .min(deadline.saturating_duration_since(Instant::now()))
+}
+
+/// Pauses the running program until it stops where `reached` says of its
+/// stack that it is in the state the test is about, continuing it from
+/// every other stop, and leaves it stopped there. The first pause comes
+/// after `first_wait`, long enough on a fast machine for the loop to be
+/// compiled; how long the program takes to get there decides nothing but
+/// the number of pauses.
+fn pause_until(
+    remote: &DebugRemote,
+    first_wait: Duration,
+    reached: impl Fn(&DebugRemote, &[FrameDescription]) -> bool,
+) {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    let mut wait = first_wait;
+    loop {
+        thread::sleep(wait);
+        remote.pause();
+        expect_paused(remote);
+        let frames = stack_trace(remote);
+        if reached(remote, &frames) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program did not reach the state the test stops it in within {EVENT_TIMEOUT:?}, \
+             but stands in {:?}",
+            frame_names(&frames)
+        );
+        continue_stopped(remote);
+        wait = longer_wait(wait, deadline);
+    }
+}
+
+/// Whether a stack stands in the one loop of `source` that never ends: a
+/// frame's statement is the loop's or one inside it, so that everything
+/// the program does before the loop is done.
+fn in_endless_loop(source: &str) -> impl Fn(&[FrameDescription]) -> bool + Send + 'static {
+    let starts: Vec<usize> = ["[true] whileTrue: [", "{true} whileTrue: {"]
+        .iter()
+        .flat_map(|head| source.match_indices(head))
+        .map(|(start, _)| start)
+        .collect();
+    let [start] = starts[..] else {
+        panic!(
+            "one loop that never ends was expected, not {}",
+            starts.len()
+        );
+    };
+    let body = start + "[true] whileTrue: ".len();
+    let mut depth = 0;
+    let length = source[body..]
+        .find(|character| {
+            match character {
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("the loop's body is closed");
+    let statements = start..body + length;
+    move |frames| {
+        frames.iter().any(|frame| {
+            frame.location.as_ref().is_some_and(|location| {
+                // A shipped module's statements count in its own text.
+                !location.module.id.starts_with("newspeak.")
+                    && usize::try_from(location.statement.start)
+                        .is_ok_and(|statement| statements.contains(&statement))
+            })
+        })
+    }
+}
+
+/// Stops the running `source` in its loop that never ends.
+fn pause_in_endless_loop(remote: &DebugRemote, source: &str) {
+    let reached = in_endless_loop(source);
+    pause_until(remote, PAUSE_DELAY, |_, frames| reached(frames));
+}
+
+/// Runs `source`'s `run`, stops it in its loop that never ends from
+/// another thread, answers what `query` answers while it is stopped, and
+/// terminates it. The run is terminated whatever `query` does, so that a
+/// failing assertion fails the test rather than leaving the loop running.
 fn while_stopped<T: Send + 'static>(
     source: &str,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
@@ -621,42 +724,43 @@ fn while_stopped_under<T: Send + 'static>(
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> T {
     let (interpreter, instance) = instance_of(source, lowering);
-    while_stopped_in(interpreter, &instance, PAUSE_DELAY, query).0
+    while_stopped_in(interpreter, &instance, in_endless_loop(source), query).0
 }
 
-/// `while_stopped` with the pause delayed by `delay`, long enough for a
-/// body to be compiled when the test is about machine code, and the
-/// interpreter set up by `set_up` once the instance exists. Answers what
-/// `query` answered with the JIT's statistics from before the run and after
-/// it.
-fn while_stopped_after<T: Send + 'static>(
-    delay: Duration,
-    source: &str,
-    set_up: impl FnOnce(&mut Interpreter, &Root),
+/// Sends `run` to `instance` of `interpreter`, stops it from another
+/// thread where `reached` holds of its stack (`pause_until`), answers what
+/// `query` answers while it is stopped and terminates it, with the JIT's
+/// statistics from before the run and after it.
+fn while_stopped_in<T: Send + 'static>(
+    interpreter: Interpreter,
+    instance: &Root,
+    reached: impl Fn(&[FrameDescription]) -> bool + Send + 'static,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> (T, JitStatistics, JitStatistics) {
-    let (mut interpreter, instance) = instance_of(source, Lowering::Optimized);
-    set_up(&mut interpreter, &instance);
-    while_stopped_in(interpreter, &instance, delay, query)
+    while_stopped_after(
+        interpreter,
+        instance,
+        PAUSE_DELAY,
+        move |_, frames| reached(frames),
+        query,
+    )
 }
 
-/// Sends `run` to `instance` of `interpreter`, pauses it after `delay`
-/// from another thread, answers what `query` answers while it is stopped
-/// and terminates it, with the JIT's statistics from before the run and
-/// after it.
-fn while_stopped_in<T: Send + 'static>(
+/// `while_stopped_in` with the first pause after `first_wait`, for a test
+/// about machine code, whose `reached` may ask the stopped program for
+/// more than its stack.
+fn while_stopped_after<T: Send + 'static>(
     mut interpreter: Interpreter,
     instance: &Root,
-    delay: Duration,
+    first_wait: Duration,
+    reached: impl Fn(&DebugRemote, &[FrameDescription]) -> bool + Send + 'static,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> (T, JitStatistics, JitStatistics) {
     let before = interpreter.jit_statistics();
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(delay);
-        remote.pause();
         let answer = panic::catch_unwind(AssertUnwindSafe(|| {
-            expect_paused(&remote);
+            pause_until(&remote, first_wait, reached);
             query(&remote)
         }));
         remote.send(Command::Terminate);
@@ -766,11 +870,10 @@ fn the_stack_names_the_stopped_methods() {
 // spec: vm.handle.debugger-holds-no-bare-handle
 #[test]
 fn the_stack_reaches_suspended_senders() {
-    let ((kinds, outer), _, _) = while_stopped_after(
-        Duration::from_millis(50),
-        STACKED,
-        |interpreter, _| interpreter.set_stress_suspend(true),
-        |remote| {
+    let (mut interpreter, instance) = instance_of(STACKED, Lowering::Optimized);
+    interpreter.set_stress_suspend(true);
+    let ((kinds, outer), _, _) =
+        while_stopped_in(interpreter, &instance, in_endless_loop(STACKED), |remote| {
             let kinds: Vec<FrameKind> = stack_trace(remote)
                 .into_iter()
                 .map(|frame| frame.kind)
@@ -780,8 +883,7 @@ fn the_stack_reaches_suspended_senders() {
                 .position(|kind| *kind == method("outer:"))
                 .expect("the suspended sender is on the stack");
             (kinds, variables(remote, Command::Variables { frame }))
-        },
-    );
+        });
     assert_eq!(
         kinds,
         [method("loop:with:"), method("outer:"), method("run")],
@@ -1450,13 +1552,6 @@ fn counters_are_exact() -> bool {
         })
 }
 
-/// How many times `a_pause_stops_compiled_recursion` pauses again after a
-/// stop between two turns of `run`'s loop. Under the collect stress mode on
-/// a loaded machine a stop lands there about once in twenty, so that fifty
-/// in a row never happen by chance, while a pause that never reaches the
-/// recursion still fails.
-const PAUSES_UNTIL_IN_RECURSION: usize = 50;
-
 /// Whether a stop that stands at `trace` came between two turns of
 /// `RECURSING`'s `run` loop rather than in its recursion: in `run` itself,
 /// or at the first instruction of the `fib:` it sends, nothing below it.
@@ -1470,6 +1565,25 @@ fn stopped_between_turns(trace: &[FrameDescription]) -> bool {
     }
 }
 
+/// Whether an activation of `selector` in the stopped program's `trace`
+/// goes on in machine code once the callee it waits on returns.
+fn goes_on_in_machine_code(
+    remote: &DebugRemote,
+    trace: &[FrameDescription],
+    selector: &str,
+) -> bool {
+    trace
+        .iter()
+        .enumerate()
+        .filter(|(_, description)| description.kind == method(selector))
+        .any(
+            |(frame, _)| match request(remote, Command::FrameCode { frame }) {
+                Event::FrameCode { machine, .. } => machine.is_some(),
+                other => panic!("a frame's code was expected, not {other:?}"),
+            },
+        )
+}
+
 /// A pause stops a program that spends its time in compiled recursion, and
 /// the stack it reads has the recursion's frames. No optimization request
 /// asks for a safepoint, so the stop is the pause's own, taken at a poll of
@@ -1480,25 +1594,22 @@ fn stopped_between_turns(trace: &[FrameDescription]) -> bool {
 /// under the collect stress mode -- widens the stretch between the
 /// recursions, in which a pause stops `run` or its `fib: 24` at its first
 /// instruction. Such a stop is a pause's correct stop, but not the one this
-/// test is about, so the test continues it and pauses again.
+/// test is about, and neither is one that comes before the recursion is
+/// compiled, so the test continues both and pauses again.
 #[test]
 fn a_pause_stops_compiled_recursion() {
+    let (mut interpreter, instance) = instance_of(RECURSING, Lowering::Optimized);
+    interpreter.set_optimization_budget(i64::MAX);
     let (kinds, before, after) = while_stopped_after(
+        interpreter,
+        &instance,
         Duration::from_millis(200),
-        RECURSING,
-        |interpreter, _| interpreter.set_optimization_budget(i64::MAX),
+        |remote, trace| {
+            !stopped_between_turns(trace)
+                && (!counters_are_exact() || goes_on_in_machine_code(remote, trace, "fib:"))
+        },
         |remote| {
-            let mut trace = stack_trace(remote);
-            for _ in 0..PAUSES_UNTIL_IN_RECURSION {
-                if !stopped_between_turns(&trace) {
-                    break;
-                }
-                continue_stopped(remote);
-                remote.pause();
-                expect_paused(remote);
-                trace = stack_trace(remote);
-            }
-            trace
+            stack_trace(remote)
                 .into_iter()
                 .map(|frame| frame.kind)
                 .collect::<Vec<FrameKind>>()
@@ -1550,19 +1661,24 @@ const OPTIMIZED: &str = indoc! {"
 // spec: vm.machine.written-frame-goes-on-interpreted
 #[test]
 fn a_stop_at_an_optimized_poll_is_deoptimized() {
+    let (mut interpreter, instance) = instance_of(OPTIMIZED, Lowering::Optimized);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimize_stress(true);
+    for _ in 0..6 {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("warm"), &[]),
+            "warm",
+        );
+    }
     let ((), before, after) = while_stopped_after(
+        interpreter,
+        &instance,
         Duration::from_millis(100),
-        OPTIMIZED,
-        |interpreter, instance| {
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            for _ in 0..6 {
-                expect_ok(
-                    interpreter.send(instance, Symbol::intern("warm"), &[]),
-                    "warm",
-                );
-            }
-        },
+        // Past its push, at the poll of its loop. No frame says at a stop
+        // that it left optimized code, which the stop deoptimized: that the
+        // polls are optimized code's is the counter's alone to say, below,
+        // over every stop of the run, those passed over included.
+        |_, frames| frames[0].kind == method("spin:") && frames[0].program_counter > 0,
         |remote| {
             let frames = stack_trace(remote);
             let frame = frames
@@ -2152,6 +2268,226 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A method that collects after the last read of its argument, its
+/// temporary and its indirection vector, and then runs until it is
+/// stopped.
+const DROPPING: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work: (Array new: 3)
+      )
+      work: argument = (
+        | held total turns |
+        held:: Array new: argument size.
+        total:: held size.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// `DROPPING` with a `work` that takes no argument, so that its indirection
+/// vector is all a restart needs that a collection may have dropped.
+#[cfg(debug_assertions)]
+const DROPPING_ITS_VECTOR: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work
+      )
+      work = (
+        | total turns |
+        total:: 3.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// A `Dropping` of `source` in an interpreter that compiles with
+/// `lowering`.
+fn dropping(source: &str, lowering: Lowering) -> (Interpreter, Root) {
+    let (mut interpreter, class) = load(source, lowering);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("on:"), &[platform]),
+        "on:",
+    );
+    (interpreter, instance)
+}
+
+/// What the stopped `work:` or `work` of a `Dropping` shows of its
+/// variables, and why its restart is refused, which it goes on with
+/// otherwise.
+fn dropping_shows(remote: &DebugRemote) -> (Vec<Variable>, Option<String>) {
+    let frames = stack_trace(remote);
+    let frame = frames
+        .iter()
+        .position(|frame| frame.name.starts_with("Dropping>>work"))
+        .expect("it is on the stack");
+    let variables = variables(remote, Command::Variables { frame });
+    let refused = match request(remote, Command::RestartFrame { frame }) {
+        Event::Refused { reason, .. } => Some(reason),
+        _ => None,
+    };
+    (variables, refused)
+}
+
+ns_runtime::for_each_lowering! {
+    /// Under a debugger a variable past its last read is kept to its
+    /// method's end, and shown, though a collection ran since.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_variable_past_its_last_read_is_shown_under_a_debugger(lowering) {
+        let (interpreter, instance) = dropping(DROPPING, lowering);
+        let ((variables, refused), _, _) =
+            while_stopped_in(interpreter, &instance, in_endless_loop(DROPPING), |remote| {
+                dropping_shows(remote)
+            });
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        assert_eq!(value_of(&variables, "argument").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "held").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "total").label, "4");
+        assert_eq!(refused, None);
+    }
+}
+
+/// A run of a few sends.
+const BRIEF: &str = indoc! {"
+    class Brief = Object new () (
+      public run = (
+        | sum |
+        sum:: 0.
+        1 to: 20 do: [:each | sum:: sum + each].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A debugger has every variable kept from its attachment to the end of
+    /// the run it leaves in, not to its leaving, since a block an evaluation
+    /// made may read a frame of that run; the step and pause stress modes,
+    /// which stop as a debugger does, have none kept.
+    // spec: runtime.memory.variable-lifetime
+    fn every_variable_is_kept_until_the_run_a_debugger_left_ends(lowering) {
+        let (mut interpreter, instance) = instance_of(BRIEF, lowering);
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress_step(true);
+            interpreter.set_stress_pause(true);
+            expect_ok(run(&mut interpreter, &instance), "run");
+            assert!(!interpreter.keeps_every_variable());
+            interpreter.set_stress_step(false);
+            interpreter.set_stress_pause(false);
+        }
+        let remote = interpreter.attach_debugger();
+        assert!(interpreter.keeps_every_variable());
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(interpreter.keeps_every_variable(), "the debugger is still there");
+        drop(remote);
+        assert!(interpreter.keeps_every_variable(), "no run has ended since");
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(!interpreter.keeps_every_variable());
+    }
+}
+
+/// The `Dropping` of `source` stopped in its loop by a debugger that was
+/// attached right after the collection it asks for.
+#[cfg(debug_assertions)]
+fn attached_after_the_collection(
+    source: &str,
+    lowering: Lowering,
+) -> (Vec<Variable>, Option<String>) {
+    let (mut interpreter, instance) = dropping(source, lowering);
+    // Under it a collection comes before the one the program asks for.
+    interpreter.set_stress_collect(false);
+    let (remotes, attached) = std::sync::mpsc::channel();
+    interpreter.attach_debugger_after_a_collection(remotes);
+    let agent = thread::spawn(move || {
+        let remote = attached.recv().expect("the collection attaches");
+        remote.pause();
+        let answer = panic::catch_unwind(AssertUnwindSafe(|| {
+            expect_paused(&remote);
+            dropping_shows(&remote)
+        }));
+        remote.send(Command::Terminate);
+        (answer, remote)
+    });
+    let result = run(&mut interpreter, &instance);
+    let (answer, remote) = agent.join().expect("the remote's thread");
+    drop(remote);
+    assert_terminated(result);
+    answer.unwrap_or_else(|failure| panic::resume_unwind(failure))
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// What a collection dropped before the debugger came is shown as not
+    /// available, never as the `nil` that stands in its place; `self` and
+    /// what the frame still reads are shown.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_debugger_attached_in_a_run_shows_a_dropped_variable_as_not_available(lowering) {
+        let (variables, _) = attached_after_the_collection(DROPPING, lowering);
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        for name in ["argument", "held"] {
+            assert_eq!(named(&variables, name).value, VariableValue::Unavailable);
+        }
+        assert_eq!(value_of(&variables, "self").label, "an instance of Dropping");
+        shown(named(&variables, "turns"));
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A frame that dropped its argument is not restarted: it would start
+    /// with `nil` in its place.
+    // spec: runtime.memory.variable-lifetime
+    fn a_frame_without_an_argument_refuses_a_restart(lowering) {
+        let (_, refused) = attached_after_the_collection(DROPPING, lowering);
+        assert_eq!(
+            refused.as_deref(),
+            Some("the frame no longer holds the arguments it would start again with")
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// Nor is a frame that dropped its indirection vector alone: the second
+    /// run would go on past the instruction that makes it. The reference
+    /// lowering makes no vector: its block reads the variable in the frame,
+    /// which therefore holds it, and starts again.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_frame_without_its_vector_refuses_a_restart(lowering) {
+        let (variables, refused) = attached_after_the_collection(DROPPING_ITS_VECTOR, lowering);
+        assert_eq!(names(&variables), ["self", "total", "turns"]);
+        let total = named(&variables, "total");
+        match lowering {
+            Lowering::Optimized => {
+                assert_eq!(total.value, VariableValue::Unavailable);
+                assert_eq!(
+                    refused.as_deref(),
+                    Some("the frame no longer holds the arguments it would start again with")
+                );
+            }
+            Lowering::Reference => {
+                assert_eq!(shown(total).label, "4");
+                assert_eq!(refused, None);
+            }
+        }
+    }
+}
+
 /// A block two deep, stopped in a loop inside it while the method that
 /// declares `unused` -- which no block reads -- still runs.
 const DEEP_RUNNING: &str = indoc! {"
@@ -2329,18 +2665,10 @@ const CHANGING: &str = indoc! {"
 /// The index of the frame named `[] in Subject>>spin:` nearest the
 /// method's: the block `spin:` creates, below the loop's blocks the
 /// reference lowering sends `value` to.
-fn spinning_block(frames: &[FrameDescription]) -> usize {
-    frames
-        .iter()
-        .rposition(|frame| {
-            frame.name.starts_with("[] in ") && frame.name.ends_with("/Subject>>spin:")
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "a frame of spin:'s block was expected in {:?}",
-                frame_names(frames)
-            )
-        })
+fn spinning_block(frames: &[FrameDescription]) -> Option<usize> {
+    frames.iter().rposition(|frame| {
+        frame.name.starts_with("[] in ") && frame.name.ends_with("/Subject>>spin:")
+    })
 }
 
 /// The stack and the variables of the frame named `<module>/Subject>>spin:`
@@ -2359,15 +2687,13 @@ fn spinning_subject(
         "usingPlatform:",
     );
     let spinning = format!("{module}/Subject>>spin:");
+    // By the block's name: a superseded body need not have a location.
+    let reached = |frames: &[FrameDescription]| spinning_block(frames).is_some();
     let ((frames, method, block), _, _) =
-        while_stopped_in(interpreter, &instance, PAUSE_DELAY, move |remote| {
+        while_stopped_in(interpreter, &instance, reached, move |remote| {
             let (frames, method) = frame_and_variables(remote, &spinning);
-            let block = variables(
-                remote,
-                Command::Variables {
-                    frame: spinning_block(&frames),
-                },
-            );
+            let frame = spinning_block(&frames).expect("the run was stopped in the block");
+            let block = variables(remote, Command::Variables { frame });
             (frames, method, block)
         });
     (frames, method, block)
@@ -2392,7 +2718,7 @@ ns_runtime::for_each_lowering! {
             .find(|variable| shown(variable).class_name == "Array")
             .expect("a register holds the Array");
         assert!(items.name.starts_with("register "), "{}", items.name);
-        let looping = spinning_block(&frames);
+        let looping = spinning_block(&frames).expect("the run was stopped in the block");
         assert_eq!(frames[looping].location, None);
         assert_eq!(names(&block), ["self", "argument 1"]);
         assert_eq!(value_of(&block, "argument 1").label, "5");
@@ -2444,7 +2770,7 @@ ns_runtime::for_each_lowering! {
         assert_eq!(names(&method), ["self", "count", "items", "block"]);
         assert_eq!(value_of(&method, "count").label, "5");
         assert_eq!(value_of(&method, "items").class_name, "Array");
-        let looping = spinning_block(&frames);
+        let looping = spinning_block(&frames).expect("the run was stopped in the block");
         let location = frames[looping]
             .location
             .clone()
@@ -2457,6 +2783,14 @@ ns_runtime::for_each_lowering! {
         assert_eq!(value_of(&block, "limit").label, "5");
         assert_eq!(value_of(&block, "count").label, "5");
     }
+}
+
+/// Whether a stack stands in `STACKED`'s loop, loaded from an image
+/// without its source, whose frames have a name and no location.
+fn in_unplaced_loop(frames: &[FrameDescription]) -> bool {
+    frames
+        .iter()
+        .any(|frame| frame.name == "Stacked>>loop:with:")
 }
 
 /// A frame of a module an image carries without its source has no
@@ -2480,7 +2814,7 @@ fn an_image_without_source_shows_unnamed_frames() {
     let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
     let instance = image.roots.remove(0);
     let ((frames, variables), _, _) =
-        while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
+        while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
             frame_and_variables(remote, "Stacked>>loop:with:")
         });
     let looping = frame_named(&frames, "Stacked>>loop:with:");
@@ -2518,8 +2852,10 @@ ns_runtime::for_each_lowering! {
     /// A returned creator's frame an image decoded is read through the
     /// closure that reads it by reference -- the reference lowering's
     /// block -- since its record does not say whether it kept its
-    /// registers; the optimized lowering's block reads none of it, and
-    /// the variable it did not copy is not available (decision 10).
+    /// registers. The variable no block names was dropped as the creator
+    /// returned, no debugger being attached then, and is not available
+    /// under either lowering (decision 10).
+    // spec: runtime.memory.variable-lifetime
     fn a_decoded_creator_s_variable_is_read_through_a_closure_reading_it(lowering) {
         let (mut interpreter, class) = load(KEPT, lowering);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -2542,15 +2878,14 @@ ns_runtime::for_each_lowering! {
         let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
         let instance = image.roots.remove(0);
         let ((_, variables), _, _) =
-            while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
+            while_stopped_in(image.interpreter, &instance, in_endless_loop(KEPT), |remote| {
                 frame_and_variables(remote, "[] in Kept>>make:")
             });
         assert_eq!(value_of(&variables, "limit").label, "3");
-        let unused = named(&variables, "unused");
-        match lowering {
-            Lowering::Optimized => assert_eq!(unused.value, VariableValue::Unavailable),
-            Lowering::Reference => assert_eq!(shown(unused).label, "42"),
-        }
+        assert_eq!(
+            named(&variables, "unused").value,
+            VariableValue::Unavailable
+        );
     }
 }
 
@@ -3112,7 +3447,7 @@ ns_runtime::for_each_lowering! {
             &instance,
             |_| {},
             move |remote| {
-                thread::sleep(PAUSE_DELAY);
+                run_into_endless_loop(remote, SPINNING);
                 set_breakpoints(remote, "Spinning", vec![offset]);
                 let (id, statement) = resolved(&expect_breakpoints(remote, "Spinning"));
                 assert_eq!(expect_breakpoint_stop(remote), [id]);
@@ -8005,7 +8340,10 @@ const PENDING: &str = indoc! {"
           | turns |
           block value.
           turns:: 0.
-          [[true] whileTrue: [turns:: turns + 1]] ensure: block.
+          [
+            turns:: 1.
+            [true] whileTrue: [turns:: turns + 1]
+          ] ensure: block.
           ^nil
         )
       )
@@ -8024,16 +8362,26 @@ ns_runtime::for_each_lowering! {
             remote,
             |remote| {
                 expect_first_stop(remote, "Pending");
-                // Only the step's one-shots stand in the block from here.
-                set_breakpoints(remote, "Pending", Vec::new());
-                expect_breakpoints(remote, "Pending");
+                // Only the step's one-shots stand in the fallback block,
+                // `[x:: 1]`, from here. The logpoint stands elsewhere, in
+                // the block `ensure:` is sent to, and tells that the
+                // program got there, which a pause could not tell without
+                // ending the step.
+                let inside = LineBreakpoint {
+                    log: Some(vec![LogPart::Text(String::from("inside"))]),
+                    ..LineBreakpoint::at_offset(line_start(PENDING, "turns:: 1."))
+                };
+                set_line_breakpoints(remote, "Pending", vec![inside]);
+                resolved(&expect_breakpoints(remote, "Pending"));
                 remote.send(Command::StepInto);
                 match remote.next_event(EVENT_TIMEOUT) {
                     Some(Event::Continued) => {}
                     other => panic!("the confirmation of the step was expected, not {other:?}"),
                 }
-                // Long enough for the block to return into the loop.
-                thread::sleep(PAUSE_DELAY);
+                match remote.next_event(EVENT_TIMEOUT) {
+                    Some(Event::Logged { text, .. }) => assert_eq!(text, "inside"),
+                    other => panic!("the program inside the ensure: was expected, not {other:?}"),
+                }
                 remote.send(Command::Terminate);
                 let mut events = Vec::new();
                 // A stop is continued, so that a wrong one fails the
@@ -13921,10 +14269,10 @@ mod evaluation {
 
     /// A statement that calls `sink:` inside an `ensure:` whose block the
     /// program counts, and the slots an evaluation at `sink:` loops on and
-    /// cleans up.
+    /// cleans up, `turns` counting the turns of its loop.
     const ABORTING: &str = indoc! {"
         class Aborting = Object new (
-          | holder ::= 0. cleanups ::= 0. ensures ::= 0. |
+          | holder ::= 0. cleanups ::= 0. ensures ::= 0. turns ::= 0. |
         ) (
           public run = (
             [self sink: 1] ensure: [ensures:: ensures + 1].
@@ -13939,12 +14287,127 @@ mod evaluation {
           public ensured = (
             ^ensures
           )
+          public turned = (
+            ^turns
+          )
         ) : ()
     "};
 
     /// An expression that never ends, inside an `ensure:` whose block
-    /// marks the holder cleaned and counts its runs.
-    const ENDLESS: &str = "[[true] whileTrue: [holder:: holder + 1]] ensure: [holder:: #cleaned. cleanups:: cleanups + 1]";
+    /// marks the holder cleaned and counts its runs. It begins every slot
+    /// it writes afresh, so that they say of the last evaluation alone how
+    /// far it got.
+    const ENDLESS: &str = "holder:: 0. cleanups:: 0. turns:: 0. [[true] whileTrue: [turns:: turns + 1]] ensure: [holder:: #cleaned. cleanups:: cleanups + 1]";
+
+    /// An expression whose loop only reads, `turns` set before it as if two
+    /// turns were taken. Under the optimized lowering, which inlines the
+    /// loop, no safepoint lies between the two, so that an abort that finds
+    /// it set was taken in the loop. Under the reference lowering
+    /// `whileTrue:` and its blocks are pushes, each a safepoint, and such an
+    /// abort may have been taken at one of those that enter the loop.
+    const ENDLESS_READING: &str = "turns:: 2. [true] whileTrue: [holder + 1]";
+
+    /// The turns an evaluation's loop has taken at least, by its `turns`,
+    /// where the test takes it for aborted in the loop: the second tells
+    /// that it jumped back.
+    const TURNS_IN_THE_LOOP: i64 = 2;
+
+    /// Starts `expression`, which never ends, in the stopped frame, and
+    /// lets it run for `wait`.
+    fn start_endless(remote: &DebugRemote, expression: &str, wait: Duration) {
+        remote.send(Command::Evaluate {
+            frame: 0,
+            expression: expression.to_owned(),
+            checked: false,
+        });
+        thread::sleep(wait);
+    }
+
+    /// The `turns` slot of the stopped frame's receiver, read as a field:
+    /// a second evaluation could undo what an abort left of the first.
+    fn turns_taken(remote: &DebugRemote) -> i64 {
+        let receiver =
+            value_of(&variables(remote, Command::Variables { frame: 0 }), "self").clone();
+        let fields = variables(
+            remote,
+            Command::Children {
+                value: receiver.id,
+                start: 0,
+                count: receiver.child_count,
+            },
+        );
+        value_of(&fields, "turns")
+            .label
+            .parse()
+            .expect("a count of turns")
+    }
+
+    /// Evaluates `expression`, which counts the turns of its loop in
+    /// `turns` from none, at the stop, has `abort` abort it while it loops,
+    /// and answers what `abort` answered. An evaluation aborted before its
+    /// loop jumped back is no such abort, and is asked again.
+    fn abort_in_its_loop(
+        remote: &DebugRemote,
+        expression: &str,
+        abort: impl Fn(&DebugRemote) -> Option<Event>,
+    ) -> Option<Event> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut wait = PAUSE_DELAY;
+        loop {
+            start_endless(remote, expression, wait);
+            let aborted = abort(remote);
+            let turns = turns_taken(remote);
+            if turns >= TURNS_IN_THE_LOOP {
+                return aborted;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the evaluation did not loop within {EVENT_TIMEOUT:?}, but took {turns} turns, \
+                 the program stopped in {:?}",
+                frame_names(&stack_trace(remote))
+            );
+            wait = longer_wait(wait, deadline);
+        }
+    }
+
+    /// Aborts the running evaluation with a pause, and answers its answer.
+    fn abort_by_a_pause(remote: &DebugRemote) -> Option<Event> {
+        remote.pause();
+        remote.next_event(EVENT_TIMEOUT)
+    }
+
+    /// Aborts the running evaluation with `AbortEvaluation`, which must be
+    /// taken, and answers its answer.
+    fn abort_by_a_command(remote: &DebugRemote) -> Option<Event> {
+        remote.send(Command::AbortEvaluation);
+        let taken = remote.next_event(EVENT_TIMEOUT);
+        assert!(
+            matches!(taken, Some(Event::AbortTaken)),
+            "the abort was taken, not {taken:?}"
+        );
+        remote.next_event(EVENT_TIMEOUT)
+    }
+
+    /// Makes `attempt`, a run that ends or leaves behind an evaluation it
+    /// let run for the wait it is handed, until the turns it answers tell
+    /// that the evaluation was looping by then, and answers what it
+    /// answered beside them: nothing is left at a stop to ask, so that the
+    /// whole run is made again, on an interpreter of its own.
+    fn left_in_its_loop<T>(attempt: impl Fn(Duration) -> (i64, T)) -> T {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut wait = PAUSE_DELAY;
+        loop {
+            let (turns, ended) = attempt(wait);
+            if turns >= TURNS_IN_THE_LOOP {
+                return ended;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the evaluation did not loop within {EVENT_TIMEOUT:?}, but took {turns} turns"
+            );
+            wait = longer_wait(wait, deadline);
+        }
+    }
 
     /// The small integer `selector` answers, sent to `instance`.
     fn sent_integer(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> i64 {
@@ -13955,17 +14418,10 @@ mod evaluation {
         small_integer(interpreter, &answer)
     }
 
-    /// Stops `ABORTING` at `sink:` and starts the endless expression
-    /// there, its answer not waited for.
-    fn start_endless(remote: &DebugRemote) {
+    /// Waits for the stop of `ABORTING` at its breakpoint in `sink:`.
+    fn expect_stop_in_sink(remote: &DebugRemote) {
         let (id, _) = resolved(&expect_breakpoints(remote, "Aborting"));
         assert_eq!(expect_breakpoint_stop(remote), [id]);
-        remote.send(Command::Evaluate {
-            frame: 0,
-            expression: ENDLESS.to_owned(),
-            checked: false,
-        });
-        thread::sleep(PAUSE_DELAY);
     }
 
     ns_runtime::for_each_lowering! {
@@ -13982,9 +14438,8 @@ mod evaluation {
                 &instance,
                 |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                 |remote| {
-                    start_endless(remote);
-                    remote.pause();
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    expect_stop_in_sink(remote);
+                    let aborted = abort_in_its_loop(remote, ENDLESS, abort_by_a_pause);
                     let cleaned = value_label(remote, 0, "holder == #cleaned");
                     continue_stopped(remote);
                     (aborted, cleaned)
@@ -14042,26 +14497,17 @@ mod evaluation {
         /// `ensure:` or only reads one.
         // spec: vm.activation.evaluation-returns-to-its-stop
         fn a_continue_after_an_aborted_evaluation_runs_to_the_end(lowering) {
-            for expression in [ENDLESS, "[true] whileTrue: [holder + 1]"] {
+            for expression in [ENDLESS, ENDLESS_READING] {
                 let offset = line_start(ABORTING, "^value");
                 let (mut interpreter, class) = interpreted(ABORTING, lowering);
                 let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-                let evaluated = expression.to_owned();
                 let ((aborted, reported), result) = debugged_in(
                     &mut interpreter,
                     &instance,
                     |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                     move |remote| {
-                        let (id, _) = resolved(&expect_breakpoints(remote, "Aborting"));
-                        assert_eq!(expect_breakpoint_stop(remote), [id]);
-                        remote.send(Command::Evaluate {
-                            frame: 0,
-                            expression: evaluated,
-                            checked: false,
-                        });
-                        thread::sleep(PAUSE_DELAY);
-                        remote.pause();
-                        let aborted = remote.next_event(EVENT_TIMEOUT);
+                        expect_stop_in_sink(remote);
+                        let aborted = abort_in_its_loop(remote, expression, abort_by_a_pause);
                         continue_stopped(remote);
                         (aborted, events_until_the_run_ended(remote))
                     },
@@ -14096,23 +14542,17 @@ mod evaluation {
             let offset = line_start(ABORTING, "^value");
             let (mut interpreter, class) = interpreted(ABORTING, lowering);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((taken, aborted, cleaned, reported), result) = debugged_in(
+            let ((aborted, cleaned, reported), result) = debugged_in(
                 &mut interpreter,
                 &instance,
                 |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                 |remote| {
-                    start_endless(remote);
-                    remote.send(Command::AbortEvaluation);
-                    let taken = remote.next_event(EVENT_TIMEOUT);
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    expect_stop_in_sink(remote);
+                    let aborted = abort_in_its_loop(remote, ENDLESS, abort_by_a_command);
                     let cleaned = value_label(remote, 0, "holder == #cleaned");
                     continue_stopped(remote);
-                    (taken, aborted, cleaned, events_until_the_run_ended(remote))
+                    (aborted, cleaned, events_until_the_run_ended(remote))
                 },
-            );
-            assert!(
-                matches!(taken, Some(Event::AbortTaken)),
-                "the abort was taken, not {taken:?}"
             );
             assert!(
                 matches!(aborted, Some(Event::Evaluated(Evaluation::Aborted))),
@@ -14130,9 +14570,12 @@ mod evaluation {
 
     /// A method entered once that stops at its second statement, past its
     /// first slot, so that its body neither loops nor exits at once at its
-    /// entry: a backward jump counted against it would compile it.
+    /// entry: a backward jump counted against it would compile it. An
+    /// evaluation counts the turns of its loop in `turns`.
     const STOPPED_PAST_ENTRY: &str = indoc! {"
-        class StoppedPastEntry = Object new () (
+        class StoppedPastEntry = Object new (
+          | turns ::= 0. |
+        ) (
           public run = (
             ^self sink: 1
           )
@@ -14162,16 +14605,11 @@ mod evaluation {
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "StoppedPastEntry"));
                     assert_eq!(expect_breakpoint_stop(remote), [id]);
-                    remote.send(Command::Evaluate {
-                        frame: 0,
-                        expression: String::from("[true] whileTrue: []"),
-                        checked: false,
-                    });
-                    thread::sleep(PAUSE_DELAY);
-                    remote.send(Command::AbortEvaluation);
-                    let taken = remote.next_event(EVENT_TIMEOUT);
-                    assert!(matches!(taken, Some(Event::AbortTaken)), "{taken:?}");
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    let aborted = abort_in_its_loop(
+                        remote,
+                        "turns:: 0. [true] whileTrue: [turns:: turns + 1]",
+                        abort_by_a_command,
+                    );
                     continue_stopped(remote);
                     (aborted, events_until_the_run_ended(remote))
                 },
@@ -14241,20 +14679,26 @@ mod evaluation {
         /// run once.
         fn a_terminate_during_an_evaluation_ends_the_program(lowering) {
             let offset = line_start(ABORTING, "^value");
-            let (mut interpreter, class) = interpreted(ABORTING, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((), result) = debugged_in(
-                &mut interpreter,
-                &instance,
-                |remote| set_breakpoints(remote, "Aborting", vec![offset]),
-                |remote| {
-                    start_endless(remote);
-                    remote.send(Command::Terminate);
-                },
-            );
+            let (result, cleaned, ensured) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(ABORTING, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let ((), result) = debugged_in(
+                    &mut interpreter,
+                    &instance,
+                    |remote| set_breakpoints(remote, "Aborting", vec![offset]),
+                    move |remote| {
+                        expect_stop_in_sink(remote);
+                        start_endless(remote, ENDLESS, wait);
+                        remote.send(Command::Terminate);
+                    },
+                );
+                let [turns, cleaned, ensured] = ["turned", "cleaned", "ensured"]
+                    .map(|selector| sent_integer(&mut interpreter, &instance, selector));
+                (turns, (result, cleaned, ensured))
+            });
             assert_terminated(result);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "cleaned"), 1);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "ensured"), 1);
+            assert_eq!(cleaned, 1);
+            assert_eq!(ensured, 1);
         }
     }
 
@@ -14264,18 +14708,25 @@ mod evaluation {
         /// on to its end.
         fn a_detach_during_an_evaluation_aborts_it(lowering) {
             let offset = line_start(ABORTING, "^value");
-            let (mut interpreter, class) = interpreted(ABORTING, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let remote = interpreter.attach_debugger();
-            set_breakpoints(&remote, "Aborting", vec![offset]);
-            let agent = thread::spawn(move || {
-                start_endless(&remote);
-                drop(remote);
+            let (cleaned, ensured) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(ABORTING, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let remote = interpreter.attach_debugger();
+                set_breakpoints(&remote, "Aborting", vec![offset]);
+                let agent = thread::spawn(move || {
+                    expect_stop_in_sink(&remote);
+                    start_endless(&remote, ENDLESS, wait);
+                    drop(remote);
+                });
+                let result = run(&mut interpreter, &instance);
+                agent.join().expect("the remote's thread");
+                let cleaned = answered(&mut interpreter, result);
+                let turns = sent_integer(&mut interpreter, &instance, "turned");
+                let ensured = sent_integer(&mut interpreter, &instance, "ensured");
+                (turns, (cleaned, ensured))
             });
-            let result = run(&mut interpreter, &instance);
-            agent.join().expect("the remote's thread");
-            assert_eq!(answered(&mut interpreter, result), 1, "the cleanup ran once");
-            assert_eq!(sent_integer(&mut interpreter, &instance, "ensured"), 1);
+            assert_eq!(cleaned, 1, "the cleanup ran once");
+            assert_eq!(ensured, 1);
         }
     }
 
@@ -14325,9 +14776,7 @@ mod evaluation {
                 remote,
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "Terminating"));
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, TERMINATING);
                     remote.send(Command::Terminate);
                     assert_eq!(expect_breakpoint_stop(remote), [id]);
                     let refusals = [
@@ -14386,9 +14835,7 @@ mod evaluation {
                 remote,
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "Terminating"));
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, TERMINATING);
                     remote.send(Command::Terminate);
                     let reason = match remote.next_event(EVENT_TIMEOUT) {
                         Some(Event::Stopped { reason, .. }) => reason,
@@ -14478,7 +14925,7 @@ mod evaluation {
     /// A recursion that stops a few activations below the depth limit, a
     /// recursion of a chosen depth, one without end, and one that loops
     /// without end at its bottom, inside an `ensure:` whose block counts
-    /// its runs.
+    /// its runs, `spins` counting the loop's turns.
     fn deep_source() -> String {
         assert_eq!(
             ns_runtime::interpreter::MAX_ACTIVATION_DEPTH,
@@ -14513,6 +14960,9 @@ mod evaluation {
               )
               public marked = (
                 ^marks
+              )
+              public spun = (
+                ^spins
               )
             ) : ()
         "}
@@ -14557,26 +15007,26 @@ mod evaluation {
         fn a_terminate_of_an_evaluation_past_the_limit_runs_its_ensure_block(lowering) {
             let source = deep_source();
             let offset = line_start(&source, "^depth");
-            let (mut interpreter, class) = interpreted(&source, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((), result) = debugged_in(
-                &mut interpreter,
-                &instance,
-                |remote| set_breakpoints(remote, "Deep", vec![offset]),
-                |remote| {
-                    let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
-                    assert_eq!(expect_breakpoint_stop(remote), [id]);
-                    remote.send(Command::Evaluate {
-                        frame: 0,
-                        expression: String::from("self descend: 500"),
-                        checked: false,
-                    });
-                    thread::sleep(PAUSE_DELAY);
-                    remote.send(Command::Terminate);
-                },
-            );
+            let (result, marked) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(&source, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let ((), result) = debugged_in(
+                    &mut interpreter,
+                    &instance,
+                    |remote| set_breakpoints(remote, "Deep", vec![offset]),
+                    move |remote| {
+                        let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
+                        assert_eq!(expect_breakpoint_stop(remote), [id]);
+                        start_endless(remote, "self descend: 500", wait);
+                        remote.send(Command::Terminate);
+                    },
+                );
+                let [turns, marked] = ["spun", "marked"]
+                    .map(|selector| sent_integer(&mut interpreter, &instance, selector));
+                (turns, (result, marked))
+            });
             assert_terminated(result);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "marked"), 1);
+            assert_eq!(marked, 1);
         }
     }
 
@@ -15251,9 +15701,7 @@ mod evaluation {
                     set_breakpoints(remote, "Returned", Vec::new());
                     expect_breakpoints(remote, "Returned");
                     continue_stopped(remote);
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, RETURNED);
                     let variables = frame_and_variables(remote, "[] in Returned>>make:").1;
                     let unused = named(&variables, "unused").value.clone();
                     remote.send(Command::Terminate);
@@ -17247,12 +17695,13 @@ mod restarting {
             .unwrap_or_else(|error| panic!("{error}"));
         let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
         let instance = image.roots.remove(0);
-        let (top, _, _) = while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
-            let frame = frame_named(&stack_trace(remote), "Stacked>>loop:with:");
-            going_on(remote, Command::RestartFrame { frame });
-            let top = stack_trace(remote).remove(0);
-            (top.name, top.program_counter, top.location)
-        });
+        let (top, _, _) =
+            while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
+                let frame = frame_named(&stack_trace(remote), "Stacked>>loop:with:");
+                going_on(remote, Command::RestartFrame { frame });
+                let top = stack_trace(remote).remove(0);
+                (top.name, top.program_counter, top.location)
+            });
         assert_eq!(top, (String::from("Stacked>>loop:with:"), 0, None));
     }
 

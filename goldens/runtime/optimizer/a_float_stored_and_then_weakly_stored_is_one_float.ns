@@ -19,6 +19,8 @@ class AFloatStoredAndThenWeaklyStoredIsOneFloat = Object new () (
     weak at: 1 put: x.
     array at: 1 put: nil.
     kernel garbageCollect.
+    /// The read that keeps the `Float` through the collection.
+    x isNil.
     ^(weak at: 1) isNil.
   )
 

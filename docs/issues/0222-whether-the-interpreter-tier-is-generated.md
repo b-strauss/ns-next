@@ -45,6 +45,26 @@ about 60-70% of `bench_send.ns`'s samples). In
   experiment shows how much of the 1.3-2x fixed registers give here before road
   step 8 builds its macro assembler.
 
+**The register's operand.** A generated interpreter should store a register in
+its instruction as what the access adds to the frame's base, not as its number
+(measured 2026-12-26). The activation stack grows downwards, so register `n`
+lies at the base less `n`, which neither x64 nor AArch64 addresses. V8's
+Ignition stores the signed offset (`Register::ToOperand`) and Strongtalk `255 -
+n`, and either reaches a register by one scaled load; HotSpot stores `n` and
+negates it at each access (`TemplateTable::locals_index`).
+
+In `vm::run` the same form does not pay. With the eight-byte form holding
+`255 - n`, an access was one operation shorter, but it still loads the base
+from memory, adds, compares with the stack's floor and branches before it
+loads. Six code layouts a side, three rounds, without the JIT, 25 programs:
+the geometric mean was 1.1 % slower than with `n`, behind in all six layouts.
+`bench_send.ns` was 2.6 % slower, `bench_megamorphic.ns` 1.7 %, Richards 1.6 %,
+`bench_while.ns` 1.5 %, and NBody 0.9 % faster, the builds of each separated.
+Programs that send ran 0.2 to 1.0 % more instructions, since handing over a
+send's argument window converted the operand; how much of the loss that is was
+not measured. The form was not kept. With the base in a fixed machine register
+and no check at each access, what remains of an access is the one load.
+
 ### What decides it
 
 Decided only once the instruction set and the frame layout settle and the macro

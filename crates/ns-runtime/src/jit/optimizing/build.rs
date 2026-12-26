@@ -53,13 +53,16 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
     StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::IntegerOperation;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::heap::{ApplicationIndex, Immediate};
+use crate::jit::Refusal;
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
@@ -67,9 +70,9 @@ use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, StepStarts, ValueId,
-    ValueKind, tainted_at,
+    Block, BlockId, ClassRecipe, ClassStart, End, EnteredLevel, FRAME_BOUND, Graph, GraphScope,
+    HeaderBinding, IndexedKind, KeptRegisters, LoadKind, MadeBlock, Node, Phi, ScopeId, SizedKind,
+    StepStarts, ValueId, ValueKind, dead_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -83,6 +86,20 @@ const UNFILLED: ValueId = ValueId(u32::MAX);
 /// simple node: past it a field's displacement from its object might not
 /// fit a load's, and the template, which computes the address, reads it.
 const FIXED_FIELD_LIMIT: u32 = 1 << 24;
+
+/// The most registers times steps a graph may have. Each pass keeps
+/// something of every register at many of the steps -- a block's top and
+/// each way out what the register is bound to (`liveness::Binding`), an
+/// interrupt point where the register is and what is stored there
+/// (`metadata::ScopeAtPoint`, `allocate::DirtyPoint`) -- and nothing else
+/// bounds the product: a body may have 65,535 of either. Counted with the
+/// graph's highest register at every step, since a block's top has room for
+/// all of them whatever scope it lies in.
+///
+/// A unit took at most 40 bytes in the bodies measured, float operations
+/// among many live registers the most, so one compile holds at most about
+/// 320 MiB of them.
+pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
 
 /// The graph of `snapshot`'s body. Only the blocks reachable from the
 /// body's first instruction are built: an unreachable block has no
@@ -131,6 +148,7 @@ pub(crate) fn build_inlined(
     speculation: Speculation,
 ) -> Graph {
     build_inlined_copy(tree, plan, speculation, false)
+        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
 }
 
 /// `build_inlined` with every value's representation chosen
@@ -172,12 +190,15 @@ pub(crate) fn build_represented(
 /// in one place: a send tested by a type-case, always inlined or entered
 /// without a test, and a `MakeClosure` whose block the copy eliminated --
 /// so that the frame object holds the one the interpreter's would.
+/// Refused where the graph would have too many registers for its steps, or
+/// the steps' dead registers are more than the snapshots left the compile
+/// (`Flat::of_plan`).
 pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
     speculation: Speculation,
     reifying: bool,
-) -> Graph {
+) -> Result<Graph, Refusal> {
     debug_assert!(
         speculation == Speculation::Traps
             || plan
@@ -186,12 +207,12 @@ pub(crate) fn build_inlined_copy(
                 .all(|site| site.fall_through != FallThrough::Trap),
         "internal: a copy that speculates nothing is planned with no trap"
     );
-    let mut flat = Flat::of_plan(tree, plan, speculation);
+    let mut flat = Flat::of_plan(tree, plan, speculation)?;
     flat.reifying = reifying;
     let mut graph = build_flat(&flat, speculation);
     graph.float_guard = tree.float_guard();
     graph.reifying = reifying;
-    graph
+    Ok(graph)
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -878,6 +899,10 @@ struct FlatStep {
 struct FlatScope<'snapshot> {
     snapshot: &'snapshot Snapshot,
     own_slot_base: Option<u32>,
+    /// The application the scope is entered at, where the plan knows it
+    /// (`plan::ScopePlan::entered`): read for an inlined scope alone, since a
+    /// push or the prologue writes the root's level.
+    entered: Option<ApplicationIndex>,
 }
 
 /// A compile's scopes laid out as one body of steps, every register
@@ -891,9 +916,9 @@ struct Flat<'snapshot> {
     /// Each scope's step of each of its instructions, `usize::MAX` for one
     /// not laid out.
     steps_of: Vec<Vec<usize>>,
-    /// The physical registers the leftover analysis taints before each
-    /// step (`graph::tainted_at`).
-    tainted: Vec<Vec<Range<u16>>>,
+    /// The physical registers the frame needs no more before each
+    /// step (`graph::dead_at`).
+    dead: Vec<SortedRanges>,
     register_count: usize,
     /// The applications the arms always inlined were decided for
     /// (`Graph::arm_applications`).
@@ -939,19 +964,13 @@ impl<'snapshot> Flat<'snapshot> {
                 own_slot_base: snapshot
                     .customization
                     .map(|customization| customization.own_slot_base),
+                entered: None,
             }],
             graph_scopes: vec![graph_scope_of(snapshot, None, 0, None, Vec::new())],
             steps_of: vec![(0..snapshot.instructions.len()).collect()],
-            // A test's snapshot may name fewer sets than instructions: the
-            // rest taint nothing.
-            tainted: (0..snapshot.instructions.len())
-                .map(|index| {
-                    snapshot
-                        .tainted_before
-                        .get(index)
-                        .cloned()
-                        .unwrap_or_default()
-                })
+            dead: (0u32..)
+                .zip(&snapshot.instructions)
+                .map(|(index, _)| SortedRanges::from_ranges(snapshot.dead.before(index).to_vec()))
                 .collect(),
             register_count,
             arm_applications: Vec::new(),
@@ -966,11 +985,17 @@ impl<'snapshot> Flat<'snapshot> {
     /// type-case falls through to it, and then the instruction after the
     /// send, where every return of every arm goes on. A send taken
     /// without a test lays its one callee out right where it stands.
+    ///
+    /// Refused where its registers times its steps pass
+    /// `REGISTER_STEPS_LIMIT`, and where the registers dead before the steps
+    /// come to more ranges than the snapshots left the compile
+    /// (`RangesLeft`): each step of an inlined scope repeats those of every
+    /// scope it is inlined into.
     fn of_plan(
         tree: &'snapshot SnapshotTree,
         plan: &InliningPlan,
         speculation: Speculation,
-    ) -> Flat<'snapshot> {
+    ) -> Result<Flat<'snapshot>, Refusal> {
         let snapshots: Vec<&Snapshot> = plan
             .scopes
             .iter()
@@ -979,7 +1004,7 @@ impl<'snapshot> Flat<'snapshot> {
                     .expect("internal: the tree holds every planned scope's snapshot")
             })
             .collect();
-        let graph_scopes: Vec<GraphScope> = plan
+        let mut graph_scopes: Vec<GraphScope> = plan
             .scopes
             .iter()
             .zip(&snapshots)
@@ -993,6 +1018,27 @@ impl<'snapshot> Flat<'snapshot> {
                 )
             })
             .collect();
+        for ((home, program_counter), planned) in &plan.blocks {
+            let BlockPlan::Eliminated(block) = planned else {
+                continue;
+            };
+            let home = home.0 as usize;
+            let SnapshotInstruction::MakeClosure {
+                block: code_id,
+                copied,
+                retains,
+                ..
+            } = &snapshots[home].instructions[*program_counter as usize]
+            else {
+                unreachable!("internal: an eliminated block is a `MakeClosure`'s");
+            };
+            graph_scopes[home].makes.push(MadeBlock {
+                block: *block,
+                code_id: *code_id,
+                copied: copied.clone().into(),
+                retains: *retains,
+            });
+        }
         let mut laying = Laying {
             tree,
             plan,
@@ -1019,7 +1065,14 @@ impl<'snapshot> Flat<'snapshot> {
             inlined_sites,
             ..
         } = laying;
-        let mut graph_scopes = graph_scopes;
+        let register_count = graph_scopes
+            .iter()
+            .map(|scope| usize::from(scope.top()))
+            .max()
+            .unwrap_or(0);
+        if (register_count as u64).saturating_mul(steps.len() as u64) > REGISTER_STEPS_LIMIT {
+            return Err(Refusal::TooManyRegisters);
+        }
         for (scope, _, pending) in &steps {
             if let Pending::Enter(entry) = pending {
                 graph_scopes[scope.0 as usize].class = Some(ClassRecipe {
@@ -1091,18 +1144,22 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             })
             .collect();
-        let tainted = steps
+        let stretches = stretches_of_chains(&graph_scopes);
+        let mut left = tree.left.clone();
+        let dead = steps
             .iter()
             .map(|step| {
-                let (scope, program_counter) = taint_point_of(&graph_scopes, step);
-                tainted_at(&graph_scopes, scope, program_counter)
+                let (scope, program_counter) = stands_at_of(&graph_scopes, step);
+                let dead = dead_at(&graph_scopes, scope, program_counter);
+                // The step's own copy, and the three the passes after the
+                // build keep at most of a block's top, one of them with the
+                // stretches that have ended (`liveness::TopsCache`).
+                let held = (dead.len() as u64) * 4 + stretches[scope.0 as usize];
+                left.take(held)
+                    .then_some(dead)
+                    .ok_or(Refusal::TooManyDeadRegisters)
             })
-            .collect();
-        let register_count = graph_scopes
-            .iter()
-            .map(|scope| usize::from(scope.top()))
-            .max()
-            .unwrap_or(0);
+            .collect::<Result<_, _>>()?;
         let flat = Flat {
             steps,
             scopes: plan
@@ -1112,11 +1169,12 @@ impl<'snapshot> Flat<'snapshot> {
                 .map(|(scope, snapshot)| FlatScope {
                     snapshot,
                     own_slot_base: scope.own_slot_base,
+                    entered: scope.entered,
                 })
                 .collect(),
             graph_scopes,
             steps_of,
-            tainted,
+            dead,
             register_count,
             arm_applications,
             inlined_sites,
@@ -1141,14 +1199,14 @@ impl<'snapshot> Flat<'snapshot> {
                 }
             }
         }
-        flat
+        Ok(flat)
     }
 
     /// The scope and instruction whose leftover analysis holds before the
-    /// step at `index` (`Block::taint_point`): an inlined scope's entry's
+    /// step at `index` (`Block::stands_at`): an inlined scope's entry's
     /// is its sender's send, its frame not laid yet.
-    fn taint_point(&self, index: usize) -> (ScopeId, u32) {
-        taint_point_of(&self.graph_scopes, &self.steps[index])
+    fn stands_at(&self, index: usize) -> (ScopeId, u32) {
+        stands_at_of(&self.graph_scopes, &self.steps[index])
     }
 
     /// The instruction of a scope's body whose lowering begins at the step
@@ -1206,12 +1264,29 @@ fn physical(offset: u16, register: u16) -> u16 {
     offset.checked_add(register).expect(FRAME_BOUND)
 }
 
-/// `Flat::taint_point` of `step`, among `scopes`.
-fn taint_point_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
+/// `Flat::stands_at` of `step`, among `scopes`.
+fn stands_at_of(scopes: &[GraphScope], step: &FlatStep) -> (ScopeId, u32) {
     match (&step.step, scopes[step.scope.0 as usize].parent) {
         (Step::Enter(_), Some(sent_at)) => sent_at,
         _ => (step.scope, step.program_counter),
     }
+}
+
+/// How many stretches of inlined blocks each of `scopes` and the scopes it
+/// is inlined into have together.
+fn stretches_of_chains(scopes: &[GraphScope]) -> Vec<u64> {
+    scopes
+        .iter()
+        .map(|scope| {
+            let mut stretches = 0;
+            let mut next = Some(scope);
+            while let Some(scope) = next {
+                stretches += scope.inlined_lifetimes.len() as u64;
+                next = scope.parent.map(|(sender, _)| &scopes[sender.0 as usize]);
+            }
+            stretches
+        })
+        .collect()
 }
 
 /// The graph's scope of `snapshot`'s body at `offset`, sent from `parent`,
@@ -1226,16 +1301,26 @@ fn graph_scope_of(
 ) -> GraphScope {
     GraphScope {
         code_id: snapshot.code_id,
+        kind: snapshot.facts.kind,
         parent,
         offset,
         argument_count: snapshot.facts.argument_count,
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
-        tainted_before: snapshot.tainted_before.clone(),
+        addresses_own_slots: snapshot.facts.addresses_own_slots,
+        dead: Arc::clone(&snapshot.dead),
+        nilled: snapshot.nilled.clone(),
         inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
         entries_trapped: snapshot.entries_trapped.clone(),
         block,
         eliminated_before,
+        makes: Vec::new(),
+        makes_retaining_block: snapshot
+            .instructions
+            .iter()
+            .any(SnapshotInstruction::retains),
+        #[cfg(ns_jit)]
+        evidence: snapshot.evidence.clone(),
         class: None,
     }
 }
@@ -1864,10 +1949,13 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: vec![
-                callee.exit_words(),
-                physical(callee.offset, named_end)..u16::MAX,
-            ],
+            overlay: callee
+                .exit_words()
+                .into_iter()
+                .chain(std::iter::once(
+                    physical(callee.offset, named_end)..u16::MAX,
+                ))
+                .collect(),
         }
     }
 
@@ -1935,10 +2023,13 @@ impl Laying<'_, '_> {
             receiver_register: callee.header_register(HeaderBinding::Receiver),
             class_register: callee.header_register(HeaderBinding::CurrentClass),
             temporaries: physical(callee.offset, named_start)..physical(callee.offset, named_end),
-            overlay: vec![
-                callee.exit_words(),
-                physical(callee.offset, named_end)..u16::MAX,
-            ],
+            overlay: callee
+                .exit_words()
+                .into_iter()
+                .chain(std::iter::once(
+                    physical(callee.offset, named_end)..u16::MAX,
+                ))
+                .collect(),
         }
     }
 }
@@ -2729,7 +2820,7 @@ impl<'flat> Builder<'flat> {
                 .step_starts
                 .iter()
                 .filter_map(|&(block, start, index)| {
-                    let (step_scope, program_counter) = self.flat.taint_point(index);
+                    let (step_scope, program_counter) = self.flat.stands_at(index);
                     (step_scope == graph.blocks[block].scope).then_some((
                         block,
                         start,
@@ -2758,7 +2849,7 @@ impl<'flat> Builder<'flat> {
             self.blocks.push(Block {
                 scope: shape.scope,
                 program_counter: shape.program_counter,
-                taint_point: self.flat.taint_point(shape.top),
+                stands_at: self.flat.stands_at(shape.top),
                 phis: Vec::new(),
                 nodes: Vec::new(),
                 end: End::Frame,
@@ -3056,7 +3147,7 @@ impl<'flat> Builder<'flat> {
         let live: Vec<usize> = self.live_in[block].registers().collect();
         let loop_head = self.loops[block].is_some();
         let flat = self.flat;
-        let tainted_here = &flat.tainted[self.shapes[block].top];
+        let dead_here = &flat.dead[self.shapes[block].top];
         for register in live {
             let bindings: Vec<Option<ValueId>> = forward
                 .iter()
@@ -3094,14 +3185,13 @@ impl<'flat> Builder<'flat> {
             let natural = self.loops[block]
                 .as_ref()
                 .is_some_and(|facts| facts.natural);
-            // A register the leftover analysis taints at the head may hold
+            // A register the frame needs no more at the head may hold
             // a word no way in writes back (`Binding::STALE`), so it keeps
             // its phi.
-            let tainted = u16::try_from(register)
-                .is_ok_and(|register| tainted_here.iter().any(|range| range.contains(&register)));
+            let dead = u16::try_from(register).is_ok_and(|register| dead_here.contains(register));
             if natural
                 && (frame_words || loop_changes)
-                && !tainted
+                && !dead
                 && !self.forced_phis[block].contains(register)
             {
                 self.unbound_at_head[block].insert(register);
@@ -3540,6 +3630,17 @@ impl<'flat> Builder<'flat> {
                     source: value,
                 });
                 self.bind(state, destination, value);
+                let scope = step.scope;
+                let retains = self.flat.graph_scopes[scope.0 as usize]
+                    .makes
+                    .iter()
+                    .any(|made| made.block == eliminated && made.retains);
+                if retains {
+                    self.blocks[block].nodes.push(Node::NoteRetained {
+                        scope,
+                        retained: true,
+                    });
+                }
                 None
             }
         }
@@ -3773,12 +3874,12 @@ impl<'flat> Builder<'flat> {
             .iter()
             .map(|(parameter, source)| (*parameter, self.read(block, state, *source)))
             .collect();
-        if self.flat.scopes[self.blocks[block].scope.0 as usize]
-            .snapshot
-            .facts
-            .addresses_own_slots
-        {
-            self.blocks[block].nodes.push(Node::ResetOwnSlotGuard);
+        let scope = self.blocks[block].scope;
+        if self.flat.graph_scopes[scope.0 as usize].notes_retained() {
+            self.blocks[block].nodes.push(Node::NoteRetained {
+                scope,
+                retained: false,
+            });
         }
         let mut bindings = arguments;
         bindings.push((entry.receiver_register, receiver));
@@ -3796,6 +3897,15 @@ impl<'flat> Builder<'flat> {
                 source: value,
             });
             self.bind(state, register, value);
+        }
+        if self.flat.graph_scopes[scope.0 as usize].addresses_own_slots {
+            let level = match self.flat.scope(scope).entered {
+                Some(application) => EnteredLevel::Known(application),
+                None => EnteredLevel::OfClass(self.scope_class(block, state, scope)),
+            };
+            self.blocks[block]
+                .nodes
+                .push(Node::EnterOwnSlotLevel { level });
         }
         // The current class is computed where a frame node reads it
         // (`Builder::scope_class`): until then its header word is the
@@ -3862,6 +3972,18 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
         Step::Enter(entry) => {
             let mut reads = receiver_reads(flat, entry.receiver);
             reads.extend(entry.arguments.iter().map(|(_, source)| *source));
+            // The level of a scope the plan knows none of is its current
+            // class's (`Builder::enter`), computed once the entry has bound
+            // the scope's own receiver.
+            if flat.graph_scopes[step.scope.0 as usize].addresses_own_slots
+                && flat.scope(step.scope).entered.is_none()
+            {
+                reads.extend(
+                    class_reads(flat, step.scope)
+                        .into_iter()
+                        .filter(|register| *register != entry.receiver_register),
+                );
+            }
             reads
         }
         Step::Return { source, .. } => vec![*source],
@@ -4182,7 +4304,7 @@ fn shapes_of(flat: &Flat<'_>, edges: &[Edges]) -> (Vec<Shape>, HashMap<usize, us
                     // An edge block holds nothing of the block it leads
                     // to: on the way into an inlined scope's entry it is
                     // still its sender's, at the send.
-                    let (scope, program_counter) = flat.taint_point(runs[to_run].0.start);
+                    let (scope, program_counter) = flat.stands_at(runs[to_run].0.start);
                     edges.push(Shape {
                         scope,
                         program_counter,
@@ -4209,6 +4331,7 @@ mod tests {
 
     use super::build_speculating as build;
     use crate::Symbol;
+    use crate::bytecode::leftovers::KeptSets;
     use crate::bytecode::{
         CallSite, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal,
     };
@@ -4217,7 +4340,8 @@ mod tests {
     use crate::jit::CustomizationKey;
     use crate::jit::optimizing::graph::{BlockId, Definition, End, Graph, Node, ValueKind};
     use crate::jit::optimizing::snapshot::{
-        BodyFacts, Customization, SiteFacts, Snapshot, SnapshotInstruction, tainted_before_each,
+        BodyFacts, Customization, RangesLeft, SiteFacts, Snapshot, SnapshotInstruction,
+        dead_sets_of,
     };
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
@@ -4226,7 +4350,8 @@ mod tests {
     use crate::mixin::DispatchId;
 
     /// The snapshot of a method of `instructions`, none of which makes a
-    /// closure, with registers to spare.
+    /// closure, with registers to spare. Nothing runs it, so its registers
+    /// are numbers alone, the header's among them.
     fn snapshot_of(instructions: Vec<Instruction>) -> Snapshot {
         let code = CompiledCode::new(
             CodeKind::Method,
@@ -4237,6 +4362,13 @@ mod tests {
             Vec::new(),
             Span::new(0, 0),
         );
+        let (dead, nilled) = dead_sets_of(
+            &code,
+            false,
+            &KeptSets::default(),
+            &mut RangesLeft::of_a_compile(),
+        )
+        .expect("a compiled body is snapshotted");
         Snapshot {
             code_id: CodeId::from_raw(0),
             facts: BodyFacts::of_code(&code),
@@ -4248,7 +4380,10 @@ mod tests {
                     SnapshotInstruction::of_unclosed(instruction).expect("no closure")
                 })
                 .collect(),
-            tainted_before: tainted_before_each(&code),
+            dead,
+            nilled,
+            #[cfg(ns_jit)]
+            evidence: crate::jit::optimizing::snapshot::evidence_of(&code, false),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: Vec::new(),
             fallback_taken: vec![false; code.instructions().len()],
@@ -4488,13 +4623,13 @@ mod tests {
         assert_eq!(registers, vec![3]);
     }
 
-    /// `a_loop_that_writes_a_register_only_by_a_send` with r3 tainted at
+    /// `a_loop_that_writes_a_register_only_by_a_send` with r3 dead at
     /// the head: its word may be one no way in writes back, so the head
-    /// takes r3's phi, and leaves r5, untainted, its frame word.
+    /// takes r3's phi, and leaves r5, which is not, its frame word.
     #[test]
-    fn a_register_tainted_at_a_loop_head_keeps_its_phi() {
+    fn a_register_dead_at_a_loop_head_keeps_its_phi() {
         let mut snapshot = snapshot_of(a_loop_that_writes_a_register_only_by_a_send());
-        snapshot.tainted_before[2] = std::iter::once(3..4).collect();
+        std::sync::Arc::make_mut(&mut snapshot.dead).set_before(2, std::iter::once(3..4).collect());
         let graph = build(&snapshot);
         assert_eq!(verify(&graph), Ok(()));
         let head = graph.loop_heads().next().expect("the body loops");
@@ -5436,7 +5571,7 @@ pub(crate) mod inlining_tests {
     use crate::jit::optimizing::verify::verify;
     use crate::jit::optimizing::{
         SWEEP_LIMITS, Speculation, inlining_corpus, ran_site, test_receiver,
-        test_snapshot_with_arguments, test_tree, tree_of_run,
+        test_snapshot_with_arguments, test_snapshot_within, test_tree, tree_of_run,
     };
 
     /// The plan of `tree` and its graph, speculating.
@@ -5647,7 +5782,7 @@ pub(crate) mod inlining_tests {
                 vec![(
                     test_receiver(1, 1, own_slot_base),
                     CalleeFacts::Method {
-                        snapshot: Box::new(callee.clone()),
+                        snapshot: std::sync::Arc::new(callee.clone()),
                         level: 0,
                     },
                 )],
@@ -5663,10 +5798,229 @@ pub(crate) mod inlining_tests {
         }
     }
 
-    /// `r14 := 2. r25 := 7. r21 := r13 foo: 5`, the argument laid at
-    /// r20, `r15 := r14. r16 := r25. ^r21`: the callee answers its
-    /// argument. No compiler reads r25 after the send -- the leftover
-    /// analysis taints every register past the send's slots there, and a
+    /// A class whose `run` has `locals` locals, one in two of which it reads
+    /// last after `sends` sends of `sent`, and every other one before them --
+    /// itself, or, where `in_a_block` says so, in a block it runs last through
+    /// a method that is inlined, as the block then is. So one register in two
+    /// is dead at every send, and the bytecode is the compiler's: with
+    /// thousands of locals it is what a program could hold, if none does.
+    fn striped(locals: usize, sends: usize, sent: &str, in_a_block: bool) -> String {
+        const ARGUMENTS: usize = 250;
+        assert!(locals.is_multiple_of(2 * ARGUMENTS));
+        let names: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
+        let reads = |names: Vec<&str>| -> String {
+            names
+                .chunks(ARGUMENTS)
+                .map(|names| format!("self take: {}.\n", names.join(" with: ")))
+                .collect()
+        };
+        let every_other = |first: usize| {
+            reads(
+                names
+                    .iter()
+                    .skip(first)
+                    .step_by(2)
+                    .map(String::as_str)
+                    .collect(),
+            )
+        };
+        let (before, after) = if in_a_block {
+            (
+                format!("held:: [{} 1].\n", every_other(0)),
+                "^self evaluate: held",
+            )
+        } else {
+            (every_other(0), "^1")
+        };
+        let parameters: Vec<String> = (0..ARGUMENTS)
+            .map(|index| format!("value{index}"))
+            .collect();
+        let declared: String = names.iter().map(|name| format!("{name} = 1.\n")).collect();
+        let heavy = vec!["1"; 60].join(" + ");
+        format!(
+            "class Striped = Object new () (
+              public take: {} = (^{heavy})
+              public heavy = (^{heavy})
+              public light = (^1 + 2)
+              public evaluate: block = (^block value)
+              public run = (
+                | {declared} held |
+                {before}{}{}{after}
+              )
+            )",
+            parameters.join(" with: "),
+            format!("self {sent}.\n").repeat(sends),
+            every_other(1),
+        )
+    }
+
+    /// The most ranges dead before a step of `flat`.
+    fn most_dead(flat: &super::Flat<'_>) -> usize {
+        flat.dead.iter().map(|dead| dead.len()).max().unwrap_or(0)
+    }
+
+    /// What a compile of `tree` compares to find registers among ranges of
+    /// dead ones, from its graph to the description of its interrupt points,
+    /// and how many it could ask after: its registers at each of its steps.
+    #[cfg(ns_jit)]
+    fn compared(tree: &SnapshotTree) -> (u64, u64, InliningPlan) {
+        use crate::bytecode::leftovers::tests::COMPARED;
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::metadata;
+
+        let plan = plan(tree, Speculation::Traps);
+        let flat = super::Flat::of_plan(tree, &plan, Speculation::Traps).expect("it fits");
+        assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+        let asked = (flat.steps.len() * flat.register_count) as u64;
+        let before = COMPARED.get();
+        let graph = build_inlined(tree, &plan, Speculation::Traps);
+        let allocation = allocate(
+            &graph,
+            &intervals_knowing(&graph, &block_order(&graph)),
+            &Roles::of_abi(Abi::Windows64),
+        );
+        assert!(!metadata(&graph, &allocation).points.is_empty());
+        (COMPARED.get() - before, asked, plan)
+    }
+
+    /// A compile looks a register up among the dead ones in the steps of a
+    /// binary search, however many ranges they lie in: at each of the sends
+    /// of a body with five hundred ranges, every register is asked after, and
+    /// going over the ranges for each took a compile of a body of this shape
+    /// seconds.
+    #[cfg(ns_jit)]
+    // spec: image.untrusted
+    #[test]
+    fn a_register_is_found_among_the_dead_ones_by_a_binary_search() {
+        let tree = tree_of_run(&striped(1_000, 60, "heavy", false), "run");
+        let (compared, asked, _) = compared(&tree);
+        assert!(
+            compared <= asked,
+            "{compared} comparisons for {asked} registers"
+        );
+    }
+
+    /// What an eliminated block copied is taken out of the dead ranges in
+    /// one pass over both, not each range against every register copied.
+    #[cfg(ns_jit)]
+    // spec: image.untrusted
+    #[test]
+    fn what_an_eliminated_block_copied_is_kept_in_one_pass_over_the_ranges() {
+        use crate::jit::optimizing::plan::BlockPlan;
+
+        let tree = tree_of_run(&striped(500, 40, "heavy", true), "run");
+        let (compared, asked, plan) = compared(&tree);
+        assert!(
+            plan.blocks
+                .values()
+                .any(|block| matches!(block, BlockPlan::Eliminated(_))),
+            "the block is eliminated"
+        );
+        assert!(
+            compared <= asked,
+            "{compared} comparisons for {asked} registers"
+        );
+    }
+
+    /// The graph's copies of dead registers count against what the snapshots
+    /// left the compile: a root with one register in two dead that inlines a
+    /// callee at each of its sends has them copied for each of the callee's
+    /// steps, and is refused where they come to one range more than is left.
+    // spec: image.untrusted
+    #[test]
+    fn a_graph_past_what_the_snapshots_left_of_the_dead_registers_is_refused() {
+        use super::{Flat, stretches_of_chains};
+        use crate::jit::Refusal;
+        use crate::jit::optimizing::snapshot::RangesLeft;
+
+        let mut tree = tree_of_run(&striped(500, 40, "light", false), "run");
+        let plan = plan(&tree, Speculation::Traps);
+        assert!(plan.scopes.len() > 40, "each send's callee is inlined");
+        let held: u64 = {
+            let flat = Flat::of_plan(&tree, &plan, Speculation::Traps).expect("it fits");
+            assert!(most_dead(&flat) >= 250, "{} ranges", most_dead(&flat));
+            let stretches: u64 = stretches_of_chains(&flat.graph_scopes).iter().sum();
+            assert_eq!(stretches, 0, "no block is inlined as control flow");
+            flat.dead.iter().map(|dead| 4 * dead.len() as u64).sum()
+        };
+        for (left, fits) in [(held, true), (held - 1, false)] {
+            tree.left = RangesLeft::with(left);
+            let refusal = Flat::of_plan(&tree, &plan, Speculation::Traps).err();
+            assert_eq!(
+                refusal,
+                (!fits).then_some(Refusal::TooManyDeadRegisters),
+                "{left} ranges left, {held} held"
+            );
+        }
+    }
+
+    /// A graph is refused where its registers times its steps pass the
+    /// limit, before a pass keeps something of each register at each step:
+    /// a body of many registers with one step too many, and a small body
+    /// whose inlined callee alone has many registers, since a block's top
+    /// has room for the callee's wherever it lies.
+    // spec: image.untrusted
+    #[test]
+    fn a_graph_of_too_many_registers_for_its_steps_is_refused() {
+        use super::{Flat, REGISTER_STEPS_LIMIT};
+        use crate::jit::Refusal;
+
+        const REGISTERS: u16 = 1 << 12;
+        let laid_out = |tree: &SnapshotTree| {
+            let plan = plan(tree, Speculation::Traps);
+            Flat::of_plan(tree, &plan, Speculation::Traps)
+                .map(|flat| (flat.register_count, flat.steps.len()))
+        };
+        let most =
+            usize::try_from(REGISTER_STEPS_LIMIT).expect("a small limit") / usize::from(REGISTERS);
+        for (steps, fits) in [(most, true), (most + 1, false)] {
+            let mut instructions: Vec<Instruction> =
+                (1..steps).map(|_| literal(REGISTERS - 1, 1)).collect();
+            instructions.push(Instruction::Return {
+                register: REGISTERS - 1,
+            });
+            let root = test_snapshot_within(REGISTERS - 14, instructions, 0);
+            let expected = if fits {
+                Ok((usize::from(REGISTERS), steps))
+            } else {
+                Err(Refusal::TooManyRegisters)
+            };
+            assert_eq!(laid_out(&SnapshotTree::alone(root)), expected);
+        }
+
+        const CALLEE_REGISTERS: u16 = 60_000;
+        for (steps, fits) in [(100, true), (200, false)] {
+            let mut instructions = vec![Instruction::LoadSelf { destination: 14 }];
+            instructions.extend((0..steps).map(|_| literal(15, 1)));
+            instructions.push(send("foo", 14, 16, Vec::new(), 16));
+            instructions.push(Instruction::Return { register: 16 });
+            let send_at = instructions.len() - 2;
+            let callee = test_snapshot_within(
+                CALLEE_REGISTERS,
+                vec![
+                    literal(CALLEE_REGISTERS - 1, 1),
+                    Instruction::Return {
+                        register: CALLEE_REGISTERS - 1,
+                    },
+                ],
+                0,
+            );
+            let callee = Snapshot {
+                code_id: CodeId::from_raw(1),
+                ..callee
+            };
+            let tree = monomorphic(method(0, 0, instructions), send_at, callee, 0);
+            let refusal = laid_out(&tree).err();
+            assert_eq!(refusal, (!fits).then_some(Refusal::TooManyRegisters));
+        }
+    }
+
+    /// `r15 := 2. r26 := 7. r22 := r14 foo: 5`, the argument laid at
+    /// r21, `r16 := r15. r17 := r26. ^r22`: the callee answers its
+    /// argument. No compiler reads r26 after the send -- the frame no
+    /// longer needs any register past the send's slots there, and a
     /// send's slots keep the arguments, which the callee never writes -- so
     /// the body is one no lowering makes, written to pin what the builder
     /// does with the sender's registers the callee's frame lays over: it
@@ -5677,26 +6031,26 @@ pub(crate) mod inlining_tests {
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                literal(14, 2),
-                literal(25, 7),
-                literal(20, 5),
-                send("foo:", 13, 20, vec![20], 21),
-                Instruction::Move {
-                    destination: 15,
-                    source: 14,
-                },
+                Instruction::LoadSelf { destination: 14 },
+                literal(15, 2),
+                literal(26, 7),
+                literal(21, 5),
+                send("foo:", 14, 21, vec![21], 22),
                 Instruction::Move {
                     destination: 16,
-                    source: 25,
+                    source: 15,
                 },
-                Instruction::Return { register: 21 },
+                Instruction::Move {
+                    destination: 17,
+                    source: 26,
+                },
+                Instruction::Return { register: 22 },
             ],
         );
         let callee = method(1, 1, vec![Instruction::Return { register: 0 }]);
         let tree = monomorphic(root, 4, callee, 0);
         let (plan, graph) = built(&tree);
-        assert_eq!(plan.scopes[1].offset, 20);
+        assert_eq!(plan.scopes[1].offset, 21);
         let copied = |register: u16| {
             graph
                 .blocks
@@ -5714,15 +6068,15 @@ pub(crate) mod inlining_tests {
         };
         // Below the send's argument base the caller's binding holds across.
         assert!(matches!(
-            graph.definition(copied(15)),
+            graph.definition(copied(16)),
             Definition::Node(Node::Constant { word, .. })
                 if *word == Immediate::small_integer(2).expect("small").bits()
         ));
         // At or above it the callee's frame lay: the caller's 7 is gone,
         // and its register is read again from its word.
         assert!(matches!(
-            graph.definition(copied(16)),
-            Definition::Node(Node::FrameRead { register: 25, .. })
+            graph.definition(copied(17)),
+            Definition::Node(Node::FrameRead { register: 26, .. })
         ));
         // The callee's argument, which it answers, is the caller's 5.
         assert!(matches!(
@@ -5741,7 +6095,7 @@ pub(crate) mod inlining_tests {
             let Node::Overlay { ranges } = overlay else {
                 unreachable!();
             };
-            assert!(ranges.iter().all(|range| range.start >= 21));
+            assert!(ranges.iter().all(|range| range.start >= 22));
         }
     }
 
@@ -5865,17 +6219,22 @@ pub(crate) mod inlining_tests {
         assert_eq!(graph.block(after).predecessors.len(), 2);
     }
 
-    /// `r13 := self. r20 := 5. r14 := r13 foo: r20. ^r14`, its `foo:` a
+    /// `r14 := self. r21 := 5. r15 := r14 foo: r21. ^r15`, its `foo:` a
     /// callee that makes an array of its argument.
     pub(crate) fn a_callee_with_a_frame_node() -> SnapshotTree {
+        a_callee_with_a_frame_node_answering(15)
+    }
+
+    /// `a_callee_with_a_frame_node`, whose root answers `answered`.
+    pub(crate) fn a_callee_with_a_frame_node_answering(answered: u16) -> SnapshotTree {
         let root = method(
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                literal(20, 5),
-                send("foo:", 13, 20, vec![20], 14),
-                Instruction::Return { register: 14 },
+                Instruction::LoadSelf { destination: 14 },
+                literal(21, 5),
+                send("foo:", 14, 21, vec![21], 15),
+                Instruction::Return { register: answered },
             ],
         );
         let callee = method(
@@ -5883,10 +6242,10 @@ pub(crate) mod inlining_tests {
             1,
             vec![
                 Instruction::MakeArray {
-                    destination: 14,
+                    destination: 15,
                     element_registers: vec![0],
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
         );
         monomorphic(root, 2, callee, 0)
@@ -5916,24 +6275,24 @@ pub(crate) mod inlining_tests {
         assert_eq!(block.scope, ScopeId(1));
         assert_eq!(*program_counter, 0);
         // The template's instruction as the callee holds it; the graph's
-        // reads and write in the physical frame, 20 registers up.
+        // reads and write in the physical frame, 21 registers up.
         assert_eq!(
             *instruction,
             SnapshotInstruction::MakeArray {
-                destination: 14,
+                destination: 15,
                 element_registers: vec![0],
             }
         );
         assert_eq!(reads.len(), 1);
-        assert_eq!(reads[0].0, 20);
-        assert_eq!(*written, Some(34));
+        assert_eq!(reads[0].0, 21);
+        assert_eq!(*written, Some(36));
         assert!(matches!(
             graph.definition(reads[0].1),
             Definition::Node(Node::Constant { .. })
         ));
     }
 
-    /// `r13 := self. r14 := r13 slot. ^r14`, its `slot` a method that
+    /// `r14 := self. r15 := r14 slot. ^r15`, its `slot` a method that
     /// reads its receiver's own slot 1.
     #[test]
     fn an_inlined_arm_reads_its_receiver_s_own_slot_at_a_fixed_offset() {
@@ -5941,9 +6300,9 @@ pub(crate) mod inlining_tests {
             0,
             0,
             vec![
-                Instruction::LoadSelf { destination: 13 },
-                send("slot", 13, 20, Vec::new(), 14),
-                Instruction::Return { register: 14 },
+                Instruction::LoadSelf { destination: 14 },
+                send("slot", 14, 21, Vec::new(), 15),
+                Instruction::Return { register: 15 },
             ],
         );
         let callee = method(
@@ -5951,10 +6310,10 @@ pub(crate) mod inlining_tests {
             0,
             vec![
                 Instruction::LoadOwnSlot {
-                    destination: 13,
+                    destination: 14,
                     own_index: 1,
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
         );
         let tree = monomorphic(root, 1, callee, 5);
@@ -5977,7 +6336,7 @@ pub(crate) mod inlining_tests {
         let header = graph
             .scope(ScopeId(1))
             .header_register(HeaderBinding::Receiver);
-        assert_eq!(header, 20);
+        assert_eq!(header, 22);
         assert!(
             graph
                 .blocks
@@ -6001,12 +6360,12 @@ pub(crate) mod inlining_tests {
         tree
     }
 
-    /// `self foo` into r14, its argument base r20.
+    /// `self foo` into r15, its argument base r21.
     fn send_to_self(destination: u16) -> Instruction {
         Instruction::SendLexical {
             depth: 0,
             selector: Symbol::intern("foo"),
-            argument_base: 20,
+            argument_base: 21,
             argument_sources: Vec::new(),
             destination,
             call_site: CallSite { number: 0 },
@@ -6020,34 +6379,34 @@ pub(crate) mod inlining_tests {
             0,
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: Literal::Boolean(true),
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ],
         )
     }
 
-    /// `r15 := 0. [r14 := self foo. r14] whileFalse. ^r14`, its `foo`
+    /// `r16 := 0. [r15 := self foo. r15] whileFalse. ^r15`, its `foo`
     /// inlined without a test at the loop's head.
     pub(crate) fn a_loop_headed_by_an_unguarded_send() -> SnapshotTree {
         let root = method(
             0,
             0,
             vec![
-                literal(15, 0),
-                send_to_self(14),
+                literal(16, 0),
+                send_to_self(15),
                 Instruction::BranchIfFalse {
-                    register: 14,
+                    register: 15,
                     target: 1,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
         );
         unguarded(root, 1, answers_true())
     }
 
-    /// `flag ifFalse: [r15 := 1]. r14 := self foo. ^r14`, its `foo`
+    /// `flag ifFalse: [r16 := 1]. r15 := self foo. ^r15`, its `foo`
     /// inlined without a test where the two ways meet, which the branch
     /// enters through a block of its own.
     pub(crate) fn an_unguarded_send_where_two_ways_meet() -> SnapshotTree {
@@ -6059,9 +6418,9 @@ pub(crate) mod inlining_tests {
                     register: 0,
                     target: 2,
                 },
-                literal(15, 1),
-                send_to_self(14),
-                Instruction::Return { register: 14 },
+                literal(16, 1),
+                send_to_self(15),
+                Instruction::Return { register: 15 },
             ],
         );
         unguarded(root, 2, answers_true())
@@ -6098,7 +6457,7 @@ pub(crate) mod inlining_tests {
             FallThrough::Unguarded
         );
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).taint_point, (ScopeId::ROOT, 1));
+        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 1));
         let polls: Vec<BlockId> = (0..graph.blocks.len())
             .map(BlockId::of_index)
             .filter(|block| {
@@ -6119,13 +6478,13 @@ pub(crate) mod inlining_tests {
         let tree = an_unguarded_send_where_two_ways_meet();
         let (_, graph) = built(&tree);
         let entry = entry_block(&graph);
-        assert_eq!(graph.block(entry).taint_point, (ScopeId::ROOT, 2));
+        assert_eq!(graph.block(entry).stands_at, (ScopeId::ROOT, 2));
         let edges: Vec<&crate::jit::optimizing::graph::Block> = graph
             .block(entry)
             .predecessors
             .iter()
             .map(|predecessor| graph.block(*predecessor))
-            .filter(|block| block.taint_point == (ScopeId::ROOT, 2))
+            .filter(|block| block.stands_at == (ScopeId::ROOT, 2))
             .collect();
         assert!(!edges.is_empty(), "{graph:#?}");
         for edge in edges {
@@ -6404,7 +6763,7 @@ pub(crate) mod inlining_tests {
         let mut root = method(
             0,
             0,
-            vec![send_to_self(14), Instruction::Return { register: 14 }],
+            vec![send_to_self(15), Instruction::Return { register: 15 }],
         );
         ran_site(&mut root, 0, 0);
         let code_id = root.code_id;

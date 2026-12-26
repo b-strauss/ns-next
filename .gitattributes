@@ -14,6 +14,8 @@ goldens/library/mirror-builder/a_module_is_declared_from_source.ns -text
 # The runtime paths the CI's bash reads line by line, untrimmed: LF on every
 # platform (`xtask/src/runtime_paths.rs`).
 .github/runtime-paths.txt text eol=lf
+# The lean gate's paths, read the same way (`xtask/src/lean_paths.rs`).
+.github/lean-paths.txt text eol=lf
 # The formal model's sources, Lean, its Lake settings and its documents:
 # LF on every platform, so that a checkout under `core.autocrlf` never
 # turns them into CRLF.

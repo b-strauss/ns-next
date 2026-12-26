@@ -13,17 +13,22 @@
 //! arithmetic that runs no Newspeak code: none emits a call but a store's
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
+use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation, leftovers};
-use crate::heap::{ApplicationIndex, CodeId, Immediate};
+use crate::bytecode::leftovers::{self, SortedRanges};
+use crate::bytecode::{CodeKind, HEADER_REGISTERS, InlinedLifetime, IntegerOperation};
+use crate::heap::{ApplicationIndex, CodeId, Heap, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
 use crate::types::BuiltinClass;
 
+#[cfg(ns_jit)]
+use super::evidence::BodyEvidence;
 pub(crate) use super::plan::{EliminatedId, ScopeId};
-use super::snapshot::SnapshotInstruction;
+use super::snapshot::{DeadSets, SnapshotInstruction};
 
 /// A block of the graph: its index in `Graph::blocks`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -94,7 +99,7 @@ pub(crate) struct Graph {
     /// keeps no register (`Node::Frame::kept`).
     pub(crate) reifying: bool,
     /// Each step's start as the builder recorded it -- the block, the index
-    /// of the step's first node and the program counter of its taint point
+    /// of the step's first node and the program counter of its standing point
     /// -- in order, which the representations pass hands to the blocks
     /// (`Graph::place_step_starts`, `Block::step_starts`) only for a graph
     /// holding a `Float64`, the one whose passes read them: a graph without
@@ -112,13 +117,16 @@ pub(crate) struct Graph {
 /// (`docs/design/execution.md`, "Inlining"): its register `r` is the
 /// physical frame's register `offset + r`, so that every frame word is the
 /// one the interpreter's activation of it would hold, its header among
-/// them. An inlined scope's receiver and current class are the bindings of
-/// its header's first two words (`HeaderBinding`), which every interrupt
-/// point inside it writes back like any register's; its other header
-/// words are the exit's to write, and no node reads or writes them.
+/// them. An inlined scope's receiver and current class are bindings of
+/// their two header words (`HeaderBinding`), which every interrupt point
+/// inside it writes back like any register's; its other header words are
+/// the exit's to write, and no node reads or writes them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GraphScope {
     pub(crate) code_id: CodeId,
+    /// What kind of body it is (`BodyFacts::kind`): a block's activation
+    /// holds its closure in its header.
+    pub(crate) kind: CodeKind,
     /// The scope that sends it and the program counter of the send;
     /// `None` for the root.
     pub(crate) parent: Option<(ScopeId, u32)>,
@@ -126,10 +134,14 @@ pub(crate) struct GraphScope {
     pub(crate) argument_count: u16,
     /// How many registers the body names (`Snapshot::register_count`).
     pub(crate) register_count: u16,
-    /// The registers the leftover analysis taints before each of the
-    /// body's instructions, in its own numbering
-    /// (`Snapshot::tainted_before`).
-    pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// Whether its code addresses its own slots, so that its header's guard
+    /// word is written and read (`BodyFacts::addresses_own_slots`).
+    pub(crate) addresses_own_slots: bool,
+    /// The registers its frame needs no more at each of the body's
+    /// instructions, in its own numbering (`Snapshot::dead`).
+    pub(crate) dead: Arc<DeadSets>,
+    /// Those the collector's pre-pass may drop in it (`Snapshot::nilled`).
+    pub(crate) nilled: Option<Arc<DeadSets>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`Snapshot::inlined_lifetimes`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
@@ -145,12 +157,37 @@ pub(crate) struct GraphScope {
     /// (`plan::ScopePlan::eliminated_before`): where an exit stopped there
     /// writes the closure it makes of it.
     pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
+    /// The eliminated blocks the scope itself makes, whose home it is.
+    pub(crate) makes: Vec<MadeBlock>,
+    /// Whether the body makes a block that names registers by reference
+    /// at all, in this code or out of it
+    /// (`SnapshotInstruction::retains`).
+    pub(crate) makes_retaining_block: bool,
+    /// What the body's own code says of its frames, by which the replay
+    /// checks a compile's descriptions (`Snapshot::evidence`).
+    #[cfg(ns_jit)]
+    pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// How an inlined scope's current class is found, `None` for the root,
     /// whose header its call wrote: computed before each of its frame
     /// nodes, whose templates read it, and by the exit's walk, which writes
     /// it, for an exit in a scope that has not, so that no inlined entry
     /// pays for it where nothing reads it.
     pub(crate) class: Option<ClassRecipe>,
+}
+
+/// An eliminated block, as its home scope knows it: an exit that finds it
+/// live makes a closure of the values the home's registers hold
+/// (`jit::materialize`), and a scope that runs it reads them there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadeBlock {
+    pub(crate) block: EliminatedId,
+    /// The block's body.
+    pub(crate) code_id: CodeId,
+    /// The home's registers whose values it copies.
+    pub(crate) copied: Box<[u16]>,
+    /// Whether it names registers of frames by reference, so that its
+    /// home's `retains_registers` flag is set once it is made.
+    pub(crate) retains: bool,
 }
 
 /// How an inlined scope's current class is found: `steps` superclass
@@ -179,29 +216,65 @@ pub(crate) enum HeaderBinding {
 }
 
 impl GraphScope {
-    /// The physical register of the header word `binding` names.
-    pub(crate) fn header_register(&self, binding: HeaderBinding) -> u16 {
-        let word = match binding {
-            HeaderBinding::Receiver => 0,
-            HeaderBinding::CurrentClass => 1,
-        };
-        self.offset
-            .checked_add(self.argument_count + word)
-            .expect(FRAME_BOUND)
+    /// The one scope of a body that names `register_count` registers, takes
+    /// no argument and never lets one die, for a test's graph.
+    #[cfg(test)]
+    pub(crate) fn alone(register_count: u16) -> GraphScope {
+        GraphScope {
+            code_id: CodeId::from_raw(0),
+            kind: CodeKind::Method,
+            parent: None,
+            offset: 0,
+            argument_count: 0,
+            register_count,
+            addresses_own_slots: false,
+            dead: Arc::new(DeadSets::default()),
+            nilled: None,
+            inlined_lifetimes: Box::default(),
+            entries_trapped: Vec::new(),
+            block: None,
+            eliminated_before: Vec::new(),
+            makes: Vec::new(),
+            makes_retaining_block: false,
+            #[cfg(ns_jit)]
+            evidence: None,
+            class: None,
+        }
     }
 
-    /// The physical registers of the header words the exit writes, past
-    /// the receiver, a binding: none for the root, whose header is its
-    /// frame's own. The current class among them is a binding too, but
-    /// only from where a frame node computes it (`GraphScope::class`):
-    /// before that the exit's walk computes and writes it, and nothing
-    /// reads it.
-    pub(crate) fn exit_words(&self) -> Range<u16> {
+    /// The physical register of the header word `binding` names.
+    pub(crate) fn header_register(&self, binding: HeaderBinding) -> u16 {
+        let register = match binding {
+            HeaderBinding::Receiver => Heap::receiver_register(self.argument_count),
+            HeaderBinding::CurrentClass => Heap::current_class_register(self.argument_count),
+        };
+        self.offset.checked_add(register).expect(FRAME_BOUND)
+    }
+
+    /// The physical registers of the header words the exit writes, those
+    /// before the receiver, a binding, and those past it: none for the
+    /// root, whose header is its frame's own. The current class among them
+    /// is a binding too, but only from where a frame node computes it
+    /// (`GraphScope::class`): before that the exit's walk computes and
+    /// writes it, and nothing reads it.
+    pub(crate) fn exit_words(&self) -> [Range<u16>; 2] {
         if self.parent.is_none() {
-            return 0..0;
+            return [0..0, 0..0];
         }
-        let header = self.header_register(HeaderBinding::Receiver);
-        header + 1..header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND)
+        let header = self
+            .offset
+            .checked_add(self.argument_count)
+            .expect(FRAME_BOUND);
+        let receiver = self.header_register(HeaderBinding::Receiver);
+        let end = header.checked_add(HEADER_REGISTERS).expect(FRAME_BOUND);
+        [header..receiver, receiver + 1..end]
+    }
+
+    /// Whether the scope makes an eliminated block that names registers by
+    /// reference, and so notes in its flags word whether it made one
+    /// (`Node::NoteRetained`).
+    pub(crate) fn notes_retained(&self) -> bool {
+        self.makes.iter().any(|made| made.retains)
     }
 
     /// One past the highest physical register the scope's body names.
@@ -387,7 +460,7 @@ pub(crate) struct Block {
     /// back edge to it: the block's own first instruction, but for the
     /// block an inlined scope's entry begins -- the scope's frame is not
     /// laid there yet -- whose point is its sender's send.
-    pub(crate) taint_point: (ScopeId, u32),
+    pub(crate) stands_at: (ScopeId, u32),
     pub(crate) phis: Vec<Phi>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) end: End,
@@ -400,7 +473,7 @@ pub(crate) struct Block {
     pub(crate) loop_head: bool,
     /// Each step of the block's own scope the builder lowered into it: the
     /// index of the step's first node, and the instruction before which
-    /// the step's leftover analysis holds (`Block::taint_point`'s rule) --
+    /// the step's leftover analysis holds (`Block::stands_at`'s rule) --
     /// the instruction an exit taken anywhere inside the step runs again,
     /// since nothing of the step is done before its last node. In order;
     /// empty for a block made by hand or by a pass, whose exits run its
@@ -602,11 +675,21 @@ pub(crate) enum Node {
         start: ClassStart,
         steps: u16,
     },
-    /// The own-slot guard word of the block's inlined scope, made `none` at
-    /// the scope's entry, as a push records none for a frame whose code
-    /// addresses own slots: its own-slot templates check the receiver's
-    /// level once and record it. Emits no call.
-    ResetOwnSlotGuard,
+    /// The two words of the block's inlined scope its own-slot instructions
+    /// read, written at the scope's entry as a push writes them: the
+    /// recorded guard `none`, so that the first access checks the receiver
+    /// and records its guard, and the entered level `level`. No prologue
+    /// wrote either, and a frame laid there before may have left any word in
+    /// them. Emits no call.
+    EnterOwnSlotLevel { level: EnteredLevel },
+    /// The `retains_registers` flag of `scope`'s frame, set where the scope
+    /// makes a block that names registers by reference and that the compile
+    /// eliminated, and cleared at the entry of an inlined scope that makes
+    /// one, whose flags word no push wrote. So whichever tier runs the
+    /// activation, the frame an exit leaves keeps its registers exactly
+    /// where the interpreter's would (`Heap::retain_registers`;
+    /// `r[runtime.memory.variable-lifetime]`). Emits no call.
+    NoteRetained { scope: ScopeId, retained: bool },
     /// The program counter of an instruction at `program_counter` of the
     /// body's own scope at which the interpreter stores it -- a send the
     /// copy inlined, a `MakeClosure` whose block it eliminated -- stored
@@ -617,7 +700,7 @@ pub(crate) enum Node {
     StoreProgramCounter { program_counter: u32 },
     /// The physical registers an inlined callee's frame is laid over, at
     /// its entry, or that it leaves, at its return: their bindings end
-    /// unwritten, every one a register the leftover analysis taints there
+    /// unwritten, every one a register the frame needs no more there
     /// -- the callee's scratch, its sender's registers past its slots and
     /// the header words the exit writes -- so that no value the sender
     /// held there is ever written into the callee's frame, nor read after
@@ -810,6 +893,18 @@ pub(crate) enum SizedKind {
     String,
 }
 
+/// The application an inlined scope whose code addresses its own slots is
+/// entered at (`Node::EnterOwnSlotLevel`), its current class's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EnteredLevel {
+    /// The one the plan knows (`plan::ScopePlan::entered`), which the copy
+    /// relies on.
+    Known(ApplicationIndex),
+    /// That of the class in this value: for a block inlined in a body whose
+    /// receiver the compile does not know.
+    OfClass(ValueId),
+}
+
 /// Where a `Node::CurrentClass` starts its steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClassStart {
@@ -917,7 +1012,8 @@ impl Node {
             Node::Copy { .. }
             | Node::Frame { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
+            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldStore { .. }
             | Node::IndexedStore { .. }
@@ -951,7 +1047,8 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
+            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
@@ -977,7 +1074,7 @@ impl Node {
     /// again, and the checked conversion at a loop's entry. An
     /// allocation's exit for a full eden -- a float operation's box, a new
     /// Array's, a tagging's (`FloatToTagged`) -- runs its instruction again
-    /// from the same interrupt point, its write-back the trap's, but is no
+    /// from the same interrupt point, described as the trap is, but is no
     /// trap: it counts nothing against the copy (`ExitKind::EdenFull`).
     pub(crate) fn trap(&self) -> Option<u32> {
         match self {
@@ -1041,7 +1138,8 @@ impl Node {
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel { .. }
+            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
@@ -1068,12 +1166,18 @@ impl Node {
             | Node::Constant { .. }
             | Node::Receiver { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::Known(_),
+            }
+            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::OfClass(source),
+            }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
@@ -1110,12 +1214,18 @@ impl Node {
             | Node::Constant { .. }
             | Node::Receiver { .. }
             | Node::Overlay { .. }
-            | Node::ResetOwnSlotGuard
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::Known(_),
+            }
+            | Node::NoteRetained { .. }
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
             | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
+            | Node::EnterOwnSlotLevel {
+                level: EnteredLevel::OfClass(source),
+            }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
@@ -1384,34 +1494,100 @@ impl Graph {
         &self.scopes[id.0 as usize]
     }
 
-    /// The physical registers the leftover analysis taints before the
-    /// instruction at `program_counter` of `scope` (`tainted_at`); none
-    /// for a graph that knows no scope.
-    pub(crate) fn tainted_at(&self, scope: ScopeId, program_counter: u32) -> Vec<Range<u16>> {
+    /// The physical registers nothing needs any more before the instruction
+    /// at `program_counter` of `scope` (`dead_at`); none for a graph that
+    /// knows no scope.
+    pub(crate) fn dead_at(&self, scope: ScopeId, program_counter: u32) -> SortedRanges {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return SortedRanges::default();
         }
-        tainted_at(&self.scopes, scope, program_counter)
+        dead_at(&self.scopes, scope, program_counter)
     }
 
-    /// The physical registers the leftover analysis taints at the top of
-    /// `block`, at its `taint_point`.
-    pub(crate) fn tainted_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
-        if self.scopes.is_empty() {
-            return Vec::new();
-        }
-        let (scope, program_counter) = self.block(block).taint_point;
-        tainted_at(&self.scopes, scope, program_counter)
+    /// `dead_at` at the top of `block`, at its `stands_at`.
+    pub(crate) fn dead_at_top(&self, block: BlockId) -> SortedRanges {
+        let (scope, program_counter) = self.block(block).stands_at;
+        self.dead_at(scope, program_counter)
     }
 
-    /// The physical registers whose inlined blocks' stretches have ended
-    /// at the top of `block`, at its `taint_point` (`ended_at`).
-    pub(crate) fn ended_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+    /// The physical registers whose words the collector's pre-pass may drop
+    /// while a frame stands before the instruction at `program_counter` of
+    /// `scope`, or in the send it is (`Standing`); none for a graph that
+    /// knows no scope.
+    pub(crate) fn nilled_at(
+        &self,
+        scope: ScopeId,
+        program_counter: u32,
+        standing: Standing,
+    ) -> SortedRanges {
         if self.scopes.is_empty() {
-            return Vec::new();
+            return SortedRanges::default();
         }
-        let (scope, program_counter) = self.block(block).taint_point;
-        ended_at(&self.scopes, scope, program_counter)
+        nilled_at(&self.scopes, scope, program_counter, standing)
+    }
+
+    /// The physical registers whose words hold nothing of a value any more
+    /// for optimized code that goes on from before the instruction at
+    /// `program_counter` of `scope`, or from the send it is: those
+    /// `dead_at` answers and those of the inlined blocks whose stretches
+    /// have ended (`Asked::Lost`).
+    pub(crate) fn lost_at(
+        &self,
+        scope: ScopeId,
+        program_counter: u32,
+        standing: Standing,
+    ) -> SortedRanges {
+        if self.scopes.is_empty() {
+            return SortedRanges::default();
+        }
+        registers_at(&self.scopes, scope, program_counter, standing, Asked::Lost)
+    }
+
+    /// The physical registers a frame needs no more where, of its scopes,
+    /// `retaining` alone made a block naming its registers by reference, or
+    /// none did (`Asked::Unneeded`).
+    pub(crate) fn unneeded_at(
+        &self,
+        scope: ScopeId,
+        program_counter: u32,
+        standing: Standing,
+        retaining: Option<ScopeId>,
+    ) -> SortedRanges {
+        if self.scopes.is_empty() {
+            return SortedRanges::default();
+        }
+        registers_at(
+            &self.scopes,
+            scope,
+            program_counter,
+            standing,
+            Asked::Unneeded { retaining },
+        )
+    }
+
+    /// Whether the run of this code decides whether a frame of `scope`
+    /// retains its registers: where the scope notes a block the compile
+    /// eliminated, and in an optimized twin's own scope, whose
+    /// `MakeClosure`s make theirs. In any other scope a `MakeClosure`
+    /// leaves the copy, and the frame that made a block is reified and
+    /// enters a twin; one marked but not reified, whose block another copy
+    /// eliminated, is refused at a loop's head (`jit::switch_refusal`).
+    pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
+        let owner = self.scope(scope);
+        owner.notes_retained()
+            || (self.reifying && scope == ScopeId::ROOT && owner.makes_retaining_block)
+    }
+
+    /// `lost_at` at the top of `block`, at its `stands_at`.
+    pub(crate) fn lost_at_top(&self, block: BlockId) -> SortedRanges {
+        let (scope, program_counter) = self.block(block).stands_at;
+        self.lost_at(scope, program_counter, Standing::Before)
+    }
+
+    /// `nilled_at` at the top of `block`, at its `stands_at`.
+    pub(crate) fn nilled_at_top(&self, block: BlockId) -> SortedRanges {
+        let (scope, program_counter) = self.block(block).stands_at;
+        self.nilled_at(scope, program_counter, Standing::Before)
     }
 
     /// `scope` and every scope it is inlined into, innermost first.
@@ -1597,81 +1773,295 @@ impl Graph {
     }
 }
 
-/// The physical registers the leftover analysis taints before the
-/// instruction at `program_counter` of `scope`, one of `scopes`: the
-/// scope's own there, and every register past the highest it names,
-/// where no frame lies -- what a callee inlined there left, past the
-/// sender's own; for each scope it is inlined
-/// into, that scope's own at the send it is inlined at, among the
-/// registers below the slots the send lays it on, the rest being the
-/// callee's; and the header words the exit writes of every inlined scope
-/// of the chain, which no instruction reads.
-pub(crate) fn tainted_at(
-    scopes: &[GraphScope],
-    scope: ScopeId,
-    program_counter: u32,
-) -> Vec<Range<u16>> {
-    let shifted = |owner: &GraphScope, program_counter: u32, limit: u16| {
-        owner
-            .tainted_before
-            .get(program_counter as usize)
-            .into_iter()
-            .flatten()
-            .map(move |range| {
-                range.start.saturating_add(owner.offset)
-                    ..range.end.saturating_add(owner.offset).min(limit)
-            })
-            .filter(|range| !range.is_empty())
-            .collect::<Vec<_>>()
-    };
-    let innermost = &scopes[scope.0 as usize];
-    let mut tainted = shifted(innermost, program_counter, u16::MAX);
-    tainted.push(innermost.top()..u16::MAX);
-    tainted.push(innermost.exit_words());
-    let mut child = innermost;
-    while let Some((parent, call)) = child.parent {
-        let owner = &scopes[parent.0 as usize];
-        tainted.extend(shifted(owner, call, child.offset));
-        tainted.push(owner.exit_words());
-        child = owner;
-    }
-    tainted.retain(|range| !range.is_empty());
-    tainted
+/// How a frame stands at an instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// It runs the instruction next, or again.
+    Before,
+    /// The callee of the instruction runs and will deliver to it.
+    InSend,
 }
 
-/// The physical registers of the inlined blocks whose stretches have
-/// ended at `program_counter` of `scope` and at the send each scope it is
-/// inlined into stopped at: registers the allocation's dead sets need not
-/// hold dead, since a stretch does not follow control flow, but whose
-/// frame words the collector's pre-pass nils all the same
-/// (`r[vm.compiler.inlined-temporaries-fresh]`).
-pub(crate) fn ended_at(
+/// Which registers `registers_at` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Those an interrupt point owes no value: `GraphScope::dead`.
+    Dead,
+    /// Those, and the registers of the inlined blocks whose stretches have
+    /// ended. A frame word `Nilled` holds beside these is one only a block
+    /// reading the frame by reference may still read: the pre-pass keeps it
+    /// where the frame made such a block, and where it drops it, nobody
+    /// reads the word.
+    Lost,
+    /// Those the collector's pre-pass may drop, and so no fewer: in a frame
+    /// that made no block naming its registers by reference, all it needs
+    /// no more in that form, and the registers of the inlined blocks whose
+    /// stretches have ended, which `Dead` leaves out since a stretch does
+    /// not follow control flow (`r[vm.compiler.inlined-temporaries-fresh]`).
+    Nilled,
+    /// Those a frame needs no more where `retaining` alone of its scopes
+    /// made a block naming its registers by reference, or none did,
+    /// whichever blocks the compile eliminated: what a description lists
+    /// the rest of, a retaining scope's apart from every scope's.
+    Unneeded { retaining: Option<ScopeId> },
+}
+
+/// The physical registers nothing needs any more before the instruction at
+/// `program_counter` of `scope`, one of `scopes`: the scope's own there,
+/// and every register past the highest it names, where no frame lies --
+/// what a callee inlined there left, past the sender's own; for each scope
+/// it is inlined into, that scope's own in the send it is inlined at,
+/// among the registers below the slots the send lays it on, the rest being
+/// the callee's; and the header words the exit writes of every inlined
+/// scope of the chain, which no instruction reads.
+///
+/// An argument of an inlined scope is its sender's slot, one word, and so
+/// dead only where neither needs it. A register whose value a live
+/// eliminated block copied is not dead, whatever its home's instructions
+/// still read: the exit makes the closure from it, and a block that runs
+/// keeps every value it captured (`r[runtime.memory.variable-lifetime]`).
+pub(crate) fn dead_at(scopes: &[GraphScope], scope: ScopeId, program_counter: u32) -> SortedRanges {
+    registers_at(
+        scopes,
+        scope,
+        program_counter,
+        Standing::Before,
+        Asked::Dead,
+    )
+}
+
+/// The physical registers whose words the collector's pre-pass may drop
+/// where `dead_at` answers those needed no more, never fewer
+/// (`Asked::Nilled`).
+pub(crate) fn nilled_at(
     scopes: &[GraphScope],
     scope: ScopeId,
     program_counter: u32,
-) -> Vec<Range<u16>> {
-    let mut ended = Vec::new();
-    let mut stopped = Some((scope, program_counter));
-    while let Some((id, program_counter)) = stopped {
-        let owner = &scopes[id.0 as usize];
-        ended.extend(
-            leftovers::with_ended_temporaries(
-                Vec::new(),
-                &owner.inlined_lifetimes,
-                program_counter,
-            )
-            .into_iter()
-            .map(|range| {
-                range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
-            }),
-        );
-        stopped = owner.parent;
+    standing: Standing,
+) -> SortedRanges {
+    registers_at(scopes, scope, program_counter, standing, Asked::Nilled)
+}
+
+/// `dead_at` and `nilled_at`.
+fn registers_at(
+    scopes: &[GraphScope],
+    scope: ScopeId,
+    program_counter: u32,
+    standing: Standing,
+    asked: Asked,
+) -> SortedRanges {
+    // The chain, innermost first.
+    let mut chain = vec![(scope, program_counter, standing)];
+    while let Some((sender, call)) = scopes[chain[chain.len() - 1].0.0 as usize].parent {
+        chain.push((sender, call, Standing::InSend));
     }
-    ended
+    // The eliminated blocks found live, and what their homes keep for them:
+    // each may hold another in a register it copied.
+    let mut live: Vec<EliminatedId> = Vec::new();
+    loop {
+        let mut found = chain_registers_at(scopes, &chain, asked, &live);
+        let known = live.len();
+        for ((id, program_counter, _), dead) in chain.iter().zip(found.each()) {
+            let owner = &scopes[id.0 as usize];
+            let held = owner
+                .eliminated_before
+                .get(*program_counter as usize)
+                .into_iter()
+                .flatten()
+                .filter(|(register, _)| {
+                    let physical = owner.offset.saturating_add(*register);
+                    !leftovers::holds(dead, physical)
+                })
+                .map(|(_, block)| *block);
+            for block in owner.block.into_iter().chain(held) {
+                if !live.contains(&block) {
+                    live.push(block);
+                }
+            }
+        }
+        if live.len() > known {
+            continue;
+        }
+        // Each scope's below the slots the next one in lies on.
+        let mut limit = u16::MAX;
+        for (index, (id, _, _)) in chain.iter().enumerate() {
+            for range in found.of_mut(index) {
+                range.end = range.end.min(limit);
+            }
+            limit = scopes[id.0 as usize].offset;
+        }
+        let mut registers = found.ranges;
+        registers.push(scopes[scope.0 as usize].top()..u16::MAX);
+        registers.extend(
+            chain
+                .iter()
+                .flat_map(|(id, _, _)| scopes[id.0 as usize].exit_words()),
+        );
+        return SortedRanges::from_ranges(registers);
+    }
+}
+
+/// What `chain_registers_at` found, in one allocation, since a compile asks
+/// at every step and every point.
+struct ChainRegisters {
+    /// Each scope's registers, the outermost's first.
+    ranges: Vec<Range<u16>>,
+    /// Where each scope's begin, the outermost's first.
+    starts: Vec<usize>,
+}
+
+impl ChainRegisters {
+    /// Where those of the scope at `index` of the chain, innermost first,
+    /// lie.
+    fn span(&self, index: usize) -> Range<usize> {
+        let position = self.starts.len() - 1 - index;
+        let end = self.starts.get(position + 1);
+        self.starts[position]..end.copied().unwrap_or(self.ranges.len())
+    }
+
+    /// Each scope's, in the chain's order.
+    fn each(&self) -> impl Iterator<Item = &[Range<u16>]> {
+        (0..self.starts.len()).map(|index| &self.ranges[self.span(index)])
+    }
+
+    fn of_mut(&mut self, index: usize) -> &mut [Range<u16>] {
+        let span = self.span(index);
+        &mut self.ranges[span]
+    }
+}
+
+/// Each scope of `chain`'s own registers `asked` asks for, in the physical
+/// numbering, the eliminated blocks of `live` being live: its arguments
+/// among them only where its sender needs them no more either. A scope's
+/// are ascending and disjoint.
+fn chain_registers_at(
+    scopes: &[GraphScope],
+    chain: &[(ScopeId, u32, Standing)],
+    asked: Asked,
+    live: &[EliminatedId],
+) -> ChainRegisters {
+    let mut found = ChainRegisters {
+        ranges: Vec::with_capacity(16),
+        starts: Vec::with_capacity(chain.len()),
+    };
+    // From the outermost in, whose arguments no scope shares.
+    for (id, program_counter, standing) in chain.iter().rev() {
+        let owner = &scopes[id.0 as usize];
+        let made = owner.makes.iter().filter(|made| live.contains(&made.block));
+        let retains = made.clone().any(|made| made.retains);
+        let sets = match (asked, &owner.nilled) {
+            (Asked::Nilled, Some(nilled)) if !retains => nilled,
+            (Asked::Unneeded { retaining }, Some(nilled)) if retaining != Some(*id) => nilled,
+            _ => &owner.dead,
+        };
+        let mut own = Cow::Borrowed(match standing {
+            Standing::Before => sets.before(*program_counter),
+            Standing::InSend => sets.in_send(*program_counter),
+        });
+        if asked != Asked::Dead && !owner.inlined_lifetimes.is_empty() {
+            own = Cow::Owned(leftovers::with_ended_temporaries(
+                own.into_owned(),
+                &owner.inlined_lifetimes,
+                *program_counter,
+            ));
+        }
+        let mut kept: Vec<u16> = made.flat_map(|made| made.copied.iter().copied()).collect();
+        if !kept.is_empty() {
+            kept.sort_unstable();
+            own = Cow::Owned(leftovers::ranges_without(&own, &kept));
+        }
+        let own = own.iter().map(|range| {
+            range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
+        });
+        let shared_end = owner.offset.saturating_add(owner.argument_count);
+        let start = found.ranges.len();
+        match found.starts.last().map(|sender| *sender..start) {
+            None => found.ranges.extend(own),
+            Some(sender) => {
+                for range in own {
+                    let shared = range.start..range.end.min(shared_end);
+                    // The sender's that meet it alone, both ascending and
+                    // disjoint: a crafted sender has thousands beside them.
+                    let from = found.ranges[sender.clone()]
+                        .partition_point(|other| other.end <= shared.start);
+                    for position in sender.start + from..sender.end {
+                        let other = found.ranges[position].clone();
+                        if other.start >= shared.end {
+                            break;
+                        }
+                        let both = shared.start.max(other.start)..shared.end.min(other.end);
+                        if !both.is_empty() {
+                            found.ranges.push(both);
+                        }
+                    }
+                    let unshared = range.start.max(shared_end)..range.end;
+                    if !unshared.is_empty() {
+                        found.ranges.push(unshared);
+                    }
+                }
+            }
+        }
+        found.starts.push(start);
+    }
+    found
 }
 
 #[cfg(test)]
 mod tests {
+    /// The arguments of an inlined callee are its sender's slots, dead only
+    /// where neither needs them: what both say is joined within the ranges
+    /// they hold, never their product, however many each has.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_s_dead_arguments_are_joined_within_what_both_hold() {
+        use std::sync::Arc;
+
+        use super::{Asked, GraphScope, ScopeId, Standing, chain_registers_at};
+        use crate::jit::optimizing::snapshot::DeadSets;
+
+        /// One dead register in two below this in the sender, and in the
+        /// callee one in two of its arguments, which lie on the upper half.
+        const REGISTERS: u16 = 2_000;
+        let striped = |until: u16| (0..until).step_by(2).map(|index| index..index + 1);
+        let scope = |parent, offset, argument_count, dead: Vec<_>| GraphScope {
+            parent,
+            offset,
+            argument_count,
+            dead: Arc::new(DeadSets::of_each(&[dead])),
+            ..GraphScope::alone(REGISTERS)
+        };
+        let half = REGISTERS / 2;
+        let scopes = [
+            scope(None, 0, 0, striped(REGISTERS).collect()),
+            scope(
+                Some((ScopeId::ROOT, 0)),
+                half,
+                half,
+                striped(half).collect(),
+            ),
+        ];
+        let found = chain_registers_at(
+            &scopes,
+            &[
+                (ScopeId(1), 0, Standing::Before),
+                (ScopeId::ROOT, 0, Standing::InSend),
+            ],
+            Asked::Dead,
+            &[],
+        );
+        let shared: Vec<_> = striped(REGISTERS)
+            .filter(|range| range.start >= half)
+            .collect();
+        let of_callee = found.each().next().expect("the callee's");
+        assert_eq!(of_callee, shared, "both have them dead");
+        // The sender's lie beside them, and a `Vec` doubles its room.
+        assert!(
+            found.ranges.capacity() <= usize::from(4 * REGISTERS),
+            "room for {} ranges",
+            found.ranges.capacity()
+        );
+    }
+
     /// A node stays the size it had before frame nodes kept registers
     /// (`KeptRegisters`): every pass copies nodes, and the 24 bytes a
     /// `Vec` of them added to every node cost the optimizer 2 to 3% of its

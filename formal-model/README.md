@@ -70,6 +70,10 @@ directory:
 On the development machine the group takes about seven minutes where
 the model is built, six of them the generated inputs, and
 `lake build` about two minutes more from a clean library.
+`cargo xtask gates lean-sources` leaves out the long inputs, the
+generated texts and programs and the plugin's comparison over them, for a
+change to nothing but sources outside this directory or the book's two
+chapters.
 
 ## The layout
 

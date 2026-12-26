@@ -2634,9 +2634,7 @@ plugin").
 
 Open: [issue 317](../issues/0317-project-plugin-once-took-for-newspeak-project-keeps.md),
 a project the plugin once took for a Newspeak project keeps its core
-library; [issue
-418](../issues/0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md),
-a test of it fails when Windows still locks its temporary directory.
+library.
 
 ## Build and packaging
 
@@ -2655,7 +2653,9 @@ a test of it fails when Windows still locks its temporary directory.
   lexer comparison and for the DAP session and debug process tests:
   `cargo build -p` of one binary resolves the dependencies' features
   without the dev-dependencies' and rebuilt the runtime after the suite had
-  built it, minutes of every commit gate on Windows and macOS.
+  built it, minutes of every commit gate on Windows and macOS. The `lean`
+  gate, which builds the analyzer itself, names it to the comparison by
+  `NS_NEXT_BUILT_LANGUAGE_SERVER`, and Gradle then builds none.
   `buildLanguageServerRelease` runs `cargo build -p ns-analyzer --release`. Every sandbox an IDE starts from depends on the
   release build and gets the binary in `bin/<os>-<arch>/` for the host it
   runs on, the directory `platform-directories.properties` names for it (a
@@ -2668,6 +2668,15 @@ a test of it fails when Windows still locks its temporary directory.
   sandboxes (`prepareTest…`) are left out: only these build `--release`,
   because the release profile's fat LTO and single codegen unit make that
   build slow and the tests use the debug build.
+- **The tests' IDE** is the whole IntelliJ IDEA distribution with its
+  bundled plugins but two, left out by the sandbox's `disabledPlugins`:
+  the ultimate marker plugin, which needs a licence, and, in the test
+  sandboxes alone, Code Provenance (`com.intellij.code.provenance`). That
+  plugin starts a process of its own, `chatter observe`, with the
+  directory of the first project a JVM opens as its repository; in a test
+  that is the test's temporary directory, which Windows refuses to delete
+  while the process has it open. `TestSandboxTest` holds the plugin to
+  being bundled and disabled.
 - `runIde` starts a sandbox IDE with the plugin, for trying it by hand. It has
   been tried end to end: the server starts from `plugins_runIde/`, the
   semantic colours land over the lexer's, a resolver error

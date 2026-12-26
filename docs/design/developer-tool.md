@@ -782,7 +782,8 @@ it had not received; no category and no printing is no tracing.
   it meanwhile. **A leaf of machine code only records**
   (`r[vm.machine.tracing-changes-nothing]`;
   `jit::after_compile_trigger_in_leaf`): a flush runs the host's sink,
-  which must not run with machine code's frames on the native stack, so
+  which must not run while machine code waits for a leaf, across whose
+  shim a sink's panic would unwind, so
   the sink is called outside machine code only. A leaf's events wait
   for the next safepoint or host return the run reaches on its own, and
   no safepoint is requested for them: tracing must not change what it
@@ -862,9 +863,9 @@ the braces holding the comma and the spaces.
 | `compile` | `refused-abandoned reason=` | An abandoned body refused for good rather than revived: `jit-off`, the JIT switched off (`JitState::refuse_abandoned`). |
 | `osr` | `osr-compiled at=` | Compiled at an interpreted backward jump to the loop's head `at=` (`jit::back_edge_ready`). |
 | `osr` | `osr-entered at=` | An interpreted frame switched into the body's code there (`jit::at_back_edge`). |
-| `osr` | `osr-refused at= reason=` | A frame of a body with machine code did not switch at the loop's head `at=`, and tries again after as many back jumps as compile a body (`jit::back_edge_ready`, `jit::at_back_edge`): `native-stack-full`, `no-machine-code`, `other-feedback-base` (the frame runs against another feedback base than the code), `twin-held` (a reified frame enters the twin, which the exhausted zone holds), `no-entry`. A twin refused for good is the body's `refused-for-its-twin` instead, its code freed, and a frame after it `no-machine-code`. Once per body, loop head and reason, until a frame switches there or the body is compiled again (`EventTracer::first_osr_refusal`), so that a frame that can never switch is one line, not one per wait. |
+| `osr` | `osr-refused at= reason=` | A frame of a body with machine code did not switch at the loop's head `at=`, and tries again after as many back jumps as compile a body (`jit::back_edge_ready`, `jit::at_back_edge`): `native-stack-full`, `activation-stack-full`, `no-machine-code`, `other-feedback-base` (the frame runs against another feedback base than the code), `twin-held` (a reified frame enters the twin, which the exhausted zone holds), `no-entry`. A twin refused for good is the body's `refused-for-its-twin` instead, its code freed, and a frame after it `no-machine-code`. Once per body, loop head and reason, until a frame switches there or the body is compiled again (`EventTracer::first_osr_refusal`), so that a frame that can never switch is one line, not one per wait. |
 | `osr` | `osr-optimized-entered at= folded=` | A frame interpreted at the backward jump to the loop head `at=` entered the optimized copy at that loop's poll, the facts the copy was compiled on checked against it, `folded=` the activations between it and the copy's frame, which the copy inlined and its frame took in (`jit::switched_into_optimized`; execution.md, "On-stack replacement into optimized code"). |
-| `osr` | `osr-optimized-refused at= reason=` | A frame there did not hold a fact the copy was compiled on, and goes on in its baseline code, trying again at its next backward jump once its body's budget has run out or a collection's exit has armed it (`jit::arm_for_switch_back`): `no-poll` (its own copy has no entry at that head), `eliminated-block`, `frame-reified` (a reified frame among the activations a caller's copy would inline, which none takes while it lives and which is not sent to try again, or a reified frame whose copy's optimized twin found no room or was refused, the refusal met once, since a frame whose copy can never take it is not sent again), `scope-chain` (an activation is not the scope the poll stops in), `receiver-class`, `value-kind`, `constant`, `shared-value` (two words of one value differ), `no-room`, `feedback-base`. One line a try, a budget's wait apart or, where collections come sooner, a collection's; no trap. |
+| `osr` | `osr-optimized-refused at= reason=` | A frame there did not hold a fact the copy was compiled on, and goes on in its baseline code, trying again at its next backward jump once its body's budget has run out or a collection's exit has armed it (`jit::arm_for_switch_back`): `no-poll` (its own copy has no entry at that head), `eliminated-block`, `frame-reified` (a reified frame among the activations a caller's copy would inline, which none takes while it lives and which is not sent to try again, or a reified frame whose copy's optimized twin found no room or was refused, the refusal met once, since a frame whose copy can never take it is not sent again), `registers-retained` (a frame, the copy's own or one a caller's copy would inline, made a block that reads its registers by reference, where the copy's code never makes one), `scope-chain` (an activation is not the scope the poll stops in), `receiver-class`, `value-kind`, `constant`, `shared-value` (two words of one value differ), `no-room`, `feedback-base`. One line a try, a budget's wait apart or, where collections come sooner, a collection's; no trap. |
 | `optimize` | `requested key= entered= spent-by={} walk-end=` | The body, the recompilee, is requested an optimization: `spent-by`'s budget ran out and the walk up the stack (`jit::find_recompilee`) stopped here for `bottom-of-stack`, `no-frames-between`, `search-length`, `inlined-into-a-copy-below`, `not-recompilable` or `not-inlined`; `not-walked` for the optimize stress mode's request of the spending frame's own copy. |
 | `optimize` | `not-due key= entered= spent-by={} walk-end=` | The walk found the body, but its copy for the key was installed or refused meanwhile: nothing is requested, and `spent-by`'s budget stays parked until the next safepoint arms it. |
 | `optimize` | `dropped key= entered= cause=` | A pending request dropped before the safepoint compiled it, since what it would be compiled against changed: `edit`, `reclaimed-id` (`drop_stale_requests`); the budget is armed afresh. |
@@ -872,13 +873,13 @@ the braces holding the comma and the spaces.
 | `optimize` | `optimized key= entered= bytes= inlined-scopes= inlined-sites= type-case-arms= eliminated-blocks=` | The copy installed. |
 | `optimize` | `optimized-twin key= entered= bytes=` | The copy's optimized twin installed, compiled from a tree of its own, planned afresh, for the first reified frame that switches into the copy since the copy's install or the twin's last free (`jit::optimized_twin`). |
 | `optimize` | `optimized-twin-held key= entered= reason=` | A reified frame needed the copy's optimized twin, whose compile the exhausted zone holds: `zone-full` (`jit::hold_optimized_twin_compile`); the frame goes on in its baseline code. Its first hold since that copy or its optimized twin was last installed only, a new copy for the key forgetting the old copy's hold, each copy's remembered apart from the body's own hold and its baseline twin's (`EventTracer::first_hold`, `HeldCode`). |
-| `optimize` | `refused key= entered= reason= check=` | The copy refused for good, the reason a `CompileRefusal`'s; `internal`, a check of the compile's own that failed in a build without debug assertions, which a debug build stops at, names the check's source file and line in `check=`, the field no other reason has -- a copy's compile, or its optimized twin's, whose refusal leaves the reified frames in baseline code (`jit::optimizing::internal_failures`; execution.md, "The code"). |
+| `optimize` | `refused key= entered= reason= check=` | The copy refused for good, the reason a `CompileRefusal`'s; `too-many-dead-registers`, a body whose dead registers, with those of what it inlines, are more than a compile takes (`leftovers::RegisterSets::answer`, `snapshot::RangesLeft`), which no other copy inlines either; `too-many-registers`, a body whose highest register, with those of what it inlines, times the steps of its graph is more than a compile takes (`optimizing::build::REGISTER_STEPS_LIMIT`; execution.md, "The registers and steps of a compile"); `internal`, a check of the compile's own that failed in a build without debug assertions, which a debug build stops at, names the check's source file and line in `check=`, the field no other reason has -- a copy's compile, or its optimized twin's, whose refusal leaves the reified frames in baseline code (`jit::optimizing::internal_failures`; execution.md, "The code"). |
 | `inlining` | `inlined key= entered= in-body={} callee={} at=` | The plan inlined `callee` at the send at `at=` of the scope running `in-body`. |
 | `inlining` | `declined key= entered= in-body={} callee={} reason= at=` | The plan sends the callee instead, only for a callee that is a body (decision 16). The reasons, in declaration order, which `declined-no-body` counts in too: `not-snapshotted` (the tree holds no body of it -- a nested class's accessor, a factory, a `doesNotUnderstand:` target, or a method past the limits where it is sent) and `not-expressed` (a leaf or primitive the graph does not express), both given only for a callee that is no body and so written only by `declined-no-body`; `returns-otherwise`, `unknown-lazy-field`, `observed`, `reaches-past-the-compile`, `block-escapes`, `creates-a-block`, `over-weight`, `over-compile-limit`, `over-recursion-limit`, `out-of-registers`, given for a body, each in `declined-no-body` too where that body's code id the heap no longer names. |
 | `inlining` | `declined-no-body key= entered= count= reasons=<reason>:<count>,…` | Once per optimizing compile that declined a callee that is no body -- a leaf or primitive, or a body the heap no longer names -- `count=` the declines in all and `reasons=` each reason given with its count, in declaration order, as the `declined` row lists them, joined by commas (decision 16). |
 | `deoptimize` | `retired key= entered= reason= version=` | The copy retired for `traps` or `exits` (`jit::retire_optimized`), its version raised to `version=`, or `none` when it is refused for good. |
-| `deoptimize` | `invalidated key= entered= cause=` | The copy freed since what it was compiled against changed: `edit`, `bulk-forward`, `reclaimed-id`, `moved-feedback-base`, `breakpoint`, `stress` (the invalidate stress mode's round). |
-| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline`, `optimized` or `optimized-twin` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `mark_free`): `compaction`, `dead-body` (by a full collection; about no body, since its code died), `moved-feedback-base`, `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone, and an optimized twin's, freed with its copy, is its copy's line; an optimized twin freed alone, since something it relied on and its copy did not changed, is `tier=optimized-twin` with the invalidation's cause, `edit`, `reclaimed-id`, `moved-feedback-base` or `breakpoint` (`JitState::free_optimized_twins`). |
+| `deoptimize` | `invalidated key= entered= cause=` | The copy freed since what it was compiled against changed: `edit`, `bulk-forward`, `reclaimed-id`, `moved-feedback-base`, `breakpoint`, `debugger` (a debugger was attached, or the run it left in ended: copies compiled for the other lifetime of a variable go, [debugger.md](debugger.md), "Every variable is kept"), `stress` (the invalidate stress mode's round). |
+| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline`, `optimized` or `optimized-twin` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `unlink`): `compaction`, `dead-body` (by a full collection; about no body, since its code died), `moved-feedback-base`, `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone, and an optimized twin's, freed with its copy, is its copy's line; an optimized twin freed alone, since something it relied on and its copy did not changed, is `tier=optimized-twin` with the invalidation's cause, `edit`, `reclaimed-id`, `moved-feedback-base` or `breakpoint` (`JitState::unlink_optimized_twins`). |
 | `code-zone` | `compacted freeing= bodies-freed=` | About no body: the zone compacted, freeing `to-a-quarter` or `every-inactive-body`, each body freed also its own `freed` event. |
 | `code-zone` | `replaced bodies-freed=` | About no body: the zone replaced -- its size set afresh, the JIT switched on or off -- dropping the code of `bodies-freed` bodies at once, none of them its own `freed` event. |
 | `caches` | `<before>-><after> selector=#<selector> site= receiver={}` | A miss moved a site `vacant->monomorphic`, `monomorphic->polymorphic` or `polymorphic->megamorphic` (`InlineCaches::advance` answers the transition; `global_found`, `decided_miss` and `fill` record it), the miss leaf's included; the body is the root of the family the site is in and `site=` its number within the family's range, `{}` for a site of no family's, a closure's an image decoded. A refill and a megamorphic site record nothing. |
@@ -1153,15 +1154,15 @@ A body's bytecode, as `disasm` prints it, its blocks nested under their
 
 ```
 --- bytecode {Demo>>total}
-method Demo>>total (args 0, registers 20)
-   0        -  MakeVector r15, size 1
-   1   stmt 0  SendLexical r16 <- depth 0 #Account () @0
+method Demo>>total (args 0, registers 21)
+   0        -  MakeVector r16, size 1
+   1   stmt 0  SendLexical r17 <- depth 0 #Account () @0
    …
-   8   stmt 2  MakeClosure r18, [:index] -> copying r15 r13
-        block block (args 1, registers 19)
-           0   stmt 0  LoadVector r16 <- r14[0]
+   8   stmt 2  MakeClosure r19, [:index] -> copying r16 r14
+        block block (args 1, registers 20)
+           0   stmt 0  LoadVector r17 <- r15[0]
            …
-  11   stmt 3  Return r16
+  11   stmt 3  Return r17
 --- end
 ```
 
@@ -1204,13 +1205,13 @@ bytes a line. Last, `data:` and a line per data word,
 scopes:
   s0 {Demo>>total}
     s1 {Demo/Account>>balance} at s0@14
-  s0 {Demo>>total} @0  stmt 0  SendLexical r16 <- depth 0 #Account () @0
+  s0 {Demo>>total} @0  stmt 0  SendLexical r17 <- depth 0 #Account () @0
     …
     +0x0263  mov rcx,[r14+80h]  ; stub polymorphic-stub
     …
     +0x0271  call rcx  ; cell site 0
     …
-  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r15 <- r13, r14 else -> 4
+  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r16 <- r14, r15 else -> 4
     …
     +0x073a  jmp r11  ; exit trap @2
   out of line
@@ -2228,10 +2229,11 @@ there is no profiler measuring time per method and per send site.
   `refused` or `jit-off` (`BodyState`); and
   `optimized-switch-refused:<reason>`, a frame refused the switch into
   an optimized copy at a loop's head, by the fact it did not hold --
-  `no-poll`, `eliminated-block`, `frame-reified`, `scope-chain`,
-  `receiver-class`, `value-kind`, `constant`, `shared-value`, `no-room`
-  or `feedback-base` (`OptimizedSwitchRefusal`; execution.md, "On-stack
-  replacement into optimized code"). A count is keyed by its kind,
+  `no-poll`, `eliminated-block`, `frame-reified`, `registers-retained`,
+  `scope-chain`, `receiver-class`, `value-kind`, `constant`,
+  `shared-value`, `no-room` or `feedback-base`
+  (`OptimizedSwitchRefusal`; execution.md, "On-stack replacement into
+  optimized code"). A count is keyed by its kind,
   its site -- the body and the instruction index; inside optimized
   code the innermost inlined scope's body -- and the receiver's
   application, where the kind has them (decision 41).

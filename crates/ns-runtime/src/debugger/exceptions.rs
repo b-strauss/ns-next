@@ -26,6 +26,7 @@ use super::stack::{self, StackFrame};
 use super::stepping;
 use crate::builtins::object_class::identical;
 use crate::heap::DEBUGGER_STOP;
+use crate::heap::walk::ScopeCursor;
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::KERNEL_MODULE;
 use crate::mixin::Mixin;
@@ -222,15 +223,10 @@ fn in_handler(mutator: &Mutator<'_>, handler: &Root) -> bool {
             if !identical(heap, heap.activation_receiver(top), handler) {
                 return false;
             }
-            let sender = match heap.activation_suspended_sender(top) {
-                Some(frame) => {
-                    StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
-                }
-                None => match heap.activation_sender(top) {
-                    Some(sender) => StackFrame::Running(sender),
-                    None => return false,
-                },
+            let Some(sender) = ScopeCursor::standing(top).sender(heap) else {
+                return false;
             };
+            let sender = StackFrame::of_scope(heap, sender);
             stack::is_block(heap, &sender)
                 && kernel_method(mutator, &sender)
                     .is_some_and(|selector| selector.as_str() == "invokeHandlerAt:disabling:")

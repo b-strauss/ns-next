@@ -49,6 +49,10 @@ const DUMP: &str = "target/formal-model/generated-dump.jsonl";
 /// which hands them to `LexerComparisonTest` and declares them an input.
 const PLUGIN_TEXTS_VARIABLE: &str = "NS_NEXT_GENERATED_LEXER_TEXTS";
 
+/// The variable that names the analyzer the gate built to the plugin's
+/// build, which then runs no Cargo build of its own.
+const PLUGIN_ANALYZER_VARIABLE: &str = "NS_NEXT_BUILT_LANGUAGE_SERVER";
+
 /// How many near misses the generator writes beside each random text:
 /// `mutationsPerText` in `Generate.lean`.
 const NEAR_MISSES_PER_TEXT: u64 = 7;
@@ -276,8 +280,12 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     println!("compared in {:.1?}", compared.elapsed());
     generated_programs::check(root, formal_model)?;
     let plugin = Instant::now();
+    // Cargo is asked again, at no cost where the binary is current, since
+    // another build of the workspace may have replaced it meanwhile.
+    let analyzer = lexer_differential::build_analyzer(root)?;
     let status = crate::gradle_command(root)
         .args(["-p", "editors/jetbrains", "lexerComparisonTest"])
+        .env(PLUGIN_ANALYZER_VARIABLE, &analyzer)
         .env(PLUGIN_TEXTS_VARIABLE, root.join(GENERATED))
         .env(
             generated_programs::PLUGIN_PROGRAMS_VARIABLE,
@@ -294,4 +302,30 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     }
     println!("compared by the plugin's lexer in {:.1?}", plugin.elapsed());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plugin's build reads every variable the gate sets for it: one it
+    /// did not read would leave the comparison without the texts or the
+    /// programs, or with a workspace build before it, and pass.
+    #[test]
+    fn the_plugins_build_reads_every_variable_the_gate_sets() {
+        let build = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../editors/jetbrains/build.gradle.kts"),
+        )
+        .expect("the plugin's build");
+        for variable in [
+            PLUGIN_ANALYZER_VARIABLE,
+            PLUGIN_TEXTS_VARIABLE,
+            generated_programs::PLUGIN_PROGRAMS_VARIABLE,
+        ] {
+            assert!(
+                build.contains(&format!("environmentVariable(\"{variable}\")")),
+                "{variable}"
+            );
+        }
+    }
 }

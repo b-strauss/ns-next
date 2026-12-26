@@ -65,6 +65,27 @@ pub(crate) fn literal_object<'gc>(
     object
 }
 
+/// The object of the literal the `LoadLiteral` at `program_counter` of
+/// `code` loads, one made once (`made_once`): its row's, or a new one for a
+/// body without rows. What the leaf answers machine code (`jit::leaves`),
+/// which raises no literal's error and evaluates nothing checked.
+#[cfg(ns_jit)]
+pub(crate) fn loaded_literal_object<'gc>(
+    mutator: &mut Mutator<'gc>,
+    code: &Rc<CompiledCode>,
+    program_counter: usize,
+) -> Value<'gc> {
+    if let Some(row) = code.body().literal_row(program_counter) {
+        return literal_object(mutator, code, row);
+    }
+    match code.instruction(program_counter) {
+        crate::bytecode::Instruction::LoadLiteral { literal, .. } => {
+            make_literal(mutator, &literal)
+        }
+        other => unreachable!("internal: a literal is loaded by {other:?}"),
+    }
+}
+
 /// A new object of `literal`, which `made_once` holds of.
 pub(crate) fn make_literal<'gc>(mutator: &mut Mutator<'gc>, literal: &Literal) -> Value<'gc> {
     match literal {
@@ -136,33 +157,13 @@ pub(crate) fn body_too_large_error<'gc>(
     receiver: Value<'gc>,
     limit: BodyLimit,
 ) -> Signal<'gc> {
-    body_too_large_error_named(body_named(kind), receiver, limit)
-}
-
-/// The selector and the body a body too large to compile is named after,
-/// for an activation of `kind` (`body_too_large_error`).
-pub(crate) fn body_named(kind: ActivationKind<'_>) -> (Symbol, &'static str) {
-    match kind {
+    let (selector, body) = match kind {
         ActivationKind::Method(selector) => (selector, "method"),
-        ActivationKind::Closure(_) => BLOCK_BODY,
+        ActivationKind::Closure(_) => (Symbol::VALUE, "block"),
         ActivationKind::Initializer(..) | ActivationKind::TopLevel => (Symbol::NEW, "initializer"),
         ActivationKind::Factory(_) => (Symbol::NEW, "factory"),
         ActivationKind::SuperclassClause(_) => (Symbol::NEW, "superclass clause"),
-    }
-}
-
-/// What a block's body too large to compile is named after, whatever its
-/// closure: the activation of an inlined block a leaf reads names no
-/// closure yet (`Heap::activation_runs_a_block`).
-pub(crate) const BLOCK_BODY: (Symbol, &str) = (Symbol::VALUE, "block");
-
-/// `body_too_large_error` for a body named `(selector, body)`
-/// (`body_named`).
-pub(crate) fn body_too_large_error_named<'gc>(
-    (selector, body): (Symbol, &'static str),
-    receiver: Value<'gc>,
-    limit: BodyLimit,
-) -> Signal<'gc> {
+    };
     let reason = match limit {
         BodyLimit::Registers => format!("it needs more than {} registers", u16::MAX),
         BodyLimit::Arguments => format!(

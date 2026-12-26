@@ -29,6 +29,7 @@
 //! `World::collect`, in the same file.
 
 use super::Interpreter;
+use crate::heap::walk::StackPosition;
 
 /// What the run loop goes on with after its safepoint
 /// (`Interpreter::safepoint`).
@@ -140,7 +141,7 @@ impl Interpreter {
     /// restarts a frame or forces one to return.
     #[cold]
     #[inline(never)]
-    pub(crate) fn safepoint(&mut self, floor: usize) -> SafepointOutcome {
+    pub(crate) fn safepoint(&mut self, floor: StackPosition) -> SafepointOutcome {
         // The trace's events are delivered first, before a debugger's
         // stop or a collection, so that the sink hears of them in the order
         // they happened; and again last, whichever way the safepoint ends,
@@ -165,7 +166,7 @@ impl Interpreter {
     }
 
     /// `safepoint`'s work, between its two flushes of the trace.
-    fn serve_safepoint(&mut self, floor: usize) -> SafepointOutcome {
+    fn serve_safepoint(&mut self, floor: StackPosition) -> SafepointOutcome {
         // Whether the pause stress mode's stop is kept for an evaluation
         // its reader began, which this safepoint may serve.
         #[cfg(debug_assertions)]
@@ -207,15 +208,21 @@ impl Interpreter {
             if self.stress_pause.is_some() {
                 // A stop reads every frame of the stack: its schedule is fed
                 // the stack's words beside the traced size.
-                let stack_words = self.enter(|mutator| mutator.heap.activation_stack_top());
+                let stack_words = self.enter(|mutator| mutator.heap.activation_stack_words());
                 let paced_size = size_with_stack(traced_size, stack_words, PAUSE_STACK_WEIGHT);
+                // While an evaluation runs every variable is kept, so one
+                // begun ahead of a collection already asked for would have
+                // it keep what it would drop without the mode: such a stop
+                // reads the stack and evaluates nothing.
+                let collects = self.world.collection_requested() || self.world.scavenge_requested();
                 if !at_stress_evaluation
                     && self
                         .stress_pause
                         .as_mut()
                         .is_some_and(|stress| stress.due(paced_size))
                 {
-                    stress_evaluates = self.stop_for_stress(floor);
+                    self.pauses_ahead_of_a_collection += usize::from(collects);
+                    stress_evaluates = self.stop_for_stress(floor, !collects);
                 }
                 stressed = true;
             }
@@ -314,7 +321,7 @@ impl Interpreter {
             // costing its code (`code_zone_size`).
             let zone_size = code_zone_size(
                 self.world.code_zone_work(),
-                self.enter(|mutator| mutator.heap.activation_stack_top()),
+                self.enter(|mutator| mutator.heap.activation_stack_words()),
             );
             if let Some(due) = self.stress_zone.as_mut().map(|stress| {
                 let due = stress.due(zone_size);
@@ -369,14 +376,23 @@ impl Interpreter {
         // event check (`cointerp.c:17223-17226`). Here, between two
         // stretches, machine code is not running and no return address
         // into the zone exists, so a body moves without a walk of the
-        // native stack (`jit::zone`).
+        // compiled frames (`jit::zone`).
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }
         if checked && (self.world.collection_requested() || self.world.scavenge_requested()) {
             return SafepointOutcome::Refused { rebuilt };
         }
+        #[cfg(debug_assertions)]
+        let attaches = self.world.collection_requested();
         self.serve_pending_collection();
+        #[cfg(debug_assertions)]
+        if attaches && let Some(remotes) = self.attach_after_collection.take() {
+            let remote = self.attach_debugger();
+            remotes
+                .send(remote)
+                .expect("the test waits for the remote it asked for");
+        }
         // What was served leaves the request standing only if serving it
         // raised another -- a collection that freed a quarter of the code
         // zone asks for its compaction, a scavenge that left the old space
@@ -922,6 +938,19 @@ impl Interpreter {
         self.hold_safepoints_for_stress();
     }
 
+    /// Attaches a debugger in the middle of a run, right after the next
+    /// full collection the program asks for, and sends its remote to
+    /// `remotes`. For tests: a host attaches between two runs, where no
+    /// frame has dropped a variable yet, and what attaching finds in a
+    /// frame that did is decided whichever way it comes to be attached.
+    #[doc(hidden)]
+    pub fn attach_debugger_after_a_collection(
+        &mut self,
+        remotes: std::sync::mpsc::Sender<crate::debugger::DebugRemote>,
+    ) {
+        self.attach_after_collection = Some(remotes);
+    }
+
     /// Turns the breakpoint stress mode on or off for this interpreter,
     /// whatever `NS_NEXT_STRESS_BREAKPOINTS` says: at every safepoint,
     /// every statement start of each running body not patched yet patched
@@ -990,6 +1019,12 @@ impl Interpreter {
     /// was turned on or the boot ended; 0 while it is off.
     pub fn stress_pauses(&self) -> usize {
         self.stress_pause.as_ref().map_or(0, |stress| stress.fired)
+    }
+
+    /// How many of the pause stress mode's stops came where a collection
+    /// was asked for, which read the stack and evaluated nothing. For tests.
+    pub fn stress_pauses_ahead_of_a_collection(&self) -> usize {
+        self.pauses_ahead_of_a_collection
     }
 
     /// How many compactions the zone stress mode has made since it was

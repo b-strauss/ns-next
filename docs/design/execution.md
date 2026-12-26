@@ -17,10 +17,10 @@
 > register windows"). The contract compiled frames will keep with
 > interpreted ones is written (road step 7c, "The
 > deoptimization contract"), and the baseline JIT is built, road step 8's
-> six stages, on x64 and on AArch64 Linux and Apple, the AArch64 port run
-> under QEMU and not yet measured ("The baseline JIT's foundation"): a body
-> is compiled at its second entry, or at its fortieth interpreted backward
-> jump, and entered wherever it runs -- a frame
+> six stages, on x64 but for macOS and on AArch64 Linux and Apple, the
+> AArch64 port run under QEMU and not yet measured ("The baseline JIT's
+> foundation"): a body is compiled at its second entry, or at its fortieth
+> interpreted backward jump, and entered wherever it runs -- a frame
 > switching into its machine code at a loop's head, on-stack replacement,
 > and going back in there after a poll's safepoint ("Between the tiers");
 > its sends
@@ -44,7 +44,8 @@
 > a body whose budget, spent by its baseline code, runs out is
 > snapshotted and compiled at the next safepoint into an SSA
 > graph, its values kept in machine registers by a linear scan between
-> interrupt points and written back into the frame before each, every
+> interrupt points and written back into the frame before each but a
+> trap, every
 > instruction it does not lower as register arithmetic emitted by the
 > baseline's template; its code is installed beside the baseline code,
 > entered at pushes and compiled calls, left for the baseline code
@@ -79,7 +80,8 @@
 > registers, and the side table of suspended activations with
 > `suspend_activations` and `resume_activation`), `heap/frames.rs` (the
 > reservation the stack's frames lie in, the header's words and the flags
-> word), `heap/object.rs` (the
+> word), `heap/walk.rs` (the one cursor every reader of frames walks them
+> by, and how two frames lie to one another), `heap/object.rs` (the
 > fixed fields of a frame object and a closure, `frame_field` and
 > `closure_field`), `heap/world.rs` (the step state
 > at rest, and its entry),
@@ -218,27 +220,30 @@ struct ActivationStack {
                                // against the depth limit
 }
 
-a frame on the stack           // every word tagged
+a frame on the stack           // every word tagged but the return address,
+                               // each next one 8 bytes lower
     the arguments              // registers 0 .. argument_count, below the header;
                                // a send's own callee's are its sender's slots
 the header                     // heap/frames.rs's frame_header, from the frame's offset
-    0 receiver                 // a value
-    1 current class            // the class object; nil at top level
-    2 operand                  // the closure of a block frame, the class of a
+    0 return address           // raw, a value to nobody: every reader passes
+                               // it over; 0 where the caller is interpreted
+    1 receiver                 // a value
+    2 current class            // the class object; nil at top level
+    3 operand                  // the closure of a block frame, the class of a
                                // class-carrying kind, the selector of a method
                                // frame as a SmallInteger; nil otherwise
-    3 reified                  // the married frame object, or nil
-    4 flags                    // SmallInteger: the kind's tag, argument_count,
+    4 reified                  // the married frame object, or nil
+    5 flags                    // SmallInteger: the kind's tag, argument_count,
                                // counted, retains_registers; in a debug
                                // build the generation too
-    5 code  6 program counter  7 feedback base          // SmallIntegers
-    8 caller                   // the frame below's offset; nil in the bottom one
-    9 continuation             // nil for Deliver, else its row in the heap's
+    6 code  7 program counter  8 feedback base          // SmallIntegers
+    9 caller                   // the frame below's offset; nil in the bottom one
+    10 continuation            // nil for Deliver, else its row in the heap's
                                // side table of continuations
-    10 guard  11 entered level // recorded_guard and entered_level, SmallIntegers
-    12 register count          // the registers above the header
+    11 guard  12 entered level // recorded_guard and entered_level, SmallIntegers
+    13 register count          // the registers above the header
     then the registers         // copied values, temporaries, vector, scratch:
-                               // registers argument_count + 13 on
+                               // registers argument_count + 14 on
 
 a frame object                 // heap/object.rs's frame_field; an object of the frame format
     0 sender  1 home  2 receiver  3 current class   // objects or nil
@@ -250,11 +255,11 @@ a frame object                 // heap/object.rs's frame_field; an object of the
                                // side-table row; nil once divorced
     10.. the registers         // the arguments, then the registers above the
                                // header: register r is field 10 + r below
-                               // argument_count, 10 + r - 13 above the header;
-                               // the header's thirteen numbers have none
+                               // argument_count, 10 + r - 14 above the header;
+                               // the header's fourteen numbers have none
 
 pub struct ActivationReference {
-    offset: u32,               // the word offset of the frame's header
+    offset: u32,               // the position of the frame's header
     #[cfg(debug_assertions)] origin: u32,
     #[cfg(debug_assertions)] generation: u32,
 }
@@ -269,21 +274,40 @@ pub struct ActivationReference {
   64-bit target and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`).
   Where the operating system limits address space, it falls back as the object
   space's reservation does, halving the request down to no less than 1 GiB
-  (`reserve_falling_back`, `heap/space.rs`). It is committed from its base as
-  the stack deepens -- doubling what is committed, by at least 64 KiB and at
+  (`reserve_falling_back`, `heap/space.rs`). It is committed from its high
+  end down as the stack deepens -- doubling what is committed, by at least 64 KiB and at
   most 16 MiB at a time unless a push needs more (`FrameStack::grow`) -- and
-  given back above its top and a headroom of 2 MiB by full collections that
+  given back past its top and a headroom of 2 MiB by full collections that
   find more than 4 MiB, and more than twice what they would keep, committed
   above the top, damped over successive collections ([memory.md](memory.md),
   "Giving committed memory back"). A frame is its arguments, the header --
-  `frame_header::COUNT` words, 13 in every build
+  `frame_header::COUNT` words, 14 in every build
   (`r[vm.activation.header-one-size]`), a debug build's generation riding in
   the flags word -- then the rest of its registers, innermost highest; a
   send's own callee lies on its sender's argument slots, which are its
   arguments, every other frame above its sender's whole window. An
   `ActivationReference` is the word offset of its frame's header, and a
   married frame object's married word holds the same offset.
-- **Every word of a frame is a valid tagged value**
+- **The stack grows downwards, and a word is named by its position**
+  (`r[vm.activation.offset-fixed]`), how many words lie between it and the
+  stack's outermost end: position 0 lies eight zero words below the
+  reservation's end (`r[vm.machine.zero-words-above-outermost-frame]`), and
+  position *p* lies `8p` bytes below it, so register *n* of a frame lies `8n`
+  bytes below its register 0. Every offset here -- a handle's, a married
+  word's, the caller word's, the register base -- is a position, so *above*,
+  *highest* and `[0, top)` compare positions, a deeper frame above the one that
+  called it. One place in Rust turns a position into an address or a slice's
+  index (`heap/frames.rs`: `FrameStack::address_of`, `position_at`, and
+  `StackWords`, `StackWordsMut` and `FrameHeader`, the words of a run by
+  position), and one in machine code turns a register into a displacement
+  (`macro_assembler::register_displacement`);
+  `a_register_s_address_is_the_same_in_rust_and_in_machine_code` holds the two
+  to each other. Whoever copies or traces a run of words goes by position,
+  since a frame object's fields and a list of arguments ascend where the
+  stack's words descend. Machine code holds a frame by the address of its
+  register 0 and compares the end of the frame a push makes, a lower address,
+  with that of the ordinary end (`MachineWord::OrdinaryStackEnd`).
+- **Every word of a frame but its return address is a valid tagged value**
   (`r[vm.activation.frame-words-tagged]`): a number a
   `SmallInteger`, an absent handle nil. Cog's and Primordial Soup's frames
   are the model: a flags word that reads as a `SmallInteger` (Cog's
@@ -295,14 +319,15 @@ pub struct ActivationReference {
   words -- a saved frame pointer and a bytecode pointer -- which Cog's scan
   skips by offset (`interp.c:61544-61583`) and Soup turns into indexes
   around every collection (`interpreter.cc:1875-1905`). Here every link is
-  an index, since `ns-runtime` forbids `unsafe`, so nothing needs either:
-  **the collector traces every tagged word of the stack**, `[0, top)`, as
-  Soup scans `[sp_, stack_base_)`, and the table of continuations beside
-  it, with no stack map: it walks the frames by their caller words and
-  traces each frame's words as it meets the frame, once it has nilled
-  the registers the frame does not read before writing them
-  (`Heap::trace_stack`; [memory.md](memory.md), "What the collector
-  traces"). A married frame
+  an index, since `ns-runtime` forbids `unsafe`, and the one raw word is
+  the return address, the header's first, which every trace passes over
+  by its place, so no word is turned around a collection: **the collector
+  traces every tagged word of the stack**, `[0, top)`, as Soup scans
+  `[sp_, stack_base_)`, and the table of continuations beside it, with no
+  stack map: it walks the frames by their caller words and traces each
+  frame's words as it meets the frame, once it has dropped the registers
+  the frame does not read before writing them (`Heap::trace_stack`;
+  [memory.md](memory.md), "What the collector traces"). A married frame
   object still skips its own registers, which are nil while the stack
   holds the live ones. The flags word packs the kind's tag in bits 0-7,
   the argument count in bits 8-23 -- every argument is a register, so the
@@ -338,7 +363,7 @@ pub struct ActivationReference {
   pushed. No push writes a scratch register: no body reads one before it
   writes it (`bytecode::leftovers`, which both lowerings check and the decoder
   holds an image to; [compiler.md](compiler.md), "What a callee leaves"), and
-  the collector's pre-pass nils what the stack held there before every trace
+  the collector's pre-pass drops what the stack held there before every trace
   (`Heap::trace_stack`; `r[vm.activation.dead-registers-nilled]`). The frame
   names its body by its code id, found through the body's one-entry cache
   ([memory.md](memory.md), "A closure's code id without the map") and kept by
@@ -381,20 +406,21 @@ pub struct ActivationReference {
   caller's window end, or past it where the caller lies on a longer frame's
   slots -- or, for the bottom frame, to its start, and writes nothing: the
   caller's registers above its slots are its own again, dead, and whatever the
-  callee or a frame above it left there the collector's pre-pass nils before
+  callee or a frame above it left there the collector's pre-pass drops before
   the next trace, which would otherwise keep alive what nothing reaches -- a
   `WeakArray` would not forget it -- or meet a handle to an object a
   collection moved or reclaimed ([memory.md](memory.md), "What the collector
-  traces"). A debug build writes `Word::DEAD_REGISTER` -- under the tag no
-  value carries, so that it cannot be told from a program's number -- into
-  every scratch register a push hands out and every register a pop gives back
-  (`FrameStack::give_back_dead_registers`), and the pre-pass writes it into
-  what it nils; `Heap::register` and every other register read an instruction
-  makes refuse it, the dynamic net under the analysis that says nothing reads
-  such a register. Bulk copies -- a reification's, a suspension's, a
-  divorce's, a trace -- are no such reads: a suspension nils the registers the
-  pre-pass would, a divorce every scratch register, and the tracers pass over
-  the word as naming no object. The registers above the header are recorded in
+  traces"). The pre-pass writes `Word::DEAD_REGISTER` into what it drops --
+  under the tag no value carries, so that it cannot be taken for a program's
+  number -- and a debug build writes it as well into every scratch register a
+  push hands out and every register a pop gives back
+  (`FrameStack::give_back_dead_registers`). In a debug build `Heap::register`
+  and every other register read an instruction makes refuse it, the dynamic
+  net under the analysis that says nothing reads such a register. Bulk copies
+  -- a reification's, a suspension's, a divorce's, a trace -- are no such
+  reads: a suspension drops the registers the pre-pass would, a divorce all
+  but those the body's blocks name by reference, and the tracers pass over the
+  word as naming no object. The registers above the header are recorded in
   their own word rather than read off the code, and the arguments in the
   flags, since a factory is handed as many arguments as its send has keywords
   whatever its register count. An activation nothing reifies leaves nothing
@@ -413,7 +439,7 @@ pub struct ActivationReference {
   ([compiler.md](compiler.md), "Registers"), with no branch on the
   handle's kind or on an args/temps split, and one bounds check, of
   that index against the reservation's committed end (`FrameStack::word`,
-  through `Reservation::accessible`). A debug build also checks that the
+  through `Reservation::suffix_word`). A debug build also checks that the
   index lies below the top and inside the frame's own window, and names
   no header word: the neighbouring activation's header and registers, and
   the frame's own header, are in bounds of the stack, so reading them
@@ -433,7 +459,33 @@ pub struct ActivationReference {
   starts above the sender's header, any other above its window -- so a
   run's floor and every comparison of positions stay an ordering, and the
   run's base has returned once the top is back at its position
-  (`Heap::activation_position`, `Heap::activation_stack_top`).
+  (`Heap::position_of`, `Heap::activation_stack_top`).
+- **One walk.** Whoever reads a frame other than the running one reaches it
+  by a `ScopeCursor` (`heap/walk.rs`), which stands at one scope of the run
+  -- an activation on the stack, or one suspended into its frame object --
+  steps to the scope it returns to (`ScopeCursor::sender`) or to the one
+  below it on the stack (`ScopeCursor::below`, which goes on where the
+  sender is suspended), and answers what the scope runs, where it stands,
+  and a register's value or where the register lies (`Place`). Whoever
+  walks every frame on the stack, whatever run it belongs to, gets the
+  same cursors (`Heap::standing_scopes`): scopes, not activations, so that
+  a frame may stand for several. How two frames lie to one another, and to a run's
+  floor, is asked of `Heap::lies_above`, `Heap::lies_above_the_top` and
+  `PhysicalFrame::is_above`; a `StackPosition` is a type without an order of
+  its own, and no file but `heap.rs`, `heap/frames.rs` and `heap/walk.rs`
+  compares two stack offsets or follows a caller word, which
+  `tests/frame_walk_split.rs` holds. A `PhysicalFrame` names the frame
+  itself, for the exit's walk, the cut and the code's bookkeeping, which
+  mean the frame and not what runs in it. These readers stay direct: the
+  collector's pass over the stack (`Heap::trace_stack`) and the slide of
+  the feedback bases, a frame's push and pop, suspension, resumption,
+  reification and divorce, which are the stack's own work and run on every
+  collection or every return; the folding of the scopes a poll's exit
+  wrote (`Heap::inlined_scopes_stand`, `Heap::fold_inlined_scopes`) and the
+  view of a frame machine code pops while it is divorced
+  (`Heap::view_machine_frame`); an outer local's access, which goes to the
+  captured frame and walks nothing (`interpreter/locals.rs`); and the running
+  activation the run loop holds (`Heap::top_activation`).
 - **Two handle types, not one tagged handle**
   (`r[vm.handle.activation-never-stored]`). `ActivationReference` names a live
   stack frame; `FrameReference` names a frame object and is the only
@@ -473,7 +525,7 @@ pub struct ActivationReference {
 (`r[vm.activation.reify-once]`): the first call allocates the frame object —
 receiver, `kind` and its operand, `current_class`, `program_counter`, the code
 id, and `home` when the activation is a closure's, with a field for every
-register of the activation's window but the header's thirteen words -- its
+register of the activation's window but the header's fourteen words -- its
 arguments, then its registers above the header
 (`Heap::frame_field_of_register`;
 `r[vm.activation.frame-object-full-register-file]`) -- all nil — marries it to
@@ -525,8 +577,8 @@ every activation it has ever made.
 word — structural, not a field anyone passes on, so no call site can forget
 it, at a block boundary or anywhere else — unless it returns to a suspended
 frame, which its continuation names (`Continuation::ReturnToSuspended`,
-"Suspending and resuming" below). `Heap::frame_sender_frame` answers either as a frame, the
-`sender` leaf's answer. A suspended frame's sender is its `sender` field, the
+"Suspending and resuming" below). `ScopeCursor::sender` answers either, and
+the `sender` leaf the frame of it. A suspended frame's sender is its `sender` field, the
 one place the runtime writes a sender into a frame. A dead frame's `sender` is
 `None`: Smalltalk's semantics for a returned context, and what Primordial Soup
 does on return (`zap->set_sender(nil)`) and lazily in `HasLivingFrame`; the
@@ -596,10 +648,14 @@ level it was entered at and which of its mixin's three bodies it runs
 on, whose metaclass's factory entry holds its body. A stack frame's kind
 is an `ActivationKind` (`types.rs`, `Heap::activation_kind`), which names
 a method by its selector alone and so holds no `Rc`: the flags word's
-kind tag says which kind, and the operand word holds its closure, class
-or selector. A frame object and an image hold a `FrameKind`, whose
-`Method` holds the `MixinMethod`; `reify` rebuilds it from the tag, the
-operand and the method the frame's code row recorded at the push. An
+kind tag says which kind, and the operand word holds its closure or its
+selector. A frame that runs for a class -- an initializer's, a factory's
+or a superclass clause's (`kind_tag::runs_for_its_current_class`) -- is
+named by its current class, read from that word and never from the
+operand, which repeats it for the collector alone ("The descriptions").
+A frame object and an image hold a `FrameKind`, whose `Method` holds the
+`MixinMethod`; `reify` makes it of what `activation_kind` answers and,
+for a method, of the one the frame's code row recorded at the push. An
 initializer activation must be
 able to name the code it is executing so that `program_counter` is interpretable, since the
 statement→program-counter table is reached through its kind. A stack frame
@@ -680,10 +736,9 @@ activation above it is suspended, then works from the top down. It copies
 every register into the frame, whatever `retains_registers` says, since the
 frame is now their only copy -- a sender's only below the header of the
 callee that lay on its slots, the rest nil, so that no frame holds a word of
-another's header, and nil for every register the frame does not read
-before it writes it, the set the collector's pre-pass nils before the
-program counter the frame stores (`CompiledCode::tainted_before`), which
-may hold a word a callee or a popped frame left -- writes the program
+another's header, and none the frame needs no more, by the question the
+collector's pre-pass asks at the program counter the frame stores
+([memory.md](memory.md), "What the collector traces") -- writes the program
 counter and the sender; moves the
 rest of the header into a side-table row; and sets the stack's top as a
 pop does. The slots the callee shared come back in both: the callee never
@@ -734,14 +789,13 @@ limit" below).
 
 **Everything that walks from an activation to its sender goes on into
 suspended frames** (`r[vm.activation.sender-walks-reach-suspended]`):
-`Heap::frame_sender_frame`, which the `sender` leaf answers and the kernel's
-handler search walks; the handler leaves, which read and write registers
-through `frame_local` and `frame_set_local` and the marker through
-`Heap::frame_unwind_marker`; the unwinder ("Unwinding" below); and the depth
-reserve's walks, which follow `interpreter::unwind`'s `WalkedActivation` --
-the live frames, then, past a frame that returns to a suspended frame, the
-suspended frames by their `sender`, reading a suspended `signal`'s error from
-its row (`Heap::frame_signalled_vm_error`). A reader of a live frame's own
+they follow `heap/walk.rs`'s `ScopeCursor` -- the live frames, then, past a
+frame that returns to a suspended frame, the suspended frames by their
+`sender`. So go the `sender` leaf and the kernel's handler search; the
+handler leaves, which read and write registers and read the marker through
+the cursor; the unwinder ("Unwinding" below); the debugger's; and the depth
+reserve's walks, reading a suspended `signal`'s error from its row
+(`Heap::frame_signalled_vm_error`). A reader of a live frame's own
 continuation looks through the wrapper (`Heap::activation_own_continuation`),
 and `activation_set_continuation` replaces only the continuation inside it, so
 a VM error's `signal` resumed above a suspended reserve still holds the
@@ -935,7 +989,7 @@ no stack frame moves (a rebuilt stack is read again, above); its
 `FeedbackBase`, a number, which `run` reads again from the frame after the
 safepoint, since a full collection that slides the inline caches' ranges
 rewrites it in the header ([dispatch.md](dispatch.md), "Code families"); and
-its `RegisterBase`, the word offset of its first register, which a move does
+its `RegisterBase`, the place of its first register, which a move does
 not touch — and the run's floor, a word offset on the stack. Every value
 the loop works on is read from a register or an operand when an
 instruction needs it and written back before
@@ -986,7 +1040,7 @@ signal; `ResolveFuture` when it calls a future's `resolve`, as a send; an
 since the forcing runs above it and the loop runs that instruction again; and
 every instruction that raises an error (`vm::raise`), since the raising
 activation stays on the stack below the error's `signal` while the handler
-runs, and a collection meanwhile nils its dead registers as of the instruction
+runs, and a collection meanwhile drops its dead registers as of the instruction
 its header stores ([memory.md](memory.md), "What the collector traces") -- as
 of an earlier send it would keep what that send's callee left in registers the
 frame wrote before it. The stretch adds one more, off the hot path: leaving
@@ -3141,12 +3195,19 @@ a padding of their own, two environment variables read at build time
 body, each a multiple of 16 up to 4,096): build a sets neither, build b
 `208` and `32`, build c `96` and `176`: the stubs' offsets (0, 208, 96) and
 the bodies' (the sum of the two paddings: 0, 240, 272) are pairwise
-distinct modulo 64, so the stubs and the bodies fall on other cache-line
-phases in each build (pinned by a test of `jit`) (`jit::ZONE_STUB_PADDING`; the first body starts at the
+distinct modulo 64 (pinned by a test of `jit`) (`jit::ZONE_STUB_PADDING`; the first body starts at the
 stubs' end plus the body padding after a compaction and in a replaced zone
-as well). Machine code identical byte for byte measured 2% to 17% apart by
-its place in the zone alone. A tree from before the paddings takes none,
-and a report says so. Before timing, check in a disassembly of a
+as well). The stubs so fall on another cache-line phase in each build; the
+bodies do not: a baseline body with data words begins and ends on a line
+(`macro_assembler::BODY_WORDS_ALIGNMENT`), which takes the padding up, so
+that the bodies of all three builds begin alike in their lines. Their higher
+address bits can differ and need not: 240 and 272 bytes can round up to the
+same line, as they do on the tree before the one stack, whose builds b and c
+begin the bodies of three programs at the same places modulo 2,048. Three
+builds that agree say nothing about a body's phase, and may be two placements.
+Machine code identical byte for byte measured 2% to 17% apart by its place
+in the zone alone. A tree from before the paddings takes none, and a report
+says so. Before timing, check in a disassembly of a
 build with debug information (`CARGO_PROFILE_RELEASE_DEBUG=limited`, the
 build's flags) that the three give `vm::run` three different layouts; if
 two coincide, take another alignment and say so. The runtime's data layout (which symbol ids,
@@ -6924,8 +6985,9 @@ fail on those two; it is the extended one that decides, since the other
 samples a single layout of the run loop.
 
 Not every gain is the frames'. `474b2993` and `1e8bffeb` changed
-`ns-memory`'s `prefix` and `accessible` -- one comparison to lend the
-committed prefix, its end kept in words -- and every object access in the
+`ns-memory`'s `prefix` and the access a stack word was read by -- one
+comparison to lend the committed prefix, its end kept in words -- and every
+object access in the
 object space goes through them as every stack word does; the measurement
 does not separate the two, and the allocation- and object-heavy programs
 (Towers, Storage, Permute, the `bench_new*` sources) are where the second
@@ -7305,7 +7367,7 @@ its slots left there, or what the stack held before the push
 ([compiler.md](compiler.md), "What a callee leaves", one pass over bitsets,
 bounded by the construct limits of "Limits" there). The decoder refuses image
 code that reads one (`r[bytecode.verify.leftovers]`), both lowerings check
-every body in a debug build, and every trace of the stack nils them in each
+every body in a debug build, and every trace of the stack drops them in each
 frame before it traces the frame's words
 (`r[vm.activation.dead-registers-nilled]`; `Heap::trace_stack`;
 [memory.md](memory.md), "What the collector traces"). That is what lets
@@ -7378,15 +7440,15 @@ stack, measured, with three builds a side:
 
 - **+7.9% against `78a17506`, builds separated, with a pre-pass of its
   own** before a linear trace of the stack: it walked the frames twice,
-  once to fill the sets not yet kept and once to nil, 10.1% of the run,
+  once to fill the sets not yet kept and once to write, 10.1% of the run,
   at about 8-10 ns a frame;
-- **+3.4% with one walk**, which nils a frame whose set is kept as it
+- **+3.4% with one walk**, which drops a frame whose set is kept as it
   meets it and defers the others, keeps the set it looked up last and
   skips a frame whose every writable word the window above it covers.
   What was left was the walk itself: a variant that only read each
-  frame's header words and nilled nothing measured the same;
-- **+0.05%, the builds overlapping, with the nilling folded into the
-  stack's trace** (`11f47914`), which nils each frame and then traces
+  frame's header words and dropped nothing measured the same;
+- **+0.05%, the builds overlapping, with the dropping folded into the
+  stack's trace** (`11f47914`), which drops each frame and then traces
   it, so that each frame's header lines are loaded once a trace. At 1,000
   and 10 frames the same probe is -0.5% and -1.0%.
 
@@ -8488,12 +8550,12 @@ The geometric mean over the twenty-three sources is -54.6% against
   build a side, where three iterations took 283 and 248.
 - **A lookup by a code address remembers the body it found** (`5ba66627`;
   `r[vm.machine.frame-names-body-by-code]`; "The code zone", the lookup by an
-  address inside the code). The step, initializer and own-slot leaves find
-  their calling body by the code's own address, which the return-address table
-  does not hold, so each searched the installed bodies; DeltaBlue made about
-  2.7 million such lookups a run and spent about a sixth of its time in the
-  search, which the twins lengthened. DeltaBlue is 12.6% faster than t15, and
-  CD, Json and DeltaBlueTon80 3.7% to 4.2%, by the same table.
+  address inside the code). A leaf that finds its calling body by the code's
+  own address, which the return-address table does not hold, searched the
+  installed bodies; DeltaBlue made about 2.7 million such lookups a run and
+  spent about a sixth of its time in the search, which the twins lengthened.
+  DeltaBlue is 12.6% faster than t15, and CD, Json and DeltaBlueTon80 3.7% to
+  4.2%, by the same table.
 - **A frame reifies only in its body's twin.** `bench_recursion`'s
   `fib:` runs lean on its Boolean path, 2.7% faster than t15, which paid
   the reifying prologue and the stored program counters there.
@@ -9086,19 +9148,17 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   of `55b4124c` that optimizes nothing (a budget of 2^50) runs DeltaBlue
   at 226 ms like `55b4124c`'s build a, against `master`'s 240, and
   Havlak at 1,152 ms against 1,134 and 1,176 -- about half of Havlak's
-  gain. Every leaf called from a frame machine code pushed asks
-  `materialize::leaf_frame` for the frame, which asks
-  `JitState::body_of` for its body. `body_of` and `upgraded` are inline
+  gain. A leaf that needs the body machine code called it from finds it
+  through `JitState::body_of`. `body_of` and `upgraded` are inline
   into every caller: answered through memory, their `Option<Installed>`
   is stored field by field -- the feedback base, `reifies`, `optimized`
   -- and loaded back as one word, which no store forwards, and `master`,
   where `body_of` is called, has a tenth of `bench_new2`'s samples on
-  the instruction after that load. The codegen gate holds `leaf_frame`
-  to calling neither ("Keeping the hot path in registers"). The compile
-  trigger every initializer invocation passes through
-  (`jit::after_compile_trigger`) tests inline whether a body waits for
-  its budget's pointing, which an out-of-line call with a frame of its
-  own would cost 0.7% of the samples and 1.2% more instructions. Measured by the processor's
+  the instruction after that load. The compile trigger every initializer
+  invocation passes through (`jit::after_compile_trigger`) tests inline
+  whether a body waits for its budget's pointing, which an out-of-line call
+  with a frame of its own would cost 0.7% of the samples and 1.2% more
+  instructions. Measured by the processor's
   counters over runs of two million instantiations, the three builds a
   side: `bench_new2` takes 17,085 to 17,316 million cycles against
   `master`'s 20,004 to 20,945, `bench_new` 10,112 to 10,304 against
@@ -9358,8 +9418,7 @@ builds apart. What each difference is:
   about +2.5% to about +1% over these steps, and the final measurement has it
   +0.8%, its builds overlapping; the samples still above `master`'s are spread
   over the exit and cell-refresh paths CD's churn runs
-  (`refresh_cells_entering_any`, `leaf_frame`, `resume_caller`), none above
-  0.2%.
+  (`refresh_cells_entering_any`, `resume_caller`), none above 0.2%.
 - **`bench_recursion`'s `fib:` is a quarter faster.** Stage 1's
   optimized `fib:` ran 0.9% slower than its baseline code, the depth
   count's chain its critical path ("What the optimizing tier's
@@ -9590,20 +9649,19 @@ difference is:
   for `bench_new`, in proportion to the leaf calls a run makes -- four an
   instantiation in the first two, three initializer leaves and an
   own-slot one, two in `bench_new`, the same number in both trees.
-  Every step, initializer and own-slot leaf writes its frame's view
+  Every step, initializer and own-slot leaf wrote its frame's view then,
   through `Heap::write_machine_frame`, which inlining had widened with
   the header of an inlined scope -- a generation minted, a guard recorded
-  from the receiver -- inlined into every leaf's way. That way is the one
-  it was before inlining again, and an inlined scope's header is written
-  out of line (`Heap::write_inlined_scope_frame`); that alone took the
-  excess to 0.8% and 0.9%, `bench_new` level. A leaf handed the code's
-  own address finds its body without probing the call returns, which
-  never hold such an address (`JitState::body_at_code_address`): 2.4%,
-  2.1% and 2.5% fewer instructions than `master`'s. The two rows above
-  are of that commit, `5df4c63f`, against `master` by the same
-  protocol, three builds a side and three rounds in a second sitting,
-  where `bench_new` measured -2.0%; a first sitting put the three at
-  -0.4%, -1.0% and -2.5%. Against `eecf6470`, the commit before it,
+  from the receiver -- inlined into every leaf's way. Writing an inlined
+  scope's header out of line (`Heap::write_inlined_scope_frame`) alone
+  took the excess to 0.8% and 0.9%, `bench_new` level. Such a leaf writes no
+  frame and is handed its operands. A leaf handed the code's own address finds
+  its body without probing the call returns, which never hold such an address
+  (`JitState::body_at_code_address`): 2.4%, 2.1% and 2.5% fewer instructions
+  than `master`'s. The two rows above are of that commit, `5df4c63f`, against
+  `master` by the same protocol, three builds a side and three rounds in a
+  second sitting, where `bench_new` measured -2.0%; a first sitting put the
+  three at -0.4%, -1.0% and -2.5%. Against `eecf6470`, the commit before it,
   measured beside both, they ran 1.7% to 3.4% faster, separated in both
   sittings, and the twenty-seven sources' geometric mean moved -0.03% and
   -0.65%.
@@ -10083,7 +10141,7 @@ build a unless said otherwise:
   materialization then did again. It also cleared every materialized
   frame of shadow marks, baseline frames included, which hold none in
   a register they read before writing it -- a mark a popped frame left
-  is dead, nilled by the collector's pre-pass and by a divorce's copy. A
+  is dead, dropped by the collector's pre-pass and by a divorce's copy. A
   run that signals exits through many baseline frames: about 3,800
   walks over 57,000 frames per run. The walk now finds each frame's
   call once and hands it on (`JitState::return_call`), and clears only
@@ -10292,17 +10350,11 @@ median of eight averages, which are the ones that compile, and the
 stage is arranged so that a program computing no `Float` pays nothing
 there:
 
-- A leaf call's bound on the native stack for
-  `native_stack::machine_word` is the stack pointer machine code stores
-  at every leaf call anyway (`ns_memory::LEAF_STACK_POINTER_WORD`;
-  memory.md, "The memory layer"), so the leaf shim stores nothing of
-  its own at the iteration's 32,000 leaf calls.
 - The builder records whether it made a node that may define a
   `Float64` (`Graph::float_candidates`). A graph without one is left as
   built without a walk of its nodes or values, its blocks hold no step
-  starts, and emission neither looks up a trap's raw stores nor scans a
-  point for raw slots ("Numbers", "A copy computing no `Float` pays
-  nothing for the representations").
+  starts, and emission scans no point for raw slots ("Numbers", "A copy
+  computing no `Float` pays nothing for the representations").
 
 A temporary harness compiled DeltaBlueTon80's nine copies 300 times
 each, on both sides in one sitting, the passes timed; each cell is the
@@ -10823,12 +10875,12 @@ below it, so a chain of them descends the lexical nesting — and blocks nest at
 most 128 deep, the parser's ceiling in source and the decoder's, derived from
 it, in an artifact ([image-format.md](image-format.md), "Verification"). So the
 stack holds at most 129 × (L + `DEPTH_RESERVE`) frames, the reserve below
-included, 13.0 million, whose headers alone take about 1.36 GB
-(`frame_header::COUNT`, 13 words, 104 bytes, each, in every build), before
+included, 13.0 million, whose headers alone take about 1.46 GB
+(`frame_header::COUNT`, 14 words, 112 bytes, each, in every build), before
 their registers, a suspended activation's frame object counted in its frame's
 place; while the debugger evaluates an expression at a stop, at most
 129 × (L + 2 × `DEPTH_RESERVE` + `EVALUATION_DEPTH_RESERVE`), 13.3 million
-frames, about 1.38 GB of headers ("Inside an evaluation" below); the
+frames, about 1.49 GB of headers ("Inside an evaluation" below); the
 reservation the frames lie in is the net beneath L (below). Only
 code that carries `SendInlinable` gets there — the reference lowering's, or an
 artifact's — recursing through 128 nested control-flow blocks at every level;
@@ -10892,8 +10944,8 @@ could only end the run as L, uncatchable and under the wrong name.
   above it is the error's `signal`, marked by
   `Continuation::VmErrorSignalled`, or the kernel's `doesNotUnderstand:`
   (`Mutator::holds_the_depth_reserve`): above a married frame
-  `Heap::activation_above`, above a suspended one the activation a walk down
-  from the top finds returning to it (`WalkedActivation`, "Suspending and
+  `ScopeCursor::above`, above a suspended one the activation a walk down
+  from the top finds returning to it (`ScopeCursor`, "Suspending and
   resuming" above). A frame and not a stack offset: a
   frame is divorced on its activation's pop and married to nothing again,
   where an offset is reused, and a later signal at the same offset — possibly
@@ -10924,10 +10976,8 @@ could only end the run as L, uncatchable and under the wrong name.
   most at L + `DEPTH_RESERVE`, the program's own reserve held at the
   stop, so the stack holds at most L + 2 × `DEPTH_RESERVE` +
   `EVALUATION_DEPTH_RESERVE` counted activations. The native stack's
-  need (`jit::NATIVE_STACK_NEED`) does not grow: a stop is a safepoint,
-  where no compiled frame keeps a return address, and the evaluation's
-  compiled frames nest above its base no deeper than L and its reserve
-  allow.
+  need (`jit::NATIVE_STACK_NEED`) does not grow with them: compiled
+  frames take none of it.
 - **What an overrun ends with.** A push past the reserve answers
   `Signal::Terminate`, so the run ends at once and uncatchably, running the
   pending `ensure:` blocks on the way, with the error
@@ -11098,9 +11148,7 @@ lowerings and in every tier, which the depth-limit goldens that count
 alike pin; a byte bound would give that up and need machine code to
 check the native stack pointer instead. A program that needs a deeper
 recursion than L has L raised, not the model changed; what bounds L is
-the native stack an entry into machine code needs, a return address's
-slot an activation, eight bytes on x64 and sixteen on AArch64
-(`jit::NATIVE_STACK_NEED`).
+the activation stack's reservation, on which every frame lies.
 
 ### No re-entry from Rust
 
@@ -11468,7 +11516,24 @@ variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
 
-Open: [issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
+**Rejected too: a second copy of the body in the bytecode** (decided with the
+user on 2026-12-24), entered where the fallback runs, which reads and writes the
+variables in a vector to the body's end. It would leave the common path free as
+well, and no fallback closure would name a register. Measured on programs that
+never take a fallback, a prototype against `269ea29a`, three builds a side, nine
+rounds: running code is level, but the benchmarks' bytecode grows by 25 %, their
+baseline code by 28 %, the baseline's compile time by 29 % and the optimizer's
+by 16 %; the first iteration of Json takes 14 % longer and that of Richards 11 %,
+and a whole process about 1 ms. By reference such a program pays nothing.
+Optimized code whose values have free slots needs the two ways apart from the
+making on, which the optimizer does in its graph and only for a body whose
+fallback ran; that is not built ([issue
+444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
+its plan's Task 24a).
+
+Open: [issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
+nested inlined conditionals compile to code that doubles with each level;
+[issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
 a fallback closure reloads its scope's indirection vector on every
 access.
 
@@ -11506,7 +11571,7 @@ through the next turn's condition and body -- a `WeakArray` element the
 reference lowering clears surviving a collection
 (`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`,
 `goldens/library/weak/a_loop_keeps_no_turns_temporaries_into_the_next.ns`).
-No instruction nils them. The body records, for each lowering of the
+No instruction clears them. The body records, for each lowering of the
 block, the stretch of instructions over which its registers live
 (`CompiledCode::inlined_lifetimes`; `r[bytecode.register.inlined-lifetimes]`):
 from the writes that start the evaluation afresh to where the inlined
@@ -11518,22 +11583,22 @@ is no Boolean, the one `Move` of that value out of the condition's
 registers, so that the signal and its handlers keep no temporary
 (`close_inlined_evaluations`). Outside every stretch of theirs a block's
 registers are dead, as a callee's leftovers are: the set the collector's
-pre-pass nils at a frame's program counter holds them
+pre-pass drops at a frame's program counter holds them
 (`bytecode::leftovers::with_ended_temporaries`, `Heap::trace_stack`), and
 every other reader of a frame's interpreted registers -- a frame
 object's copy, a suspension, the debugger, which shows such a temporary
 as unavailable -- reads that same set. The optimizing tier's snapshot
-does not (`snapshot::tainted_before_each`): the allocation's check holds
+leaves the stretches out (`Ended::LeftOut`): the allocation's check holds
 every edge's frame words to the dead set at the successor's top, and a
 stretch, which ends where its evaluation's value was read rather than
 where control flow leaves the registers unread, can name a register dead
-at a jump and not where it lands; with the leftover analysis alone the
+at a jump and not where it lands; without them the
 optimized code may write such a register's last value back at an
-interrupt point, and the pre-pass nils it at the next collection, the
+interrupt point, and the pre-pass drops it at the next collection, the
 frame being the interpreter's word for word there. What a frame keeps
 for a poll's entry to read back (`metadata::kept_at`) leaves such a
-register out, and the replay of the entry takes its word as the `nil`
-the pre-pass stored, so a frame switched into the copy or gone back in
+register out, and the replay of the entry takes its word as holding
+nothing, so a frame switched into the copy or gone back in
 after a collection at the poll reads none of them. A frame's program counter is the
 instruction it runs next, or the send or signal it stopped at, and a
 machine frame is the interpreter's word for word wherever the collector
@@ -11541,10 +11606,10 @@ sees it, so one stretch rule serves the interpreter, baseline and
 optimized code alike. The stretches cost nothing at run time, where a
 nil at each evaluation's end would be a store per register at every
 conditional's join and every turn of a loop, and the dead set is computed
-once per program counter (`TaintedSets`). The leftover analysis holds every body to them, a debug build's
+once per program counter and question (`RegisterSets`). The leftover analysis holds every body to them, a debug build's
 compiled ones and every decoded one (`bytecode::leftovers::check`): no
 instruction reads such a block's register where the pre-pass may have
-nilled it ([compiler.md](compiler.md), "Control-flow inlining").
+dropped it ([compiler.md](compiler.md), "Control-flow inlining").
 
 ### Splitting a block at its fallback paths
 
@@ -12060,14 +12125,36 @@ had, which a JIT tier will reach the same way.
 only `Heap` can mint: `Heap::activation_register_base(activation)` computes an
 activation's window start once per switch, and `Heap::register(base, index)`
 and `Heap::set_register(base, index, value)` reach the frame stack's words
-with one index and one bounds check. It is an index, not a pointer: it
-survives the stack's reservation committing more and a move, which touches no
-register window, and so it sits in `FrameRegisters` across a safepoint. It
+with one subtraction and one bounds check. The stack grows downwards, so
+what it holds is the complement of register 0's position, the place in
+words from position 0, read as a signed number, from which
+register *n*'s place is `n` less: one number both the check and the
+processor's scaled addressing take (`Reservation::suffix_word_at`). Held as
+the position itself, each access complemented the sum after its check, and
+the interpreter ran the programs below 1% to 6% slower than on a stack
+growing upwards; the place, with the header of a send's callee addressed
+from its own start (`Reservation::suffix_split_mut`), leaves them within
+about 2% (measured 2026-12-24, `NS_NEXT_NO_JIT=1`, three builds a side, an
+interim measurement: `bench_recursion.ns` -0.1%, `bench_loop.ns` -1.3%,
+Richards +1.0%, DeltaBlue +0.9%, `bench_while.ns` +2.0%, `bench_signal.ns`
++2.2%). Compiled code, which addresses either way in one instruction and
+whose prologue lost three to four, ran between 8.8% faster
+(`bench_running_maximum.ns`) and 3.9% slower (`bench_recursion.ns`), the
+builds separated for the worse only on `bench_signal.ns` (+2.2%), whose
+cause was not looked for. A register stored in the eight-byte form as
+`255 - n`, as Strongtalk stores it, saves the loop one operation an access and
+still ran 25 programs 1.1% slower in the mean, so the form holds `n`
+(measured 2026-12-26;
+[issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md) has
+the figures and what a generated interpreter would gain by it). The base is no
+pointer: it survives the stack's
+reservation committing more and a move, which touches no register window,
+and so it sits in `FrameRegisters` across a safepoint. It
 carries the danger an `ActivationReference` does
 (`r[vm.handle.activation-never-stored]`) -- once its activation is popped, the
 next one at that depth reuses the window -- so in a debug build it carries its
 activation and every access checks the activation's generation, as
-`check_activation` does; in a release build it is a `u32`, which a
+`check_activation` does; in a release build it is one word, which a
 release-build test pins. `LoadOuterLocal`, `StoreOuterLocal`, the indirection
 vectors and married frames are unchanged: a married frame's registers are its
 stack frame's words, so a write through the base is the write it always was.
@@ -12468,6 +12555,12 @@ Four rules keep the path in registers, and a gate holds them.
   the out-of-line pieces of the loop, `vm::place_arguments` and
   `vm::run_wide`, are `#[inline(never)]`, since inlined they cost
   `vm::run` its registers ("What contiguous arguments moved").
+  The copy of the registers a returning frame retains for its blocks,
+  `Heap::copy_retained_registers`, is `#[inline(never)]` without
+  `#[cold]`: a method whose block assigns one of its variables comes
+  there at each return, but every other return passes only the pop, whose
+  code and stack frame the copy's lookup of what to keep would more than
+  double.
 - **The leaf dispatcher carries no heavy leaf.** Every leaf enters
   `builtins::execute`, and under Windows' calling convention a function
   saves and restores each of `xmm6`..`xmm15` it touches, so the
@@ -12487,8 +12580,7 @@ Four rules keep the path in registers, and a gate holds them.
   `push_initializer_placed`, `Heap::pop_activation`, `vm::finish`,
   `vm::resume_caller`, `Mutator::resume`, `vm::place_arguments`,
   `vm::unwind`, `Step`'s drop glue and `builtins::execute`, and of the
-  leaves machine code calls, `materialize::leaf_frame`,
-  `materialize::inlined_leaf_frame` and the twenty plain leaves of
+  leaves machine code calls, the twenty-two plain ones of
   `jit::leaves::table`, held together under their one name -- to a
   budget of instructions and one of sixteen- or 32-byte stack loads over
   earlier narrower stores, each the count at the time with a headroom of
@@ -12499,12 +12591,10 @@ Four rules keep the path in registers, and a gate holds them.
   flow, so it counts candidate sites, cold ones among them; what it
   catches is a jump in their number. A stall whose narrow stores lie in
   a callee it cannot see, so a function may also be held to never
-  calling a named callee: `materialize::leaf_frame`, which every leaf a
-  compiled frame calls passes through, calls neither `JitState::body_of`
-  nor `upgraded`, both `#[inline(always)]`, since through memory their
-  `Option<Installed>` -- written field by field, read back as one word
-  -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
-  tier's foundation moved").
+  calling a named callee: the plain leaves call neither `leaves::step`,
+  `leaves::forcing`, `leaves::mirror` nor `leaves::make_future`, nor the
+  inline caches' decisions, each kept inline in the one leaf that runs it
+  (`xtask/src/codegen.rs`, `never_calls`).
 
 Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
 three values of the send, push and return path cross by value through
@@ -12615,7 +12705,7 @@ much history a tail call keeps is undecided.
 measured in two stages.** The first makes a send's arguments contiguous slots
 or consecutive sources, read in place through an argument window, the argument
 buffer gone ("What contiguous arguments moved"). The second overlaps the
-windows: the header 13 words in every build, its numbers left out of the
+windows: the header one size in every build, its numbers left out of the
 register numbering, a send's own callee laid on its caller's slots -- the
 caller's outgoing argument registers *are* the callee's first registers, so
 its arguments are copied into no window of the callee's -- the pop restoring
@@ -12628,7 +12718,7 @@ register, and of an outer load or store into another frame's scratch
 (`r[bytecode.verify.outer-locals]`; [image-format.md](image-format.md),
 "Verification"). Neither a push nor a pop writes a scratch register
 (`r[vm.activation.top-at-window-end]`); the leftover analysis decides what the
-collector nils instead ("What the leftover analysis moved"). The second stage
+collector drops instead ("What the leftover analysis moved"). The second stage
 costs nothing on the geometric mean against the first ("What overlapping
 windows moved").
 
@@ -12688,7 +12778,7 @@ its registers:
 
 ```
 caller   ... live registers | slot 0 .. slot argc-1 | dead above
-callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) ..
+callee                      | r0 .. r(argc-1)       | header (14) | r(argc+14) ..
 ```
 
 - **The callee's register numbering skips the header**: registers `0 ..
@@ -12698,7 +12788,7 @@ callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) .
   "Registers"). Every register is still `base + r`, one addition and no
   branch on an args/temps split; the header sits at `base + argc`, and an
   `ActivationReference` is its offset.
-- **The header is 13 words in every build**
+- **The header is 14 words in every build**
   (`r[vm.activation.header-one-size]`): the debug build's generation rides
   in the flags word, whose argument count is 16 bits -- 8 + 16 + 2 + 31
   bits, inside 61.
@@ -12742,17 +12832,17 @@ callee                      | r0 .. r(argc-1)       | header (13) | r(argc+13) .
 - **A pop restores the top it was pushed at**
   (`r[vm.activation.top-at-window-end]`), not the callee's offset: the
   caller's window end, or past it where the caller lies on a longer frame's
-  slots. Every trace of the stack nils each register a
+  slots. Every trace of the stack drops each register a
   frame does not read before it writes it
   (`r[vm.activation.dead-registers-nilled]`; `Heap::trace_stack`;
   [memory.md](memory.md), "What the collector traces"; "What the leftover
   analysis moved"). A debug build writes a poison word no value can be into
   both, and refuses an instruction's read of it ("Representation" above).
   Suspending a sender copies its registers below its callee's header only and
-  leaves the rest nil, so a frame object holds no stale header word, and nils
-  every register the trace would. A frame object and an image record hold the
+  leaves the rest nil, so a frame object holds no stale header word, and takes
+  no register the trace would drop. A frame object and an image record hold the
   registers without the header's numbers: register `r` is field `r` below the
-  argument count and field `r - 13` above the header, and a number the header
+  argument count and field `r - 14` above the header, and a number the header
   takes has no field (`Heap::frame_field_of_register`), so a frame of a body
   past the register ceiling whose arguments leave no number above the header
   holds its arguments alone, and an image carrying one decodes.
@@ -12839,9 +12929,9 @@ Each step gets its own design when it comes up.
   skipped but kept"), and the decoder refuses every frame not marked
   uncontinuable ([image-format.md](image-format.md), "Suspend
   and resume").
-  **7a**, frames as words with a fixed header, every word tagged, so no
-  stack map is needed, as in Cog, Strongtalk and Primordial Soup, is
-  built ("Representation" above): one contiguous reservation of
+  **7a**, frames as words with a fixed header, every word but the return
+  address tagged, so no stack map is needed, as in Cog, Strongtalk and
+  Primordial Soup, is built ("Representation" above): one contiguous reservation of
   `ns-memory` holds them, as HotSpot's, V8's and Strongtalk's native
   stacks are contiguous, with the depth limit kept as the bound the
   goldens pin and a byte bound added only as a net ("The depth limit").
@@ -12858,7 +12948,7 @@ Each step gets its own design when it comes up.
   twenty-four programs ("What contiguous arguments moved"), the second
   level with the first on the geometric mean ("What overlapping windows
   moved"), neither a push nor a pop writing a scratch register since the
-  leftover analysis decides what the collector nils ("What the leftover
+  leftover analysis decides what the collector drops ("What the leftover
   analysis moved"). **7c** is written: the deoptimization contract and
   the protocol between interpreted and compiled frames, "The
   deoptimization contract" below, which steps 8 and 9 build to.
@@ -12955,7 +13045,7 @@ section are to the generated C under
 
 - **On the activation stack, at the interpreter's positions.** A compiled
   frame occupies the layout "Representation" above describes -- its
-  arguments, the thirteen header places, then its registers -- and
+  arguments, the fourteen header places, then its registers -- and
   baseline code numbers its registers as the interpreter does, so that a
   baseline frame and an interpreted one differ only in which code
   resumes them. The header word that tells them apart is a bit in the
@@ -12983,19 +13073,16 @@ section are to the generated C under
   send, as HotSpot and V8 spill every live value across a call -- but for
   an unboxed float of optimized code, which is stored raw into its code's
   raw area (below).
-- **The return addresses are on the native stack** of the thread that
-  runs the interpreter, on which compiled code calls and returns with the
-  processor's `call` and `ret`, so a return is predicted by the return
-  stack buffer. They are not on the activation stack because it grows
-  upwards and a native call needs a stack that grows downwards; they are
-  on the thread's own stack rather than a reservation of their own so
-  that a call into Rust needs no switch of stacks, as HotSpot's and V8's
-  need none ("The baseline JIT", "The native stack carries the
-  return addresses"). It holds only the return addresses of the
-  compiled frames above the run loop's latest entry into machine code,
-  and the frame's own base register addresses the activation stack;
-  an optimized frame that keeps a `Float64` across an interrupt point
-  has its raw area below its return address (below).
+- **The return address lies in the frame**, as its header's first word,
+  right past the last argument, where x64's `call` writes it: the
+  processor's stack pointer stands in the activation stack while
+  compiled code runs, so a call and its return are the processor's
+  `call` and `ret` and a return is predicted by the return stack buffer.
+  The word is raw, and every reader of the stack's tagged words passes
+  it over by its place. A call into Rust runs on the thread's own stack
+  ("The return addresses lie in the frames"). An optimized frame that
+  keeps a `Float64` across an interrupt point has its raw area past its
+  registers (below).
 - **Machine code holds no handle** (`r[vm.machine.code-holds-no-handle]`),
   as compiled code holds none today
   ([compiler.md](compiler.md), "Readers of compiled code take the
@@ -13004,7 +13091,7 @@ section are to the generated C under
 - **An inlined scope lies at the interpreter's position**
   (`r[vm.machine.optimized-frame-is-interpreters]`; decided with
   the user on 2026-11-07): where the interpreter would push its
-  activation, on its sender's argument slots, its thirteen header
+  activation, on its sender's argument slots, its fourteen header
   places between its arguments and its other registers, so that its
   register `r` is the physical frame's register `offset + r`, `offset`
   its sender's plus the send's `argument_base`. At every interrupt
@@ -13018,26 +13105,28 @@ section are to the generated C under
   every other header word of each inlined scope, so that nothing is
   rebuilt, copied or deoptimized lazily ("Inlining", "Inlined scopes in
   the frame").
-- **Optimized code may declare a raw area** on the native stack, below
-  its return address, a number of words fixed per code -- not per
-  program counter -- that its prologue reserves and its epilogue gives
-  back (decided with the user on 2026-12-07, built with stage 5 on
-  2026-12-08; `r[vm.machine.raw-area]`).
+- **Optimized code may have a raw area** in its frame, past every
+  register of the frame and of its inlined scopes, a number of words
+  fixed per code -- not per program counter (decided with the user on
+  2026-12-07, built with stage 5 on 2026-12-08;
+  `r[vm.machine.raw-area]`).
   An unboxed float then lives across a send without being tagged or
   boxed; with only tagged spills, a float outside the `SmallFloat64`
   range kept across a call in a hot loop would allocate a box on every
-  iteration. No observer reads the native stack -- the collector, the
-  leftover pre-pass, the debug poison, the debugger, a reification and
-  a divorce read the activation stack alone -- so none of them changes;
-  the exit's walk of the return addresses, which runs while the native
-  stack stands, reads each raw area and writes its values into their
-  frame words ("Numbers", under "The optimizing JIT"). The activation
-  stack has no room for it: a send's callee lies on its sending scope's
-  argument slots and covers every word above them. Maglev spills its
-  untagged values to the machine stack beside its tagged ones
-  (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its
-  oop maps. Baseline code declares none, and optimized code one only
-  where a `Float64` lives across an interrupt point.
+  iteration. A send's callee lies on its sending scope's argument slots
+  and covers every word above them, so code with a raw area lays every
+  callee past the area instead, its arguments copied there
+  (`FrameLayout::callee_past_the_raw_area`). The callee's caller word
+  then names a top before the callee's start, a negative distance
+  (`frames::caller_link_word`), and the collector, which finds a frame's
+  end by its body and its start by its header, passes the words between
+  over (`Heap::trace_stack`); the exit's walk reads the
+  area and writes its values into their frame words ("Numbers", under
+  "The optimizing JIT"). Maglev spills its untagged values to the machine
+  stack beside its tagged ones (`maglev/maglev-regalloc.cc:222-256`),
+  HotSpot its raw ones through its oop maps. Baseline code has none, and
+  optimized code one only where a `Float64` lives across an interrupt
+  point.
 
 ### The exit materializes
 
@@ -13048,8 +13137,8 @@ request, sends to a body that has no machine code, meets a continuation
 other than `Deliver`, unwinds what it cannot cut itself ("Non-local
 return and unwinding" below), raises an error, or calls a leaf that
 reads or writes another activation. Before it leaves, the exit walks the
-return addresses on the native stack down to the run loop's entry and writes
-each compiled frame's header but the two words its call wrote: its code, its program counter, its
+compiled frames from the innermost down to the stretch's entry frame and
+writes each compiled frame's header but the two words its call wrote: its code, its program counter, its
 caller word, its flags with the compiled bit, its continuation (`Deliver`),
 its feedback base, for code that addresses no own slot its guard
 (none) and entered level (`UNREGISTERED`), as the push records them --
@@ -13061,15 +13150,30 @@ instructions may have recorded a guard since, so the walk leaves them
 ("Own slots in machine code", under "The baseline JIT's foundation"
 below) -- and its reified word, nil unless the frame reified
 itself, whose reification wrote it then ("Returns" below). Everything it writes is derived: a return
-address names a call site, the call site its code and program counter,
-and a callee's frame lies at a fixed offset of its caller's, the call
-site's, so the caller word follows. Each compiled frame's registers hold
+address names a call site, the call site its code and program counter
+and where it lays its callee, so that the callee's register 0 and the
+call give the caller's (`materialize::caller_of`, the one place that knows
+a caller's position), and the caller word follows. A callee lies on its
+send's argument slots, counted from the register 0 of the scope that sends
+-- in an inlined scope that scope's window in the physical frame --, a
+block entered through a closure stub past the arguments besides, a passed
+level's initializer on the slots though it takes no argument. The walk
+begins at the frame register an exit hands over, which the exiting code
+moves back from an inlined scope's register 0 to its frame's own, and which
+a refused call leaves where the callee would lie; it ends at the frame
+whose register 0 the entry gave the frame register (the block's
+`RegisterBase`; `materialize::entry_registers`). Each frame's return
+address it reads from the frame's own header, whose place its register 0
+and its body's argument count give, and a frame's raw area where its
+code's layout says it lies. Each compiled frame's registers hold
 by then every value an observer can need, spilled at its send. In an
 optimized frame the walk writes, beside, the whole header of every
 inlined scope the interrupt point's metadata names, and makes the
 blocks the compile eliminated that the point finds live ("Inlining",
 "The exit that writes the scopes"). The exit
-then resets the native stack to where the run loop entered machine code.
+then writes 0 over the return address of every frame it leaves to the
+interpreter, and the exit stub gives the thread's stack back as the entry
+found it.
 
 From the exit on, **every frame on the activation stack reads as an
 interpreted frame**, word for word: a baseline frame as it lies, an
@@ -13105,10 +13209,24 @@ sees.
   frame tests it, and every other return tests nothing. The continuation
   word and the reified word are read only on the loop's path, as
   `vm::finish` reads them today.
-- **Compiled code creates no fallback closure**
-  (`r[vm.machine.no-fallback-closure]`), as Cog converts its frame at
-  `mustBeBoolean` (`cointerp.c:22380-22400`) for an inlined conditional
-  whose receiver is not a Boolean.
+- **A fallback closure is the one the interpreter would make**
+  (`r[vm.machine.fallback-closure-as-interpreter]`): an inlined
+  conditional whose receiver is not a Boolean traps out of optimized code
+  that speculates where its fallback path never ran, as Cog converts its
+  frame at `mustBeBoolean` (`cointerp.c:22380-22400`). Elsewhere optimized
+  code eliminates a block that does not escape the compile, as any other
+  ("Blocks with their home"): an exit that finds it live makes it. One
+  that escapes is made over the frame of the body's own scope in the
+  body's twin, into which lean code and a copy transfer the frame, or in
+  the copy's optimized twin, or by the interpreter where a block the
+  compile eliminated is live or may have marked the frame. In an inlined scope
+  optimized code leaves at the `MakeClosure` and the interpreter makes it over
+  the activation the exit wrote: the plan sends the callee of every other
+  scope that would create a block, but does not count a fallback path
+  (`Planner::creates_a_block`). A block that reads its home's registers by
+  reference marks the home's frame to retain them, an eliminated one by a
+  store in the code (`Node::NoteRetained`), and the frame's divorce copies
+  them out.
 
 ### Safepoints and the depth limit
 
@@ -13236,18 +13354,19 @@ sees.
   (`CodeGenerator::updateDebuggingInfo`, `compiler/codeGenerator.cpp:782-787`),
   Cog its pc map at every call's return address. At each, a chain of
   scope descriptions, innermost first (`optimizing::metadata`'s
-  `InterruptPoint` and `ScopeAtPoint`), each giving its code id, its
+  `InterruptPoint` and `ScopeAtPoint`, described for the exit by
+  `optimizing::description`), each giving its code id, its
   program counter, which of the two ways it resumes, its offset in the
   physical frame, and for every register of its body the leftover
   analysis does not taint where its value is: its frame word, or an
   eliminated block to make (`allocate::Location`); a register the
-  analysis taints is dead and becomes nil, the same deadness as the
+  analysis taints is dead and is dropped, the same deadness as the
   leftover analysis's ([compiler.md](compiler.md), "What a callee
   leaves"). The receiver and current class of an inlined scope are
   frame words too, written back like registers, and every other header
   word the exit writes from the scope's code and the call it is inlined
   at. Strongtalk's `NameDesc` kinds are the model (`code/nameDesc.hpp`);
-  a value it cannot recover becomes nil too (`runtime/vframe.cpp:525-529`).
+  a value it cannot recover becomes nil there (`runtime/vframe.cpp:525-529`).
   An unboxed `Float64` held outside its frame word across an interrupt
   point is described as a raw value in a float register or a raw slot,
   and the exit boxes it into its frame words, reusing the value's
@@ -13294,9 +13413,9 @@ sees.
   an exit**, which writes it as an activation, and its frame goes on in
   baseline code -- the debugger, a stack trace, an activation mirror;
   every write to an activation, a restart and a forced return likewise.
-  A leaf that reads its own frame inside an inlined scope reads the
-  scope's activation as the interpreter's (`jit/materialize.rs`,
-  `inlined_leaf_frame`). Reading one through its metadata without leaving the
+  A leaf is handed the values it works on and reads no activation
+  (`r[vm.machine.leaf-contract]`), inside an inlined scope or outside.
+  Reading an inlined activation through its metadata without leaving the
   code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
   stays open to the debugger.
 
@@ -13415,7 +13534,7 @@ The shape was decided with the road step's design (2026-11-04 and
   Cranelift, which knows stack maps but no deoptimization point -- every
   guard would pass every live value to a cold block -- and whose calling
   convention and frames cannot express the activation stack, the cells
-  and the return addresses on the native stack; `regalloc2` behind the
+  and the return addresses beside them; `regalloc2` behind the
   same interface stays possible if a measurement shows linear scan
   limits the peak.
 
@@ -13483,11 +13602,24 @@ body (`Snapshot::take`): its instructions as `SnapshotInstruction`s --
 `Instruction` with `MakeClosure`'s `Rc` payloads replaced by the block's code
 id and its parameter count -- its `BodyFacts`, the plain numbers the templates
 read off a `CompiledCode` (`sends::prologue` and `sends::call_slots_of` take
-them, the baseline's arms as much as the optimizer's), the registers the
-leftover analysis taints before each instruction (`tainted_before`), and for
+them, the baseline's arms as much as the optimizer's), the registers a
+frame stopped at each instruction needs no more, before it and in its send
+(`DeadSets`; [compiler.md](compiler.md), "What a body still needs"), and for
 each `IntegerBinary` whether its fallback send's site has cached `Float`
 receivers and no other (`fallback_taken`). The snapshot holds no handle
 (`r[vm.machine.snapshot-holds-no-handle]`) and is `Send`.
+
+A compile snapshots every body it may inline, and the next compile the same
+ones again, so a body keeps its dead registers once a snapshot found them
+(`JitSlot::kept_dead_sets`, `snapshot::dead_sets_of`): they follow from its
+instructions and from whether every variable is kept, which is kept with
+them. What the bodies of a heap keep is counted in the room its kept answers
+have (`leftovers::KeptSets::keep_dead_sets`; [memory.md](memory.md), "What
+the collector traces"), and a body keeps them only while there is room and
+only up to `KEPT_RANGES_AN_INSTRUCTION` ranges an instruction; one that keeps
+none is described alike, its registers found afresh at every compile. A
+compile counts them against what it may hold (`RangesLeft`) whether they were
+kept or found.
 
 **Here the feedback is read as layout**
 (`r[vm.machine.feedback-decides-layout]`), and as each site's executed
@@ -13578,32 +13710,55 @@ any number of live taggings and `Float64`s compiles.
 
 A binding is **dirty** from the node that makes it until its value is
 stored into the register's frame word, and **no store is left out**:
-before every interrupt point -- every frame node, every back edge's poll,
-the poll's stores on its cold path alone -- every dirty binding is
-written back (`DirtyPoint`), and where control meets and a register's
-binding does not carry on, it is written back on its way in, unless the
-leftover analysis taints the register there (`Binding::STALE`). So at
-every interrupt point the frame is the interpreter's word for word
+before every interrupt point but a trap -- every frame node, every back
+edge's poll, the poll's stores on its cold path alone -- every dirty
+binding is written back (`DirtyPoint`), and where control meets and a
+register's binding does not carry on, it is written back on its way in,
+unless the frame no longer needs the register there (`Binding::STALE`).
+A trap stores nothing, and its description names the machine register
+instead (`DirtyPoint::left_in_registers`), since nothing reads the frame
+before the exit rebuilds it. So at every other interrupt point the frame
+is the interpreter's word for word
 (`r[vm.machine.optimized-frame-is-interpreters]`), and
 what the collector traces is what baseline code would have left: a store
 left out would keep an object alive that a `WeakArray` shows gone
 (CLAUDE.md, "A register a frame does not read before it writes it is
 dead…").
 
+**A block that reads its frame by reference splits the dead set.** Which
+registers a frame needs depends on whether it made such a block
+(`r[runtime.memory.variable-lifetime]`), which the code cannot know at every
+point. So the snapshot carries two sets where a body can make one: `dead`,
+taking every such block as made, which says where a value is owed to the
+frame word, and `nilled`, taking none as made, which says what the
+collector's pre-pass may drop and a poll's entry must therefore not read
+back (`metadata::kept_at`) -- but for a value no code reads on, whose word it
+takes as it stands, dropped or not (`PollSource::Retained`), so that a store
+at the merge writes the same word again. Where two activations of the chain
+keep such a word for blocks of their own, one of them may have dropped its
+word at the poll's collection while the other holds the object, so that no
+word stands for the value and the poll has no entry; and an exit takes a
+dropped word for no `Float64`'s shadow. A word in between is written as the
+interpreter writes it and read by the block alone. The frame's
+`retains_registers` flag
+tells the collector which form holds, so optimized code sets it where the
+interpreter would even if the compile eliminated the block
+(`Node::NoteRetained`), and an exit carries it into the frame it leaves.
+
 The **metadata** records, for each interrupt point, its program
 counter, whether a frame stopped there resumes by delivering a send's
 value or by running the instruction again (`Resumes`), and where the
-value of each register the leftover analysis does not taint is --
+value of each register the frame still needs is --
 always its frame word, or a block the compile eliminated ("Inlining").
 A debug build verifies the allocation
 against it (`metadata::verify_allocation`), replaying every move over
 the intervals the allocation was made over, which a compile finds once:
 a use whose reload is left out, a value a leaf call clobbers and a way
 into a merge that disagrees are each refused. The install keeps the
-metadata only for a copy with an inlined scope or an eliminated block
-(`jit::OptimizedMetadata`), which the exit's walk and the leaves read;
-a copy of the body's own scope alone needs none, its frame being its
-one activation.
+metadata only for a copy with an inlined scope, an eliminated block or a
+raw slot (`jit::OptimizedMetadata`), which the exit's walk and the leaves
+read; a copy of the body's own scope alone needs none, its frame being its
+one activation. Every copy keeps its descriptions ("The descriptions").
 
 Open: [issue 51](../issues/0051-optimized-code-takes-no-immediate-literal-as-an.md),
 optimized code takes no immediate literal as an operand;
@@ -13633,13 +13788,38 @@ value's own: a simple node computes in the registers no value is
 allocated to (`Roles::integer_temporaries`), each taken through
 `MacroAssembler::temporary`, which a debug build checks against the
 registers `MacroAssembler::hold_values` names, a leaf call's
-clobbers included. A refused compile -- too many instructions, code
-the assembler cannot lay out, or code too large for the zone even
-empty -- leaves the body in baseline code, its budget parked and the
+clobbers included. A refused compile -- too many instructions, too many
+registers for its steps, too many ranges of dead registers, code the
+assembler cannot lay out, or code too large for the zone even empty --
+leaves the body in baseline code, its budget parked and the
 refusal recorded on its slot (`JitSlot::optimized_refused`), which no
 change of its baseline code's state clears: a recompile of the baseline
 code, after an abandonment or a compaction that freed it, arms a full
 budget, whose spend then parks the row again and requests nothing.
+
+**The registers and steps of a compile.** The passes keep something of
+every register at many of a graph's steps: a block's top and each way out
+of it what the register is bound to (`liveness::Binding`), an interrupt
+point where the register is and what is stored there
+(`metadata::ScopeAtPoint`, `allocate::DirtyPoint`). A body may have
+65,535 registers and as many instructions, and plain source reaches such
+a product: a method of 50,000 live locals with 10,000 sends would take
+over 8 GiB to compile. So `Flat::of_plan` refuses a graph whose highest
+register times its steps passes `REGISTER_STEPS_LIMIT`, 2^23, as soon as
+the steps are laid out and before a pass over the graph keeps anything
+of a register (`Refusal::TooManyRegisters`, traced as `too-many-registers`), and the
+body stays in baseline code. The highest register counts at every step,
+whatever scope the step lies in, since a block's top has room for all of
+them: a small method that inlines one callee of 60,000 locals is refused
+for the callee's. A unit took at most 40 bytes in the bodies measured, a
+float operation's among many live registers, so a compile holds at most
+about 320 MiB of them. The most any body of the suites and the benchmark
+programs comes to is 264,384, about a thirty-second of the limit. The
+plan is made before the steps are laid out, so the limit does not cover
+it: for each instruction it keeps the registers that hold a block made in
+the compile (`plan::holdings_of`), and goes over them once a block to
+decide which escape (`Planner::escapes`), so a body of 1,000 locals that
+each hold a block, with 1,000 sends, takes 17 s to plan.
 
 **An internal failure refuses the copy in a release build** (decided with
 the user on 2026-12-08). A check the optimizing pipeline makes of itself
@@ -13709,12 +13889,12 @@ kept beside it (`InstalledBody::polls`), serve a frame that left at that poll
 and a frame switched at the backward jump to that poll's loop head once the
 facts the copy was compiled on are checked against it (`jit::at_back_edge`).
 Leaving optimized code is therefore going on in baseline code or the
-interpreter, which the frame's words, written back, make exact ("Between the
-tiers"), but for a frame that left at a poll and goes back in there, or that
-switches into the copy at a loop's head ("Inlining", "Back into optimized code
-at a poll", "On-stack replacement into optimized code"). The exit's walk
-(`jit/materialize.rs`) and the leaves find an optimized frame's send by the
-call's return address, as a baseline frame's.
+interpreter, in the frames the exit rebuilds from the point's description
+("The descriptions"), but for a frame that left at a poll and goes back in
+there, or that switches into the copy at a loop's head ("Inlining", "Back into
+optimized code at a poll", "On-stack replacement into optimized code"). The
+exit's walk (`jit/materialize.rs`) and the leaves find an optimized frame's send
+by the call's return address, as a baseline frame's.
 
 ### Exits, abandonment and the code zone
 
@@ -14039,11 +14219,14 @@ Strongtalk's `isNotUncommonAt` and HotSpot's `too_many_traps` give a
 site that trapped (`opto/compile.cpp:5046-5074`).
 
 **A trap is an exit that runs the instruction again**
-(`ExitKind::Trap`), its write-back on its cold path alone, as a poll's
-is, so that at a trap the frame is the interpreter's word for word:
-the metadata says the frame resumes by running the instruction
-(`Resumes::Reexecute`), and a debug build's allocation verifier replays
-the cold write-back. The exit names its site in the entry block
+(`ExitKind::Trap`), which stores nothing on its way out: the exit stub
+saves every machine and every float register into the entry block
+(`stubs::SavedRegisters`), and the point's description says which of them
+holds which register of the frame, so that the exit rebuilds the frame
+the interpreter would have. The description says the frame resumes by
+running the instruction (`Resumes::Reexecute`), and a debug build's
+allocation verifier holds each place to the replayed value. The exit
+names its site in the entry block
 (`BlockWord::ExitTrapSite`), and `resumption_after_exit` counts it
 against the copy the frame ran (`count_trap`), never against an exit
 budget: a trap says the feedback has widened, which the instruction run
@@ -14065,7 +14248,7 @@ a `Float` result's box in `Node::FloatOperation` or an
 `IntegerBinary`'s mixed operation -- finds eden without room under its
 limit once every few scavenges' worth of allocations however right its
 speculation is. It leaves by `ExitKind::EdenFull`, from the same
-interrupt point and through the same cold write-back as its trap, and
+interrupt point as its trap, described alike, and
 the interpreter runs the send again, whose leaf allocates and requests
 the scavenge; but `resumption_after_exit` counts nothing against the
 copy -- no trapped bit, no trap, no exit budget -- so the next entry,
@@ -14086,7 +14269,8 @@ new:` -- the interpreter's send (the row's leaf, `collections::execute`,
 reading the send at the top activation) and the row stub's fallback to
 the mirror method leaf (`jit::leaves`'s `mirror_method`, which finds its
 site from the call's return address and the sending scope's frame and
-allocates through `collections::allocate_for_machine_code`) -- sets the
+allocates through `collections::allocate_for_machine_code`, as the
+mirror leaf does, which records nothing) -- sets the
 site's declined bit for every case the node would trap on, a class other
 than the kernel's `Array` or a size that is no `SmallInteger` from 0 to
 253 (`collections::allocation_declines_inline`,
@@ -14288,11 +14472,12 @@ geometric mean of the twenty-seven sources against `master`, and the
 `build.rs` (`build_inlined`, the scopes' layout, the always-inlined
 nodes, `compiled_ways`), `graph.rs` (`GraphScope`, `Node::CurrentClass`,
 `Node::Overlay`, `Node::EliminatedBlock`, `End::TypeCase`), `metadata.rs`
-(`InterruptPoint`, `ScopeAtPoint`, `poll_restores`) and `emit.rs`; in
+(`InterruptPoint`, `ScopeAtPoint`, `poll_restores`), `description.rs`
+(`Descriptions`) and `emit.rs`; in
 `crates/ns-runtime/src/jit/`, `materialize.rs` (the scopes' headers, the
-blocks, the leaves' view of a scope) and `mod.rs` (`OptimizedMetadata`,
-`CopyDependencies`, `find_recompilee`, the poll's re-entry); and
-`heap/tables.rs`'s table from dispatch id to application.
+blocks, the current class a leaf finds for a scope) and `mod.rs`
+(`OptimizedMetadata`, `CopyDependencies`, `find_recompilee`, the poll's
+re-entry); and `heap/tables.rs`'s table from dispatch id to application.
 
 Open: [issue 58](../issues/0058-about-one-nbody-run-in-thirty-five-is.md),
 about one NBody run in thirty-five is slow since its `do:` block is
@@ -14349,9 +14534,10 @@ literal unsnapshotted, so that its closure is made and runs the block's
 own code ([debugger.md](debugger.md), "Where the original lives"). Nor
 is a callee
 whose scope would create a block the plan does not eliminate, on a way
-that ran (`Planner::creates_a_block`): optimized code creates a block
-only in its outermost scope until stage 4, and a `MakeClosure` in an
-inlined scope left the copy every time it ran.
+that ran and that is no conditional's fallback path
+(`Planner::creates_a_block`): optimized code creates a block only in its
+outermost scope until stage 4, and a `MakeClosure` in an inlined scope left
+the copy every time it ran.
 
 **A type-case** (decided with the user on 2026-11-07) has up to
 `POLYMORPHIC_WIDTH`, 4, arms, one per cached type whose callee is
@@ -14503,7 +14689,7 @@ checked arm are sent, not expressed.
 **An inlined scope lies at the interpreter's position**
 (`r[vm.machine.optimized-frame-is-interpreters]`; decided with the user on
 2026-11-07): its register `r` is the physical register `offset + r`, its
-offset its sender's plus the send's `argument_base`, the header's thirteen
+offset its sender's plus the send's `argument_base`, the header's fourteen
 words part of the numbering as they are of every frame. `build_inlined` lays
 the plan's scopes out as one flat body: at an inlined send the type-case, each
 arm's entry and body, the send itself where the type-case falls through to it,
@@ -14514,7 +14700,7 @@ binding (`HeaderBinding`) written back like a register -- its current class,
 the other, is bound only where a frame node reads it (below) -- and ends,
 unwritten, every binding of the registers the callee is laid over
 (`Node::Overlay`; `r[vm.machine.inlined-callee-ends-sender-bindings]`): the
-leftover analysis taints them there. The frame register moves
+frame needs none of them there. The frame register moves
 only around a scope's frame nodes, to its register 0
 (`MacroAssembler::shift_frame`), so every baseline template runs unchanged and
 a scope without a frame node costs nothing; a simple node addresses a physical
@@ -14525,10 +14711,17 @@ register at any shift.
 scope's recipe, `graph::ClassRecipe`), as a compiled call computes its
 callee's from the chain's start and the target's level, and an exit's walk
 computes it for every scope it writes (`materialize::scope_class`) before the
-scope's header, whose write records the guard and entered level of that class;
-a debug build asserts the order in `materialize_scopes`. A scope whose code
-addresses its own slots has its own-slot guard word reset at its entry
-(`Node::ResetOwnSlotGuard`), as a push records none. The prologue of a copy
+scope's header, whose write records the guard and entered level of that class
+(`materialize::write_headers`). A scope whose code
+addresses its own slots, which no prologue ran for, has the two words its
+own-slot templates read written at its entry (`Node::EnterOwnSlotLevel`): the
+guard, none, as a push records none, and the entered level. The level is a
+constant of the compile, the application the plan enters the scope at
+(`ScopePlan::entered`), on which the copy depends, so that it is freed before
+the application is; a block inlined in a body whose receiver the compile does
+not know takes the application of its current class, computed there. Left
+unwritten, the word would hold what the last frame laid there left, and an
+image's method would store into another level's slot. The prologue of a copy
 that inlines checks its deepest chain against the depth limit and its deepest
 extent against the stack's end, and a call d scopes deep counts d more for its
 length ("Safepoints and the depth limit" above); the run loop's push enters
@@ -14537,11 +14730,13 @@ such a copy only where both fit (`Heap::machine_frame_fits`).
 **An exit inside an inlined scope** counts against the physical
 copy's exit budget, and a trap there against the copy, setting the
 trapped bit of the inlined callee's own site, at its own feedback base,
-which every compile inlining that callee then reads. A leaf called in
-an inlined scope reads that scope's activation as the interpreter's
-(`materialize::inlined_leaf_frame`, its header written out of line by
-`Heap::write_inlined_scope_frame`), looked up only for a body whose
-copy keeps metadata (`Installed::described`), and the cut takes the
+which every compile inlining that callee then reads. A leaf that decides
+or runs a call of an inlined scope takes the scope's code and feedback
+base from the copy's metadata by the address (`JitState::running_at`),
+looked up only for a body whose copy keeps metadata
+(`Installed::described`). Every other leaf -- a `MakeFuture`'s, a
+future's forcing, a mirror send's among them -- is handed its operands
+and knows of no scope. The cut takes the
 exit wherever it would pop or return into an inlined scope.
 
 ### Blocks with their home
@@ -14560,13 +14755,25 @@ nested block reaches by reference, one whose copied values' source
 registers may be written while it lives, one a register holds beside
 something else on some way -- so that where an eliminated block lies
 is a fact of every instruction -- and one whose body reaches past the
-compile (`reaches_past_the_compile`). It looks only at the ways the
-graph builds (`build::compiled_ways`): a way the feedback says never
-ran ends in a trap, and a use there lets nothing escape -- the trap's
-exit makes the block -- as C2 reallocates an object that escapes only
-through an uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`,
-`Map>>do:` or `to:by:do:` is eliminated, their ways for a receiver that
-is not what they expect being traps.
+compile (`reaches_past_the_compile`). Where a register holds a block is
+followed through a send as the leftover analysis follows it
+([compiler.md](compiler.md), "What a callee leaves"): the callee's frame
+covers what lies past the argument slots, while a slot keeps its
+argument, but for an initializer's invocation, whose slots it may cover too
+(`plan::transfer`). An assignment through a setter reads its
+value there past the send, so that `^keep:: [1]` lets the block escape
+though `keep:` is inlined, and a frame a debugger has keep every variable
+still needs the slot, whose block an exit then makes. A slot nothing needs
+past the send holds nothing there (`plan::dead_at`): the sends of a body
+share their slots, and one kept would gather every block any of them was
+passed, asked about at every instruction after them, so that a body handing
+on 800 blocks took minutes to plan. The analysis looks only at the ways the
+graph builds (`build::compiled_ways`): a way the feedback says never ran
+ends in a trap, and a use there lets nothing escape -- the trap's exit makes
+the block -- as C2 reallocates an object that escapes only through an
+uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or
+`to:by:do:` is eliminated, their ways for a receiver that is not what they
+expect being traps.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's
@@ -14576,7 +14783,7 @@ type-case reads one (`build::eliminated_block_read`). **An exit that finds it
 live makes it** (`r[vm.machine.eliminated-block-made-once]`), after the walk,
 in the order the blocks depend on each other, so that its home goes on in its
 twin, with the operand of the scope that runs it
-(`materialize::materialize_blocks`). A block that escapes is created by its
+(`materialize::make_blocks`). A block that escapes is created by its
 `MakeClosure` in the outermost scope, which transfers the frame into the twin
 -- or exits, where an eliminated block is live, since the transfer writes no
 register; in an inlined scope the plan sends the callee instead, and a
@@ -14586,25 +14793,190 @@ retires the copy (`a_block_made_on_a_way_not_run_traps`).
 
 ### The exit that writes the scopes
 
-A copy with an inlined scope or an eliminated block keeps its
-metadata (`jit::OptimizedMetadata`): each interrupt point's chain of
-scopes, innermost first, by the offset of its return address or exit
-site in the body, so that a compaction moves it with the code, and per
-scope its code, its method and its feedback base (`InlinedScope`). The
-exit's walk (`r[vm.machine.exit-writes-every-scope]`) stops the physical
-frame at the send its outermost inlined
-scope is inlined at, and writes every other scope's header in place,
-outermost first (`materialize_scopes`): its code, its program counter,
-its caller and top, its flags -- counted, its kind, its argument count
--- its feedback base, `Deliver`, its guard and entered level as the
-push records them, its register count and a `nil` reified word. The
-innermost goes on at the point's program counter, every other at its
-send, and the depth count holds every scope, the call's adjustment
-having counted those below a call and the walk adding the innermost's.
-Then the blocks are made, and every scope is an activation going on
-in its own baseline code, as after any exit. An exit at the stretch's
-own entry frame, which the exit stub walks none of, is written by
-`materialize_at_entry`.
+An exit rebuilds every frame of optimized code it finds from the
+description of the address the frame stopped at ("The descriptions"
+below), and from nothing else (`materialize::rebuild`): the point says
+what the frame stands for, a machine frame of one scope or of many, and
+what stands beside the description per scope is what the scope is
+whatever the point -- its code, its method, its feedback base and where
+its register 0 lies (`jit::InlinedScope`). The exit's walk hands it the
+frames of its stretch outermost first
+(`r[vm.machine.exit-writes-every-scope]`), each with its raw area, copied
+before any word of the stack is written; the innermost is the one frame whose
+values may lie in machine registers, which the exit stub saved into the
+entry block.
+
+**Every place is read before any word is written**
+(`materialize::Places`), since a value may lie in the very word another
+is written to. Then come, in this order:
+
+1. The doubles that no word shadows, each boxed once however many
+   registers name it, where no `SmallFloat64` holds it.
+2. The headers, outermost first (`write_headers`): the physical frame
+   stops at the send its outermost inlined scope is inlined at, and
+   every other scope's header is written in place -- its code, its
+   program counter, its caller and top, its flags -- counted, its kind,
+   its argument count, the retention the description's noted word says
+   -- its feedback base, `Deliver`, its guard and entered level as the
+   push records them, its register count and a `nil` reified word. The
+   innermost goes on at the point's program counter, every other at its
+   send, and the depth count holds every scope, the call's adjustment
+   having counted those below a call and the walk adding the
+   innermost's.
+3. Every register the point names. One it does not name is dropped
+   (`drop_unwritten_registers`), as the collector's pre-pass drops one:
+   the frame needs it no more, so the code stored nothing there, and the
+   word is whatever lay in it before, in an inlined scope's argument
+   another frame's, which a walk over the senders would take for a
+   value. A register two scopes share is written where either needs it,
+   and the arguments of the body's own frame, which its sender stored,
+   stay as they are.
+4. The blocks no one has made, each after its home, and each word that
+   holds one (`make_blocks`).
+5. The result of the call the frame waited for, where `rebuild` is
+   handed one.
+
+Nothing on the way collects or runs Newspeak code: an object eden has no
+room for is allocated old and born remembered
+(`r[vm.heap.old-allocations-born-remembered]`). Then every scope is an
+activation going on in its own baseline code, as after any exit. An exit
+at the stretch's own entry frame, which the exit stub walks none of, is
+rebuilt by `materialize_at_entry`.
+
+### The descriptions
+
+Every copy of optimized code says what its frame is at each address
+somebody may meet it at (`jit/optimizing/description.rs`,
+`Descriptions`): at the return address of every call, and at every
+address its code hands an exit or a leaf -- a poll, a trap, a frame
+node's exits, the count at its entry. An exit rebuilds the interpreter's
+frames from it ("The exit that writes the scopes"). No frame of optimized
+code stands at a collection, so nothing reads the maps of tagged words
+below: they are what a standing frame is to be traced by ("Standing
+optimized frames", decision 2). A debug build reads each description back
+as it compiles.
+
+`Descriptions::point` answers a `Point`: what becomes of the value of the
+call the frame waits for (`ResultKind`), and innermost first each scope
+the frame stands for -- its number, its program counter, whether a value
+is delivered to it or its instruction runs again, its receiver, the word
+its guard lies in where its code addresses its own slots, for a block its
+closure -- the object of a block that was never made, or the word the
+call wrote it into -- and every register it still needs with its place. A
+register not named is dead. Which are named is the rule of the
+collector's pre-pass (`r[vm.activation.dead-registers-nilled]`) for a
+frame that made no block naming its registers by reference. A place
+(`DescribedPlace`) is a tagged word of the frame, a word of its raw area,
+a tagged word that may hold the shadow with the raw word or the float
+register behind it, a constant, a machine register, a float register, or
+a block the compile eliminated, which the point lists with its body, its
+home and, for each value it copied, the home's register it was copied
+from and its place (`VirtualObject`). A register's place is its own frame
+word or its raw slot, and at a trap, which stores nothing, the machine
+register of a value its word does not hold; no place is a constant. The
+numbers of the machine registers are the processor's own, and one
+function says where the exit stub saved each
+(`stubs::SavedRegisters::word_of`, `word_of_float`). The current class is
+no place: it follows from the receiver and the scope.
+
+**What a block made by reference keeps** stands apart. Such a block keeps
+the registers it names from its making to its frame's end
+(`r[runtime.memory.variable-lifetime]`), which the code alone does not
+say of a frame. For most copies it does: a lean copy's `MakeClosure`
+leaves the copy, and a frame that made the block is reified and enters a
+twin only, while a frame marked but not reified -- another copy
+eliminated the block, and the frame left that copy -- is refused at a
+loop's head (`registers-retained`; "On-stack replacement into optimized
+code"), so that a conditional whose receiver was a Boolean keeps nothing
+for the blocks in its text. Where the run decides -- a scope that
+notes a block the compile eliminated (`Node::NoteRetained`), and a twin's
+own scope, whose `MakeClosure`s make theirs
+(`Graph::run_decides_retention`) -- the scope also lists the registers
+only such a block still reads, with the word and the bit that say whether
+the frame made one (`RetainedRegisters`, `NotedWord`). A reader asks the
+word and adds them or leaves them out. The word is the scope's flags word
+today, and is named and not assumed. No push writes an inlined scope's,
+nor a lean copy's prologue its own in a build without debug assertions, so
+the scope's code clears the bit before the scope's first point; a frame
+that enters at a poll, and a twin's, bring their own, which the
+interpreter or an exit wrote.
+
+`Descriptions::tagged_slots` answers which words of the frame are tagged
+there, a bit a word from register 0: every tagged word a place names, and
+of the header of the body's own scope the two more its code reads after a
+call -- its current class, and in a twin the frame object, which its
+return divorces. In any other copy that word holds whatever the stack
+did, so it is never named. Beside that map, for each scope whose run
+decides, stands a second with the word and the bit, of what the frame
+holds then and not otherwise, left out where that is nothing. The
+header's other words hold nothing anyone reads as a pointer: numbers,
+`nil`, and the operand of an initializer's, a factory's or a superclass
+clause's frame, which is its current class once more
+(`kind_tag::runs_for_its_current_class`). Whoever asks such a frame what
+it runs reads the current class -- its kind (`Heap::activation_kind`),
+the frame object machine code makes of it -- and an exit writes the
+operand from it, in the header it writes whole and in the one the run
+loop's push wrote (`Heap::restore_class_operand`), since from there on
+the collector traces every word but the return address; a debug build
+holds the two equal at each push and each trace. An inlined scope's
+current class is computed before each instruction that reads it. A test
+fills every such word the description leaves out as each call returns, in
+the lean copy and the twin of every kind of body that gets one, and the
+program answers what the interpreter does
+(`a_header_word_no_description_lists_is_read_by_no_one`).
+
+One address can be met in two ways. A call returns to it, and the value is
+delivered: the callee has its arguments, and the caller needs them no
+more. Or the push was refused (`ExitKind::PushRefused`), which leaves
+through the same address with nothing called, so that the send runs again
+and needs them still; `Descriptions::refused` answers that one.
+
+**The form.** A table ascending by address, a stream of numbers of seven
+bits a byte, and a pool of bitmaps. A scope's record names the record of
+the scope it is inlined into, and an equal record, and an equal map, is
+stored once: neighbouring points differ in the innermost scope alone, so
+that a caller's registers are written once a send and not once a point
+inside its callee. The blocks are numbered from the outermost scope in,
+or a caller's record would change with what its callee holds. Registers
+next to one another in places of one kind are a run, a run of tagged words
+saying once how far it lies from its registers. Offsets count from the
+copy's start and slots from the frame's register 0
+(`FrameSlot`, beside `walk::StackPosition`, which counts from the stack's
+end), so that neither a compaction nor a collection changes a
+description. It names a block's body by its code id, as the metadata does.
+
+**Their size** follows the compile's own limit: a point lists at most the
+registers of its frame, and registers times steps are at most
+`REGISTER_STEPS_LIMIT` ("The registers and steps of a compile"). A run of
+tagged words costs a few bytes whatever its length, a raw place about
+three, and a call is written twice. Offsets into the stream are 32 bits,
+checked as they are made, a compile past them refused. Over the 180
+copies the Are We Fast Yet programs and Ton80's Richards and DeltaBlue
+install in one verified run each, the descriptions take 244,580 bytes
+beside 1,231,856 bytes of code, 19.9%: 98,680 the tables, 96,460 the
+streams, 49,440 the maps (a count, not a timing).
+
+**No address is left out.** The macro assembler records an address with the
+point its code belongs to, and optimized code between two points is marked as
+having none (`macro_assembler::Site`): an address handed over there fails the
+compile, and so does a call whose return address no point describes. Not
+described are the prologue's addresses, where the frame is not there yet, the
+return's divorce, where it ends, and the address a `^` hands the cut stub,
+which it jumps to rather than calls and which comes back there only for the
+exit, whose own address is described. It is no safepoint: the cut runs no
+Newspeak code and never collects, and it is handed the frame in a register and
+walks the frames from there outwards. `metadata::verify_allocation` reads every
+description back at its point and holds it to the replayed frame: the scopes,
+exactly the registers the rule keeps in either part, each place against the
+value the interpreter would hold there, the closures, the blocks and the maps,
+and the noted words, which every way to the point must have written. What it
+expects it takes from each body's own code (`BodyEvidence`): the leftover
+analysis asked of the body itself, the register each instruction writes, the
+header words each reads and the blocks it makes, none of it through what the
+passes read, so that an omission of theirs is not repeated in the check. Which
+instructions call a callee, and where it lies, is one `match`
+(`SnapshotInstruction::callee`), which the descriptions, the calls' slots and
+the dead registers of a waiting frame are all read off.
 
 ### The recompilee walk
 
@@ -14661,16 +15033,19 @@ hot later.
 2026-11-07), after the safepoint, at that poll: without it, every scavenge
 would send a loop's frame into its baseline code until its next push. The
 poll's exit is light: the walk writes the scopes' headers as at every exit but
-defers the frame's eliminated blocks (`materialize::defer_the_poll_s_blocks`),
-and the run loop records the stop (`StoppedAtPoll`). `vm::after_safepoint`
+defers the frame's eliminated blocks (`materialize::defer_blocks`),
+and the run loop records the stop (`StoppedAtPoll`). The values such a block
+copied then lie in its home's registers alone, which the home may need no
+more, so the collections of that safepoint keep those registers
+(`Heap::keep_for_blocks`). `vm::after_safepoint`
 asks `jit::resumed_at_poll` before it asks `back_edge_ready`, which re-enters
 only where nothing the safepoint did made it impossible: the inlined scopes
 still the stack's innermost chain and none of them reified
 (`Heap::inlined_scopes_stand`), the frame's code the same, its copy found
 again by body and key with the same install serial
 (`InstalledBody::installation`) -- a copy freed, or freed and installed again,
-has another -- and the same feedback base, and room on the native stack,
-against the depth limit and at the stack's end
+has another -- and the same feedback base, and room on both stacks
+and against the depth limit
 (`Heap::machine_frame_fits_without`). Then the scopes are folded back into the
 physical frame (`Heap::fold_inlined_scopes`), the depth count less the scopes,
 and the frame enters the poll's entry as the copy now lies, past the poll's
@@ -14688,7 +15063,7 @@ deoptimized at once.
 replay share): every value live at the poll back into its machine
 register and into every frame word the code reads it back from, each
 from a word the frame kept -- one the interrupt point's metadata names,
-which the leftover analysis leaves to the frame and the collector kept
+which the pre-pass leaves to the frame and the collector kept
 current -- or for a constant from its word, and a value the code past
 the poll never reads, live only for the stores of its dirty bindings,
 from a kept word one of them names or else as `nil`, written only into
@@ -14757,7 +15132,8 @@ of the frames between reified, the copy's own reified only where its
 optimized twin can take it, and its poll taking frames at all -- a poll
 whose facts the frames fail for a reason that lasts as long as they
 live, another scope chain, receiver class or feedback base, a reified
-frame, an eliminated block or no poll, standing for none of them
+frame, a frame marked to retain its registers where the scope's code
+notes none, an eliminated block or no poll, standing for none of them
 (`refusal_lasts`); otherwise the walk goes on as for a frame below no
 copy, and a frame of a pair whose own copy is installed but can never
 take it, which the budget leaf sent for the switch, asks for the walk
@@ -15004,7 +15380,15 @@ only in four ways, and each is derived where the compile has it:
    interrupt point's metadata leaves to the frame
    (`InterruptPoint::kept_at`), or a scope's receiver or current class --
    names a fact: the first of a value's its kind or word, every other
-   its sameness with the first (`Holds`). A value no kept word holds is
+   its sameness with the first (`Holds`). So does every register only a
+   block reading the frame by reference still reads
+   (`metadata::retained_at`), the first of them standing for the value
+   where the frame keeps no other, since the code's exits write one word
+   into all of them. Such a fact is asked only of a frame that made a
+   block (`WordFact::retained_by`): in one that made none the words may be
+   dropped already, whose kind or sameness would keep every such frame out
+   for good, and nothing reads them, neither the code, which reads no such
+   value on, nor a block, as there is none. A value no such word holds is
    a constant the entry restores or is read by nothing past the poll,
    as the poll's re-entry already requires.
 2. **A binding**: which registers hold one value, the sameness above.
@@ -15014,9 +15398,15 @@ only in four ways, and each is derived where the compile has it:
    and their snapshots), checked against the activations from the
    frame at the jump up to the copy's frame -- each delivering to the
    next, none of those inlined reified, `Heap::inlined_scopes_stand` as
-   at a poll's re-entry, and the copy's own reified exactly where the
-   code is the copy's optimized twin -- and the root's key guaranteed by
-   the lookup through the frame's own key.
+   at a poll's re-entry, none, the copy's own among them, that made a
+   block reading its registers by reference where the scope's code does
+   not decide whether its frame did (`ScopeFact::decides_retention`;
+   `registers-retained`: a description lists what the block reads, and an
+   inlined scope's header, which every exit writes afresh, keeps the
+   mark, only where the code may set it), and the copy's own reified
+   exactly where the code is the copy's optimized twin, which decides it
+   for every frame of a body that makes such a block -- and the root's
+   key guaranteed by the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 
@@ -15056,10 +15446,10 @@ divorce copying them into the frame object for a block that outlives the
 frame. Optimized code already keeps those registers current across
 every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
 lean copy lacks is the end: its return pops the frame without the
-divorce, and the cut's divorce and a leaf's view take lean code's frame
-for one never reified. So a reified frame switches into the copy's
-**optimized twin**, an optimizing compile of its own, made at the first
-such switch (`jit::optimized_twin`, `optimizing::compile_twin`): a tree
+divorce, and the cut divorces no frame of lean code, which it takes for
+one never reified. So a reified frame switches into the copy's **optimized
+twin**, an optimizing compile of its own, made at the first such switch
+(`jit::optimized_twin`, `optimizing::compile_twin`): a tree
 of the copy's body taken there (`SnapshotTree::take`) with the copy's
 feedback base and customization, planned afresh, and compiled under the
 role and the speculation the copy was compiled under -- the small facts
@@ -15148,9 +15538,9 @@ it relied on frees it through the paths that free a copy -- an install
 that rebuilds one of its applications, a full collection that reclaims
 one, a slide that moves one of its feedback bases, a breakpoint that
 patches a body it inlined -- alone where its copy did not rely on it
-(`JitState::free_optimized_twins`, traced as a `code-zone` `freed` with
+(`JitState::unlink_optimized_twins`, traced as a `code-zone` `freed` with
 the tier `optimized-twin` and the invalidation's cause), the copy's link
-cleared (`zone::mark_free`), so that the next switch of a reified frame
+cleared (`JitState::unlink`), so that the next switch of a reified frame
 compiles a fresh twin from a tree taken then. It is freed whenever its
 copy is, too -- retired, invalidated, freed with its lean body, for a
 patch, a dead body or a moved feedback base -- since only the copy names
@@ -15228,8 +15618,8 @@ lives without the copy (`jit::copied_applications`; "Speculation",
 bases (`invalidate_copies_of_moved_bases`). The code ids never change under a
 live copy: a full collection names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
-its id. The zone frees a copy's metadata, dependencies and poll entries with
-it (`jit/zone.rs`, `mark_free`), or its scopes would keep every version an
+its id. The zone drops a copy's metadata, dependencies and poll entries when it
+is reclaimed (`JitState::reclaim`), or its scopes would keep every version an
 edit replaced -- and their families' sites -- alive. An optimized twin
 records and is freed by dependencies of its own, as a copy is, since its
 plan is its own and may inline what its copy's does not ("A reified frame
@@ -15537,46 +15927,43 @@ solves for every node after such a merge (below, and
 5. **Across a send a `Float64` lives raw in the raw area, and the exit
    writes it.** A send the code did not inline stores a live `Float64`
    raw into its code's raw area and loads it after: its frame word is
-   not written, and the send's metadata describe the register as a raw
-   value in a raw slot. A trap, a poll and an exit describe a `Float64`
-   in a register or a raw slot alike. The exit's walk, while the native
-   stack stands, finds every compiled frame's return address past the
-   raw areas below it and copies the exiting frame's area
-   (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
-   with the area's words above the kind), finding each frame's call once
+   not written, and the send's description names the raw slot. A poll's
+   does so too, and a trap's, which stores nothing, the raw slot or the
+   float register the value is in. The exit's walk, before any frame is
+   written, finds every compiled frame from its callee's, whose return
+   address says where the caller lies and whether past a raw area
+   (`Leaf::WalkExit`, `materialize::walk_exit`, handed the frame
+   register), finding each frame's call once
    and handing it on to the frame's materialization
    (`JitState::return_call`), since an exit walks every compiled frame
    of its stretch -- a run that signals walks many of baseline code at
    every exit, whose second look-up of each made `bench_signal` 3%
-   slower ("What unboxed floats moved"); materializing each frame
-   records the values of its raw slots, and once every frame is the
-   stack's Rust writes each into its frame word through the heap's
-   store -- an inlined scope's receiver among them, whose current class
-   the walk computes before that as a `Float`'s (`materialize::scope_class`)
-   -- boxed where it is no `SmallFloat64`, before it makes the
-   blocks the compile eliminated (`materialize_floats`,
-   `materialize_blocks`), as V8 materializes its heap numbers after
-   writing the frames (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing
-   reads a frame before an exit, so every observer reads it as the
-   interpreter's. A poll's cold path stores its `Float64`s raw and
-   leaves by the exit, which boxes each into the frame words bound to
-   it; the poll's entry decodes it again from one of those words --
-   or from its constant's `SmallFloat64` -- into its float register and
-   its raw slot, wherever the code past the poll holds it, never from
-   the raw area the frame left, which the entry reserves afresh
-   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s
-   `decode_float`). A frame switching in at the loop's head is checked
-   first to hold a `Float` in each such word (`Holds::Float`, decision
-   3), so the decode cannot fail; a `Float64` the code holds that no
-   kept word and no constant gives leaves the poll without an entry.
-   A loop's entry check (`Node::TaggedToFloat`)
-   rests on no site (`jit::NO_SITE`): no cache's trapped bit is set,
-   but the copy records it among its trapped sites as any other, so a
-   copy whose loop entry traps twice is made not entrant, and the body
-   records the loop's head (`JitSlot::entries_trapped`), so that its
-   recompile leaves the loop's phis tagged (decision 3). Rejected: tagging every live float into its frame word
-   at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
-   instructions a float a send and a box a send outside the range.
+   slower ("What unboxed floats moved"); rebuilding each frame reads
+   the values of its raw slots and float registers with its other places and
+   boxes each that is no `SmallFloat64` before it writes the first word
+   -- an inlined scope's receiver among them, whose class is a `Float`'s
+   (`materialize::scope_class`) -- and before it makes the blocks the
+   compile eliminated (`materialize::rebuild`), where V8 materializes its
+   heap numbers after writing the frames
+   (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing reads a frame before an
+   exit, so every observer reads it as the interpreter's. A poll's cold path
+   stores its `Float64`s raw and leaves by the exit, which boxes each into the
+   frame words bound to it; the poll's entry decodes it again from one of those
+   words -- or from its constant's `SmallFloat64` -- into its float register and
+   its raw slot, wherever the code past the poll holds it, never from the raw
+   area the frame left, which the entry reserves afresh
+   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s `decode_float`).
+   A frame switching in at the loop's head is checked first to hold a `Float` in
+   each such word (`Holds::Float`, decision 3), so the decode cannot fail; a
+   `Float64` the code holds that no kept word and no constant gives leaves the
+   poll without an entry. A loop's entry check (`Node::TaggedToFloat`) rests on
+   no site (`jit::NO_SITE`): no cache's trapped bit is set, but the copy records
+   it among its trapped sites as any other, so a copy whose loop entry traps
+   twice is made not entrant, and the body records the loop's head
+   (`JitSlot::entries_trapped`), so that its recompile leaves the loop's phis
+   tagged (decision 3). Rejected: tagging every live float into its frame word
+   at every send, Oil's way (`spillLiveAt`, `:49047`), about 13 instructions a
+   float a send and a box a send outside the range.
 
    The graph lets no value live across a frame node: the builder
    unbinds every register there and reads it back from its frame word
@@ -15616,26 +16003,18 @@ solves for every node after such a merge (below, and
    in brings no binding of it, and a phi would need a value from every
    way; the repair's phis join only the uses of a value kept across a
    frame node, where every way brings it.
-6. **The raw area lies on the native stack, its room checked in the
-   prologue.** Below its return address, reserved by the prologue and
-   given back on every way out of the frame -- the return, the transfer
-   into the reifying twin, the exit stub's reset of the stack pointer
-   and the cut, which steps over each area to the next return address
-   (`cut::cut_frame`) -- so that no walker of the activation stack
-   changes ("Where a compiled frame lives", under "The deoptimization
-   contract"). The exit kind word carries the area's words above the
-   kind (`macro_assembler::exit_kind_word`), which the exit stub strips
-   before it writes the kind into the block. An entry into machine
-   code checks room for the depth limit's return addresses, not for raw
-   areas, so a prologue that reserves one compares the stack pointer
-   with a limit among the machine words and refuses the push where the
-   room is gone (`ExitKind::PushRefused`); an entry at a push, a poll
-   or a loop's head asks for the area's room besides
-   (`jit::native_stack_has_room_for`). Rejected: a cap on a raw
-   area's size, which would raise the room every entry needs to about
-   4 MiB for four slots and tag every float past it; and the activation
-   stack, where a callee covers every word above its sender's argument
-   slots.
+6. **The raw area lies in the frame, past every register of it.** Its
+   room is part of the frame's extent, which the prologue compares with
+   the activation stack's ordinary end in the one check every push makes
+   (`FrameLayout`), and a return gives it back with the frame. Every
+   callee of such a frame is laid past the area, its arguments copied
+   there, since a callee on its sender's slots covers every word above
+   them; the walk of the collector passes the area over ("Where a
+   compiled frame lives", under "The deoptimization contract"). An entry
+   at a push, a poll or a loop's head puts the stack pointer at the
+   frame's extent and asks whether the frame fits
+   (`Heap::machine_frame_fits_without`). Rejected: a cap on a raw area's
+   size, which would tag every float past it.
 7. **Every NaN a `Float` object holds is the canonical one.** The three
    places that make a `Float` object -- `Mutator::new_float`, machine
    code's `box_float` and the exit's boxing -- write the quiet positive
@@ -15687,34 +16066,34 @@ solves for every node after such a merge (below, and
    stores its mark before its poll rather than past it, where it would
    overwrite the word the entering frame holds
    (`Allocator::marks_before_poll`). A register the collector's pre-pass
-   may nil holds nothing of its value from there on; the leftover
+   may drop holds nothing of its value from there on; the leftover
    analysis does not keep it alive, since every other register bound to
    the value keeps the shadow -- the code reads a value only through a
-   register bound to it, which no pre-pass nils before that read -- as
+   register bound to it, which no pre-pass drops before that read -- as
    the allocation and its replay assert at every frame node
-   (`r[vm.activation.dead-registers-nilled]`). The metadata describe a
-   register holding the shadow as its frame word, one holding the
-   shadow or the mark as its raw slot unless the word holds the shadow
-   (`Location::ShadowOrRawSlot`) -- and, among them, every register
+   (`r[vm.activation.dead-registers-nilled]`). The description names a
+   register holding the shadow by its frame word, one holding the
+   shadow or the mark by that word with the raw slot or the float
+   register behind it (`DescribedPlace::ShadowOrRaw`,
+   `ShadowOrFloatRegister`) -- and, among them, every register
    holding the shadow of a value another register holds nothing of --
    and the exit boxes only a value without one, once for every register
-   its raw slot stands for, and writes `nil` over any mark left in a
-   register no description names (`materialize_floats`,
-   `Heap::clear_shadow_marks`), so that no reader of an interpreter's
-   frame finds a word no value is. The replay
-   (`metadata::verify_allocation`) holds the allocation to it: a
-   tagging's source holds the shadow and every tagging keeps its word in
-   a frame word, no mark goes over a shadow, and no exit boxes a value
-   whose shadow a register described by its frame word holds. Maglev keeps a value's
-   representations side by side as the alternatives of its node's
-   information, the tagged one among them, and reuses it for every
-   later tagged use (`NodeInfo::AlternativeNodes`,
-   `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
-   `maglev/maglev-reducer-inl.h:1474`). Decided with the user on
-   2026-12-08, from a `Float` a `WeakArray` held that optimized code
-   boxed again and let go: rejected, tagging again past a leaf call (a
-   second box of the same double) and keeping the shadow in a machine
-   register, which a frame node's collection would leave stale.
+   its raw slot or float register stands for, and drops every register no
+   description names, a mark left in it with it
+   (`materialize::drop_unwritten_registers`), so that no reader of an
+   interpreter's frame finds a word no value is. The replay
+   (`metadata::verify_allocation`) holds the allocation to it: a tagging's
+   source holds the shadow and every tagging keeps its word in a frame word, no
+   mark goes over a shadow, and no exit boxes a value whose shadow a register
+   described by its frame word holds. Maglev keeps a value's representations
+   side by side as the alternatives of its node's information, the tagged one
+   among them, and reuses it for every later tagged use
+   (`NodeInfo::AlternativeNodes`, `maglev/maglev-known-node-aspects.h:68-84`;
+   `GetTaggedValue`, `maglev/maglev-reducer-inl.h:1474`). Decided with the user
+   on 2026-12-08, from a `Float` a `WeakArray` held that optimized code boxed
+   again and let go: rejected, tagging again past a leaf call (a second box of
+   the same double) and keeping the shadow in a machine register, which a frame
+   node's collection would leave stale.
 
 **A copy computing no `Float` pays nothing for the representations.**
 Every `Float64` begins at a node the pass marks first -- a float
@@ -15820,7 +16199,7 @@ activations is one already. The copies an application makes stale are found thro
 application of the copies that depend on it, by their recorded
 dependencies or their key (`JitState::dependents`, read by
 `JitState::copies_depending_on`), written at a copy's install and pruned
-at its free (`jit/zone.rs`, `mark_free`), so that an install and a
+when it is unlinked (`jit/zone.rs`, `unlink_one`), so that an install and a
 reclaim walk no other copy; a debug build checks the lists against every
 installed copy at each install's invalidation (`verify_dependents`).
 Strongtalk marks by class (`code/zone.cpp:634-650`), HotSpot by its
@@ -15917,19 +16296,22 @@ the optimizing tier has no range analysis.
 
 ## Standing optimized frames
 
-**Not built** but for the first two steps of "The order of building it"
-([issue
+**Not built** but for steps 1, 2 and 4 of "The order of building it", of
+step 3 the one stack the frames of every tier and machine code's return
+addresses lie on ("The return addresses lie in the frames"), and of step 5
+the descriptions, by which an exit rebuilds the frames, and code that is
+unlinked before it is reclaimed ("The code zone") ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
-Designed with the user on 2026-12-22 in ten decisions; every other
-section of this document describes what is built. Optimized frames
-stand while the collector, the unwinder and the debugger look at them,
-hold their values where the register allocator puts them, and lie with
-every other tier's frames on one stack of ns-next's own. Citations of Cog are to
-`prior-art/opensmalltalk-vm/src/spur64.cog/`, of its optimizing
-compiler, Oil, to `spur64.oil/` beside it, of V8 to `prior-art/v8/src/`,
-of HotSpot to `prior-art/jdk/src/hotspot/`, of Strongtalk to
-`prior-art/strongtalk/vm/`, of Eastasia to
-`prior-art/eastasia/crates/eastasia-core/src/`.
+Designed with the user on 2026-12-22 in ten decisions, made exact by eight more
+that day while its plan was prepared; every other section of this document
+describes what is built. Optimized frames stand while the collector, the
+unwinder and the debugger look at them, hold their values where the register
+allocator puts them, and lie with every other tier's frames on one stack of
+ns-next's own. Citations of Cog are to
+`prior-art/opensmalltalk-vm/src/spur64.cog/`, of its optimizing compiler, Oil,
+to `spur64.oil/` beside it, of V8 to `prior-art/v8/src/`, of HotSpot to
+`prior-art/jdk/src/hotspot/`, of Strongtalk to `prior-art/strongtalk/vm/`, of
+Eastasia to `prior-art/eastasia/crates/eastasia-core/src/`.
 
 ### Why the frames change
 
@@ -15949,8 +16331,8 @@ observer simple, and it costs:
   and escape analysis
   ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md))
   have nowhere to put the values they make;
-- every dirty binding is written back before every interrupt point, a
-  dead one included.
+- every dirty binding is written back before every interrupt point but a
+  trap, a dead one included.
 
 ### The ten decisions
 
@@ -15974,18 +16356,36 @@ observer simple, and it costs:
    A call into Rust or C switches to the thread's stack. The caller's
    frame stands at every call, into a callee without machine code too.
    Cog runs its frames so (`cogitX64SysV.c:8893`).
+   - **A call into a callee without machine code returns to the one run
+     loop**, the caller's frame standing on the own stack; the loop
+     interprets the callee and goes back in at the return address in its
+     frame. Cog does so (`cointerp.c:18810-18815`, `:24421-24478`). No
+     Rust frame lies between two stretches of machine code, so a
+     collection still starts where no native frame holds a handle, and
+     one entry block is enough. Rejected: a run loop nested in a leaf,
+     which would hold the mutator across a collection and bind the
+     program's state to the thread's stack.
+   - **On AArch64 `sp` stays on the thread's stack.** Frames are
+     addressed through the frame register, the prologue stores `x30` into
+     the frame's return-address word and the return loads it, so the
+     frames have x64's order of words. A leaf call then switches nothing
+     and no signal lands on the own stack. `sp` itself in the own stack
+     would need every frame padded to sixteen bytes and a switch at every
+     leaf call.
+   - The interpreter's frame is the compiled one: register *n* lies *n*
+     words below register 0, the return address directly below the last
+     argument, where x64's `call` writes it, as the header's first word:
+     built, "The return addresses lie in the frames". An optimized frame's
+     header is that word and the receiver.
    - The thread's stack, HotSpot's and V8's choice, would need an
      interpreter in machine code first
      ([issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md))
      and would bind a stack to a thread, which actors
      ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md))
      argue against. Such an interpreter stays possible on this stack.
-   - "The native stack carries the return addresses" chose the thread's
-     stack so that a leaf call needs no switch and Windows finds the
-     stack it expects. Neither argues against a stack of our own: a leaf
-     call with the switch costs, in a loop of empty ones, what one costs
-     that saves and realigns the stack pointer, and Windows runs code on
-     another stack ("Conditions").
+   - A leaf call that switches to the thread's stack costs, in a loop of
+     empty ones, what one costs that saves and realigns the stack
+     pointer, and Windows runs code on another stack ("Conditions").
 
 4. **The receiver and the first arguments in machine registers** between
    compiled bodies, the rest on the stack, the result in a register as
@@ -16023,6 +16423,17 @@ observer simple, and it costs:
    searched for on the stack; and no object at all, since
    `enclosingActivation` answers the same object every time, after the
    method's end too.
+   - The object is a frame object of ten fixed fields without registers,
+     one size for every method; the scope's number lies in the bits of
+     its married word above the stack offset. An activation that leaves
+     the stack puts its registers into a second object. One that made
+     blocks reading its registers by reference keeps the object with
+     every register.
+   - Optimized code makes the object for the blocks of the method it
+     compiles, too, and the runtime makes it where a handler search, a
+     `sender` or the debugger names an inlined scope. Both come before
+     the free slots, which end the transfer of a frame into the baseline
+     code's twin; the optimized twin goes with it.
 
 8. **A variable keeps its object alive until its last read**, by one
    rule that the bytecode fixes and every tier follows, so that what a
@@ -16030,23 +16441,44 @@ observer simple, and it costs:
    - Under `--debug` every variable is kept to the method's end, as
      HotSpot keeps them when a debugger may read them
      (`share/ci/ciMethod.cpp:384`).
-   - The arguments of an activation `retry` runs again are kept.
+   - `self` is kept to the activation's end, an inlined scope's too: the
+     debugger, a mirror on activations and edit-and-continue need it, and
+     an `Ephemeron` must not clean up an object whose method runs.
+   - A running block keeps every value it captured until it returns, an
+     inlined one too.
+   - An activation that made a block reading its registers by reference
+     -- a fallback closure, or any block of the reference lowering --
+     keeps the registers such blocks name. So the rule is fixed by the
+     bytecode and by which of these blocks the activation made, never by
+     the tier.
+   - The registers of `on:do:`, `ensure:` and `ifCurtailed:` that the
+     runtime reads are kept, and so are the arguments of an activation
+     `retry` runs again.
+   - "Keep everything" is a mode of the interpreter that attaching a
+     debugger switches on: all optimized code goes and every body's dead
+     sets are cleared. What was dropped before is not available, and a
+     frame that lacks an argument or a captured value refuses a restart.
    - A mirror on an activation
      ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
      would show a variable past its last read as not available.
-   - Today a named variable lives to its method's end, so this changes
-     what a program can observe.
+   - Built: `r[runtime.memory.variable-lifetime]`;
+     [compiler.md](compiler.md), "What a body still needs", the analysis;
+     [memory.md](memory.md), "What the collector traces", its readers;
+     [debugger.md](debugger.md), "Every variable is kept", the mode.
 
 9. **Invalid code is left at the return, and all code moves.** A
    standing frame whose code became invalid gets its return address
    rewritten to an exit, and is rebuilt only when something returns into
    it; the code and its descriptions stay until no frame needs them.
    HotSpot (`share/runtime/frame.cpp:352`) and V8
-   (`deoptimizer/deoptimizer.cc:413`) do the same. A compaction of the
-   code zone moves every body and adjusts the return addresses of
-   standing frames, as Cog does (`cointerp.c:25573`). Rejected: never
-   moving code, which breaks the zone into gaps, and leaving code with
-   standing frames in place, V8's pinned pages
+   (`deoptimizer/deoptimizer.cc:413`) do the same. A full collection that
+   slides the feedback sites rewrites the places in the code that hold a
+   cell's displacement or a feedback base, from a list each installed
+   body keeps, so that it frees no code and no frame leaves for it. A
+   compaction of the code zone moves every body and adjusts the return
+   addresses of standing frames, as Cog does (`cointerp.c:25573`).
+   Rejected: never moving code, which breaks the zone into gaps, and
+   leaving code with standing frames in place, V8's pinned pages
    (`heap/mark-compact.cc:6090`), which leaves gaps around long loops.
 
 10. **`on:do:`, `ensure:` and `ifCurtailed:` are inlined.** The
@@ -16081,8 +16513,11 @@ observer simple, and it costs:
 - **A frame the debugger wrote goes on interpreted**
   (`r[vm.machine.written-frame-goes-on-interpreted]`), through the same
   exit as invalid code.
-- **Images** hold no machine code and are written when nothing runs, so
-  the format does not change. An image of a running program
+- **Images** hold no machine code and are written when nothing runs. The
+  return-address word, which is built, makes the header fourteen words,
+  which the code records count in their register numbers, so
+  `FORMAT_VERSION` is 2; nothing else of the format changes. An image of a
+  running program
   ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md))
   would write each inlined scope as an ordinary frame first, a variable
   past its last read as `nil`.
@@ -16095,32 +16530,69 @@ These rules are rewritten in the commits that make them untrue:
   `r[vm.machine.optimized-frame-is-interpreters]`,
   `r[vm.machine.exit-writes-every-scope]`,
   `r[vm.machine.registers-held-between-frame-nodes]`,
+  `r[vm.machine.back-into-optimized-code]`,
+  `r[vm.machine.switch-into-optimized-code]`,
+  `r[vm.machine.entered-only-at-entries]`,
+  `r[vm.machine.inlined-scope-current-class]`,
+  `r[vm.machine.inlined-callee-ends-sender-bindings]`,
+  `r[vm.machine.eliminated-block-made-once]`,
+  `r[vm.machine.leaf-call-survivors]`,
+  `r[vm.machine.unguarded-slot-reads-verified]`,
+  `r[vm.machine.outer-local-at-its-frame]`,
   `r[vm.machine.raw-area]` and `r[vm.machine.float-shadow]` (decisions 1
   and 2);
 - `r[vm.machine.no-return-address-at-safepoint]`,
-  `r[vm.heap.no-native-frame-below-safepoint]`,
-  `r[vm.machine.entry-returns-to-its-caller]`,
   `r[vm.machine.exited-frame-returns-through-loop]`,
-  `r[vm.machine.return-address-slot]`, `r[vm.machine.leaf-contract]`,
-  since Newspeak code runs below a machine frame that stands, and
-  `r[vm.machine.entry-block-current]`, since each nested entry has a
-  block of its own (decision 3);
-- `r[vm.activation.closure-home-derived]` and
+  `r[vm.machine.return-address-slot]`,
+  `r[vm.machine.native-stack-room]`,
+  `r[vm.activation.top-at-window-end]`,
+  `r[vm.activation.only-senders-callee-on-slots]`,
+  `r[vm.activation.header-one-size]`, `r[bytecode.register.layout]` and
+  `r[bytecode.register.argument-window]`, and in their wording
+  `r[vm.machine.entry-returns-to-its-caller]` and
+  `r[vm.machine.entry-block-current]` (decision 3);
+  `r[vm.heap.no-native-frame-below-safepoint]` stays true;
+- `r[vm.machine.call-writes-receiver-and-class]`,
+  `r[vm.machine.stub-acts-as-interpreter]`,
+  `r[vm.machine.cells-follow-entries]` and
+  `r[vm.machine.leaf-contract]` (decisions 4 and 5);
+- `r[vm.activation.closure-home-derived]`,
+  `r[vm.activation.frame-object-full-register-file]`,
+  `r[vm.activation.suspension-copies-registers]`,
+  `r[vm.activation.divorce-on-pop]`,
+  `r[vm.activation.unwind-target-is-frame]` and
   `r[vm.machine.reify-only-in-twin]` (decision 7);
 - `r[vm.activation.dead-registers-nilled]` and
   `r[vm.activation.debugger-reads-no-dead-register]`, with a new rule
   beside `r[runtime.memory.weak]` that says how long a variable keeps
   its object (decision 8);
 - `r[vm.machine.zone-compacted-at-safepoint]`,
-  `r[vm.machine.compaction-remaps-every-holder]` and
-  `r[vm.machine.stale-copies-freed]` (decision 9);
-- `r[vm.activation.unwind-marker-from-code]` and
+  `r[vm.machine.compaction-remaps-every-holder]`,
+  `r[vm.machine.stale-copies-freed]`,
+  `r[vm.machine.moved-base-frees-code]`,
+  `r[vm.machine.code-ids-kept-with-code]`,
+  `r[vm.machine.frame-names-body-by-code]` and
+  `r[vm.machine.written-frame-goes-on-interpreted]` (decision 9);
+- `r[vm.machine.observed-never-inlined]`,
+  `r[vm.activation.unwind-marker-from-code]` and
   `r[vm.machine.cut-pops-as-returns-pop]` (decision 10).
 
 What a program observes stays as it is but for decision 8.
 
 ### Conditions
 
+- **A frame is returned into after the native entry that laid it has
+  ended.** The trial (`crates/ns-memory/tests/own_stack.rs`) enters its
+  code, which lays a frame, stores the return address in it and leaves for
+  Rust; Rust writes over the thread's stack where that entry ran; a second
+  entry loads the address from the frame and jumps to it, and the frame
+  answers its own word. It holds for one frame and for eight returned into
+  one after another, and with leaves that use the thread's stack in
+  between, called from code entered below the standing frames and from
+  the frames themselves. Nothing of the first entry is needed: the code
+  leaves by the stack pointer the second one stored. Decision 3's return
+  to the run loop rests on this. It has run on Windows and Linux on x64
+  and on macOS on Apple silicon.
 - **Windows accepts the stack of our own, so decision 3 stands**, if
   every call into Rust or C runs on the thread's stack and the own stack
   keeps room below its deepest frame (the next point). A trial on
@@ -16130,9 +16602,9 @@ What a program observes stays as it is but for decision 8.
   what is marked "by hand" below were run by hand on this build and are
   in no test:
   - **Calls into Rust**: a leaf that uses 4 MiB of the thread's stack
-    never touched before, a panic caught in a leaf, and a leaf that
-    enters the code again, eight deep, work. A panic that leaves its
-    leaf aborts as on the thread's stack.
+    never touched before, a panic caught in a leaf, a backtrace taken in
+    a leaf, and a leaf that enters the code again, eight deep, work. A
+    panic that leaves its leaf aborts as on the thread's stack.
   - **Faults**: a read of address 0, in the code or in a leaf, ends the
     process with the status it has on the thread's stack. A push past
     the stack's end ends it as an access violation, without Rust's
@@ -16218,24 +16690,62 @@ What a program observes stays as it is but for decision 8.
   the processor has wider registers. The entry's check counts this room.
 - **The own stack keeps zero words above its outermost frame**, where a
   walker that knows nothing of it ends: necessary for such a walk, not
-  sufficient ("A sampling profiler" above).
+  sufficient ("A sampling profiler" above). Eight of them
+  (`frames::ZERO_WORDS`,
+  `r[vm.machine.zero-words-above-outermost-frame]`), a cache line, so that
+  position 0 stays aligned as the reservation's end is.
 - **An entry checks the room of both stacks.** The code's frames take
   the own stack's and its leaf calls the thread's, so neither check
   stands for the other.
-- **Each nested entry has an entry block of its own.** Both stack
-  pointers are kept in words of the block, so a call back from C that
-  used the running entry's block would overwrite the ones that entry
-  returns by.
-- **The conditions of Linux and macOS, AArch64 included, are open** and
-  are settled in the plan of steps 3 to 7. A signal's frame is written on the
-  stack it interrupts unless the handler asks for another, so the own
-  stack needs room below its deepest frame there too. The trial's
-  general tests are written for every x86_64 system; on AArch64 nothing
-  was tried.
-- **What reads the thread's stack today changes with the stack.**
-  `native_stack::machine_word` reads between the leaf call's stack
-  pointer in the entry block and the entry's frame, which then lie on
-  two stacks.
+- **One entry block is enough for steps 3 to 7**, since no entry nests
+  in another. A call back from C, which nests one, brings a block of its
+  own.
+- **On Linux and macOS nothing argues against the own stack.** Neither
+  kernel looks at `sp` when it delivers a signal or serves a fault. A
+  handler installed without `SA_ONSTACK` runs on the stack `sp` points
+  into, on x64 the own one, below the deepest frame and x64's red zone;
+  the processor's saved state decides the size, which Linux publishes as
+  `AT_MINSIGSTKSZ`. The room is 64 KiB on every system, more on Linux
+  where that value asks for it. ns-next installs no handler, Rust's own
+  use an alternate stack. On AArch64 `sp` never points there. The trial
+  has tests of this for both (`own_stack/posix.rs`): on x64 a signal with
+  `SA_ONSTACK`, which has to leave the own stack untouched, and one
+  without, which prints how far below the stack pointer it wrote and is
+  held under 64 KiB -- on the CI's Linux runner of 2026-12-23 the
+  handler's local lay 3,089 bytes below it and the lowest byte written
+  3,096, a measurement of that processor's saved state and no bound; on
+  AArch64 a signal without `SA_ONSTACK`, which has to leave the own stack
+  untouched too; and on both a read of address 0 and a push past the
+  stack's end, each of which has to end the process by SIGSEGV or SIGBUS.
+- **What the trial covers on Linux and macOS.** Every test of it passes
+  on Linux on x64 and on macOS on Apple silicon: calls into Rust, panics,
+  nested entries, a rewritten return address, the return into a standing
+  frame, the backtrace, the signals and the faults. On Apple silicon the
+  code keeps `sp` on the thread's stack (`own_stack/aarch64.rs`). On
+  Linux on AArch64 the trial has run nowhere.
+- **Under a shadow stack that is strictly in force ns-next runs
+  interpreted** (`r[vm.machine.no-strict-shadow-stack]`). On Linux any
+  active one refuses a rewritten return address, x64's and AArch64's; on
+  Windows the strict mode does, and the default one does not count.
+  `ns_memory::shadow_stack::refuses_rewritten_returns` asks the system
+  once per process -- `arch_prctl` and `prctl` on Linux, the process's
+  mitigation policy and the shadow stack's pointer on Windows, since a
+  policy may ask for what the processor lacks --, and `jit::available`
+  answers `false` there, so that no zone is made and
+  `Interpreter::jit_unavailable` names the reason, which `ns-next`
+  reports as any other ("The baseline JIT's foundation", "The code
+  zone"). The strict mode counts where Windows only audits it, too.
+  `crates/ns-cli/tests/shadow_stack.rs` runs a program in a child
+  under Windows' strict mode, where the processor has one, and
+  everywhere under a debug build's simulation
+  (`NS_NEXT_SIMULATE_STRICT_SHADOW_STACK=1`). No program has run under an
+  active one on Linux. The executables stay unmarked, which a test there
+  reads from the built `ns-next`, so that none is in force by default
+  ([issue
+  445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md)).
+- **macOS on x86_64 has no JIT**, as Windows on ARM has none: nothing
+  tests it there, and macOS 27 runs on Apple silicon only. `build.rs`
+  sets no `cfg(ns_jit)` for it.
 - **Calls back from C are a fixed requirement.** The specification
   prescribes them (§8.5): C called by Newspeak may call Newspeak again,
   so the two stacks alternate to any depth.
@@ -16254,14 +16764,273 @@ No gain of the whole is measured. Each of these is measured in its step:
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
 | Inlining methods whose blocks escape | the inlining corpus eliminates 6 blocks with today's rule, 18 without |
-| Dropping variables after their last read | nothing |
+| Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more, whose cause was not looked for; DeltaBlue ends with 96,399 live objects where it had 120,415 |
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |
 
-Open in the design, and settled in the plan: the header's words, the
-size of the object an escaping block names -- today ten fixed fields and
-every register --, and the layout of the interpreter's frame on a stack
-that grows downwards.
+**The groundwork, measured 2026-12-24**: step 4 below, the walks and the
+descriptions of optimized frames and the templates and leaves that take
+operands instead of register numbers, the branch
+`feature/standing-frames` at `16b58427` against `master` at `c60fd872`.
+It is there for the steps after it and was not to make a program slower.
+By the protocol of "What unboxed floats moved": three pinned release
+builds a side in the layouts a, b and c, the embedded shipped code current
+in both trees, `vm::run` of the same length on both sides in each layout,
+twelve rounds in one sitting. Milliseconds, the medians of a side's
+builds and their span; `--iterations 3` for CD, DeltaBlue, Havlak,
+Mandelbrot and NBody and 8 for the rest.
+
+| Program | `master` (ms) | `master`'s builds | groundwork (ms) | builds | vs `master` | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.078 | 0.077–0.078 | 0.081 | 0.080–0.081 | +3.9% | +1.9 to +5.6% | slower |
+| `CD` | 232.267 | 231.614–233.228 | 231.079 | 230.837–231.224 | -0.5% | -0.7 to -0.3% | faster |
+| `DeltaBlue` | 35.916 | 35.770–36.186 | 36.405 | 36.296–36.603 | +1.4% | +0.6 to +2.4% | slower |
+| `DeltaBlueTon80` | 1.188 | 1.173–1.205 | 1.174 | 1.159–1.184 | -1.1% | -2.3 to -0.1% | no |
+| `Havlak` | 265.665 | 264.829–266.164 | 261.430 | 261.043–261.804 | -1.6% | -2.0 to -0.9% | faster |
+| `Json` | 1.101 | 1.095–1.111 | 1.079 | 1.075–1.083 | -2.0% | -3.6 to -0.2% | faster |
+| `List` | 0.060 | 0.059–0.060 | 0.059 | 0.059–0.059 | -0.7% | -2.7 to +1.3% | no |
+| `Mandelbrot` | 109.412 | 109.236–109.521 | 108.691 | 108.629–108.727 | -0.7% | -1.0 to -0.4% | faster |
+| `NBody` | 121.547 | 121.023–122.260 | 123.089 | 122.178–124.203 | +1.3% | +0.9 to +1.5% | no |
+| `Permute` | 0.070 | 0.070–0.070 | 0.067 | 0.067–0.068 | -4.2% | -6.8 to -2.2% | faster |
+| `Queens` | 0.073 | 0.073–0.073 | 0.071 | 0.070–0.072 | -2.7% | -4.0 to -0.3% | faster |
+| `Richards` | 2.992 | 2.954–3.026 | 3.032 | 2.989–3.077 | +1.3% | -0.8 to +3.5% | no |
+| `RichardsTon80` | 0.415 | 0.414–0.416 | 0.433 | 0.427–0.442 | +4.4% | +1.9 to +6.7% | slower |
+| `Sieve` | 0.094 | 0.094–0.095 | 0.096 | 0.095–0.098 | +1.8% | -1.3 to +4.6% | no |
+| `Storage` | 0.148 | 0.146–0.150 | 0.147 | 0.146–0.148 | -0.6% | -3.0 to +3.1% | no |
+| `Towers` | 0.098 | 0.097–0.099 | 0.094 | 0.093–0.095 | -3.5% | -5.0 to -1.2% | faster |
+| `bench_block` | 0.280 | 0.279–0.281 | 0.280 | 0.278–0.283 | +0.2% | -1.3 to +1.0% | no |
+| `bench_block_loop` | 1.454 | 1.440–1.467 | 1.463 | 1.434–1.490 | +0.6% | -1.7 to +2.5% | no |
+| `bench_loop` | 0.080 | 0.078–0.081 | 0.080 | 0.079–0.082 | +0.1% | -1.5 to +2.1% | no |
+| `bench_megamorphic` | 0.256 | 0.253–0.259 | 0.257 | 0.253–0.260 | +0.6% | -0.8 to +2.9% | no |
+| `bench_recursion` | 0.494 | 0.483–0.511 | 0.471 | 0.469–0.474 | -4.6% | -10.6 to +2.3% | faster |
+| `bench_running_maximum` | 4.025 | 3.980–4.068 | 4.017 | 3.984–4.047 | -0.2% | -1.0 to +0.7% | no |
+| `bench_send` | 0.078 | 0.078–0.079 | 0.079 | 0.078–0.079 | +0.3% | -1.3 to +1.9% | no |
+| `bench_signal` | 17.560 | 17.456–17.631 | 17.520 | 17.408–17.581 | -0.2% | -0.7 to +0.2% | no |
+| `bench_while` | 3.117 | 3.032–3.287 | 3.203 | 3.033–3.305 | +2.8% | +1.5 to +3.0% | no |
+
+The geometric mean of the 25 ratios is -0.2%. What is separated as slower
+is no slower once a program is warm:
+
+- **`Bounce` and `RichardsTon80`, the first compiles.** The first compile
+  that looks at a body asks where each of its variables is read last, a
+  pass backward over the body `master` does not make, and the first
+  runs of a short program are compiles. Run by run, the whole
+  difference lies in the runs that optimize: 107 µs in the second, third
+  and sixth of `RichardsTon80`, 30 µs in the second and third of
+  `Bounce`. Over 2,000 runs `RichardsTon80` takes 1.7% less time than
+  `master`'s, over 3,000 `Bounce` 6.2% less.
+- **`DeltaBlue`, which run collects.** A median of three runs is the one a
+  full collection falls into or not. The mean of the three is 0.4% below
+  `master`'s, and the median of 60 runs 0.3%.
+
+Three that the table does not separate were looked at further:
+
+- **`NBody`** is placement: with 0 to 63 bytes of no-ops after the
+  prologue of every optimized body, twelve distances and each side at every
+  one, it takes 1.0% less time than `master`'s (one build a side).
+- **`Richards`** is 0.8% slower once warm in the three builds: 400 runs
+  take 2,917, 2,897 and 2,900 µs against `master`'s 2,872, 2,881 and
+  2,891, separated. Over the twelve placements 100 runs take 0.4% less
+  than `master`'s (one build a side), so nothing shows that the difference
+  is more than where these three builds' code lies.
+- **`bench_while`**, +2.8% with an interval above zero, is level over the
+  twelve placements, 0.0%, on one build a side of the tree before
+  `8d41bbd9`, the last change to the runtime measured here.
+
+Two operations are slower and stay so, both in the table below: an
+`instantiate` at a megamorphic site, +2.6%, since the leaves take operands,
+and `WeakMap at:`, +3.5%, since a variable lives to its last read.
+
+What the parts cost and save, layout by layout as above but where it says
+otherwise:
+
+| What | `master` | groundwork | difference |
+|---|---|---|---|
+| Optimizer, all 25 programs, one build | 91.0 ms | 93.1 ms | +2.2%; up to 19% in the short programs, whose compiles are few |
+| Baseline compiler, all 25 programs, one build | 24.6 ms | 24.9 ms | +1.0% |
+| What the installed copies say of their frames, all 25 programs; counted by an instrumented build a side, with thin LTO | 4.81 MB for 159 copies, those with an inlined scope or a raw slot | 1.45 MB for 278, every copy | -70% |
+| Optimized code, the benchmark programs | 1,180,608 bytes | 1,058,757 bytes | -10.3% |
+| Optimized code, the goldens, the 175 bodies hot enough to be optimized | 485,462 bytes | 444,256 bytes | -8.5% |
+| Baseline code, the goldens, every body compiled at its first entry | 6,395,968 bytes | 6,410,240 bytes | +0.2% |
+| A signal out of 30 optimized activations, 4,000 of them and 80,000 calls that signal nothing | 81.0 ms | 81.4 ms | not separated |
+| A million non-local returns the cut takes | 42.4 ms | 26.5 ms | -37.5% |
+| A million rounds of `do:` over an `Array` and a `String`, a mirror send a leaf runs in each | 49.8 ms | 33.2 ms | -33.3% |
+| A million `WeakMap at:` | 31.8 ms | 32.9 ms | +3.5%, 1.1 ns each: `at:` reads its key once more after the value, which keeps the entry until then |
+| A million lexical sends a leaf decides | 123.0 ms | 118.3 ms | -3.9% |
+| A million `super` sends a leaf decides | 121.6 ms | 116.8 ms | -3.9% |
+| A million instances through one site | 16.4 ms | 16.4 ms | not separated |
+| 300,000 instances of eight classes in turn through one site | 6.18 ms | 6.34 ms | +2.6%; +1.4% warm and over twelve placements, 0.3 ns each: an initializer's templates hand the leaves their operands, 16 instructions more a body |
+| Start to end of a program that prints one line | 6.76 to 6.90 ms | 6.84 to 6.90 ms | not separated |
+
+**The one stack, measured 2026-12-25**: step 3 below, the frames growing
+downwards and the return addresses in them, the branch
+`feature/standing-frames` at `6e7129aa` against `af651fb8`, the end of the
+groundwork. By the same protocol: three pinned release builds a side, the
+shipped code current in every one, twelve rounds in one sitting,
+`--iterations 3` for the same five programs and 8 for the rest.
+
+| Program | groundwork (ms) | builds | one stack (ms) | builds | vs groundwork | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.079 | 0.079–0.080 | 0.078 | 0.077–0.080 | -1.2% | -3.6 to +1.5% | no |
+| `CD` | 230.222 | 229.857–230.903 | 230.110 | 229.922–230.469 | -0.0% | -0.3 to +0.1% | no |
+| `DeltaBlue` | 36.736 | 36.620–36.838 | 36.812 | 36.631–36.916 | +0.2% | -1.2 to +1.1% | no |
+| `DeltaBlueTon80` | 1.169 | 1.162–1.178 | 1.201 | 1.193–1.211 | +2.8% | +1.5 to +4.4% | slower |
+| `Havlak` | 264.035 | 263.354–264.547 | 263.779 | 262.970–264.190 | -0.1% | -0.5 to +0.3% | no |
+| `Json` | 1.109 | 1.092–1.129 | 1.113 | 1.080–1.134 | +0.4% | -0.9 to +2.3% | no |
+| `List` | 0.059 | 0.059–0.060 | 0.059 | 0.058–0.059 | -1.0% | -2.4 to +1.5% | no |
+| `Mandelbrot` | 108.987 | 108.717–109.298 | 108.795 | 108.724–108.903 | -0.2% | -0.5 to +0.1% | no |
+| `NBody` | 123.507 | 121.570–124.937 | 122.247 | 122.073–122.491 | -1.0% | -1.4 to -0.9% | no |
+| `Permute` | 0.068 | 0.068–0.069 | 0.068 | 0.068–0.069 | -0.6% | -2.8 to +1.0% | no |
+| `Queens` | 0.071 | 0.070–0.072 | 0.072 | 0.072–0.072 | +0.9% | -2.1 to +3.1% | no |
+| `Richards` | 3.029 | 2.961–3.077 | 2.970 | 2.953–3.005 | -1.9% | -3.6 to -0.9% | no |
+| `RichardsTon80` | 0.439 | 0.435–0.445 | 0.436 | 0.430–0.444 | -0.6% | -2.4 to +2.1% | no |
+| `Sieve` | 0.097 | 0.096–0.097 | 0.094 | 0.093–0.094 | -3.1% | -5.3 to -0.2% | faster |
+| `Storage` | 0.150 | 0.149–0.151 | 0.146 | 0.144–0.147 | -2.8% | -5.7 to +2.2% | faster |
+| `Towers` | 0.094 | 0.094–0.094 | 0.094 | 0.093–0.096 | +0.0% | -1.9 to +2.9% | no |
+| `bench_block` | 0.280 | 0.280–0.281 | 0.288 | 0.286–0.289 | +2.5% | +2.0 to +3.5% | slower |
+| `bench_block_loop` | 1.470 | 1.457–1.489 | 1.524 | 1.512–1.533 | +3.7% | +0.8 to +5.8% | slower |
+| `bench_loop` | 0.079 | 0.078–0.079 | 0.080 | 0.080–0.081 | +1.8% | -0.6 to +3.1% | slower |
+| `bench_megamorphic` | 0.257 | 0.254–0.258 | 0.252 | 0.249–0.256 | -1.7% | -3.4 to +1.3% | no |
+| `bench_recursion` | 0.483 | 0.480–0.484 | 0.508 | 0.506–0.509 | +5.2% | -1.0 to +8.5% | slower |
+| `bench_running_maximum` | 4.033 | 4.007–4.079 | 3.707 | 3.680–3.744 | -8.1% | -9.3 to -6.8% | faster |
+| `bench_send` | 0.079 | 0.078–0.081 | 0.080 | 0.078–0.081 | +0.6% | -1.6 to +2.5% | no |
+| `bench_signal` | 17.620 | 17.564–17.663 | 17.860 | 17.785–17.986 | +1.4% | +1.0 to +1.8% | slower |
+| `bench_while` | 3.208 | 3.032–3.306 | 2.996 | 2.974–3.010 | -6.6% | -7.2 to -5.5% | faster |
+
+The geometric mean of the 25 ratios is -0.4%. Six are separated as
+slower. That the builds separate rules out the run loop's layout, not where
+machine code lies: the bodies of all three begin alike in their cache lines,
+since a baseline body with data words ends on a line and takes up the
+paddings the builds differ by.
+
+- **`bench_block` and `bench_block_loop`** follow their frames' place in the
+  cache line. Where the frames lie they are 2.7 and 1.9% slower, means over
+  sixteen shifts of the optimized code, three builds a side, and at no shift
+  is `bench_block` as fast as before. With unused locals moving the frames by
+  one to seven words the difference runs from -2.5 to +2.4% and from -4.7 to
+  +4.2%, over four shifts each. The zero words above the outermost frame,
+  eight of them, decide the place: with a multiple of eight `bench_block`
+  takes 0.284 to 0.287 ms, with five more 0.279 to 0.282, whichever line it
+  is, and 0.279 before. Eight they stay, since no count serves all programs:
+  over all 49, two, four, five and seven more change the two means by -0.3 to
+  +0.4%, `bench_loop` by +1.8 to +4.8% and `call_deep`, the deep recursion
+  below, by up to +3.8%.
+- **`bench_loop` and `bench_recursion`** are level over sixteen shifts of the
+  optimized code, three builds a side.
+- **`DeltaBlueTon80`** is 1.6% slower over eight shifts, standard error 0.6,
+  three builds a side. By steps: +0.6% (standard error 0.4) with the frames
+  growing downwards, -1.0% (0.4) with what followed on them, +0.9% (0.3) by
+  the commits that gave the header its word for the return address, +1.0%
+  (0.2) with the addresses in the frames, 0.0% (0.3) since. The cause is
+  shown for the last 1.0% alone: a compiled call sets the stack pointer four
+  times more -- in the callee's prologue, before the call, after it and
+  before the return --, and an iteration takes 0.6% more instructions and,
+  counted on one build, 0.9% more cycles, its branches and mispredictions the
+  same. What the 0.9% before it follows was not looked for; its three builds
+  give 2.1, 0.7 and 0.0%.
+- **`bench_signal`** is the interpreter's. A register's place is its
+  frame's less its number, and x86 subtracts no index in an address, so
+  each access of the interpreter takes a move and a subtraction where one
+  addition did. Without the JIT the microbenchmarks take 0.6 to 2.4% more
+  time. The slowdown follows the operations: about 1.3% as it is, 2.9%
+  with one operation more an access and 5.2% with about three more.
+  Machine code pays nothing, its displacements being constants.
+
+What the parts cost and save, 24 programs written for it, seven rounds by
+the same protocol, their geometric mean 0.0%:
+
+| What | groundwork | one stack | difference |
+|---|---|---|---|
+| Recursion 20,000 deep, 200 times | 8.68 ms | 8.46 ms | -2.5% |
+| Two million sends to eight classes in turn, of one argument and of three | 9.68 and 10.01 ms | 9.57 and 10.00 ms | -1.1% and -0.1%; over sixteen shifts of the code -0.2 and -0.6% |
+| Two million `value:` of eight blocks in turn | 10.03 ms | 10.18 ms | +1.5%, not separated; -1.3% over sixteen shifts of the code |
+| Calls of a small compiled method from interpreted code | 60.24 ms | 58.90 ms | -2.2% |
+| A caught signal 100 deep, 10,000 times, and the returns after it | 56.88 ms | 57.38 ms | +0.9%, the interpreter's |
+| 200,000 non-local returns past ten frames each | 94.77 ms | 87.08 ms | -8.1% |
+| 4,000 signals out of 30 activations, and 80,000 calls that signal nothing | 81.65 ms | 83.45 ms | +2.2%, the interpreter's |
+| Recursion to the depth limit, 20 times | 178.66 ms | 176.78 ms | -1.1%, not separated |
+| Two million calls with two raw floats held across each | 10.40 ms | 10.44 ms | +0.3%, not separated |
+| A million instances of a class of three levels through one site | 16.35 ms | 15.88 ms | -2.8% |
+| Instances of classes of 9, 20 and 40 mixin levels | 77.2, 18.6 and 50.0 ms | 81.9, 19.8 and 51.5 ms | +6.1%, +6.0% and +3.0%, by where the code lies; since then 74.9, 18.5 and 48.5 ms, -3.1%, -1.0% and -3.2% (below) |
+| Optimizer, all 25 programs, one build | 93.9 ms | 94.6 ms | +0.8% |
+| Baseline compiler, all 25 programs, one build | 24.9 ms | 25.4 ms | +2.1% |
+| Optimized code, the goldens / the benchmark programs | 447,758 / 1,055,038 bytes | 459,240 / 1,063,021 bytes | +2.6% / +0.8% |
+| Baseline code, the goldens, every body compiled at its first entry | 6,416,768 bytes | 6,691,648 bytes | +4.3% |
+| Scavenges and full collections, all 25 programs; words kept and promoted, CD, DeltaBlue and Havlak | | | the same |
+| 300,000 lists of ten instances | 36.40 ms | 37.25 ms | +2.3%; +0.6% over sixteen shifts of the code |
+| Start to end of a program that prints one line | 6.75 to 6.91 ms | 6.80 to 6.84 ms | not separated |
+
+**Chains of initializers go by where their code lies.** One level's
+initializer calls the next, every one the same instructions a fixed distance
+on. Two effects are apart, each measured with nothing else varied, three
+builds a side:
+
+- **A jump beside the call**, the VM's own and gone. The one stack's prologue
+  is three bytes shorter, and the chains of 9 and 20 levels ran 6% slower as
+  their code lay; three bytes of no-op behind it, no other instruction moved
+  against another, took the first from 82.3 to 76.0 ms and the second from
+  19.9 to 19.3, and the same prologue encoded as long as the old one took
+  them to 75.3 and 18.5. Moving the no-op through the body found the place:
+  the callee's return and, three instructions on, a jump over the store of an
+  initializer that runs no code. With that store out of line, and the
+  deciding leaf's call with it, the chain of 9 takes 75.0 to 76.0 ms at
+  sixteen places a byte apart, where it took 75.5 to 82.1; the chains of 20
+  and 40 take 18.1 and 47.5 ms, means over the sixteen, one process a build
+  and place, where they took 19.6 and 50.6, and still go by their place, the
+  first by up to a quarter.
+- **The distance between the bodies**, before and after. Free bytes after
+  each body, no instruction touched, put them 2,048, 3,072 or 4,096 bytes
+  apart, and each tree is slow there, before the one stack and with it: the
+  chain of 9 takes 112 to 116 ms, the chain of 20 24 at the first two and 45
+  at 4,096, the chain of 40 74 to 96 at the first two and 138 to 173 at
+  4,096, where it takes 50 otherwise. With the jump gone, measured at 4,096
+  alone, they take 102, 39 and 130. Begun at multiples of 64 the bodies of
+  the tree before lie 2,048 bytes apart and take 113, 24 and 91 ms,
+  those of the one stack, a little longer, 2,112 and 76, 20 and 49. The chain
+  of 20 was slow, 20 ms, with the frames growing downwards alone as well,
+  its bodies 1,984 bytes apart: the same instructions 2,016 apart take 18.2.
+
+What the bodies meet in was narrowed, not found. The processor's counters
+show the same instructions, branches and mispredicted branches in the slow
+runs and the fast, so neither the return predictor nor a branch's direction;
+only code moved, so no two frames' words 4 KB apart; and nine bodies fit the
+sixteen ways of the instruction cache, whose sets repeat every 4,096 bytes,
+and are as slow 2,048 bytes apart, so not its sets for the chain of 9. The
+branch target buffer, the micro-op cache and a predictor of loads indexed by
+their address are left. That a taken jump less ends the first effect points at
+the first of them.
+
+The policy that would settle where a body begins is
+[issue 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md);
+aligning to 64 bytes alone can bring the distance of 2,048 about as well as
+avoid it. The chain of 9 also has two speeds ([memory.md](memory.md), "The
+words page").
+
+Three costs measuring found are gone from these figures: a returned
+frame's words, carried in the run loop's result, 4.5 ns a call from the
+interpreter ("The return addresses lie in the frames"); two operations more
+at a block's call and return, 1.8% of the loop of block calls above where its
+code lies, the builds not separated; and the plan's slots that gathered every
+block passed through them ("Blocks with their home"). One operation where two
+did, at a call's check of its frame's end and at its return, makes CD 1.1%
+faster where its code lies and 0.3% over eight shifts, and leaves small calls
+level over sixteen; where their code lies it cost calls of one and three
+arguments 2 to 3% and the loop of lists 4%. Against the groundwork CD is 0.6%
+slower over the same eight shifts, 234.4 against 233.0 ms.
+
+**A long body is optimized in time quadratic in its length**, on `master` as
+here. A body of 1,000, 2,000, 4,000 and 8,000 statements `sum:: sum + (value
+max: 1).`, each with a constant of its own, takes the optimizer 7, 16, 36
+and 102 ms, of which the live values at each block's top
+(`liveness::live_in_to_fixed_point`) take 0.4, 1.7, 13 and 46: three sets a
+block with a bit for every value of the graph, 120 MB for the 8,001 blocks
+and 40,001 values of the longest. A method that hands on 200, 400 and 800
+blocks takes 0.03, 0.13 and 0.81 s, nine tenths of the longest in deciding
+which blocks escape (`Planner::decide_blocks`), which asks the whole body
+about each. `COMPILE_LIMIT` bounds neither: it is asked only when a callee
+would be added to the compile, never of the body the compile is for.
+
+Not measured: AArch64, any other processor, Linux and macOS.
 
 ### The order of building it
 
@@ -16273,11 +17042,24 @@ step is measured before the next.
    small step on today's frames. Built: "On-stack replacement into
    optimized code".
 2. The trial on Windows. Done: decision 3 stands ("Conditions").
-3. The one stack, and calls into callees without machine code that leave
-   the caller standing.
-4. How long a variable keeps its object, in every tier.
+3. The one stack, and calls into callees without machine code that leave the
+   caller standing. The one stack is built and measured: every compiled
+   frame keeps its return address in its header's first word, and on x64 the
+   stack pointer stands in the activation stack ("The return addresses lie
+   in the frames"). Such a call is still a full exit.
+4. How long a variable keeps its object, in every tier. Built and
+   measured, before step 3, since it needs nothing of it and decides what
+   a description lists.
 5. Descriptions, free slots, frames that survive a collection, the exit
-   at the return, and the compaction under standing frames.
+   at the return, the compaction under standing frames, and decision 7's
+   object for the blocks of the compiled method itself. The descriptions
+   are built and measured, for the frame as it is ("The descriptions"):
+   an exit rebuilds the interpreter's frames from them. So are what the
+   frames of steps 3 and 5 are read and written by: one walk every reader
+   of frames takes (`heap/walk.rs`), and templates and leaves that take
+   operands, wherever a value lies. And machine code is freed in two
+   steps, unlinked at once and reclaimed once no frame stands in it ("The
+   code zone").
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.
@@ -16295,7 +17077,7 @@ made -- and whose return addresses lead into optimized code, every one
 of the stretch and not the callee's direct caller alone. That would need
 a way out of its own, which step 5 takes away again: a test after every
 call that is not inlined, frames finished in place, or optimized callers
-that go on exiting. The plan confirms that this order leaves none of it.
+that go on exiting. The plan's order leaves none of it.
 
 Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
 escaping blocks of inlined methods;
@@ -16308,7 +17090,9 @@ splitting;
 [issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
 calls into callees without machine code;
 [issue 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md),
-the work as a whole.
+the work as a whole;
+[issue 445](../issues/0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md),
+machine code under an enforced shadow stack.
 
 ## The baseline JIT's foundation
 
@@ -16341,13 +17125,16 @@ rest of the body; a cached send calls through its site's cell into the callee's
 machine code or a stub, the callee returns by `ret`, and an exit at any
 depth of compiled frames materializes all of them before the interpreter
 runs. The JIT is compiled where `crates/ns-runtime/build.rs` sets
-`cfg(ns_jit)`: on x64 everywhere, and on AArch64 on Linux and Apple's
-platforms (decided with the user on 2026-11-03), every x86_64 binary
+`cfg(ns_jit)`: on x64 everywhere but on macOS, and on AArch64 on Linux
+and Apple's platforms (decided with the user on 2026-11-03 and
+2026-12-22), every x86_64 binary
 built for x86-64-v2 and refusing a processor without it at start
 ("Floats in machine code"). Windows on ARM stays
 interpreted, its calling convention and unwinding ones no stub crosses
-yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, and on every other target,
-`jit::available` answers `false` and every body stays interpreted. x64's
+yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, on every other target, and
+in a process under a strict shadow stack ("Standing optimized frames",
+"Conditions"), `jit::available` answers `false` and every body stays
+interpreted. x64's
 machine code is the same as that of the tree the AArch64 stage started
 from, by an FNV comparison of every stub and of every body the JIT
 compiles over the benchmarks, the runnable corpus and every golden, each
@@ -16380,20 +17167,21 @@ the baseline JIT's foundation moved" that of the first two.
   one descriptor, so that a commit allocates its pages with `fallocate` and a
   zone the system cannot back fails as a value rather than by `SIGBUS`, on
   every kernel with `memfd`. `CodeZone::enter` calls the entry or the call
-  stub with the platform's C convention, handing it a block of thirty-five
-  words, an `EntryBlock` kept from one entry to the next -- 0 to 3 its own,
-  written at every entry, 4 to 33 the caller's (`jit::stubs::BlockWord`),
-  34 the running leaf call's marker, which the shim writes; `set`
-  refuses 0 to 3 and 34, which only `enter` and the shim write from what
-  they establish, so that no safe code makes the shim call or dereference
-  a word they did not --
+  stub with the platform's C convention, handing it a block of
+  a hundred and two words, an `EntryBlock` kept from one entry to the next
+  -- 0 to 3 its own, written at every entry; 4 to 37 the caller's
+  (`jit::stubs::BlockWord`); and 38 to 101 a place for each machine and
+  each float register, which the exit stub saves there; `set` refuses 0 to
+  3, so that no safe code makes the shim call or dereference a word `enter`
+  did not establish --
   and the leaf shim calls a Rust function `fn(&mut C, [u64; 3]) -> u64` back,
   from a leaf table that is one constant for the process. Every zone has an
   identity of its own, which a body records
   (`r[vm.machine.body-entered-in-its-zone]`). A zone that cannot be
   reserved -- on a Windows before version 1803, whose placeholders the zone's
   chunks need ([memory.md](memory.md), "Giving committed memory back") --
-  leaves the JIT off with its reason (`Interpreter::jit_unavailable`):
+  leaves the JIT off with its reason (`Interpreter::jit_unavailable`), as
+  a strict shadow stack does, under which none is asked for:
   `ns-next run` and `load` say so in one line on stderr, and `bench` refuses,
   since a measurement must never time the interpreter in the JIT's place.
 - **The native stack's room** (`crates/ns-memory/src/native_stack.rs`):
@@ -16404,10 +17192,9 @@ the baseline JIT's foundation moved" that of the first two.
   `pthread_attr_get_np` on FreeBSD and NetBSD, `pthread_get_stackaddr_np` and
   `pthread_get_stacksize_np` on Apple -- asked once per thread; `None`
   elsewhere. Every entry into machine code (`r[vm.machine.native-stack-room]`)
-  compares it with `jit::NATIVE_STACK_NEED`, a return address's slot per
-  activation the depth limit and its reserve count plus 64 KiB for the deepest
-  leaf -- eight bytes a slot on x64, about 0.87 MB, sixteen on AArch64, about
-  1.68 MB ("The native stack carries the return addresses" below).
+  compares it with `jit::NATIVE_STACK_NEED`, the entry stub's own frame and
+  64 KiB for the deepest leaf, however deep the compiled frames nest ("The
+  return addresses lie in the frames" below).
 - **`ns-assembler`** (`crates/ns-assembler`): the abstract operations and
   two encoders, x64's (`X64`, `x64.rs`) and AArch64's (`Aarch64`,
   `aarch64.rs`), branches sized in one pass, among them
@@ -16421,9 +17208,10 @@ the baseline JIT's foundation moved" that of the first two.
   `Condition::Overflow` is defined only after an add, a subtract or
   `multiply_checked` -- which AArch64 honours with `smulh`, `mul`, a
   compare of the high word with the low word's sign and one `ccmp` that
-  sets V alone. Three operations are the call convention's
-  ("Fixed registers and the calling convention" below): `enter_called`,
-  `jump_into_called` and `call_unentered`. Every constant of an
+  sets V alone. Five operations are the call convention's ("The return
+  addresses lie in the frames" below): `enter_called`,
+  `load_return_address`, `restore_return_address`, `return_` and
+  `call_unentered`. Every constant of an
   encoder is a named `const` citing its official source -- the Intel SDM's
   volume and section for x64, the instruction's support.arm.com page
   for AArch64 -- and no integer literal but 0 and 1 stands outside one,
@@ -16451,8 +17239,8 @@ the baseline JIT's foundation moved" that of the first two.
   argument placement's six, the cell's address, the compared guard, the
   level, the key, the entry, the callee's receiver and class, the
   megamorphic stub's rule and hash, the accessor stubs' field, the depth
-  count, the prologue's frame end and stack end, the debug poison, a
-  return address read off the native stack, and the stack pointer itself
+  count, the prologue's frame end and stack end, the debug poison, the
+  return address a walk hands over, and the stack pointer itself
   -- each documented with what it holds and across which idioms. **No
   file under `jit/` but `macro_assembler.rs` names an architecture's
   register or its encoder** (`x64`, `aarch64`) outside a test module: a
@@ -16465,13 +17253,12 @@ the baseline JIT's foundation moved" that of the first two.
   and `rbp`: preserved by both conventions and saved by the entry stub,
   they are the free registers a value survives a leaf call in, `r13`
   left for road step 9's register allocation ("The register cache"
-  below); and a leaf call keeps the stack
-  pointer it aligned away from in block word `LeafStackPointer` (14)
-  instead. Its idioms are the only way a
+  below); and a leaf call keeps machine code's stack pointer in block word
+  `LeafStackPointer` (14) instead. Its idioms are the only way a
   template touches a frame, the block, a leaf, a poll or an exit: load and
   store a frame register, load the receiver, load an immediate word, call
-  a leaf (aligning the native stack at run time, as Cog aligns the C
-  stack before each call into the runtime), exit, exit on a condition,
+  a leaf (on the thread's stack, at the place the entry aligned once),
+  exit, exit on a condition,
   poll, and count a back edge for the tests. In a debug build a frame
   register's load refuses a dead register's poison word as the
   interpreter's read does, by an exit of its own (`ExitKind::DeadRegister`,
@@ -16510,12 +17297,12 @@ the baseline JIT's foundation moved" that of the first two.
   never returns unbalances the processor's return-address predictor and
   no body holds an absolute address; the exit stub writes the program
   counter, the kind and the exiting code's address (block words 8, 9 and
-  18), walks the return addresses of the compiled frames above the entry
+  18), has the compiled frames above the entry's walked
   ("Sends, returns and the exit that materializes" below), resets the
   stack pointer to the saved one and returns to `enter`'s caller. A body
   names itself to an exit or a leaf by the address of the instruction
   after a `lea`, or an `adr` on AArch64 (`Assembler::load_code_address`,
-  `Operand::CodeAddress`),
+  `LeafArgument::CodeAddress`),
   never by an absolute address. A body that returns from the entry's
   frame returns into the entry stub, which stores the value and the kind
   `Returned`. The call stub (`assemble_call_stub`) is the entry stub for
@@ -16575,6 +17362,34 @@ the baseline JIT's foundation moved" that of the first two.
   `Leaf::Remember`, which is `Heap::remember`, the request of a scavenge past
   the set's limit included, and answers the holder again, so that a setter
   finds its receiver after the call.
+  - **A template's operands** (`macro_assembler::Operands`). A template of
+    `LoadLiteral` of a literal made once, `MakeVector`, `MakeArray`,
+    `LoadVector`, `StoreVector`, `LoadEnclosingObject`, the own-slot
+    instructions, `AllocateInstance`, `CompleteInstance`,
+    `CheckAppliedClause`, a public, lexical or `super` send, an initializer
+    invocation, `Return` and `ImplicitReturn` names no register of the frame by
+    its number: it takes the place of each value it reads and of its result, an
+    `Operand`, a word of the physical frame (`Slot`) or a machine register
+    (`Register`), the receiver and the current class among them. Baseline code
+    hands it the frame's registers and the header's words
+    (`BodyAssembler::operand`, `receiver_operand`, `current_class_operand`).
+    Optimized code hands it the same words, which hold every value at a frame
+    node, but a value a machine register holds there as well from that
+    register, if it is one an operand may lie in (`Roles::takes_operand`): one
+    a leaf call keeps and no template computes in. A template never writes an
+    operand it reads and writes its result's place only after its last decline
+    or exit (`r[vm.machine.decline-before-write]`), so that an exit's
+    description finds each value where it says. The recorded guard and the
+    entered level are no values of the program: every own-slot template finds
+    them through `MacroAssembler::own_slot_words`. `jit/operand_tests.rs` runs
+    each of these templates alone with its operands displaced from the
+    registers its instruction names. The slots a call places its arguments in
+    are no operands: they are its callee's window, from the instruction's
+    `argument_base` on (`r[bytecode.register.argument-window]`), and
+    `sends::place` moves the arguments there from wherever they lie, reading
+    each before it writes a slot it lies in. A mirror send, a non-local return,
+    a block's and a future's instructions read and write the frame's registers
+    by their numbers.
   - **The literal's row** (`r[bytecode.instruction.load-literal]`,
     `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
     a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address
@@ -16586,10 +17401,11 @@ the baseline JIT's foundation moved" that of the first two.
     the twin and to a listing assembled again), plus the literal's
     (`EncodedBody::literal_row`); optimized code takes each scope's rows
     from its snapshot (`Snapshot::literal_rows`). A row not filled is the
-    template's miss: the generic leaf out of line, which runs the
-    interpreter's `load_literal_into` -- making the literal, filling its
-    row and writing the destination -- and rejoins after the template. A
-    body the table has no room for keeps the plain generic leaf. The code
+    template's miss: the generic leaf out of line, which makes the
+    literal and fills its row as the interpreter does
+    (`interpreter::literals::loaded_literal_object`), answers the object
+    and rejoins before the template's store. A body the table has no room
+    for calls the generic leaf at every evaluation. The code
     holds no handle and no address, only the row's offset
     (`r[vm.machine.code-holds-no-handle]`).
   - The generic leaf, `Leaf::Step`
@@ -16597,19 +17413,25 @@ the baseline JIT's foundation moved" that of the first two.
   whose value §3.1.1's check of a value's slot must look at, an
   `AllocateInstance` the inline bump does not make, a `CheckAppliedClause` and
   a body-less declaration's own `LoadEnclosingObject`, through the
-  interpreter's own function for it, and answers "re-execute" only before it
+  function the interpreter's own effect of it runs. It takes the
+  instruction's values, not their places -- the first in the call's
+  argument, any further one in the machine words `LeafOperand` -- and
+  answers the result, which the template stores; it reads and writes no word
+  of the frame. It refuses, `Word::NO_VALUE_BITS` or `REFUSED`, only before it
   has changed anything (`r[vm.machine.leaf-contract]`), so the interpreter
-  raises the error, or forces a future, itself.
+  raises the error, or forces a future, itself. A `MakeFuture` it runs in the
+  frame, whose registers it reads and writes.
   - **Own slots in machine code** (`r[vm.machine.own-slot-access-guarded]`).
     An own-slot template first makes
     `check_own_slots`' hot path inline
     (`MacroAssembler::check_own_slot_guard`): the receiver an object
     whose header's guard is the one its frame recorded, and not `NONE`.
-    On anything else it calls `Leaf::OwnSlots` out of line, which runs
-    the cold check (`receiver_keeps_entered_level`), records the
-    receiver's guard in the frame and answers 0, after which the
-    compare is made again and holds; for a receiver without the level,
-    an immediate and an object whose guard is `NONE` it changes nothing
+    On anything else it calls `Leaf::OwnSlots` out of line with the
+    receiver and the level the frame was entered at, which runs the cold
+    check (`interpreter::locals::guard_at_entered_level`) and answers the
+    receiver's guard; the template records it in the frame, after which
+    the compare is made again and holds. For a receiver without the level,
+    an immediate and an object whose guard is `NONE` it refuses
     and the template exits to re-execute, so the interpreter raises the
     error or answers as it does. The field's address comes from the
     slot base in the entered level's row of the application id table
@@ -16626,19 +17448,23 @@ the baseline JIT's foundation moved" that of the first two.
     object-model.md, "The display") -- and `NONE` otherwise, a
     successor's level included, which the cold check then records
     (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
-    its own class calls no leaf. The
-    exit's walk and a leaf's view of a frame leave both words alone for
-    such code, which would otherwise throw a recorded guard away at
-    every leaf call (`Heap::write_machine_frame`). `InitializeSlot` and
-    `InitializeSlotProvisionally` store through the write barrier;
-    `InitializeSlot` with an object value first reads the flags of its
-    receiver's class's application -- not the entered level's, since a
-    `<:` clause can apply `Value` below the level -- and, for one whose
-    slots take §3.1.1's check, or a class with no row, runs the store
-    through `Leaf::Step`, which keeps the interpreter's error and future
-    paths (`vm::initialize_slot_refused`). `ReturnSlotIfFilled` returns
-    a field that is not `nil` as `Return` returns, and goes on
-    otherwise. Every other instruction exits
+    its own class calls no leaf. An inlined scope has no prologue: its
+    entry writes both words, the level from the plan and the guard
+    `NONE` (`Node::EnterOwnSlotLevel`; "Inlining"). The exit's walk, and the
+    divorce of a frame machine code pops, write the header of a frame that
+    was called or pushed but leave both words alone for such code, so that
+    a recorded guard is kept (`Heap::write_machine_frame`); an inlined
+    scope's, which only the walk writes, it writes afresh, from the
+    scope's current class (`Heap::write_inlined_scope_frame`).
+    `InitializeSlot` and `InitializeSlotProvisionally` store through the write
+    barrier; `InitializeSlot` with an object value first reads the flags of
+    its receiver's class's application -- not the entered level's, since a
+    `<:` clause can apply `Value` below the level -- and, for one whose slots
+    take §3.1.1's check, or a class with no row, runs the store through
+    `Leaf::Step`, which keeps the interpreter's error and future paths
+    (`vm::initialize_slot_refused`). `ReturnSlotIfFilled` returns a field that
+    is not `nil` as `Return` returns, and goes on otherwise. Every other
+    instruction exits
   and the interpreter runs it. `JitStatistics::leaf_calls` counts every
   leaf call machine code makes, once, in the leaf table's wrapper.
 - **The trigger and the entry** (`jit/mod.rs`): every `CompiledCode` carries a
@@ -16912,8 +17738,8 @@ sends and the inline caches in machine code.
   `MacroAssembler::grow_stack_if`), which makes the room the
   interpreter's push would, committing pages or raising an ordinary end a
   collection's band lowered ([memory.md](memory.md), "Giving committed
-  memory back"), the call's handover (`Roles::call_handover`) kept on the
-  native stack across it, so that only a frame the ordinary room cannot
+  memory back"), the call's handover (`Roles::call_handover`) kept in the
+  entry block across it, so that only a frame the ordinary room cannot
   hold refuses the call -- then counts the activation,
   stores header places 0 and 1, nils its named locals and, in a debug
   build, poisons its scratch registers and writes its flags word's
@@ -17234,9 +18060,18 @@ sends and the inline caches in machine code.
   within the rounds' spread on all three builds.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
-  (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
+  (`public_key`, `lexical_site`, `lexical_key`,
   `super_site`, `super_key`), filling the site's entry and cell and the global
-  cache as the interpreter's miss fills them, but acts on nothing: for a
+  cache as the interpreter's miss fills them. What it decides by
+  (`inline_cache::SendFacts`) it finds without a frame of the sender
+  (`leaves::sending`): the return address names the code the send is in,
+  its feedback base and the send (`JitState::running_at`), the miss stub
+  hands the receiver over in `CalleeReceiver`, and the current class, which
+  a lexical and a `super` send alone need, comes from the header of the
+  frame whose code it is or, for an inlined scope's, from the receivers the
+  address's description names (`materialize::current_class_at`), as an
+  exit finds it. So nothing is added to the send's own code for a miss.
+  The leaf acts on nothing: for a
   method machine code runs as an activation, and for a factory's body, it
   counts the callee's entry, compiling and installing it at its second -- one
   of the three leaves that may compile a callee, with the initializer leaf and
@@ -17296,7 +18131,8 @@ sends and the inline caches in machine code.
   word machine code can compare, or one the cells' initializer region had
   no room left for -- no cell of the start's application, a megamorphic
   site, or a cell whose entry is none calls the initializer leaf
-  (`Leaf::Initializer`), which takes the invocation
+  (`Leaf::Initializer`), handed the instance and the class object the
+  decision starts from in `LeafOperand`, which takes the invocation
   from its cell in Rust where the cell stands for it, or decides it
   through the interpreter's
   own decision and records it there, counts and compiles the callee as the
@@ -17305,7 +18141,14 @@ sends and the inline caches in machine code.
   in the machine words (`Heap::hand_machine_initializer`, `CalleeKind`), the
   stub answering its receiver for a decision that runs no code, or 0, at
   which the invocation exits so that the interpreter raises the error or
-  pushes the body. A passed
+  pushes the body. The hit falls into the call and the call returns into the
+  code after the invocation: the leaf's call
+  (`MacroAssembler::call_deciding_leaf_out_of_line`) and the store of a
+  decision that runs no code
+  (`MacroAssembler::answer_callee_receiver_out_of_line`) lie out of line,
+  since a jump over that store, right after the call's return, made chains of
+  initializers up to a tenth slower at some places of their code ("What is
+  measured, and what is not"). A passed
   level's initializer takes no arguments and lies on the slots all the same.
   `CheckAppliedClause` runs through `Leaf::Step`, but where the cell's
   record or the leaf, deciding afresh, verified every check of the body's opening
@@ -17331,9 +18174,12 @@ sends and the inline caches in machine code.
   refusing stub and the next send exits at once rather than calling the miss
   leaf again.
 - **The exit materializes** (`jit/materialize.rs`): an exit at any depth
-  of compiled frames jumps to the exit stub, which walks the return
-  addresses above the entry's on the native stack, outermost first,
-  calling `Leaf::MaterializeFrame` for each -- the frame's header written
+  of compiled frames jumps to the exit stub. Unless the exiting frame is the
+  one the stretch began at and has no raw area -- the frame's register 0
+  compared with the one the entry gave the frame register
+  (`MacroAssembler::branch_on_stretch_entry`) --, the stub has the frames
+  found from the innermost down (`Leaf::WalkExit`), then goes over them,
+  outermost first, calling `Leaf::MaterializeFrame` for each -- the frame's header written
   as the interpreter's push writes it, its program counter at its send,
   its compiled bit set -- and then `Leaf::MaterializeInnermost`, which
   writes the innermost frame and makes the walked frames the stack's.
@@ -17341,9 +18187,12 @@ sends and the inline caches in machine code.
   refused call re-executes the caller's send; a frame below it, returned
   to with its compiled bit set, resumes in machine code at the
   instruction after its send (`jit::resumed`) when its body is entered
-  there, or goes on interpreted. A leaf called from a frame machine code
-  pushed and has not materialized writes that frame's header and views it
-  as the innermost for the leaf's length (`materialize::leaf_frame`).
+  there, or goes on interpreted. Only one leaf and the cut read a frame
+  machine code pushed and has not materialized as an activation: the
+  divorce of a reified frame that retains its registers, or that a
+  non-local return passes, writes the frame's header and views it as the
+  innermost while it copies the frame out
+  (`materialize::divorce_machine_frame`).
   `Interpreter::stack_trace` after an error in a compiled callee answers
   the interpreter's own trace.
 - **A switch is a safepoint** (`r[vm.machine.switch-is-safepoint]`): a
@@ -17356,9 +18205,12 @@ sends and the inline caches in machine code.
   exits for every other row. A row is leaf-safe
   (`r[vm.machine.leaf-contract]`; `MachineCall::Leaf`); each row says so,
   the default is the exit, and every row marked leaf-safe is listed with the reason in
-  `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf places arguments that
-  are not consecutive registers into the send's argument slots before the
-  row's leaf runs, as the interpreter's `vm::argument_window` does, so a row
+  `AUDITED_LEAF_ROWS` (`tests/jit.rs`). The mirror leaf is handed the
+  mirror and the subject, through the machine words, and the address the
+  arguments start at: where they lie, when they lie in consecutive words
+  of the frame in their order, and otherwise the send's argument slots,
+  into which the template places them (`sends::send_mirror`), as the
+  interpreter's `vm::argument_window` does, so a row
   that declines or is refused may have written those slots -- which nothing
   reads after the send but the send itself, re-executed -- and nothing else.
 
@@ -17459,8 +18311,8 @@ stack and jumps into `interpret()` afresh
 that entered machine code; here the run loop's frames hold `Rc`s and the
 protected `&mut Mutator`, and skipping a Rust frame without returning through
 it is undefined behaviour, so every entry returns to the Rust that made it
-(`r[vm.machine.entry-returns-to-its-caller]`; "The native stack carries the
-return addresses" below). What is kept of the prior art is what makes its
+(`r[vm.machine.entry-returns-to-its-caller]`; "The return addresses lie in
+the frames" below). What is kept of the prior art is what makes its
 transitions cheap without that: the callee builds its own frame -- the
 compiled prologue does ("Sends, returns and the exit that materializes", "The
 callee writes its own header places"), and the overlapping windows lay a
@@ -17491,7 +18343,7 @@ goes on, with no pop and no second reading of the send.
   call is refused), and places the arguments into the slots when they
   lie elsewhere. `jit::called` refuses (`Called::Refused`) when the body
   has no machine code in this zone compiled against the feedback base or
-  the native stack has too little room; otherwise it hands the receiver
+  either stack has too little room; otherwise it hands the receiver
   and the defining class over in the machine words (`CalleeReceiver`,
   `CalleeClass`; `Heap::hand_machine_callee`), seeds the exit's walk,
   writes the block's frame word at the send's argument base, and calls
@@ -17535,23 +18387,23 @@ goes on, with no pop and no second reading of the send.
   promotes to a static (`leaves::table`); a return is answered before
   the exit is decoded.
 - **The entry block** (`ns_memory::EntryBlock`;
-  `r[vm.machine.entry-block-current]`): the thirty-five words
-  machine code is entered with are `Cell`s in place outside the
-  mutator, which `JitState` holds and keeps from one entry to the next,
-  as the machine words are ("The machine words" below, which gives the
-  argument): Rust reads and writes them only through shared references,
-  and machine code through the address `CodeZone::enter` hands it. An entry writes `RegisterBase`,
-  `MachineEntry` and, while counting, the counters' zero
-  (`prepared_block`). The lasting words -- the object space's and the
-  activation stack's bases, the machine words' address, the exit stub,
-  the site cells, the polymorphic stub and blocks, the global cache's
-  rows and mask (`lasting_block_words`) -- are written only when what
-  they name changes: `JitState::mark_block_stale` marks the block, and
-  the next entry writes them all, wherever a zone is made or replaced
-  (`set_enabled`, `replace_zone`) or the global cache resized
-  (`Interpreter::set_global_cache_size`). A new lasting word, or a new
-  way to replace what one names, calls it too: a debug build compares
-  every lasting word with what it names at every entry and panics on a
+  `r[vm.machine.entry-block-current]`): the words machine code
+  is entered with, and behind them the words the exit stub saves the
+  thirty-two machine and the thirty-two float registers in, are `Cell`s in place
+  outside the mutator, which `JitState` holds and keeps from one entry to the
+  next, as the machine words are ("The machine words" below, which gives the
+  argument): Rust reads and writes them only through shared references, and
+  machine code through the address `CodeZone::enter` hands it. An entry writes
+  `RegisterBase`, `MachineEntry` and, while counting, the counters' zero
+  (`prepared_block`). The lasting words -- the object space's base, the activation
+  stack's origin, the machine words' address, the exit stub, the site cells, the
+  polymorphic stub and blocks, the global cache's rows and mask
+  (`lasting_block_words`) -- are written only when what they name changes:
+  `JitState::mark_block_stale` marks the block, and the next entry writes them
+  all, wherever a zone is made or replaced (`set_enabled`, `replace_zone`) or
+  the global cache resized (`Interpreter::set_global_cache_size`). A new lasting
+  word, or a new way to replace what one names, calls it too: a debug build
+  compares every lasting word with what it names at every entry and panics on a
   missed mark, while a release build would run on with the stale word.
 
 Open: [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md),
@@ -17606,8 +18458,9 @@ lives nowhere else), the depth limit (`DepthLimit`: L, or L plus
 (`pop_for_unwind`) gives it back at once; the reserve a `doesNotUnderstand:`
 handler takes never raises it, since the handler returns by an ordinary pop,
 so machine code leaves a push at L to the interpreter), the end of the
-activation stack's ordinary room (`OrdinaryStackEnd`, written beside
-`FrameStack::ordinary_end` in `grow_to`) and, for each of the five immediates,
+activation stack's ordinary room (`OrdinaryStackEnd`, the address of
+`FrameStack::ordinary_end`, written with it in `set_ordinary_end`) and, for
+each of the five immediates,
 its class object as a stored word (`ImmediateClass(index)`, rewritten by
 `Mutator::rewrite_machine_classes` (`r[vm.machine.class-words-rewritten]`)
 after every scavenge, compaction, move and bulk forward, since a stored word
@@ -17617,63 +18470,64 @@ frame took (`NextGeneration`), which the heap's push and a compiled prologue
 share; the receiver and the current class handed between machine code and a
 leaf (`CalleeReceiver`, `CalleeClass`: the miss leaf writes the callee's for
 the miss stub to hand the callee's machine entry, an interpreter's send the
-callee's for the call stub, the leaf stub and the mirror method stub the
-send's receiver for their leaves, each read only right after it was written);
+callee's for the call stub, the miss stub, the leaf stub and the mirror
+method stub the send's receiver for their leaves, each read only right after it
+was written); the operands an instruction's leaf takes past the one its call
+carries (`LeafOperand(index)`, two, read only right after they were written);
 and the application id table's address and the number of its rows recorded
 (`ApplicationIds`, `ApplicationIdRows`; [memory.md](memory.md), "The
-application id table"); the objects machine code's inline bump placed since
-the heap last counted them (`MachineAllocations`: one add per allocation,
-which the heap folds into its own counts before a scavenge or a compaction
-recounts them and adds when it reports them, so that its counts stay the
-interpreter's); the header of an `Array` of no words (`ArrayHeader`,
-rewritten with the immediates' classes), what `MakeVector`'s allocation
-writes beside the `Array` class's word; the headers of a byte and of a
-wide `String` of no words (`ByteStringHeader`, `WideStringHeader`,
-rewritten with them), what a `,` in a row stub writes beside the
-`String` class's word; and the kind tag
-of the initializer the initializer leaf decided (`CalleeKind`), which the
-callee's prologue adds to its flags word, read only right after it was
-written; the class words and the headers of an empty closure, frame object and
-future (`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`,
-`FutureClass`, `FutureHeader`), what `MakeClosure`, its reification of the
-frame and `MakeFuture` write, the future's header 0 until the heap has made a
-future, which only Rust records; the whole header of a boxed `Float`
-(`FloatHeader`, rewritten with the immediates' classes), what machine code's
-box of a result outside the `SmallFloat64` range writes beside the `Float`
-class's word; every builtin class as a stored word (`BuiltinClassWord(class)`,
-one a class in `BuiltinClass::ALL`'s order, written by
-`Heap::set_builtin_classes` and rewritten with the immediates' classes), what
-a builtin class's accessor answers in machine code -- its stub's load and
-optimized code's `Node::BuiltinClass` -- and the class words an `Array`'s and
-a boxed `Float`'s allocation writes, while the closure's, the frame object's
-and the future's class words stay apart, since what their setters record
-decides more than the class; the code table's epoch
-(`CodeTableEpoch`), which a closure site and an outer-local site compare
-theirs with; the rows of the machine entry table committed
-(`MachineEntryRows`), which a closure stub compares a code id with; and the
-closure and its depth count an interpreter's `value` send hands the closure
-call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
-written. The area keeps room for the later stages' words (80 words, 75 of them
-taken, words 75 to 79 the free ones). Eden's top and limit, which machine code bumps in place, are not among
-them: they are the object space reservation's own cursor, which lies in an
-allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
-[memory.md](memory.md), "The memory layer"), and which machine code reaches
-through block word `EdenCursor` (22), a lasting word, fixed for the heap's
-life. The object space and the activation stack, whose words are the object
-fields and frame registers machine code reads and writes, are `ns-memory`
-reservations outside the mutator likewise, and their addresses come from
-`Reservation::base_address`: the reservation's own pointer, obtained from the
-mapping, never a slice of it. Every slice Rust borrows of the reservation
-between two leaf calls is derived afresh from that same pointer, so a write
-through one is a child's access, which leaves the address machine code holds
-valid, and none of those slices is alive while machine code runs. An address
-taken from a slice instead would be a child of that `&mut` retag, invalidated
-by the next sibling's write. The argument is written where `CodeZone::enter`
-is documented, at `Reservation::base_address` and at the area's definition,
-since no tool checks it. The entry block lies in place the same way
-(`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a handle to),
-outside the mutator, its lasting words written only when what they name
-changes ("The entry at a send" above).
+application id table"); the objects machine code's inline bump placed since the
+heap last counted them (`MachineAllocations`: one add per allocation, which the
+heap folds into its own counts before a scavenge or a compaction recounts them
+and adds when it reports them, so that its counts stay the interpreter's); the
+header of an `Array` of no words (`ArrayHeader`, rewritten with the immediates'
+classes), what `MakeVector`'s allocation writes beside the `Array` class's
+word; the headers of a byte and of a wide `String` of no words
+(`ByteStringHeader`, `WideStringHeader`, rewritten with them), what a `,` in a
+row stub writes beside the `String` class's word; and the kind tag of the
+initializer the initializer leaf decided (`CalleeKind`), which the callee's
+prologue adds to its flags word, read only right after it was written; the
+class words and the headers of an empty closure, frame object and future
+(`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`, `FutureClass`,
+`FutureHeader`), what `MakeClosure`, its reification of the frame and
+`MakeFuture` write, the future's header 0 until the heap has made a future,
+which only Rust records; the whole header of a boxed `Float` (`FloatHeader`,
+rewritten with the immediates' classes), what machine code's box of a result
+outside the `SmallFloat64` range writes beside the `Float` class's word; every
+builtin class as a stored word (`BuiltinClassWord(class)`, one a class in
+`BuiltinClass::ALL`'s order, written by `Heap::set_builtin_classes` and
+rewritten with the immediates' classes), what a builtin class's accessor
+answers in machine code -- its stub's load and optimized code's
+`Node::BuiltinClass` -- and the class words an `Array`'s and a boxed `Float`'s
+allocation writes, while the closure's, the frame object's and the future's
+class words stay apart, since what their setters record decides more than the
+class; the code table's epoch (`CodeTableEpoch`), which a closure site and an
+outer-local site compare theirs with; the rows of the machine entry table
+committed (`MachineEntryRows`), which a closure stub compares a code id with;
+and the closure and its depth count an interpreter's `value` send hands the
+closure call stub (`CalleeClosure`, `CalleeCounted`), read only right after
+they were written. The area keeps room past the builtin classes' words
+for the later stages' (`WORD_COUNT`; `MachineWord`'s comment says which words
+are taken). Eden's top and limit, which
+machine code bumps in place, are not among them: they are the object space
+reservation's own cursor, which lies in an allocation of `ns-memory`'s for the
+same reason (`ns_memory::SharedCursor`; [memory.md](memory.md), "The memory
+layer"), and which machine code reaches through block word `EdenCursor` (22), a
+lasting word, fixed for the heap's life. The object space and the activation
+stack, whose words are the object fields and frame registers machine code reads
+and writes, are `ns-memory` reservations outside the mutator likewise, and
+their addresses come from `Reservation::base_address`: the reservation's own
+pointer, obtained from the mapping, never a slice of it. Every slice Rust
+borrows of the reservation between two leaf calls is derived afresh from that
+same pointer, so a write through one is a child's access, which leaves the
+address machine code holds valid, and none of those slices is alive while
+machine code runs. An address taken from a slice instead would be a child of
+that `&mut` retag, invalidated by the next sibling's write. The argument is
+written where `CodeZone::enter` is documented, at `Reservation::base_address`
+and at the area's definition, since no tool checks it. The entry block lies in
+place the same way (`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a
+handle to), outside the mutator, its lasting words written only when what they
+name changes ("The entry at a send" above).
 
 Reading the flag through the area costs the interpreter's poll one load
 more -- the area's address, then the word -- at every backward jump and
@@ -17710,8 +18564,9 @@ lowering of one instruction:
 - **`ns-memory`**: the code zone's reservation and its two mappings, the
   one writer through which every byte of code is written, the
   instruction-cache flush, the entry into machine code, the shim through
-  which machine code calls a Rust function, and the bounds of the native
-  stack. The only `unsafe` the JIT needs is here.
+  which machine code calls a Rust function, the bounds of the native
+  stack, and whether the process is under a shadow stack that machine
+  code cannot run under. The only `unsafe` the JIT needs is here.
 - **`ns-assembler`, a crate of its own**, which knows nothing of the VM: a
   set of abstract operations -- moves, loads and stores of the widths the
   heap uses, arithmetic with overflow, compares, conditional and
@@ -17761,7 +18616,8 @@ lowering of one instruction:
   per-code table between machine addresses and program counters, the
   stubs (send, miss, polymorphic, megamorphic, leaf, exit), the exit that
   materializes frames, the machine-readable cache cells, the compile
-  trigger and on-stack replacement.
+  trigger and on-stack replacement; and `jit::available`, the one place
+  that decides whether a process runs machine code at all.
 
 The extension point is **one exhaustive `match` over `Instruction`** in
 the baseline compiler, as `bytecode.rs`'s register-effect matches are
@@ -17835,85 +18691,150 @@ the AArch64 encoder's sources are unfetched.
   (`AArch64ICacheInvalidationContext`, `os_cpu/linux_aarch64/icache_linux_aarch64.hpp:64-142`).
   x64 needs no flush.
 
-### The native stack carries the return addresses
+### The return addresses lie in the frames
 
-The return addresses of compiled frames are on the **native stack of
-the thread that runs the interpreter**, so that a call into Rust needs
-no switch of stacks. HotSpot and V8 call their
-runtime on the same stack their compiled code runs on, with no switch
-(`cpu/x86/c1_Runtime1_x86.cpp:78`; `src/builtins/x64/builtins-x64.cc:4934`,
-switching only for WebAssembly), while Cog switches to the C stack on
-every call into the runtime and back (`genSmalltalkToCStackSwitch`,
-`:9078-9088`). With the return addresses on the thread's own stack, a
-leaf call is a plain call, and Windows' stack probes and unwinder find
-the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
-"gets hopelessly confused" by a stack switch (`:8489-8500`).
+The frames of machine code lie on one stack with the interpreter's, the
+activation stack, and each frame's return address in it, as its header's
+first word (`r[vm.machine.return-address-slot]`). While compiled code
+runs on x64, the processor's stack pointer stands in the activation
+stack; a call into Rust runs on the stack of the thread that runs the
+interpreter, as Cog switches to the C stack on every call into the
+runtime and back (`genSmalltalkToCStackSwitch`, `cogitX64SysV.c:9078-9088`).
+Why the frames and their addresses share a stack, "Standing optimized
+frames" says, decision 3.
 
-- **The activation stack is unchanged**: compiled frames' words are
-  there, at the interpreter's positions; the native stack holds only the
-  return addresses of compiled frames above the latest entry, and leaf
-  calls while they run.
-- **On AArch64 the return address lies in a 16-byte slot on `sp`**
-  (`r[vm.machine.return-address-slot]`; decided with the user on
-  2026-11-03). A call is `blr`, which leaves
-  the return address in `x30` alone, so every address a call reaches
-  begins with `enter_called`, `str x30, [sp, #-16]!`, and a return is
-  `ldr x30, [sp], #16` then `ret`; `sp` stays 16-byte aligned at all
-  times, as the architecture requires of every access through it, and a
-  compiled frame's return address lies where x64's `call` leaves it, one
-  slot at `[sp]`, so the exit's walk, the cut and the lookup of a body by
-  a return address read the same layout, a slot's size apart
-  (`Abi::stack_slot_bytes`). V8 (`EnterFrame`,
+- **Where the stack pointer stands on x64.** At a frame's *extent*: the
+  last word of its registers, its inlined scopes' and its raw area
+  (`FrameLayout`, `MacroAssembler::stand_at_extent`), so that what a
+  signal or a fault writes below it reaches no word of a frame. A send
+  sets it to its last argument, so that `call` writes the address right
+  past it, into the callee's word; the callee's prologue, once it has
+  checked the depth and the stack's end, sets it to its own extent; a
+  return sets it to the callee's word and returns; and the code after the
+  call sets it back to the caller's extent. Each is computed from the
+  frame register, so no value has to be kept. A frame the run loop pushed
+  stands at the stack's top until its first call, which is as good, since
+  no word past the top is any frame's. In a debug build every exit
+  compares the stack pointer with the extent (`jit::verify_stands_at_extent`).
+- **Nothing reads a frame after its return**
+  (`r[vm.machine.returned-frame-never-read]`). From the moment the stack
+  pointer goes to the returning frame's word until the entry stub has loaded
+  the thread's again, or the caller stands at its extent, the frame's header
+  and registers lie past the stack pointer, where Windows writes an
+  exception's or an asynchronous procedure call's record; Linux and macOS
+  leave 128 bytes there alone, the red zone, and no more. The caller's code
+  reads nothing of its callee. The run loop's pop of a frame it entered needs
+  four things of it: `Heap::note_entered_frame` takes them before the entry,
+  and `Heap::pop_returned` pops by that note. The words stay in the note and
+  out of `Resumption::Returned`, which every interpreted send's outcome holds
+  as well: carried there, five words written narrow and copied wide, they cost
+  each call of a compiled callee from the interpreter 4.5 ns ("What is
+  measured, and what is not"). The caller, the argument count and the counted
+  mark are written at the push and by nothing after it. The continuation
+  changes in one way, by the budget's leaf, which wraps it to withhold an
+  arming (`Heap::withhold_arming_until_return`) and writes the note with it. A
+  debug build writes over everything from the returned frame's word to the
+  fault room's end before anything is read, compares the note with the header
+  at every exit, and traps in machine code before a reified frame returns.
+- **On AArch64 `sp` stays on the thread's stack**, lowered once at the
+  entry. The architecture requires every access through `sp` to be
+  aligned to 16 bytes, which a frame of 8-byte words cannot promise. A
+  call is `blr`, which leaves the address in `x30`; the callee's prologue
+  stores it in the frame's word and the return loads it from there, so
+  the frames have x64's order of words and every walk reads both alike.
+  The frame register alone addresses the frame. V8 (`EnterFrame`,
   `src/codegen/arm64/macro-assembler-arm64.cc:3124`) and HotSpot
   (`build_frame`, `cpu/aarch64/macroAssembler_aarch64.cpp:5996-6004`)
-  keep it so. Rejected: Cog's second stack pointer, `x16`, which its
-  frames are pushed on in 8-byte words and from which it aligns `sp`
-  before each call into C (`cogitARMv8.c:345`, `:6560`) -- a register
-  taken, and a native stack laid out unlike x64's. Three operations of
-  `ns-assembler` carry it, each nothing or the plain instruction on x64, whose machine code they leave byte for byte
-  as it was:
-  - `enter_called` begins every address a call reaches: a body's
-    prologue, the entry, call and closure call stubs, the cut, miss and
-    refusing stubs, the polymorphic, megamorphic, accessor, leaf and
-    closure stubs and the machine entry table's row stubs -- never the
-    exit stub, which is only jumped to, nor a twin, which is entered by
-    the transfer's jump. x64 encodes it as nothing.
-  - `jump_into_called` is a stub's tail jump into such an address, past
-    its `enter_called`, the return address already saved (the miss stub
-    into what the leaf answered, the polymorphic stub into a megamorphic
-    cell's entry, a hit into its cell's or row's entry, a closure stub
-    into the block's machine entry): `add x16, target, #4; br x16`, a
-    `jmp` on x64.
-  - `call_unentered` calls an address in a body's middle -- the entry at
-    a push, which is an instruction past the prologue, an on-stack
-    replacement's loop head, a resumption after a send, the instruction
-    after a served safepoint -- that fall-through and branches reach too,
-    so it cannot begin with `enter_called`, and saves the return address
-    itself where `enter_called` would: `bl +8; b +12; str x30, [sp,
-    #-16]!; br target`, 16 bytes, the `bl` keeping the return-address
-    predictor balanced and the body's `ret` landing on the `b`, which
-    skips to the next operation; x64's `call`.
-
-  The tests that name `r[vm.machine.return-address-slot]` can expose a
-  breach only where AArch64 runs -- the `aarch64` gate under QEMU and the
-  CI's macOS runner on Apple silicon -- since on x64 all three operations
-  are the plain `call` and jump.
-- **The entry checks the native stack's room**
-  (`r[vm.machine.native-stack-room]`). A counted activation
-  costs one slot of it, eight bytes on x64 and sixteen on AArch64, so the
-  depth limit with its reserve bounds the compiled frames at about 0.8 MB
-  and 1.6 MB; the entry compares what is left of the thread's stack
-  (`ns-memory` reads its bounds) against that bound plus 64 KiB for the
-  deepest leaf (`jit::NATIVE_STACK_NEED`, about 0.87 MB and 1.68 MB).
-  `ns-next` runs programs on a thread of 8 MiB
-  (`INTERPRETER_STACK_BYTES`, `crates/ns-cli/src/main.rs:160`); a test
-  thread's default 2 MiB is close to AArch64's bound, so the `aarch64`
-  gate runs the suite with `RUST_MIN_STACK=8388608` ("Tests" below).
-- **The exit resets the stack pointer in the entry stub** to the value
-  the entry saved, after the walk over the return addresses "The exit
-  materializes" above describes, and returns to the run loop. No Rust
-  frame lies between the entry and the compiled frames except a leaf
-  call's, which has returned before any exit.
+  save the pair on `sp`; Cog keeps a second stack pointer, `x16`
+  (`cogitARMv8.c:345`, `:6543`), which would take a register.
+- **Five operations of `ns-assembler` carry the difference**, so that the
+  templates and the stubs are written once:
+  - `enter_called` keeps the address of the call that reached the code in
+    the frame's word: nothing on x64, whose `call` wrote it, and `str x30`
+    on AArch64. A body's prologue does it after its checks, so that a
+    refused push wrote nothing there on AArch64.
+  - `load_return_address` reads the address into a register before
+    anything moved it, which a stub that calls a leaf and a refused push
+    need.
+  - `restore_return_address` puts a frame's address back where a call
+    leaves one -- the stack pointer at the word on x64, `x30` on AArch64
+    -- before `return_` or a jump to an address a call reaches. A stub
+    that tail-jumps into a callee is a plain jump, since the address is
+    still where the call left it.
+  - `call_unentered` calls an address in a body's middle -- the entry at a
+    push, an on-stack replacement's loop head, a resumption after a send,
+    the instruction after a served safepoint, a poll's entry --, which no
+    prologue precedes: it puts the address of its own next operation into
+    the entered frame's word and jumps there with the stack pointer at
+    the frame's end, through a `call` on x64 and a `bl` on AArch64, so
+    that the processor's predictor stays balanced.
+- **Three callees do not lie on the slots of the send that calls them**,
+  and their address moves with them. An initializer of a level that an
+  invocation reaches past ones that run nothing takes none of the
+  arguments: its header begins where the slots do, and its prologue moves
+  the address there, leaving nil in the word it came from. A block called
+  through a closure stub lies past the slots, its arguments copied there,
+  and the stub moves the address and the stack pointer before it copies
+  them, whose first may lie in the very word (`targets.rs`). And a callee
+  of a frame with a raw area lies past the area ("Where a compiled frame
+  lives", under "The deoptimization contract").
+- **A refused call leaves no address behind.** The prologue, a stub or a
+  leaf that refuses a push leaves through `ExitKind::PushRefused`, and the
+  exit stub takes the address the `call` wrote out of the caller's window,
+  writes nil there and hands the address to the walk
+  (`BlockWord::RefusedReturnAddress`). The word lies right past the slots,
+  so it is dead once the send has run, but the send now runs again: an
+  argument whose source is that very register is still in its slot, from
+  where the walk gives it back (`materialize::give_back_the_sources`), and
+  a send whose receiver lies past the slots is never a call.
+- **Where an address ends.** No frame holds one at a safepoint
+  (`r[vm.machine.no-return-address-at-safepoint]`): a return, the cut and an
+  unwind pop the frame, whose words then lie in registers of its caller that a
+  send leaves dead, which the collector's pre-pass drops before it traces them;
+  an exit writes 0 into the word of every frame it leaves; and a refused call's
+  is taken out. A frame that is divorced alone, at its own return, keeps its
+  word, since it still returns through it. A debug build's trace refuses a
+  frame whose word is not 0, and a word inside the code zone's range unless its
+  low bits are a number's tag, since a program may have computed that number
+  (`CodeAddresses`).
+- **Every leaf runs at one place of the thread's stack**
+  (`BlockWord::LeafFrame`), which the entry stub fixes below its own frame,
+  aligned as the host convention asks and with room for the shim's
+  arguments: a leaf call loads it and keeps its own stack pointer in the
+  block, where Cog aligns the C stack anew at every call. One place is
+  enough, since a leaf never enters machine code
+  (`r[vm.machine.leaf-contract]`) and no entry is made while another is in
+  progress (`JitState::entries_in_progress`).
+- **An entry checks both stacks** (`r[vm.machine.native-stack-room]`,
+  `jit::stacks_have_room`). The thread's has to have the entry stub's frame and
+  64 KiB for the deepest leaf (`jit::NATIVE_STACK_NEED`), however deep the
+  frames nest, so a small thread runs machine code to the depth limit. The
+  leaves that compile a body -- the miss, the initializer, the forcing and the
+  twin leaf -- take 9 to 12 KiB, counted from the entry's check, in a build with
+  debug assertions and in one without, the same for a body of one send as for
+  one of 8,000, 5.7 MB of code, and for a frame of 20,000 registers, since a
+  baseline compile recurses over nothing. The deepest leaves are mirror methods'
+  of a `LargeInteger`: `ArbitraryInteger` divides, multiplies and parses by
+  divide and conquer, so they go one level deeper each time an operand doubles
+  in length, never with the length itself. A division, or a gcd by its first
+  remainder, takes about 1 KiB a doubling of the divisor, 22 KiB for one of
+  262,145 digits of 64 bits; a multiplication 0.8 KiB a doubling of the longer
+  operand, 18 KiB for 300 digits by 1,048,576. The object space, 64 GiB, ends
+  both: carried on to a divisor of 2^32 digits, half of it, a division takes
+  some 36 KiB. Every other leaf loops over its input or walks it with a
+  worklist. Measured on Windows on x64 by
+  `the_deepest_leaves_fit_the_room_an_entry_checks_for`, which holds every
+  platform to half the room for the operands named. The activation stack has to
+  be committed for the *fault room* past its top (`FrameStack::fault_room`), 64
+  KiB, or on Linux on x64 what the kernel publishes as `AT_MINSIGSTKSZ` with the
+  red zone and 16 KiB for the handler where that is more; the ordinary end a
+  prologue compares with lies that much below the committed end, so that the
+  room is there at every depth. Only past a push into the reserve, near the
+  reservation's end, may it be missing, and there the entry is refused.
+- **The exit stub stands on the thread's stack** from its first leaf on
+  and returns to the run loop as the entry was made. No Rust frame lies
+  between the entry and the compiled frames except a leaf call's, which
+  has returned before any exit.
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
 
@@ -17955,7 +18876,7 @@ role: the entry stub saves them with the other preserved registers, and
 address a valid frame record at all times. `x16` and `x17` are the
 encoder's, `x18` is never used on any target, and `x30` is the call
 convention's ("The foundation and the one extension point" above, "The
-native stack carries the return addresses" above). The whole JIT --
+return addresses lie in the frames" above). The whole JIT --
 every stub and every body of the core library and of the goldens, lean
 and twin, under both lowerings -- is assembled for AAPCS64 on every
 host by `jit::cross_assembly_tests`, and runs on AArch64 under QEMU
@@ -18322,7 +19243,7 @@ compare is not built
   (`JitSlot::back_edge_is_armed`, true while the body counts its entries
   or is compiled); the count, the compile and the question whether the
   frame can enter -- its feedback base the body's, the twin for a
-  reified frame, room on the native stack -- are `jit::back_edge_ready`'s,
+  reified frame, room on both stacks -- are `jit::back_edge_ready`'s,
   out of line, and the stretch ends only when it answers yes. A frame
   that cannot enter, or a compile the exhausted zone holds, makes the
   body wait as many back jumps again before it tries, so that a loop that
@@ -18420,7 +19341,7 @@ that make everything that grows reclaimable (plan
   reaches a safepoint, so no return address into the zone exists there
   (`r[vm.machine.zone-compacted-at-safepoint]`,
   `r[vm.machine.no-return-address-at-safepoint]`):
-  moving a body needs no walk of the native stack, and a debug build
+  moving a body needs no walk of the frames, and a debug build
   asserts that no entry is in progress (`JitState.entries_in_progress`).
   A compile from inside a leaf -- the miss leaf, the initializer leaf, a
   future's `resolve` -- only sets the flags. Cog likewise only sets a flag
@@ -18494,24 +19415,24 @@ that make everything that grows reclaimable (plan
     slot no longer names (abandoned, compiled again, or compiled into
     another zone).
   - A full collection frees them at once, after it reclaimed the ids
-    (`JitState::free_dead_bodies`, from `World::collect`), as Cog's full
+    (`JitState::unlink_dead_bodies`, from `World::collect`), as Cog's full
     collection frees the machine code of every unmarked method
     (`freeUnmarkedMachineCode`, `:7642-7674`, from `cointerp.c:60218`).
     No holder needs writing: a cache entry holds its method, and so its
     code, so no cell names a dead body; its code id was freed with it,
     which cleared its machine entry row; and no activation runs it. The
-    bytes freed since the last compaction -- by a collection or an
-    abandonment -- are counted (`JitState.bytes_freed_since_compaction`,
-    Cog's `methodBytesFreedSinceLastCompaction`, `:13500`), and once they
-    reach a quarter of the bodies' room, the quarter Cog's compaction
-    aims at (`freeOlderMethodsForCompaction`, `:13522-13526`), the
-    collection asks for a compaction, which the run loop's next safepoint
-    serves. Cog compacts only when a compile finds no room; asking at the
-    collection as well keeps a zone full of dead code from refusing the
-    next compile first.
+    bytes reclaimed since the last compaction -- by a collection, an
+    abandonment or an invalidation -- are counted
+    (`JitState.bytes_freed_since_compaction`, Cog's
+    `methodBytesFreedSinceLastCompaction`, `:13500`), and once they reach a
+    quarter of the bodies' room, the quarter Cog's compaction aims at
+    (`freeOlderMethodsForCompaction`, `:13522-13526`), the collection asks for a
+    compaction, which the run loop's next safepoint serves. Cog compacts only
+    when a compile finds no room; asking at the collection as well keeps a zone
+    full of dead code from refusing the next compile first.
   - Then bodies are freed by usage, every body whose count is at most 0,
     then at most 1, and so on below 7, until the free bytes -- the gap at
-    the zone's end and the bodies marked free -- reach a quarter of the
+    the zone's end and the bodies reclaimed -- reach a quarter of the
     bodies' room past the stubs, as Cog's zone size is its method zone's
     past the trampolines, and what the refused compile needed
     (`freeOlderMethodsForCompaction`, `:13512-13542`). A body freed this
@@ -18521,21 +19442,58 @@ that make everything that grows reclaimable (plan
     shortfall until the plan reaches it or nothing more is freed
     (`JitState::plan_freeing`): a compaction that reached its aim by its
     own count reaches it in the zone too.
-  - An abandoned body is marked free at once (`JitState::free_body`, which
-    removes its return sites): abandonment runs only between entries,
-    where no return address into the zone exists, and a frame an exit
-    left stopped in its code resumes interpreted, as every frame stopped
-    in freed code does (below).
-  - A freed body is skipped by every lookup (`installed`,
-    `installed_body_at`, `body_of`, `return_site`) until the next
-    compaction reclaims its bytes.
-  - A lookup by an address inside the code -- which the step,
-    initializer and own-slot leaves make, handed the code's own address
-    rather than a call's return address, which `returns` records --
-    goes through a direct-mapped table of 256 remembered answers
-    (`jit::BodyLookup`) before it searches the installed bodies. An
-    answer is only a hint: it is taken when the body it names still
-    holds the address and is not freed, which only the body holding it
+  - **A body is freed in two steps**, as HotSpot makes an nmethod not
+    entrant before it unlinks and purges it (`nmethod::make_not_entrant`,
+    `share/code/nmethod.cpp`): each body is entrant, not entrant or
+    reclaimed (`BodyState`; `r[vm.machine.code-ids-kept-with-code]`).
+    `JitState::unlink` ends the entries. No lookup that is about to
+    enter, link or compile beside a body finds it (`installed`,
+    `named_body`, `copy_of`, `entrant_body`), its dispatching rows and
+    its place in the dependency index go, and whoever unlinked it writes
+    the cells and the machine entry row that named it afresh. What a
+    frame standing in it needs stays: every lookup by a return address or
+    an address inside the code (`body_of`, `returned_into`,
+    `installed_body_at`, `kept_body`) still answers it, with its return
+    sites and descriptions, and a full collection keeps its code id and
+    those of what it inlined (`jit::unlinked_code_ids`,
+    `jit::inlined_code_ids`), the applications it relied on and its key
+    names (`jit::copied_applications`), and, since the body holds its code
+    and its method from then on (`InstalledBody::kept`), its literal rows.
+    `JitState::reclaim` drops all of these, removes the body's own return
+    sites and fills its bytes with stops at once; the next compaction gives
+    the room away.
+  - `Mutator::reclaim_unlinked` follows every unlinking, once for all an
+    operation unlinked and after the holders were written afresh. It asks
+    the frames once which bodies they stand in (`Heap::standing_bodies`),
+    goes through the unlinked bodies alone, and leaves those for a later
+    call; a full collection makes one before it marks. No frame stands in
+    machine code at a safepoint yet, so every body unlinked is reclaimed
+    in the same call today. A debug build checks at every entry into
+    machine code, and as a collection and a compaction begin, that the
+    frames were asked about every body unlinked before
+    (`JitState::verify_unlinked_asked`), which finds a path that forgets
+    the call, and after each collection, compaction and slide that a
+    frame stands in whatever is still unlinked
+    (`Mutator::verify_unlinked_stand`).
+  - A twin goes with its lean body and an optimized twin with its copy, in
+    both steps, so a frame in either keeps both. An unlinked copy
+    transfers into no twin -- its transfer words are 0, and the twin leaf
+    compiles none for code that is not entrant, so that its `MakeClosure`
+    leaves for the interpreter -- and so outlives its baseline body.
+  - A body compiled again while a frame stands in the code it had has two:
+    its slot, the cells and the rows name the new one, and the old one
+    answers for the return addresses into it. A compaction moves both,
+    and an entry it finds into the old one becomes the miss stub's.
+  - Abandonment runs only between entries, where no return address into
+    the zone exists, and a frame an exit left stopped in its code resumes
+    interpreted, as every frame stopped in freed code does (below).
+  - A lookup by an address inside the code -- which the step and
+    initializer leaves make, handed the code's own address rather than a
+    call's return address, which `returns` records -- goes through a
+    direct-mapped table of 256 remembered answers (`jit::BodyLookup`)
+    before it searches the installed bodies. An answer is only a hint:
+    it is taken when the body it names still holds the address and is not
+    reclaimed, which only the body holding it
     can be, since installed bodies never overlap, so no compaction, free
     or zone replacement has to clear the table. DeltaBlue made about 2.7
     million such lookups a run and spent about a sixth of its time in
@@ -18578,8 +19536,8 @@ that make everything that grows reclaimable (plan
      address a holder failed to remap traps rather than running stale
      code;
   7. rewrite the JIT's own records: the installed bodies, each
-     survivor's slot (its offset, first instruction and map index), the
-     return sites keyed by zone offset (a freed body's go), and the
+     survivor's slot (its offset, first instruction and map index; none
+     names an unlinked one), the return sites keyed by zone offset, and the
      zone's next offset;
   8. halve every survivor's usage;
   9. clear the request, and the exhaustion once enough is free; a debug
@@ -18657,7 +19615,8 @@ before them makes it ([issue
 holds the measurements).
 
 A placement policy is decided, not built (with the user on 2026-12-06,
-in four decisions; [issue
+in four decisions, to be amended for the distance between alike bodies
+before it is built; [issue
 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md)):
 
 1. **Processor-independent, at 64 bytes**, the cache line, on x64 and
@@ -18704,13 +19663,13 @@ A full collection that slides the site ranges
 full collection") frees the machine code
 (`r[vm.machine.moved-base-frees-code]`) of every body compiled against
 a feedback base that moved, or against one no live range holds
-(`JitState::free_bodies_with_moved_bases`): a body's compiled sends
+(`JitState::unlink_bodies_with_moved_bases`): a body's compiled sends
 address their cells from the base it was compiled against
 (`InstalledBody.feedback_base`), and its closure templates write that
 base into every closure they make, so its code is stale once the base
-moves. It runs after `free_dead_bodies` and after the caches and the
+moves. It runs after `unlink_dead_bodies` and after the caches and the
 heap took the new bases (`Mutator::free_code_of_moved_bases`): each body
-is marked free as a dead one is, its returns dropped, and its slot, when
+is unlinked and reclaimed as a dead one is, and its slot, when
 it still names it, put back to counting, so that the body is compiled
 again against its family's new base at its second entry after the
 collection. Its machine entry row is cleared (`Heap::forget_machine_entry`)
@@ -18936,15 +19895,16 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     `lower_setter_assign`), and the interpreter lays a block that takes
     anything but the send's own arguments -- `cull:`'s, the receiver -- above
     its sender's window. So a closure stub lays the block past the send's
-    slots: it shifts the frame register up by the slots before it jumps into
+    slots: it shifts the frame register on by the slots before it jumps into
     the block, the prologue records the shift in two bits of the flags word
-    past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), a
-    leaf's view of the frame keeps them, and the block's return shifts the
-    frame register back before its `ret`. The block's arguments lie right past
-    the slots: `cull:`'s one, the receiver, which the prologue places once its
-    checks have passed; a block row's, the send's own, copied there from the
-    slots by the stub, before the prologue's check of the frame's room. The
-    stub copies them only where they end at or below the ordinary end
+    past every field the interpreter reads (`frames::CALL_SHIFT_BITS`), the
+    divorce of a frame that retains its registers keeps them as it writes
+    the header, and the block's return shifts the frame register back
+    before its `ret`. The block's arguments lie right past the slots:
+    `cull:`'s one, the receiver, which the prologue places once its checks
+    have passed; a block row's, the send's own, copied there from the slots by
+    the stub, before the prologue's check of the frame's room. The
+    stub copies them only where they end within the ordinary end
     (`MachineWord::OrdinaryStackEnd`, never past the committed end), so that
     the interpreter's push grows the stack otherwise. The copies a call the
     prologue refuses leaves lie past the slots, in registers whose words the
@@ -18958,8 +19918,9 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
     layout for a frame machine code called. The walk places a block a compiled send
     called past the slots and its arguments, and one an interpreter's send
     called (`jit::called_closure`), whose arguments are the slots, on them
-    (`materialize`'s `Callee`). No second return address lies on the native
-    stack, so the native stack a recursion takes is a method's.
+    (`materialize`'s `Callee`). The stub moves the return address, which the
+    send's `call` wrote right past the slots, to the block's own word, and
+    the stack pointer with it.
   - A stub finds the block's machine entry by the closure's code id in a table
     of the heap's (`heap/machine_entries.rs`, the entry block's
     `MachineEntries`; `r[vm.machine.machine-entry-rows]`): each row the
@@ -19053,12 +20014,12 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   home as `raise_return` takes it, from the closure its frame holds, and
   declines at once a body that is no block's, a block that is the stretch's
   entry frame, and a home not running, suspended or below the stretch's entry
-  frame. Then it walks the compiled frames of the current stretch by their
-  return addresses, innermost first: Rust reads no native stack, so the stub
-  hands it each return address with the word it lies in and the word above it,
-  one leaf call per frame (`Leaf::CutFrame`), and the return address names the
-  caller and the send it stopped at, whose argument slots the callee lies on
-  -- a block past them, as the exit's walk places it. A caller whose code
+  frame. Then it walks the compiled frames of the current stretch, innermost
+  first, one leaf call per frame (`Leaf::CutFrame`): the return address, read
+  in the frame's header, names the caller and the send it stopped at
+  (`JitState::return_call`, one lookup a frame), and the callee's register 0
+  and that call give the caller's, as in the exit's walk
+  (`materialize::caller_of`). A caller whose code
   carries an unwind marker -- `ensure:`, `ifCurtailed:`, `on:do:`, the
   `ifCurtailed:` a future's `resolve` evaluates its computation inside -- a
   return address into a stub, and the stretch's entry frame reached first end
@@ -19071,10 +20032,10 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   `NonLocalReturn`'s for the block, its send's for each other -- and each
   frame's count, which its prologue added, is taken off the depth count.
   Machine code resumes where the home's own `ret` would have gone: at the
-  home's return address, the stack pointer above it, the frame register at the
-  home's register 0 and the value in the leaf result's register
-  (`BlockWord::CutStackPointer`, `CutFrameRegister`, `CutValue`) -- in its
-  caller's code after the call, which stores the value as the send's, or in
+  home's return address, the frame register at the home's register 0 and the
+  value in the leaf result's register (`BlockWord::CutFrameRegister`,
+  `CutValue`) -- in its caller's code after the call, which stores the value
+  as the send's and puts the stack pointer at its own frame's extent, or in
   the entry or the call stub, which hand it to the run loop or the
   interpreter's send as the home's return would. Where the cut declines, the
   stub returns and the template exits at the `NonLocalReturn`, and the
@@ -19161,7 +20122,7 @@ the second time only on demand (`jit::baseline::BodyCopy`):
 - **Whether a frame reifies is decided by the code it runs.** The twin is
   an installed body of its own, with its own program-counter map and call
   returns, so the maps the exit's walk, the cut and the leaves read
-  (`JitState::return_site`, `body_of`, `returns`) answer the copy's
+  (`JitState::returned_into`, `body_of`, `returns`) answer the copy's
   `reifies` (`MachineFrame::reifies`). No cell and no machine entry row
   names a twin. The pair is one body to the zone (`jit::zone`): a twin is
   freed whenever its lean body is -- by death, abandonment, a moved
@@ -19248,9 +20209,11 @@ lookup's remembered answers ("The code zone").
   `ns-next` and `ns-next-analyzer` through as well, and `ns-next`'s
   `run-corpus` the children it starts of itself, since a child an
   emulated program started directly the kernel would hand to whatever
-  binfmt handler the engine has (`crates/ns-cli/src/target_runner.rs`,
-  the one place that reads the variable, the triple from each crate's
-  build script) -- the convention cargo has for a test binary, so no
+  binfmt handler the engine has (`crates/ns-cli/src/target_runner.rs`
+  reads the variable, the triple from each crate's build script, and
+  `run_child` in `crates/ns-memory/tests/own_stack.rs`, whose crate cannot
+  depend on `ns-cli`, reads it the same way for the test binary's own
+  children) -- the convention cargo has for a test binary, so no
   test names QEMU. `RUST_MIN_STACK=8388608` is set, since a test thread's default
   2 MiB is too little for AArch64's native-stack bound and a test would
   silently run interpreted (`the_jit_is_available_on_its_architectures`
@@ -19486,7 +20449,7 @@ AArch64's speed is unmeasured.
 - **A send's own callee lies on its sender's argument slots** (decided
   with the user on 2026-10-24, "Overlapping register windows"): Cog's
   layout, the arguments, then the header, then the other registers, the
-  header's numbers left out of the register numbering and 13 words in
+  header's numbers left out of the register numbering and 14 words in
   every build, so that a caller's outgoing arguments are its callee's
   first registers and a debug build's artifact runs in a release one.
 - **Neither a push nor a pop writes a scratch register**
@@ -19494,7 +20457,7 @@ AArch64's speed is unmeasured.
   the user on 2026-10-25, "What the leftover analysis moved"): the
   leftover analysis, derived from the code, says what a frame may read
   before writing it, the decoder refuses image code that reads it, and
-  the collector nils it in its trace of the stack, rather than the pop
+  the collector drops it in its trace of the stack, rather than the pop
   filling what its callee gave back, which cost 1-2% of a run, or
   liveness maps declared in the image, which a flat send of inlined
   conditionals makes quadratic.

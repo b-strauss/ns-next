@@ -184,8 +184,8 @@ class WatchedMethodsTest : BasePlatformTestCase() {
     }
 
     fun testAnAbsoluteModulePathIsFound() {
-        val program = Files.createTempDirectory("newspeak-program")
-        val elsewhere = Files.createTempDirectory("newspeak-modules")
+        val program = temporaryDirectory("newspeak-program", testRootDisposable)
+        val elsewhere = temporaryDirectory("newspeak-modules", testRootDisposable)
         val demoPath = elsewhere.resolve("Demo.ns")
         Files.writeString(demoPath, "class Demo = () ()\n")
         val written = FileUtil.toSystemIndependentName(demoPath.toString())

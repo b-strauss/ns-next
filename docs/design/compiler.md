@@ -410,7 +410,7 @@ it passed, the register ceiling first.
 
 ## Registers
 
-Each activation carries its arguments, then the thirteen numbers of its frame
+Each activation carries its arguments, then the fourteen numbers of its frame
 header (`bytecode::HEADER_REGISTERS`, held equal to `frame_header::COUNT`),
 then its temporaries and scratch, as one unified register space addressed by a
 single `u16`: registers `0 .. argument_count` are the arguments,
@@ -600,7 +600,7 @@ simultaneous clause's futures resolved at its end. The capture analysis keys suc
 a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
 locals', counting only the loops inside the block, since each evaluation has its
 own; a block made in one evaluation is handed a copy or that evaluation's vector.
-The frame keeps nothing an ended evaluation held, and no instruction nils
+The frame keeps nothing an ended evaluation held, and no instruction clears
 it: the body carries its *inlined lifetimes* (`CompiledCode::inlined_lifetimes`,
 `bytecode::InlinedLifetime`; `r[bytecode.register.inlined-lifetimes]`), the
 stretches of instructions over which each block's registers live, from the
@@ -611,23 +611,23 @@ a loop's condition, the `Move` of a value that is no Boolean out of it on the
 path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
-to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
-nils them, and a suspension's copy and the debugger's reads take nothing
+to every set `KeptSets::registers_at` answers, so the collector's pre-pass
+drops them, and a suspension's copy and the debugger's reads take nothing
 from them. A returned frame that keeps its registers keeps none of an inlined
 block's in its frame object, wherever it returned (`Heap::divorce`): every
 block made inside one holds a copy or the evaluation's vector, so nothing
 reads them by reference once the frame returned, and the program counter a
 return leaves in the header may be the last send's. The optimizing tier's snapshot keeps the leftover
-analysis alone (`snapshot::tainted_before_each`): its allocation is checked
-edge by edge against a dead set that follows control flow, which a
-stretch, ending where its evaluation's value was read, does not; there an
+analysis's answers without the stretches (`Ended::LeftOut`): its allocation
+is checked edge by edge against a dead set that follows control flow, which
+a stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
-writes it, whose frame word the pre-pass nils at the next collection all
+writes it, whose frame word the pre-pass drops at the next collection all
 the same, and which a poll's entry therefore never reads back
 (`metadata::kept_at`). The leftover analysis holds every body to them in
 the pass that checks its leftovers (`bytecode::leftovers::check`, given the
 lifetimes): outside every stretch of a block's, its registers are tainted
-and a write there cleans none, since the pre-pass may nil it before the next
+and a write there cleans none, since the pre-pass may drop it before the next
 instruction; a loop's head is tainted with the registers of every block whose
 stretch there ends inside the loop; a read of a tainted one is refused --
 a compiler defect in a debug build's check of every body, an image's
@@ -1098,12 +1098,13 @@ hold a word the body did not write, at each instruction
   [image-format.md](image-format.md), "Verification");
 - a debug build, which checks every compiled body
   (`reference::check_leftovers`);
-- the collector's pre-pass (`Heap::trace_stack`), which nils those
-  registers before every trace of the stack, so that neither a push nor
-  a pop need write them. It asks `tainted_at`, answered as sorted
-  disjoint ranges from one pass, the first time it meets a frame of a
-  body at a program counter, and the body keeps the answer
-  (`leftovers::TaintedSets`; [memory.md](memory.md), "What the collector
+- the collector's pre-pass (`Heap::trace_stack`), which drops those
+  registers, among those the frame needs no more ("What a body still
+  needs" below), before every trace of the stack, so that neither a push
+  nor a pop need write them. `tainted_at` answers them as sorted disjoint
+  ranges from one pass, the first time a frame of a body stands at a
+  program counter, and the body keeps the answer
+  (`leftovers::RegisterSets`; [memory.md](memory.md), "What the collector
   traces").
 
 **The rule.**
@@ -1114,6 +1115,14 @@ hold a word the body did not write, at each instruction
   laid below the scratch, and the push fills them.
 - **A send** other than `SendMirror` taints the registers at and above its
   slot end. A mirror send's leaf lands above its sender's window.
+- **An initializer's invocation** that names slots, `InitializeSuperclass`
+  or `InitializeAppliedLevel`, taints them too. The initializer it reaches
+  past levels that run nothing takes none of the arguments, and machine code
+  lays its header where the slots begin
+  (`r[vm.activation.only-senders-callee-on-slots]`), so a read of a slot
+  would answer the argument in the interpreter and a word of that header in
+  machine code. No compiled body reads one: an invocation's slots are
+  scratch of its one statement.
 - **A send writes none of its slots for certain.** The run loop reads one
   argument, or consecutive ones, where they stand (`vm.rs`,
   `argument_window`), and a primitive or an accessor answers without a
@@ -1152,8 +1161,7 @@ pending jump target is bounded by how many can be pending at once.
   skipped, and answers no tainted register.
 - **A loop head**, the target of a backward jump, takes the state it is
   reached with ORed with `[floor, register_count)`, where `floor` is the
-  least slot end of a non-mirror send between the head and its last back
-  edge.
+  least register a send taints between the head and its last back edge.
   - Loops must nest, no more than `LOOP_LIMIT` may be open at once, and
     a jump into a loop other than at its head is `PastTheBound`. So the
     loop's code cannot taint below the floor, and every later iteration's
@@ -1222,7 +1230,7 @@ derived once, in `leftovers.rs`:
   of them.
 - Its own instructions lie inside at most 127 block literals, as above. So
   `LOOP_LIMIT = PARSER_NESTING_LIMIT = 128`.
-- Measured: 2 open at once over every compiled body, and 125 for the
+- Measured: 3 open at once over every compiled body, and 125 for the
   125-deep `whileTrue:` nesting.
 
 **The bound**, for a body of at most 65,535 registers, so of at most
@@ -1299,6 +1307,164 @@ Measured, the largest figures:
 - The hand-built cases in `leftovers/tests.rs`, among them
   `scratch_is_tainted_at_entry` and
   `a_send_taints_from_its_slot_end_and_writes_none_of_its_slots`.
+
+## What a body still needs
+
+`leftovers::answer_all` answers, for the program counters and questions it
+is asked (`leftovers::Asked`), which registers of a frame hold nothing its
+body still needs: those no path reads before writing them, those a
+callee's leftover is in ("What a callee leaves" above) and an inlined
+block's outside its stretches. So a variable keeps its object until its
+last read and no longer (`r[runtime.memory.variable-lifetime]`;
+[execution.md](execution.md), decision 8 of "Standing optimized frames").
+Its readers go through the body's kept answers
+(`leftovers::KeptSets::registers_at`):
+
+- a trace and a suspension of a frame ask `Before` where the frame may run
+  its instruction again and `InSend` where a callee delivers to it, which
+  leaves out what the send alone read and its destination
+  ([memory.md](memory.md), "What the collector traces");
+- a divorce asks `Returned`: all but what the body's blocks name by
+  reference, which is all anything reads of a returned frame;
+- the optimizing tier's snapshot asks at every instruction at once
+  (`CompiledCode::answer_registers_at`), its answers without the stretches
+  of the inlined blocks, which the body keeps in a form of their own for
+  the next compile (`leftovers::KeptSets::keep_dead_sets`;
+  [execution.md](execution.md), "The snapshot");
+- while a debugger keeps every variable, all of them ask `Tainted`, which
+  is what a callee leaves and the ended evaluations' alone, and the
+  debugger's readers always do: they tell a register that holds no value
+  of the frame's from one a collection before the attachment dropped,
+  which the word itself says.
+
+**The rule.** A register is needed before an instruction that reads it, and
+before every instruction from which a path leads to one that does without
+a write between. A write ends the need on the path that falls through
+alone, since an instruction that jumps has written nothing, and a send
+writes none of its slots for certain. The set is the one *before* an
+instruction, so an instruction that runs again once a future is resolved
+finds its sources.
+
+**What is needed although no instruction reads it.**
+
+- The arguments and the marker's local of a body with an unwind marker,
+  which the unwinder and the handler search read, throughout.
+- A factory body's arguments until its `InitializeInstance`, which hands
+  them on without naming them.
+- The argument of the kernel's `Object>>doesNotUnderstand:`, which an
+  overrun of the depth limit's reserve reads, throughout. The body is
+  marked where the kernel's methods are built
+  (`CompiledCode::is_kernel_does_not_understand`), and the shipped code
+  carries the mark.
+- What a block names by reference in this frame, itself or through a block
+  it makes, until the `MakeClosure` that makes it: the frame's
+  `retains_registers` flag is set only there. `retaining` is the form for
+  a frame whose flag is set, and keeps those registers throughout.
+- An access by reference that ends at its own frame, which only a crafted
+  image holds, reads its register.
+
+The header's numbers are never dead: no instruction names one.
+
+**The pass** (`needs`) walks the instructions from the last to the first
+over one bitset. A forward jump finds its target walked already, its set
+kept until the first jump to it is. A loop is walked twice: at its last
+back edge once down to its head, with its own back edges and those of the
+loops inside it carrying nothing, and then for good, each back edge
+carrying what the first walk found at the head. That is exact, since a path
+that comes round to a head it has passed can leave the round out. Two walks
+of a whole nest would not be: what an inner back edge carries can come from
+the outer one. So an instruction is walked once and once more for each loop
+around it.
+
+**The bound.** The pass runs only on a body `check` accepts, so its loops
+nest, at most `LOOP_LIMIT` deep, and at most `PENDING_LIMIT` targets are
+kept at once, each from its target down to its first source.
+
+- **Memory:** at most `257 + 128 + 2 = 387` bitsets, the targets', the open
+  loops', the current one and the one kept across a first walk: 3.02 MiB
+  over 65,535 registers, freed with the pass. Beside them eight bytes an
+  instruction and the registers the blocks name.
+- **Work:** `NEEDS_WORK_LIMIT`, 2^26 words and registers touched per ask
+  -- one call, whatever number of program counters it asks for -- counted
+  before the pass starts: each instruction's walks times a bitset's words,
+  the registers it reads and the words its block's names span; those names
+  once more, joined into one bitset for the form that keeps them
+  throughout; and two bitset operations for each program counter asked. A
+  step takes at most three bitset operations and the words its block's
+  names span. It is counted as though every question of every instruction
+  were asked, so that the body alone decides whether it is past the limit
+  and all its readers follow one rule. Past it nothing is dead but what the
+  forward pass says, and a variable lives to its method's end; the body
+  remembers it, and is not weighed again. A body can be asked again, so
+  what bounds the work of many asks is that the body keeps the answers.
+- **Answers:** `ANSWER_LIMIT`, 2^23 ranges for one question of every
+  instruction, an answer having at most one range more than the body has
+  registers it reads or its blocks name; past it, as past the work's limit.
+  What the forward pass says, which the answers fall back to, has no such
+  bound: a crafted body of 67,501 instructions and 8,002 scratch registers
+  comes to 262,069,502 ranges. So its ranges are counted as the pass reads
+  them off where every instruction is asked at once, and an optimizing
+  compile neither takes nor inlines a body past `ANSWER_LIMIT` of them
+  (`RegisterSets::answer`, `Refusal::TooManyDeadRegisters`). What the
+  compile holds is bounded as a whole: the answers for its body, every block
+  and every callee it snapshots, both forms of each, come to no more than
+  one `ANSWER_LIMIT` together (`snapshot::RangesLeft`), a body that finds
+  too little of it left being called, or its closure made, and a callee too
+  heavy to inline asked nothing. The graph takes from the same limit what it
+  copies of them: before each step the registers dead in every scope of its
+  chain, an inlined callee's steps repeating those of all its senders, four
+  times over and with the stretches that have ended, for the copies the
+  later passes keep at a block's top (`liveness::TopsCache`); a compile
+  whose steps come to more is refused (`Flat::of_plan`). Every body of the goldens, the corpus,
+  `benchmarks/` and the core library under both lowerings, 124,991 of them
+  in one compile, would hold 3,590,822 ranges
+  (`every_body_there_is_fits_one_compile`), and the graphs of the suites and
+  of the benchmark programs take at most 110,564, so no program's compile
+  depends on it. The collector keeps only as many sets as fit, over all the
+  bodies of a heap (memory.md, "What the collector traces").
+  What a compile keeps of every register, dead or live, at each step has
+  a limit of its own (execution.md, "The registers and steps of a
+  compile").
+  And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
+  past which an ended evaluation's temporary is kept as any register is,
+  since each answer goes over every stretch.
+- **The blocks** a body makes are read by a worklist, at most
+  `INSTRUCTION_LIMIT` instructions of them in all; a block past those is
+  taken to name every argument and named local.
+
+Measured: 257 jumps out of 128 loops over 65,535 registers, crafted, take
+386 bitsets, 3,162,112 bytes and 50,179 walks of 771 instructions; every
+compiled body at most 18 bitsets, 192 bytes and 5 operations per word of a
+bitset an instruction, and, asked at every instruction at once, a work of
+18,893 (`three_hundred_registers.ns`, reference lowering), a 3,500th of
+the limit.
+
+**The tests.** `the_needed_registers_agree_with_the_oracle` holds both
+forms of crafted bodies, whose jumps cross and loops nest up to 128 deep,
+and of every body the goldens, the core library and `benchmarks/` compile
+to under both lowerings, to two checks:
+
+- the oracle, a walk of the paths back from every read, exactly and at
+  every instruction (`dead_sets_agree`);
+- the equations (`broken_equations`): what an instruction reads is needed
+  before it, and what is needed before a successor is needed before it
+  unless it writes it on the way. Sets that satisfy them call nothing dead
+  that a path still reads, whatever order anything was walked in; that
+  everything dead is found only the oracle says.
+
+Both know only the readers the register effects and the list above name.
+`a_crafted_body_s_cost_stays_within_the_bound` and
+`many_blocks_cost_an_answer_no_more_than_one` hold the pass to its bound,
+and hand-built bodies in `leftovers/tests.rs` pin each case above.
+
+A body that named an inlined block's temporary by reference would break
+the equations: `check` holds to the lifetimes only the registers an
+instruction names in its own frame, and the temporary is dead outside its
+stretches all the same, as the collector drops it there
+(`an_inlined_temporary_named_by_reference_breaks_an_equation`). No body
+compiled from a declaration has one
+(`the_needed_registers_agree_with_the_oracle`), and the decoder refuses one
+(`OuterLocalInlined`; `r[bytecode.verify.outer-locals]`).
 
 ## Compilation cannot fail
 

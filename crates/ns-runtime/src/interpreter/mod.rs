@@ -35,6 +35,7 @@ use std::rc::Rc;
 use crate::Symbol;
 use crate::compiler::Lowering;
 use crate::hash::IdentityMap;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
@@ -44,7 +45,6 @@ use crate::types::*;
 use crate::vm::{Checked, Plain, RunMode};
 pub(crate) use metaclass::MetaclassMixins;
 pub(crate) use reclaim::{MixinReclaimMemo, ReclaimBuffers};
-use unwind::WalkedActivation;
 
 // `inline_cache` is `pub(crate)`, so `FeedbackBase` on its own would be
 // visible only inside this crate; re-exporting it through `interpreter`
@@ -742,6 +742,10 @@ pub struct Interpreter {
     /// since a stop reads the whole run's stack. Debug builds only.
     #[cfg(debug_assertions)]
     stress_pause: Option<safepoint::StressSchedule>,
+    /// How many of its stops found a collection asked for
+    /// (`stress_pauses_ahead_of_a_collection`).
+    #[cfg(debug_assertions)]
+    pauses_ahead_of_a_collection: usize,
     /// The pause stress mode's stop an evaluation its reader began left to
     /// run, kept, as the attached debugger keeps its own
     /// (`Debugger::stop`), until the safepoint the evaluation's end asks
@@ -774,6 +778,11 @@ pub struct Interpreter {
     /// (`cache_invalidations`). Debug builds only.
     #[cfg(debug_assertions)]
     cache_invalidations: usize,
+    /// Where the remote of the debugger the next collection a safepoint
+    /// serves attaches goes (`attach_debugger_after_a_collection`). Debug
+    /// builds only.
+    #[cfg(debug_assertions)]
+    attach_after_collection: Option<std::sync::mpsc::Sender<crate::debugger::DebugRemote>>,
     /// The attached debugger, which the run loop's safepoint serves
     /// (`attach_debugger`, `serve_debugger`); `None` until a host attaches
     /// one, and again once its remote is gone.
@@ -849,6 +858,8 @@ impl Interpreter {
             #[cfg(debug_assertions)]
             stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
             #[cfg(debug_assertions)]
+            pauses_ahead_of_a_collection: 0,
+            #[cfg(debug_assertions)]
             stress_stop: None,
             #[cfg(debug_assertions)]
             stress_compilations: crate::debugger::evaluation::StressCompilations::default(),
@@ -858,6 +869,8 @@ impl Interpreter {
             stress_step: crate::debugger::StepStress::from_env(),
             #[cfg(debug_assertions)]
             cache_invalidations: 0,
+            #[cfg(debug_assertions)]
+            attach_after_collection: None,
             debugger: None,
             debugger_arming: crate::debugger::Arming::default(),
         };
@@ -1114,7 +1127,7 @@ impl Interpreter {
     /// the run's activations held stays in the heap's table, where it
     /// would keep what it names alive. And no nested class's creation
     /// outlives the run that began it.
-    fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
+    pub(crate) fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
         debug_assert!(
             !self.running,
             "internal: the run loop was re-entered from Rust"
@@ -1147,6 +1160,7 @@ impl Interpreter {
                 );
                 self.drop_kept_at_run_end();
                 self.serve_between_runs();
+                self.end_keeping_every_variable();
                 // Every activation of the run has been popped, so whatever
                 // held the reserve is gone: released here rather than left
                 // to the next check to find so. So is the activation a
@@ -1375,8 +1389,9 @@ impl Interpreter {
 
     /// Why the JIT is off though it was wanted, `None` while it runs or
     /// when nothing asked for it (`NS_NEXT_NO_JIT=1`, or a build without a
-    /// JIT): its code zone could not be reserved -- on a Windows before
-    /// 10 version 1803 among others, which the reason names. A host reports
+    /// JIT): a strict shadow stack is in force in this process, or its code
+    /// zone could not be reserved -- on a Windows before 10 version 1803
+    /// among others --, which the reason names. A host reports
     /// it, since the program then runs interpreted, several times slower,
     /// and a measurement must refuse it rather than time the interpreter.
     pub fn jit_unavailable(&self) -> Option<String> {
@@ -1885,6 +1900,14 @@ impl Interpreter {
     /// measurement and a retention test both read.
     pub fn heap_statistics(&self) -> crate::HeapStatistics {
         self.world.heap_statistics()
+    }
+
+    /// Whether every variable is kept to its method's end rather than to
+    /// its last read (`r[runtime.memory.variable-lifetime]`): from
+    /// `attach_debugger` to the end of the run in which the debugger went.
+    /// No stress mode sets it.
+    pub fn keeps_every_variable(&self) -> bool {
+        self.world.keeps_every_variable()
     }
 
     /// The collector's counts and pauses since the process started, plus the
@@ -2544,18 +2567,15 @@ impl<'gc> Mutator<'gc> {
     /// The activation directly above the running activation of `frame`,
     /// the one it sent to: the next stack frame while the frame is married;
     /// while it is suspended, the one a walk from the top of the stack meets
-    /// just before it (`WalkedActivation::sender`), which reifies nothing.
-    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<WalkedActivation<'gc>> {
+    /// just before it (`ScopeCursor::sender`), which reifies nothing.
+    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
         if let Some(activation) = self.heap.frame_activation(frame) {
-            return self
-                .heap
-                .activation_above(activation)
-                .map(WalkedActivation::Live);
+            return ScopeCursor::standing(activation).above(&self.heap);
         }
         let mut above = None;
-        let mut current = self.heap.top_activation().map(WalkedActivation::Live);
+        let mut current = ScopeCursor::innermost(&self.heap);
         while let Some(walked) = current {
-            if walked.is_activation_of(&self.heap, frame) {
+            if walked.is_scope_of(&self.heap, frame) {
                 return above;
             }
             above = Some(walked);
@@ -2568,14 +2588,14 @@ impl<'gc> Mutator<'gc> {
     /// the unwinder pushed for a VM error (`Continuation::VmErrorSignalled`),
     /// or the kernel's own `Object>>doesNotUnderstand:` -- §5.5's error, the
     /// VM's as much as any other, though `Kernel.ns` signals it.
-    pub(crate) fn holds_the_depth_reserve(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn holds_the_depth_reserve(&self, activation: ScopeCursor<'gc>) -> bool {
         activation.signals_a_vm_error(&self.heap) || self.is_kernel_does_not_understand(activation)
     }
 
     /// Whether `activation` runs the kernel's `Object>>doesNotUnderstand:`,
     /// not an override of it: the one method of that selector whose current
     /// class is `Object` itself.
-    pub(crate) fn is_kernel_does_not_understand(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn is_kernel_does_not_understand(&self, activation: ScopeCursor<'gc>) -> bool {
         let object = self.builtin_class(BuiltinClass::Object);
         match activation.kind(&self.heap) {
             ActivationKind::Method(selector) => {
@@ -3228,7 +3248,8 @@ impl<'gc> Mutator<'gc> {
     /// feedback base resolved as the push places and resolves them, and
     /// the body called (`jit::called`). A call the JIT refuses -- the body
     /// compiled into another zone or against another feedback base, too
-    /// little native stack, its prologue's refusal -- is the push's, which
+    /// little room on the thread's stack or on the activation stack, its
+    /// prologue's refusal -- is the push's, which
     /// raises the overflow or grows the stack as for any push; so is every
     /// send that does not name the slots and arguments a call needs.
     /// `Call::Push` names where the push takes the arguments from. A
@@ -5180,6 +5201,18 @@ mod tests {
     #[test]
     fn a_decision_stays_the_size_the_hot_path_was_measured_at() {
         assert_eq!(std::mem::size_of::<Result<Step, Signal>>(), 56);
+    }
+
+    /// Where an entry into machine code left the run loop travels in every
+    /// interpreted send's outcome (`Sent`), so a variant that grows it costs
+    /// each of them a copy: the words of a returned frame, once carried
+    /// here, made a call of a compiled callee 9% slower
+    /// (`Heap::pop_returned`).
+    #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
+    #[test]
+    fn a_resumption_stays_two_words() {
+        assert_eq!(std::mem::size_of::<crate::jit::Resumption>(), 16);
+        assert_eq!(std::mem::size_of::<super::Sent>(), 24);
     }
 
     /// The debug-build twin of the pin above, so that a variant that grows a

@@ -1,19 +1,25 @@
 # Runs the stress group's runs (`cargo xtask gates stress`; CLAUDE.md,
-# "The gates") on Linux x64, macOS on Apple silicon -- the one place the
-# AArch64 JIT runs under the stress modes on its own hardware -- and
-# Windows x64, each under both lowerings, every night that master changed,
-# and by hand. A pull request runs them under the optimized lowering only
-# (`tests.yml`); what the reference lowering checks under stress -- every
+# "The gates") on Linux x64, Linux on AArch64 -- the one place the
+# AArch64 JIT runs under the stress modes every night -- and Windows x64,
+# each under both lowerings, every night that master changed, and by hand,
+# on the runner the input `os` names or on all of them: macOS on Apple
+# silicon by hand only, since GitHub's macOS runners were too often not to
+# be had (decided with the user on 2026-12-26;
+# `gh workflow run stress.yml --ref <branch> -f os=macos-latest`). A pull request
+# runs them under the optimized lowering only (`tests.yml`); what the reference lowering checks under stress -- every
 # send uncached, every conditional and loop a closure -- is checked here,
 # a night later (decided with the user on 2026-11-30). Each platform
 # builds the suites once into an archive (`archive.yml`) and runs each
 # stress mode, and the run without the JIT, from it, a job each: the
-# suite under the mode, then run-corpus under it. The release checks run
-# here on macOS too, where a size a type takes under AArch64's JIT shows.
+# suite under the mode, then run-corpus under it. COLLECT, whose job
+# outgrew its timeout (issue 446), is two jobs a platform, each half the
+# suite, run-corpus under it in the first. The release checks run here on
+# AArch64 too, where a size a type takes under its JIT shows.
 #
-# Each timeout is about three times the longest job measured on PR #14
-# (2026-11-30): COLLECT under both lowerings, 34 minutes on Windows
-# (`docs/design/README.md`, "The gates in the CI", has the lengths).
+# The timeout of 100 minutes was set at about three times the longest job
+# measured on PR #14 (2026-11-30), COLLECT whole under both lowerings, 34
+# minutes on Windows (`docs/design/README.md`, "The gates in the CI", has
+# the lengths).
 
 name: Stress
 
@@ -21,6 +27,12 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
+    inputs:
+      os:
+        description: The runner the stress runs and release checks run on.
+        type: choice
+        default: macos-latest
+        options: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest, all]
 
 # Debug builds here carry line tables only, not the full debug info a
 # developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
@@ -45,7 +57,8 @@ concurrency:
 
 jobs:
   # A night whose master the last successful run already tested runs
-  # nothing; a run by hand always runs.
+  # nothing; a run by hand always runs, and counts for no night, since it
+  # may have run on one platform.
   changed:
     name: master changed
     runs-on: ubuntu-latest
@@ -62,7 +75,7 @@ jobs:
             exit 0
           fi
           tested=$(gh run list --repo "${{ github.repository }}" --workflow stress.yml \
-            --branch master --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+            --branch master --event schedule --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
           if [ "$tested" = "${{ github.sha }}" ]; then
             echo "master at $tested was tested already"
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -75,15 +88,23 @@ jobs:
   archive-linux:
     name: archive
     needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' }}
+    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-latest') }}
     uses: ./.github/workflows/archive.yml
     with:
       os: ubuntu-latest
 
+  archive-linux-arm:
+    name: archive
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'ubuntu-24.04-arm') }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-24.04-arm
+
   archive-macos:
     name: archive
     needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' }}
+    if: ${{ needs.changed.outputs.run == 'true' && (inputs.os == 'all' || inputs.os == 'macos-latest') }}
     uses: ./.github/workflows/archive.yml
     with:
       os: macos-latest
@@ -91,12 +112,12 @@ jobs:
   archive-windows:
     name: archive
     needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' }}
+    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows-latest') }}
     uses: ./.github/workflows/archive.yml
     with:
       os: windows-latest
 
-  # The three platforms' runs are three jobs rather than one matrix over
+  # Each platform's runs are a job of their own rather than one matrix over
   # the platform, because a matrix leg cannot wait for its own platform's
   # archive alone.
   stress-linux:
@@ -105,8 +126,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT,
+        # a run of STRESS_RUNS_IN_PARTS in each of its parts.
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: ubuntu-latest
     timeout-minutes: 100
     defaults:
@@ -117,9 +139,30 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
+
+  stress-linux-arm:
+    name: ${{ matrix.run }} (ubuntu-24.04-arm)
+    needs: archive-linux-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   stress-macos:
     name: ${{ matrix.run }} (macos-latest)
@@ -127,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: macos-latest
     timeout-minutes: 100
     defaults:
@@ -138,9 +181,9 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   stress-windows:
     name: ${{ matrix.run }} (windows-latest)
@@ -148,7 +191,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: windows-latest
     timeout-minutes: 100
     defaults:
@@ -159,24 +202,28 @@ jobs:
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || matrix.run == 'COLLECT 1/2' && 'Corpus under COLLECT' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() && matrix.run != 'COLLECT 2/2' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT' || format('run-corpus under {0}', matrix.run) }}"
 
   # The suite without debug assertions on AArch64, where the size tests
-  # pin the types of Apple's JIT; the pull request runs them on x64.
-  release-checks-macos:
-    name: release checks (macos-latest)
+  # pin the types of its JIT; the pull request runs them on x64.
+  release-checks:
+    name: release checks (${{ matrix.os }})
     needs: changed
-    if: ${{ needs.changed.outputs.run == 'true' }}
-    runs-on: macos-latest
+    if: ${{ needs.changed.outputs.run == 'true' && (github.event_name == 'schedule' || contains(fromJSON('["all", "ubuntu-24.04-arm", "macos-latest"]'), inputs.os)) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-24.04-arm"]' || inputs.os == 'all' && '["ubuntu-24.04-arm", "macos-latest"]' || format('["{0}"]', inputs.os)) }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
-        run: rustup target add aarch64-pc-windows-msvc
+        run: rustup target add aarch64-pc-windows-msvc aarch64-apple-darwin
       # Saved on master only, as every cache (`tests.yml`).
       - uses: Swatinem/rust-cache@v2
         with:

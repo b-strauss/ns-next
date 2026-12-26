@@ -1,0 +1,6 @@
+rules = ["runtime.memory.variable-lifetime", "runtime.memory.weak"]
+stdout = '''
+receivers: 50
+captured values: 50
+assigned values: 50
+'''

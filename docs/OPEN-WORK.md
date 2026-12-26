@@ -18,11 +18,30 @@ every other tier's frames on one stack of ns-next's own. Eight steps,
 each measured before the next. The first two are done:
 the immediate switch back into optimized code after a collection, and
 the trial on Windows, which accepts a stack of our own ("Conditions"
-there). Next is one plan for the third to the seventh: the one stack,
+there). The third to the seventh have one
+[plan](superpowers/plans/2026-12-22-2349-standing-optimized-frames.md),
+whose first two parts are built and measured on the branch
+`feature/standing-frames` ("What is measured, and what is not" there): the
+groundwork -- a variable that keeps its object until its last read, one
+walk over the frames, the descriptions of optimized frames, and templates
+and leaves that take operands -- and the one stack. Next are
 frames that survive a collection, calls into callees without machine
 code that leave the caller standing, arguments in registers and direct
 calls, and the escaping blocks of inlined methods ("The order of building
 it" there). The eighth waits for its count.
+
+**A shorter `CLAUDE.md`**, right after that branch (the user, 2026-12-24;
+[issue 451](issues/0451-claude-md-is-too-long-to-be-read-as-rules.md)): the
+rules that hold always stay in it, a crate's details go into a file of the
+crate's own, and descriptions into the design documents, no rule lost.
+
+**Placing machine code in the code zone**, right after that branch too (the
+user, 2026-12-25; [issue
+409](issues/0409-machine-code-lands-in-the-code-zone-wherever.md)): the
+policy decided on 2026-12-06 aligns starts and loop heads to 64 bytes, which
+does not keep alike bodies from lying 2,048, 3,072 or 4,096 bytes apart,
+where they run far slower, and can put them there. The design is amended for
+that and put to the user before a plan is written.
 
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
@@ -161,8 +180,8 @@ slots at fixed offsets; guards that trap at arithmetic, conditionals and sites
 never executed; versions against deoptimization loops, an abandonment one too,
 the last compiled without traps; the invalidation of copies by an edit, a bulk
 forward and a reclaimed id, what a copy whose key lives relied on kept across a
-full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on
-the geometric mean against `master` ("What speculation moved"). Its third stage,
+full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on the
+geometric mean against `master` ("What speculation moved"). Its third stage,
 inlining, is built (2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of
 snapshots of the body and its callees, by frequency under limits measured;
 type-cases of up to four inlined callees in the cache's order; accessors, quick
@@ -185,12 +204,12 @@ frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
 frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
 fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
-float register between interrupt points and in the frame's raw area on the
-native stack across them, tagged only where a use needs its word, its tagged
-word kept as its shadow; measured -8.82% on the geometric mean against
-`master`, Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80
-+0.2 to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and
-its steady state level ("What unboxed floats moved").
+float register between interrupt points and in the frame's raw area across them,
+tagged only where a use needs its word, its tagged word kept as its shadow;
+measured -8.82% on the geometric mean against `master`, Mandelbrot 74.6%, NBody
+51.3% and CD 23.2% faster, DeltaBlueTon80 +0.2 to +1.3% by the sitting, its
+compiles 1.0% shorter than `master`'s and its steady state level ("What unboxed
+floats moved").
 
 The step of standing optimized frames (above) that lets a block escape
 from an inlined method is road step 9's **fourth stage, inlined
@@ -252,27 +271,27 @@ on-stack replacement moved"; [issue
 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md)). Stage 6
 is all of it on AArch64, on Linux and Apple's platforms, Windows on ARM staying
 interpreted: the AAPCS64 roles mapped one to one from x64's, the return address
-in a 16-byte slot on `sp` behind three operations of the call convention that
-encode on x64 as nothing, `jmp` and `call`, and the suite run under
-`qemu-aarch64` in Docker in the gate group `aarch64`, beside `linux`, both at
-the end of a batch ("Fixed registers and the calling convention", "The native
-stack carries the return addresses", "Tests"); AArch64 is unmeasured, since QEMU
-times nothing ([issue 24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows
-on ARM [issue 25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8
-as a whole, Cog's class, for x64 and arm64, is step 8 of
-[ROADMAP.md](ROADMAP.md). Road step 7 is complete: 7c wrote the contract the JIT
-tiers build to ([execution.md](design/execution.md), "The deoptimization
-contract"). The step between 7 and 8 is built: `Closure>>whileTrue:` and
-`whileFalse:` and `Array>>do:` are Newspeak loops, whose sends the JIT sees
-through ([core-library.md](design/core-library.md), "Real bodies for control
-flow and `do:`"); before the JIT they cost: `bench_do.ns` is 61% slower, Bounce
-17%, CD 3.3%, the geometric mean 4.8%, which the baseline JIT is to recover by
-inlining the loops' sends ([execution.md](design/execution.md), "What Newspeak
-loop bodies moved").
+stored into its frame by the callee's prologue, `sp` on the thread's stack, and
+the suite run under `qemu-aarch64` in Docker in the gate group `aarch64`, beside
+`linux`, both at the end of a batch ("Fixed registers and the calling
+convention", "The return addresses lie in the frames", "Tests"); AArch64 is
+unmeasured, since QEMU times nothing ([issue
+24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows on ARM [issue
+25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8 as a whole,
+Cog's class, for x64 and arm64, is step 8 of [ROADMAP.md](ROADMAP.md). Road step
+7 is complete: 7c wrote the contract the JIT tiers build to
+([execution.md](design/execution.md), "The deoptimization contract"). The step
+between 7 and 8 is built: `Closure>>whileTrue:` and `whileFalse:` and
+`Array>>do:` are Newspeak loops, whose sends the JIT sees through
+([core-library.md](design/core-library.md), "Real bodies for control flow and
+`do:`"); before the JIT they cost: `bench_do.ns` is 61% slower, Bounce 17%, CD
+3.3%, the geometric mean 4.8%, which the baseline JIT is to recover by inlining
+the loops' sends ([execution.md](design/execution.md), "What Newspeak loop
+bodies moved").
 
 7a′, 7b and 7a are built. The register windows overlap, in Cog's layout -- the
 arguments, then the header, then the other registers, the header's words left
-out of the register numbering and 13 words in every build -- so a send's own
+out of the register numbering and 14 words in every build -- so a send's own
 callee lies on its caller's slots, which are its first registers, and its
 arguments are copied into no window of its own
 ([execution.md](design/execution.md), "Overlapping register windows"). Built in
@@ -287,16 +306,17 @@ the code could fix were fixed ([issue
 and Mandelbrot is level ("What overlapping windows moved"). Neither a push nor a
 pop writes a scratch register: the leftover analysis finds what a frame may read
 before writing it, the decoder refuses image code that reads it, and every trace
-of the stack nils it ("What the leftover analysis moved";
+of the stack drops it ("What the leftover analysis moved";
 [memory.md](design/memory.md), "What the collector traces"). A running
 activation is suspended into its frame and resumed from it lazily, the landing
 point of every later deoptimization, and a sixth stress mode runs every golden
 on from suspended frames ([execution.md](design/execution.md), "Suspending and
 resuming"); every running activation is a frame of tagged words in one
-reservation of the heap's, every word of which is traced, with no stack map,
-walked frame by frame (`Heap::trace_stack`), and measured no slower than the
-stack of entries before it -- nineteen of twenty-four programs faster, the rest
-level, with three builds a side that vary the block layout inside `vm::run`
+reservation of the heap's, every word of which but the return addresses is
+traced, with no stack map, walked frame by frame (`Heap::trace_stack`), and
+measured no slower than the stack of entries before it -- nineteen of
+twenty-four programs faster, the rest level, with three builds a side that
+vary the block layout inside `vm::run`
 ([execution.md](design/execution.md), "What frames as words moved"). Road step 6
 and `new` as compiled code are built, so a factory and the initializers are
 compiled code the JIT tiers will compile like any other.

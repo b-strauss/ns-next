@@ -18,8 +18,10 @@
 //! into it reads its own body's row for as long as the code can run. A full
 //! collection frees the ranges of the bodies that died
 //! (`free_dead_bodies`), whose rows no code can read any more: a body's
-//! machine code, and every optimized copy that inlined it, keep it alive
-//! through the code table while they live (`CopyDependencies`).
+//! machine code is entered by nothing once the body died, every optimized
+//! copy that inlined it keeps it alive through the code table while it
+//! lives (`CopyDependencies`), and machine code that was unlinked holds its
+//! own body until no frame stands in it (`JitState::reclaim`).
 //!
 //! The rows are roots: every row a full collection's marking reaches, a
 //! move or a compaction rewrites, and a scavenge traces the rows that
@@ -297,8 +299,9 @@ impl LiteralRows {
     /// the table's free tail back to the end: run by a full collection
     /// after its marking, which kept the rows' objects for this
     /// collection, so that the next one reclaims those nothing else holds.
-    /// No machine code reads a freed row: a body's code dies with it, and
-    /// an optimized copy keeps every body it inlined alive.
+    /// No machine code reads a freed row: a dead body's code is entered by
+    /// nothing, an optimized copy keeps every body it inlined alive, and
+    /// machine code a frame may still stand in holds its own body.
     pub(crate) fn free_dead_bodies(&mut self) {
         let mut freed = Vec::new();
         self.ranges.retain(|_, range| {
@@ -422,22 +425,24 @@ impl LiteralRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::{CodeKind, Instruction, Literal};
+    use crate::bytecode::{CodeKind, HEADER_REGISTERS, Instruction, Literal};
 
     /// A body that loads `count` String literals and answers the last.
     fn body_of_strings(count: u16) -> Rc<CompiledCode> {
         let mut instructions: Vec<Instruction> = (0..count)
             .map(|index| Instruction::LoadLiteral {
-                destination: 13,
+                destination: HEADER_REGISTERS,
                 literal: Literal::String(format!("text {index}")),
             })
             .collect();
-        instructions.push(Instruction::Return { register: 13 });
+        instructions.push(Instruction::Return {
+            register: HEADER_REGISTERS,
+        });
         Rc::new(CompiledCode::new(
             CodeKind::Method,
             instructions,
             0,
-            14,
+            HEADER_REGISTERS + 1,
             0,
             Vec::new(),
             ns_syntax::Span::new(0, 0),

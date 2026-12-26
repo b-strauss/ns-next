@@ -554,7 +554,7 @@ impl CodeKind {
 /// is still one addition from the frame's start. The frame header's word
 /// count (`heap::frames::frame_header::COUNT`), which a compile-time
 /// assertion holds it to.
-pub const HEADER_REGISTERS: u16 = 13;
+pub const HEADER_REGISTERS: u16 = 14;
 
 #[derive(Debug, Clone)]
 pub struct CompiledCode {
@@ -640,13 +640,20 @@ pub struct CompiledCode {
     /// body an image decodes carries none; the embedded shipped code stores
     /// it, so a kernel body decoded from there carries its marker.
     pub unwind_marker: Option<UnwindMarker>,
+    /// Whether this is the body of the kernel's `Object>>doesNotUnderstand:`,
+    /// whose activation's argument, the `Message`, an overrun of the depth
+    /// limit's reserve reads (`Mutator::overrun_of_the_reserve`) whether or
+    /// not the body still does. Decided where the unwind marker is, when
+    /// the kernel is compiled, and written where it is: by the embedded
+    /// shipped code, never on an image's wire.
+    pub(crate) is_kernel_does_not_understand: bool,
     /// The instructions over which the temporaries of each inlined block
     /// with temporaries this body lowers -- and its indirection vector's
     /// register -- are live, in canonical order
     /// (`InlinedLifetime`): outside every range of its registers a frame
     /// running this body holds nothing there that it reads again, and the
-    /// collector's pre-pass nils them as it nils a callee's leftovers
-    /// (`tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
+    /// collector's pre-pass drops them as it drops a callee's leftovers
+    /// (`Heap::tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
     /// Empty for a body without such a block. Written by both wires.
     pub inlined_lifetimes: Box<[InlinedLifetime]>,
     pub source: Span,
@@ -659,11 +666,11 @@ pub struct CompiledCode {
     /// literal's one object without the table's map. Never on any wire; a
     /// copy starts empty.
     pub(crate) literal_base_cache: crate::heap::LiteralBaseCache,
-    /// The registers the collector's pre-pass nils in a frame running this
+    /// The registers the collector's pre-pass drops in a frame running this
     /// body, by program counter, filled the first time a frame stands
-    /// there (`leftovers::TaintedSets`). Never on any wire; a copy starts
+    /// there (`leftovers::RegisterSets`). Never on any wire; a copy starts
     /// empty.
-    tainted_sets: leftovers::TaintedSets,
+    register_sets: leftovers::RegisterSets,
     /// Whether this body is a body-less declaration's own code: its full
     /// initializer (`Mixin::has_body`), or a block created in it at any
     /// depth. Such code runs only at the declaration's class object, and
@@ -703,6 +710,7 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) addresses_own_slots: &'code bool,
     pub(crate) unwind_marker: &'code Option<UnwindMarker>,
+    pub(crate) is_kernel_does_not_understand: &'code bool,
     pub(crate) inlined_lifetimes: &'code [InlinedLifetime],
     pub(crate) source: &'code Span,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -710,7 +718,7 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) literal_base_cache: &'code crate::heap::LiteralBaseCache,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
-    pub(crate) tainted_sets: &'code leftovers::TaintedSets,
+    pub(crate) register_sets: &'code leftovers::RegisterSets,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) declaration_code: &'code std::cell::Cell<bool>,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -805,11 +813,12 @@ impl CompiledCode {
             local_count,
             statement_program_counter,
             unwind_marker: None,
+            is_kernel_does_not_understand: false,
             inlined_lifetimes: Box::default(),
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
             literal_base_cache: crate::heap::LiteralBaseCache::default(),
-            tainted_sets: leftovers::TaintedSets::default(),
+            register_sets: leftovers::RegisterSets::default(),
             declaration_code: std::cell::Cell::new(false),
             jit: crate::jit::JitSlot::default(),
         }
@@ -832,11 +841,12 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache,
             literal_base_cache,
-            tainted_sets,
+            register_sets,
             declaration_code,
             jit,
         } = self;
@@ -852,11 +862,12 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache,
             literal_base_cache,
-            tainted_sets,
+            register_sets,
             declaration_code,
             jit,
         }
@@ -885,26 +896,27 @@ impl CompiledCode {
         }
     }
 
-    /// The registers tainted before `program_counter` -- which a frame
-    /// running this body stores -- that the collector's pre-pass nils
-    /// (`leftovers::tainted_at`, kept by `leftovers::TaintedSets`).
-    pub(crate) fn tainted_before(&self, program_counter: u32) -> std::cell::Ref<'_, [Range<u16>]> {
-        self.tainted_sets.before(self, program_counter)
-    }
-
-    /// The set before `program_counter` if it is kept already, which
-    /// `tainted_before` would answer without a pass; `None` otherwise.
-    pub(crate) fn kept_tainted_before(
+    /// What `asked` answers at `program_counter` if it is kept already
+    /// (`leftovers::KeptSets::registers_at`); `None` otherwise.
+    pub(crate) fn kept_registers_at(
         &self,
         program_counter: u32,
+        asked: leftovers::Asked,
     ) -> Option<std::cell::Ref<'_, [Range<u16>]>> {
-        self.tainted_sets.kept(program_counter)
+        self.register_sets.kept(program_counter, asked)
     }
 
-    /// Keeps the sets before each of `program_counters`, ascending, from
-    /// one pass over the body (`leftovers::TaintedSets::fill_all`).
-    pub(crate) fn fill_tainted_before(&self, program_counters: &[u32]) {
-        self.tainted_sets.fill_all(self, program_counters);
+    /// The answers to `asks`, ascending, keeping none, `instructions` being
+    /// the body's, which the caller has decoded; `None` for a crafted
+    /// body whose answers are too many, on their own or for the `left`
+    /// ranges (`leftovers::RegisterSets::answer`).
+    pub(crate) fn answer_registers_at(
+        &self,
+        instructions: &[Instruction],
+        asks: &[(u32, leftovers::Asked)],
+        left: u64,
+    ) -> Option<Vec<Vec<Range<u16>>>> {
+        self.register_sets.answer(self, instructions, asks, left)
     }
 
     /// The instruction at `index`, decoded: what was emitted there.
@@ -1062,12 +1074,13 @@ impl PartialEq for CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             code_id_cache: _,
             literal_base_cache: _,
             // What the collector asked of the body, not the body.
-            tainted_sets: _,
+            register_sets: _,
             // Derived from the mixin the body is attached to, not from the
             // body: a body compiled alone and the same body attached to a
             // body-less mixin mean the same instructions.
@@ -1085,6 +1098,7 @@ impl PartialEq for CompiledCode {
             && *outer_reach == other.outer_reach
             && *addresses_own_slots == other.addresses_own_slots
             && *unwind_marker == other.unwind_marker
+            && *is_kernel_does_not_understand == other.is_kernel_does_not_understand
             && *inlined_lifetimes == other.inlined_lifetimes
             && *source == other.source
             && self.instruction_count() == other.instruction_count()
@@ -1123,11 +1137,13 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         outer_reach,
         addresses_own_slots,
         unwind_marker: _,
+        // Ignored as the unwind marker is.
+        is_kernel_does_not_understand: _,
         inlined_lifetimes,
         source: _,
         code_id_cache: _,
         literal_base_cache: _,
-        tainted_sets: _,
+        register_sets: _,
         declaration_code: _,
         jit: _,
     } = running;
@@ -1141,7 +1157,7 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         && *outer_reach == again.outer_reach
         && *addresses_own_slots == again.addresses_own_slots
         // The metadata names an inlined block's temporaries where the body
-        // compiled again keeps them live; a running body that nils them
+        // compiled again keeps them live; a running body that drops them
         // elsewhere would show a value the pre-pass may have taken.
         && *inlined_lifetimes == again.inlined_lifetimes
         && running.instruction_count() == again.instruction_count()
@@ -1191,7 +1207,7 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
 /// registers holds nothing there that it reads again: each evaluation
 /// writes them afresh before it reads them, which the leftover analysis
 /// checks (`bytecode::leftovers::check`). So the collector's pre-pass
-/// nils them there (`bytecode::leftovers::with_ended_temporaries`), and a
+/// drops them there (`bytecode::leftovers::with_ended_temporaries`), and a
 /// loop keeps no turn's temporaries into the next, as a real block's
 /// activation keeps nothing once it returned
 /// (`r[vm.compiler.inlined-temporaries-fresh]`).
@@ -2409,6 +2425,8 @@ fn format_literal(literal: &Literal) -> String {
 
 #[cfg(test)]
 mod tests {
+    // The bodies here are encoded, compared and listed and never run, so
+    // their registers are numbers alone, the header's among them.
     use super::*;
 
     #[test]

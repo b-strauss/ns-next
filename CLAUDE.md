@@ -89,8 +89,11 @@ Rust 1.100.0, edition 2024, seven crates:
   `bytecode/compact.rs`; what a callee leaves in a frame's registers, and
   whether a body reads an inlined block's register outside its lifetimes,
   is `bytecode/leftovers.rs`'s analysis), the VM (`vm.rs`), the baseline JIT
-  (`jit/`, on x64 and on AArch64 Linux and Apple, the targets `build.rs`
-  sets `cfg(ns_jit)` for, Windows on ARM interpreted; every x86_64
+  (`jit/`, on x64 but for macOS and on AArch64 Linux and Apple, the
+  targets `build.rs` sets `cfg(ns_jit)` for, Windows on ARM and macOS on
+  x86_64 interpreted, and so every process under a strict shadow stack,
+  as `jit::available` decides
+  (`r[vm.machine.no-strict-shadow-stack]`); every x86_64
   binary built with `target-cpu=x86-64-v2` (`.cargo/config.toml`), which
   `ns-tooling`'s `processor.rs` checks through CPUID first in each
   binary's `main`, refusing a processor without it; AArch64 run under
@@ -629,6 +632,8 @@ Rust 1.100.0, edition 2024, seven crates:
   a region the system does not take back whole staying claimed until the
   cage is released (`docs/design/memory.md`, "The cage"); the native
   stack's remaining room, which every entry into machine code checks (`native_stack.rs`);
+  whether a strict shadow stack is in force, under which none is entered
+  (`shadow_stack.rs`);
   the operating system's random source, for the debugger's token and the
   cage's base (`random.rs`); and the reach record, in a debug
   build, of what a test's process reaches -- the runtime, the compiler,
@@ -981,21 +986,33 @@ output at exit status 0 (`r[vm.compiler.value-register]`,
 `r[vm.compiler.fallback-closure-by-reference]`; `execution.md`, "Fewer
 protective copies").
 
-**A register a frame does not read before it writes it is dead, and only
-the collector's pre-pass makes it safe to trace.** Neither a push nor a pop
-writes a scratch register or the slots a callee gives back, so the pre-pass
-every trace of the stack makes (`Heap::trace_stack`) nils what
-`bytecode::leftovers` finds tainted -- an inlined block's registers outside
-the body's inlined lifetimes among them -- a suspension the same in its copy
-and a divorce every scratch register and every inlined block's; a miss is a
-stale handle traced or an object nothing reaches kept alive. A new
-instruction declares its register effects
+**A register a frame needs no more is dead, a variable past its last read
+included, and only the collector's pre-pass makes it safe to trace.**
+Neither a push nor a pop writes a scratch register or the slots a callee
+gives back, so the pre-pass every trace of the stack makes
+(`Heap::trace_stack`) writes `Word::DEAD_REGISTER`, in every build, into
+each register `bytecode::leftovers` answers. A suspension drops the same in
+its copy; a divorce asks `Returned` and drops only in the object of a frame
+that retains its registers, any other keeping `nil`; and an exit of
+optimized code writes the dead word into every register its point does not
+list but the body's own arguments, which its sender stored. A register
+wrongly called dead is a wrong value at exit status 0, one wrongly kept an
+object held longer or a stale handle traced. What is asked is `leftovers::Asked`: `Before` the instruction the
+frame stands at; `InSend` where its callee delivers; `Returned` at a
+divorce; `Tainted`, the leftovers alone, while a debugger or an evaluation
+keeps every variable. A callee's argument is its sender's slot, dead only
+where the sender needs it no more either. Whatever looks into a frame from
+outside asks `Heap::activation_held` or `Heap::frame_held`; what the runtime
+reads of a frame without an instruction naming it goes into the list at
+`leftovers::answer_all`. A new instruction declares its register effects
 in `bytecode.rs`'s exhaustive matches (`registers_read`, `register_written`,
 `jump_target`, `falls_through`, `successors`, `Instruction::argument_slots`,
 `Instruction::sent_message`), and a lowering that inlines a block with
 temporaries records the stretches its registers live over, or the analysis
 misjudges it
-(`r[vm.activation.dead-registers-nilled]`, `r[vm.activation.top-at-window-end]`,
+(`r[vm.activation.dead-registers-nilled]`, `r[runtime.memory.variable-lifetime]`,
+`r[vm.activation.debugger-reads-no-dead-register]`,
+`r[vm.activation.top-at-window-end]`,
 `r[vm.activation.suspension-copies-registers]`,
 `r[vm.compiler.register-effects-declared]`,
 `r[vm.compiler.argument-slots-top-live-registers]`,
@@ -1003,8 +1020,8 @@ misjudges it
 `r[bytecode.register.leftovers]`, `r[bytecode.register-effects]`,
 `r[bytecode.register.inlined-lifetimes]`,
 `r[bytecode.verify.leftovers]`, `r[bytecode.verify.inlined-lifetimes]`;
-`compiler.md`, "What a callee leaves", "Control-flow inlining";
-`memory.md`, "What the collector traces").
+`compiler.md`, "What a callee leaves", "What a body still needs",
+"Control-flow inlining"; `memory.md`, "What the collector traces").
 
 **An image is untrusted input.** No byte sequence may panic or abort the
 process: validate every id, tag, count and length before it indexes, allocates
@@ -1350,12 +1367,14 @@ the next piece of work. What was only announced beside the question is
 not approved by it. The next piece of work, its plan and the
 investigation for it included, starts on the user's word.
 
-A large plan -- several tasks with a design behind it -- is written and
-carried out in a fresh session, never begun at the end of one that has
-already done other large work. Such a session ends with the handover: the
-documents and the ledger say where the work stands, and the user gets the
-sentence that opens the next session. In a session opened for the plan
-the work starts on the user's word, without proposing yet another one.
+A large plan -- several tasks with a design behind it -- gets a fresh
+session, in which it is both written and carried out: once the user
+approves the plan, the work starts in that same session. It is never
+begun at the end of a session that has already done other large work.
+Such a session ends with the handover: the documents and the ledger say
+where the work stands, and the user gets the sentence that opens the
+next session. In a session opened for the plan the work starts on the
+user's word, without proposing yet another one.
 
 A design is built by one plan. It is split into several only where a
 result can still overturn a decision the later steps rest on, never
@@ -1371,7 +1390,7 @@ The gates need, beyond that, the rustup targets of `memory`
 (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-pc-windows-msvc`) and `release-checks`
 (`aarch64-pc-windows-msvc`, `aarch64-apple-darwin`), `cargo-show-asm` for
 `codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`,
-`cargo-nextest` and a JDK for `lean`. `linux` and `aarch64` need Docker
+`cargo-nextest` and a JDK for `lean`, `elan` alone for `lean-sources`. `linux` and `aarch64` need Docker
 (Docker Desktop, or a Docker engine on x86_64); everything else they need,
 QEMU included, is the pinned image `xtask/docker/Dockerfile` describes,
 which the groups build themselves, so nothing is set up by hand.
@@ -1384,7 +1403,9 @@ This table is the one place that says which gate runs when;
 group runs; several groups run in one call, one after another, and the
 first that fails stops it, and `--only <step>` runs one step of them --
 its label, `lint`, `suite` or `stress <mode>`, one stress run alone on
-every thread, its output shown and run past a failure -- after the
+every thread, its output shown and run past a failure, `stress COLLECT 1/2`
+and `2/2` half of COLLECT's suite each, as the nightly run's jobs run it
+-- after the
 shipped-code step, as the CI workflows run every group step by step,
 each step a step of the job's log, and the stress group a run a job;
 `--archive <file>` runs a group's nextest steps and `run-corpus` from a
@@ -1422,18 +1443,19 @@ share the machine's threads among them by their measured lengths
 | `analyzer` | the hints' behaviour oracle and the incremental entry's shapes, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
-| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), each module's peak private memory measured as it builds -- the process table polled, `RssAnon` and `RssShmem` on Linux and the private working set on Windows, never the pages of the `.olean`s it maps -- every figure printed, the largest first, and the gate failing naming each module over 3 GB and each module Lake rebuilt that no measurement saw (`xtask/src/lean_memory.rs`), then `lake exe check-axioms`, every constant the model's modules declare held to Lean's three standard axioms and to no `implemented_by` or `extern` of its own, every file under `FormalModel/` imported by the root, then the grammar and lexical chapters' generated regions held to what `lake exe generate-grammar` prints, failing naming each that differs, `cargo xtask grammar-blocks` writing them (`xtask/src/grammar_blocks.rs`), then the compiled lexer, `lex-file`, over a comment nested 10,000 deep, an identifier of one mebibyte, a mebibyte of signed numbers, a NewspeakNext multi-line string of a mebibyte, a NewspeakNext string interpolated 10,000 deep and a NewspeakNext multi-line string of 16,384 lines with an interpolation on each that xtask writes into `target/formal-model/`, its pieces checked, and the differential run over the six, then a chain of 100,000 messages in a module of each dialect, each kind `r[syntax.nesting-limit]` counts at 128 and 129 levels deep, NewspeakNext's nested classes, closures, tuples, block types and tuple types in its own braces and brackets among them, a NewspeakNext interpolation nested 10,000 deep and a mebibyte each of four texts that split a token -- a closing `>>`, a type's `>` touching a method's `=`, a `||` before a block's temporaries and a negative number -- and four number literals of a mebibyte of digits each, decimal and radix, integer and float, through `dump-syntax` and the grammar's differential run, the chains, the first of each pair, the texts of splits and the literals accepted and the second of each pair and the deep interpolation refused naming the rule, every run, each `dump-syntax` process among them, refused after 60 seconds, so that a lexer or parser recursing as deep as its input, or a lexer, a projection or a parser taking time quadratic in it, fails (`xtask/src/long_inputs.rs`), then the differential run, every `.ns` under `corpus`, `goldens`, `crates/ns-runtime/core-library`, `benchmarks`, `formal-model/fixtures/lexical` (near ties and refused texts) and `formal-model/fixtures/syntax` dumped by `ns-next-analyzer dump-tokens` into `target/formal-model/dump-tokens.jsonl` and compared by the compiled `lexer-differential` with the proved lexer, token by token and comment by comment, each comment's metadata bit among what is compared, any disagreement failing it (`xtask/src/lexer_differential.rs`), then the grammar's differential run, the same sources and `formal-model/fixtures/syntax` (a refusal under every rule, the headers, the ordered choices, the split `>`, the `-` beside a number and code bodies in both dialects) dumped by `ns-next-analyzer dump-syntax` into `target/formal-model/dump-syntax.jsonl` and compared by the compiled `syntax-differential` with the reference parser and `abstractOf`, the abstract syntax on acceptance and the rule on refusal, and `parse_for_editor` held to decision 16's two properties, then `syntax-round-trip` over the same dump and the analyzer's recorded line of `every_node_kind.ns` (`xtask/src/syntax_differential.rs`), then the generated texts, `lake exe generate-lexical`'s 10,000 random sequences of atoms from a seed fresh at every run, which the log prints and `NS_NEXT_LEXICAL_SEED` repeats, each with seven near misses, in each dialect, and every text of up to four characters over the reduced alphabet, written into `target/formal-model/generated/newspeak3/`, and every NewspeakNext text of up to three characters over its alphabet of 31 characters, the reduced one, the base prefixes' `x`, `o` and `b` and the escape's `\`, each after its language id, written into `target/formal-model/generated/newspeakNext/`, never committed, and compared the same way, about 120 seconds (`xtask/src/generated_texts.rs`), then the generated programs, `lake exe generate-syntax`'s 10,000 random derivations of the grammar from a seed fresh at every run, which the log prints and `NS_NEXT_SYNTAX_SEED` repeats, each walked over the table of the dialect its header selects and with six near misses, and every sequence of up to three tokens over the reduced token alphabet in seven frames, a code body read in both dialects and a class declaration's head, a class header and an instance side in a module of each dialect, each in its dialect's brackets, written into `target/formal-model/generated-programs/`, never committed, and compared by `dump-syntax` and `syntax-differential`, then every one of both directories `parse` accepts, each also nested in an outer class, placed by the editor's bracket-repair pass where `parse` reads its headers, sides, bodies and members, the check run by nextest in the profile `release-checks`, failing where its filter matches no test (`ns-syntax`'s `on_generated_programs_the_placements_are_parses_members`, about 30 seconds), about 190 seconds (`xtask/src/generated_programs.rs`), then the plugin's `lexerComparisonTest` (`gradlew --no-daemon`) once over both directories, which `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, the run never up to date, about 25 seconds; the group about seven minutes where the model is built, `lake build` about two more from a clean library; needs `elan`, which installs the toolchain `lean-toolchain` pins, `cargo-nextest` and a JDK | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`, `commands/dump_syntax.rs`, the runtime's reader of number literals and the arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`, `crates/ns-runtime/src/arbitrary_integer/`), whose values the dump writes, or the analyzer's syntax fixtures (`crates/ns-analyzer/tests/fixtures/syntax/`), which `syntax-round-trip` reads, a source the differential runs compare, the plugin's lexer (`lexer/`), `NewspeakDocComments.kt`, `LexerComparisonTest` or Gradle build, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
+| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), each module's peak private memory measured as it builds -- the process table polled, `RssAnon` and `RssShmem` on Linux and the private working set on Windows, never the pages of the `.olean`s it maps -- every figure printed, the largest first, and the gate failing naming each module over 3 GB and each module Lake rebuilt that no measurement saw (`xtask/src/lean_memory.rs`), then `lake exe check-axioms`, every constant the model's modules declare held to Lean's three standard axioms and to no `implemented_by` or `extern` of its own, every file under `FormalModel/` imported by the root, then the grammar and lexical chapters' generated regions held to what `lake exe generate-grammar` prints, failing naming each that differs, `cargo xtask grammar-blocks` writing them (`xtask/src/grammar_blocks.rs`), then the compiled lexer, `lex-file`, over a comment nested 10,000 deep, an identifier of one mebibyte, a mebibyte of signed numbers, a NewspeakNext multi-line string of a mebibyte, a NewspeakNext string interpolated 10,000 deep and a NewspeakNext multi-line string of 16,384 lines with an interpolation on each that xtask writes into `target/formal-model/`, its pieces checked, and the differential run over the six, then a chain of 100,000 messages in a module of each dialect, each kind `r[syntax.nesting-limit]` counts at 128 and 129 levels deep, NewspeakNext's nested classes, closures, tuples, block types and tuple types in its own braces and brackets among them, a NewspeakNext interpolation nested 10,000 deep and a mebibyte each of four texts that split a token -- a closing `>>`, a type's `>` touching a method's `=`, a `||` before a block's temporaries and a negative number -- and four number literals of a mebibyte of digits each, decimal and radix, integer and float, through `dump-syntax` and the grammar's differential run, the chains, the first of each pair, the texts of splits and the literals accepted and the second of each pair and the deep interpolation refused naming the rule, every run, each `dump-syntax` process among them, refused after 60 seconds, so that a lexer or parser recursing as deep as its input, or a lexer, a projection or a parser taking time quadratic in it, fails (`xtask/src/long_inputs.rs`), then the differential run, every `.ns` under `corpus`, `goldens`, `crates/ns-runtime/core-library`, `benchmarks`, `formal-model/fixtures/lexical` (near ties and refused texts) and `formal-model/fixtures/syntax` dumped by `ns-next-analyzer dump-tokens` into `target/formal-model/dump-tokens.jsonl` and compared by the compiled `lexer-differential` with the proved lexer, token by token and comment by comment, each comment's metadata bit among what is compared, any disagreement failing it (`xtask/src/lexer_differential.rs`), then the grammar's differential run, the same sources and `formal-model/fixtures/syntax` (a refusal under every rule, the headers, the ordered choices, the split `>`, the `-` beside a number and code bodies in both dialects) dumped by `ns-next-analyzer dump-syntax` into `target/formal-model/dump-syntax.jsonl` and compared by the compiled `syntax-differential` with the reference parser and `abstractOf`, the abstract syntax on acceptance and the rule on refusal, and `parse_for_editor` held to decision 16's two properties, then `syntax-round-trip` over the same dump and the analyzer's recorded line of `every_node_kind.ns` (`xtask/src/syntax_differential.rs`), then the generated texts, `lake exe generate-lexical`'s 10,000 random sequences of atoms from a seed fresh at every run, which the log prints and `NS_NEXT_LEXICAL_SEED` repeats, each with seven near misses, in each dialect, and every text of up to four characters over the reduced alphabet, written into `target/formal-model/generated/newspeak3/`, and every NewspeakNext text of up to three characters over its alphabet of 31 characters, the reduced one, the base prefixes' `x`, `o` and `b` and the escape's `\`, each after its language id, written into `target/formal-model/generated/newspeakNext/`, never committed, and compared the same way, about 120 seconds (`xtask/src/generated_texts.rs`), then the generated programs, `lake exe generate-syntax`'s 10,000 random derivations of the grammar from a seed fresh at every run, which the log prints and `NS_NEXT_SYNTAX_SEED` repeats, each walked over the table of the dialect its header selects and with six near misses, and every sequence of up to three tokens over the reduced token alphabet in seven frames, a code body read in both dialects and a class declaration's head, a class header and an instance side in a module of each dialect, each in its dialect's brackets, written into `target/formal-model/generated-programs/`, never committed, and compared by `dump-syntax` and `syntax-differential`, then every one of both directories `parse` accepts, each also nested in an outer class, placed by the editor's bracket-repair pass where `parse` reads its headers, sides, bodies and members, the check run by nextest in the profile `release-checks`, failing where its filter matches no test (`ns-syntax`'s `on_generated_programs_the_placements_are_parses_members`, about 30 seconds), about 190 seconds (`xtask/src/generated_programs.rs`), then the plugin's `lexerComparisonTest` (`gradlew --no-daemon`) once over both directories, which `NS_NEXT_GENERATED_LEXER_TEXTS` and `NS_NEXT_GENERATED_SYNTAX_PROGRAMS` name to the build, `NS_NEXT_BUILT_LANGUAGE_SERVER` naming it the analyzer the gate has built, so that Gradle builds none, the run never up to date, about 40 seconds; the group about seven minutes where the model is built, `lake build` about two more from a clean library; needs `elan`, which installs the toolchain `lean-toolchain` pins, `cargo-nextest` and a JDK | a commit touching `formal-model/`, `docs/spec/language/grammar.md`, `docs/spec/language/lexical-structure.md`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, `commands/dump_tokens.rs`, `crates/ns-analyzer/src/syntax_dump.rs`, `commands/dump_syntax.rs`, the runtime's reader of number literals and the arithmetic it reads with (`crates/ns-runtime/src/number_literal.rs`, `crates/ns-runtime/src/arbitrary_integer/`), whose values the dump writes, or the analyzer's syntax fixtures (`crates/ns-analyzer/tests/fixtures/syntax/`), which `syntax-round-trip` reads, a source the differential runs compare, the plugin's lexer (`lexer/`), `NewspeakDocComments.kt`, `LexerComparisonTest` or Gradle build, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines, but `lean-sources` where the commit touches, of all these, only what that row names; in the CI at a pull request touching any of those paths, any file under `xtask/`, `.github/lean-paths.txt` or `.github/workflows/lean.yml`, unless `lean-sources` is enough for it, and at every push to `master` (`.github/workflows/lean.yml`) |
+| `lean-sources` | `lean` without the long inputs and the generated texts and programs, which no source and no chapter of the book goes into: `lake build`, `check-axioms`, the generated regions and the two differential runs over the sources, about half a minute where the model is built; needs `elan` | a commit touching, of what the `lean` row names, only `.ns` sources outside `formal-model/` or the two chapters; in the CI at a pull request that starts the workflow and whose every changed path `.github/lean-paths.txt` names as such a source or chapter or as read by no step -- a path it does not name, an empty diff or one that cannot be read runs `lean` (`xtask/src/lean_paths.rs`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
-| `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |
-| `stress` | the suite under the seventeen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (36 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates"); `stress-optimized` the same with each suite's reference-lowered halves left out | in the CI, a job a run: a pull request that changes the runtime runs `stress-optimized` on Linux, and every night that `master` changed runs `stress` on Linux, macOS and Windows |
+| `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on Linux on AArch64, and by hand on macOS |
+| `stress` | the suite under the seventeen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (36 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates"); `stress-optimized` the same with each suite's reference-lowered halves left out | in the CI, a job a run: a pull request that changes the runtime runs `stress-optimized` on Linux, and every night that `master` changed runs `stress` on Linux on x64 and AArch64 and on Windows, on macOS by hand |
 | `codegen` | `cargo asm` (`cargo install cargo-show-asm --locked`) over `ns-runtime`'s lib in the `release` profile for `x86_64-pc-windows-msvc`, into `target/codegen`: each hot function of the send, push and return path held to a budget of instructions and of wide stack loads over narrower stores (`xtask/src/codegen.rs`; `execution.md`, "Keeping the hot path in registers") | a pull request that changes the runtime and every push to `master`, in the CI |
-| `linux` | in Docker, in an x86_64 container of the image `ns-next-gates` (`xtask/docker/Dockerfile`, built first, cached by Docker), the checkout mounted read-only and rsynced into a working-copy volume of its own, `ns-next-gates-<hash of the checkout's path>-work` (what a `.gitignore` names and `prior-art` excluded; `target`, cargo's registry and cargo's git checkouts in volumes of their own, so a second run builds incrementally and two checkouts never share one; a linked worktree's git metadata mounted read-only instead of copied): `cargo xtask shipped-code`, `cargo clippy --workspace --all-targets` warning-free, the default suite on as many threads as the container has CPUs without the tests `xtask/unreached-tests.txt` lists as reaching no platform-dependent code (the generated profile `platform`, written in the container by `cargo xtask nextest-config`), the doctests, and the Newspeak benchmark programs without their Java and Python counterparts, which run nothing that differs by platform (profile `benchmarks-newspeak`), all for `x86_64-unknown-linux-gnu` | when asked only: the CI's `commit` group covers Linux x64, Windows x64 and macOS on Apple silicon, the AArch64 JIT natively, at every pull request (decided with the user 2026-11-28) |
+| `linux` | in Docker, in an x86_64 container of the image `ns-next-gates` (`xtask/docker/Dockerfile`, built first, cached by Docker), the checkout mounted read-only and rsynced into a working-copy volume of its own, `ns-next-gates-<hash of the checkout's path>-work` (what a `.gitignore` names and `prior-art` excluded; `target`, cargo's registry and cargo's git checkouts in volumes of their own, so a second run builds incrementally and two checkouts never share one; a linked worktree's git metadata mounted read-only instead of copied): `cargo xtask shipped-code`, `cargo clippy --workspace --all-targets` warning-free, the default suite on as many threads as the container has CPUs without the tests `xtask/unreached-tests.txt` lists as reaching no platform-dependent code (the generated profile `platform`, written in the container by `cargo xtask nextest-config`), the doctests, and the Newspeak benchmark programs without their Java and Python counterparts, which run nothing that differs by platform (profile `benchmarks-newspeak`), all for `x86_64-unknown-linux-gnu` | when asked only: the CI's `commit` group covers Linux x64, Linux on AArch64, its JIT natively, and Windows x64 at every pull request (decided with the user 2026-11-28 and 2026-12-26) |
 | `aarch64` | in Docker, the same image and copy, then the shipped code, clippy for `aarch64-unknown-linux-gnu` warning-free, and the suite cross-compiled for it in the profile `platform`, as `linux` runs it, run through the image's own `qemu-aarch64`, a pinned QEMU release, as the target's runner, which also starts every `ns-next` and `ns-next-analyzer` a test starts (`aarch64-linux-gnu-gcc` the linker, `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64`, `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`, `RUST_MIN_STACK=8388608`), no doctests (`docs/design/execution.md`, "Tests"); about 8 minutes | when asked only, as `linux` |
 | `plugin-verification` | `gradlew --no-daemon verifyPlugin buildPlugin`, which downloads several IDEs | a pull request that changes `editors/jetbrains/`, in the CI |
 
 Locally the development machine runs the `commit` group at every commit
-and `analyzer`, `memory` and `lean` at the commits the table names; every other
+and `analyzer`, `memory`, `lean` and `lean-sources` at the commits the table names; every other
 group runs in the CI (decided with the user 2026-11-29 and 2026-11-30),
 and `end-of-batch` -- `images`, `caches`, `benchmarks`, `release-checks`,
 `codegen` and `stress` together -- stays a group one may run by hand.
@@ -1445,10 +1467,14 @@ its pull request passed; a commit before that is work in progress, and a
 subagent implementing part of a batch is told so explicitly.
 
 The CI (`docs/design/README.md`, "Gates"): `.github/workflows/tests.yml`
-runs the `commit` group on Linux x64, Windows x64 and macOS on Apple
-silicon -- the one place the AArch64 JIT runs natively -- at every push
+runs the `commit` group on Linux x64, Linux on AArch64 -- whose JIT runs
+natively there -- and Windows x64 at every push
 to `master` and every pull request that changes more than Markdown, its
-formatting, specification book and corpus parse on Linux alone; and on
+formatting, specification book and corpus parse on Linux x64 alone, and on
+macOS on Apple silicon only by hand (`gh workflow run tests.yml --ref
+<branch> -f os=macos-latest`, `stress.yml` alike; decided with the user
+2026-12-26), once before a branch that changes the JIT, the memory layer or
+the assembler is merged; and on
 a pull request whose changed paths fall under `.github/runtime-paths.txt`
 -- the crates `ns-next` is built from, which `xtask/src/runtime_paths.rs`
 holds the list to, and what the gates run: goldens, corpus, benchmarks,
@@ -1463,8 +1489,9 @@ building their own profiles; and `plugin-verification` when it changes
 there, every cache saved on `master` only and only read on a pull request
 (2026-11-30), so that the repository's 10 GB of caches keep `master`'s
 entries. `.github/workflows/stress.yml` runs `stress` under
-both lowerings every night that `master` changed, and by hand, on Linux,
-macOS and Windows, an archive each, and `release-checks` on macOS. Every
+both lowerings every night that `master` changed, and by hand, on Linux
+on x64 and AArch64 and on Windows, an archive each, and `release-checks` on
+AArch64. Every
 workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and each
 job's timeout is about three times its measured length. A pull request
 that changes only `crates/ns-analyzer`, the plugin or Markdown runs no

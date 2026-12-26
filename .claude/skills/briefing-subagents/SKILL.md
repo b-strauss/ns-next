@@ -74,6 +74,10 @@ below that applies:
 9. **Measurements.** By the `measuring-performance` skill, release builds
    only. While a measurement runs, nothing else builds or runs tests on the
    machine: a reviewer dispatched beside it is told to read only.
+10. **Growth.** An implementer keeps time, memory and generated code at most
+    linear in the size of the program, the image or the input, or names the
+    bound (`docs/design/README.md`, "Principles"), and tests it by counted
+    steps at two sizes. A reviewer's brief names it among the risks to check.
 
 ## One committing agent at a time
 

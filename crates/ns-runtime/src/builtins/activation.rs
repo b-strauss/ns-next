@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use crate::builtins::primitive::{ActivationPrimitive, Primitive};
 use crate::bytecode::{CodeKind, UnwindMarker};
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, FrameReference};
-use crate::interpreter::unwind::WalkedActivation;
 use crate::interpreter::{Signal, Step, unwind};
 use crate::types::*;
 use crate::{Mutator, Symbol};
@@ -162,47 +162,39 @@ fn activation_leaf<'gc>(
 ) -> Option<Result<Step<'gc>, Signal<'gc>>> {
     let object = subject.as_object()?;
     let frame = mutator.heap.object_frame(object)?;
-    let running = mutator.heap.frame_is_running(frame);
+    // None for an activation that has returned.
+    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame);
+    let running = scope.is_some();
     let answer = match leaf {
-        SubjectLeaf::Sender => {
-            match running
-                .then(|| mutator.heap.frame_sender_frame(frame))
-                .flatten()
-            {
-                Some(sender) => Value::object(mutator.new_activation_object(sender)),
-                None => Value::nil(),
+        SubjectLeaf::Sender => match scope.and_then(|scope| scope.sender(&mutator.heap)) {
+            Some(sender) => {
+                let sender = sender.reified(&mut mutator.heap);
+                Value::object(mutator.new_activation_object(sender))
             }
-        }
+            None => Value::nil(),
+        },
         SubjectLeaf::MethodName => match running.then(|| method_name(mutator, frame)).flatten() {
             Some(name) => Value::object(mutator.new_string(name)),
             None => Value::nil(),
         },
-        // The running activation the walk starts from, or none for a
-        // returned one, which is the `running` test made once.
-        SubjectLeaf::NextHandler => match WalkedActivation::of_running_frame(&mutator.heap, frame)
-            .and_then(|start| next_active_handler(mutator, start))
-        {
-            Some(handler) => Value::object(mutator.new_activation_object(handler)),
-            None => Value::nil(),
-        },
-        SubjectLeaf::HandlerClass => {
-            if !running {
-                return None;
+        SubjectLeaf::NextHandler => {
+            match scope.and_then(|start| next_active_handler(mutator, start)) {
+                Some(handler) => Value::object(mutator.new_activation_object(handler)),
+                None => Value::nil(),
             }
-            let (class_register, _, _) = handler_registers(mutator, frame)?;
-            mutator.heap.frame_local(frame, class_register)
+        }
+        SubjectLeaf::HandlerClass => {
+            let scope = scope?;
+            let (class_register, _, _) = handler_registers(mutator, scope)?;
+            scope.register(&mutator.heap, class_register)
         }
         SubjectLeaf::SetHandlerActive => {
-            if !running {
-                return None;
-            }
-            let (_, _, active_register) = handler_registers(mutator, frame)?;
+            let scope = scope?;
+            let (_, _, active_register) = handler_registers(mutator, scope)?;
             let active = arguments
                 .first(&mutator.heap)
                 .and_then(|value| value.as_boolean())?;
-            mutator
-                .heap
-                .frame_set_local(frame, active_register, Value::boolean(active));
+            scope.set_register(&mut mutator.heap, active_register, Value::boolean(active));
             subject
         }
         // Both name the frame rather than the activation, as every unwind
@@ -237,11 +229,9 @@ fn activation_leaf<'gc>(
 /// The handler block of the `on:do:` activation `frame` names; `None` for
 /// a returned activation or one that runs no `on:do:`.
 fn handler_block<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Option<Value<'gc>> {
-    if !mutator.heap.frame_is_running(frame) {
-        return None;
-    }
-    let (_, block_register, _) = handler_registers(mutator, frame)?;
-    Some(mutator.heap.frame_local(frame, block_register))
+    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
+    let (_, block_register, _) = handler_registers(mutator, scope)?;
+    Some(scope.register(&mutator.heap, block_register))
 }
 
 /// The object for `activation`: its frame object, reified on the first
@@ -308,7 +298,7 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
 /// again -- finds none either.
 fn next_active_handler<'gc>(
     mutator: &mut Mutator<'gc>,
-    start: WalkedActivation<'gc>,
+    start: ScopeCursor<'gc>,
 ) -> Option<FrameReference<'gc>> {
     let evaluating = mutator.breakpoints.evaluating();
     if evaluating && !reaches_evaluation_base(&mutator.heap, start) {
@@ -323,7 +313,7 @@ fn next_active_handler<'gc>(
         if let Some(UnwindMarker::Handler {
             active_register, ..
         }) = walked.unwind_marker(&mutator.heap)
-            && walked.local(&mutator.heap, active_register).as_boolean() == Some(true)
+            && walked.register(&mutator.heap, active_register).as_boolean() == Some(true)
         {
             return Some(walked.reified(&mut mutator.heap));
         }
@@ -332,10 +322,7 @@ fn next_active_handler<'gc>(
 
 /// Whether `start`, or a sender of it, is the base of the expression the
 /// debugger evaluates: whether `start` runs within the evaluation.
-fn reaches_evaluation_base<'gc>(
-    heap: &crate::heap::Heap<'gc>,
-    start: WalkedActivation<'gc>,
-) -> bool {
+fn reaches_evaluation_base<'gc>(heap: &crate::heap::Heap<'gc>, start: ScopeCursor<'gc>) -> bool {
     let mut walked = Some(start);
     while let Some(activation) = walked {
         if activation.is_evaluation_base(heap) {
@@ -346,13 +333,13 @@ fn reaches_evaluation_base<'gc>(
     false
 }
 
-/// The registers of the `on:do:` marker of the code `frame`'s activation
-/// runs, if it carries one.
+/// The registers of the `on:do:` marker of the code `scope` runs, if it
+/// carries one.
 fn handler_registers<'gc>(
     mutator: &Mutator<'gc>,
-    frame: FrameReference<'gc>,
+    scope: ScopeCursor<'gc>,
 ) -> Option<(u16, u16, u16)> {
-    match mutator.heap.frame_unwind_marker(frame)? {
+    match scope.unwind_marker(&mutator.heap)? {
         UnwindMarker::Handler {
             class_register,
             block_register,

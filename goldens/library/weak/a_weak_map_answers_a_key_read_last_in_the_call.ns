@@ -1,0 +1,46 @@
+/// A key whose last read is the call that asks a WeakMap for it: `at:`
+/// answers the value stored under it and `removeKey:` the value removed,
+/// although nothing but the call reaches the key any more, so that a
+/// collection inside the call that took the key's entry would answer nil.
+/// Each key is made, stored and asked for in a method of its own, whose
+/// last statement asks, a hundred times each, so that a stress mode that
+/// collects at every safepoint collects inside the calls.
+class AWeakMapAnswersAKeyReadLastInTheCall = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      map = platform kernel WeakMap new.
+      answered ::= 0.
+      removed ::= 0.
+    |
+    1 to: 100 do: [:index |
+      (storeAndRead: index in: map) = index ifTrue: [answered:: answered + 1].
+      (storeAndRemove: index in: map) = index ifTrue: [removed:: removed + 1].
+    ].
+    transcript
+        show: answered printString;
+        newLine.
+    transcript
+        show: removed printString;
+        newLine.
+  )
+
+  /// Answers what `map` answers for a new key it holds `value` under.
+  storeAndRead: value in: map = (
+    |
+      key = Object new.
+    |
+    map at: key put: value.
+    ^map at: key.
+  )
+
+  /// Answers what `map` answers when it removes a new key it holds `value`
+  /// under.
+  storeAndRemove: value in: map = (
+    |
+      key = Object new.
+    |
+    map at: key put: value.
+    ^map removeKey: key.
+  )
+)

@@ -13,12 +13,16 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
+#[cfg(ns_jit)]
+use super::evidence::BodyEvidence;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
-    IntegerOperation, Literal, falls_through, jump_target, leftovers,
+    IntegerOperation, Literal, falls_through, jump_target,
+    leftovers::{ANSWER_LIMIT, Asked, KeptSets},
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -75,7 +79,9 @@ impl BodyFacts {
     }
 
     /// How many registers an activation has above its header
-    /// (`CompiledCode::registers_above_header`).
+    /// (`CompiledCode::registers_above_header`): the ones a debug build's
+    /// prologue poisons.
+    #[cfg(debug_assertions)]
     pub(crate) fn registers_above_header(&self) -> usize {
         usize::from(self.register_count)
             .saturating_sub(usize::from(self.argument_count) + usize::from(HEADER_REGISTERS))
@@ -630,8 +636,85 @@ impl SnapshotInstruction {
             .is_none_or(|instruction| crate::bytecode::falls_through(&instruction))
     }
 
+    /// Whether the instruction makes a block that names registers of frames
+    /// by reference, so that a frame that ran it retains its own
+    /// (`Heap::retain_registers`).
+    pub(crate) fn retains(&self) -> bool {
+        matches!(self, SnapshotInstruction::MakeClosure { retains: true, .. })
+    }
+
+    /// What the instruction lays arguments out for or pushes above the
+    /// frame, which every list of the instructions that call is read off:
+    /// `calls`, the call's slots (`sends::call_slots_of`) and the dead
+    /// registers of a frame waiting in one (`DeadSets::of_code`). No `_`
+    /// arm, so that a new instruction must decide once for all of them.
+    pub(crate) fn callee(&self) -> Callee {
+        match self {
+            SnapshotInstruction::SendLexical { selector, .. }
+            | SnapshotInstruction::SendPublic { selector, .. }
+            | SnapshotInstruction::SendSuper { selector, .. }
+            | SnapshotInstruction::InitializeSuperclass { selector, .. } => Callee::OnSlots {
+                selector: *selector,
+            },
+            SnapshotInstruction::InitializeAppliedLevel { .. } => Callee::OnSlots {
+                selector: Symbol::NEW,
+            },
+            SnapshotInstruction::InitializeInstance { .. } => Callee::AboveWindow {
+                selector: Symbol::NEW,
+                takes_own_arguments: true,
+            },
+            SnapshotInstruction::ResolveFuture { .. } => Callee::AboveWindow {
+                selector: Symbol::RESOLVE,
+                takes_own_arguments: false,
+            },
+            SnapshotInstruction::SendInlinable { .. } | SnapshotInstruction::SendMirror { .. } => {
+                Callee::Interpreters
+            }
+            SnapshotInstruction::MakeClosure { .. }
+            | SnapshotInstruction::LoadLiteral { .. }
+            | SnapshotInstruction::LoadSelf { .. }
+            | SnapshotInstruction::LoadEnclosingObject { .. }
+            | SnapshotInstruction::Move { .. }
+            | SnapshotInstruction::StoreLocal { .. }
+            | SnapshotInstruction::LoadOuterLocal { .. }
+            | SnapshotInstruction::StoreOuterLocal { .. }
+            | SnapshotInstruction::MakeArray { .. }
+            | SnapshotInstruction::MakeVector { .. }
+            | SnapshotInstruction::LoadVector { .. }
+            | SnapshotInstruction::StoreVector { .. }
+            | SnapshotInstruction::InitializeSlot { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            | SnapshotInstruction::MakeFuture { .. }
+            | SnapshotInstruction::LoadOwnSlot { .. }
+            | SnapshotInstruction::InitializeSlotProvisionally { .. }
+            | SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::NonLocalReturn { .. }
+            | SnapshotInstruction::SignalNonBoolean { .. }
+            | SnapshotInstruction::Jump { .. }
+            | SnapshotInstruction::JumpIfNotBoolean { .. }
+            | SnapshotInstruction::BranchIfFalse { .. }
+            | SnapshotInstruction::BranchIfTrue { .. }
+            | SnapshotInstruction::IntegerBinary { .. }
+            | SnapshotInstruction::AllocateInstance { .. }
+            | SnapshotInstruction::CompleteInstance { .. }
+            | SnapshotInstruction::CheckAppliedClause { .. } => Callee::None,
+        }
+    }
+
+    /// Whether the instruction's template calls a callee's machine code,
+    /// which returns past the call.
+    pub(crate) fn calls(&self) -> bool {
+        match self.callee() {
+            Callee::OnSlots { .. } | Callee::AboveWindow { .. } => true,
+            Callee::Interpreters | Callee::None => false,
+        }
+    }
+
     /// The slots the instruction lays a callee's arguments on, as
-    /// `Instruction::argument_slots` answers them.
+    /// `Instruction::argument_slots` answers them. No `_` arm, so that a
+    /// new instruction whose callee lies on its slots cannot be left out
+    /// here, and its call described as none.
     pub(crate) fn argument_slots(&self) -> Option<(u16, &[u16])> {
         match self {
             SnapshotInstruction::SendLexical {
@@ -669,9 +752,60 @@ impl SnapshotInstruction {
                 argument_sources,
                 ..
             } => Some((*argument_base, argument_sources)),
-            _ => None,
+            SnapshotInstruction::MakeClosure { .. }
+            | SnapshotInstruction::LoadLiteral { .. }
+            | SnapshotInstruction::LoadSelf { .. }
+            | SnapshotInstruction::LoadEnclosingObject { .. }
+            | SnapshotInstruction::Move { .. }
+            | SnapshotInstruction::StoreLocal { .. }
+            | SnapshotInstruction::LoadOuterLocal { .. }
+            | SnapshotInstruction::StoreOuterLocal { .. }
+            | SnapshotInstruction::MakeArray { .. }
+            | SnapshotInstruction::MakeVector { .. }
+            | SnapshotInstruction::LoadVector { .. }
+            | SnapshotInstruction::StoreVector { .. }
+            | SnapshotInstruction::InitializeSlot { .. }
+            | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            | SnapshotInstruction::MakeFuture { .. }
+            | SnapshotInstruction::ResolveFuture { .. }
+            | SnapshotInstruction::LoadOwnSlot { .. }
+            | SnapshotInstruction::InitializeSlotProvisionally { .. }
+            | SnapshotInstruction::Return { .. }
+            | SnapshotInstruction::ImplicitReturn { .. }
+            | SnapshotInstruction::NonLocalReturn { .. }
+            | SnapshotInstruction::SignalNonBoolean { .. }
+            | SnapshotInstruction::Jump { .. }
+            | SnapshotInstruction::JumpIfNotBoolean { .. }
+            | SnapshotInstruction::BranchIfFalse { .. }
+            | SnapshotInstruction::BranchIfTrue { .. }
+            | SnapshotInstruction::IntegerBinary { .. }
+            | SnapshotInstruction::AllocateInstance { .. }
+            | SnapshotInstruction::InitializeInstance { .. }
+            | SnapshotInstruction::CompleteInstance { .. }
+            | SnapshotInstruction::CheckAppliedClause { .. } => None,
         }
     }
+}
+
+/// What an instruction pushes (`SnapshotInstruction::callee`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Callee {
+    /// Nothing.
+    None,
+    /// One machine code calls, on the instruction's argument slots
+    /// (`SnapshotInstruction::argument_slots`), whose leaves read
+    /// `selector` as the message.
+    OnSlots { selector: Symbol },
+    /// One machine code calls, above the frame's window, passing the
+    /// frame's own arguments on or none.
+    AboveWindow {
+        selector: Symbol,
+        takes_own_arguments: bool,
+    },
+    /// One on the argument slots that only the interpreter ever pushes,
+    /// the template having left for it: a conditional's fallback send, and
+    /// a mirror row's that sends.
+    Interpreters,
 }
 
 /// `SnapshotInstruction::of_instruction` with a `MakeClosure`'s block id asked of
@@ -1041,15 +1175,24 @@ pub(crate) struct Snapshot {
     pub(crate) facts: BodyFacts,
     pub(crate) feedback_base: FeedbackBase,
     pub(crate) instructions: Vec<SnapshotInstruction>,
-    /// For each instruction, the registers the leftover analysis taints
-    /// before it (`CompiledCode::tainted_before`): those a frame stopped
-    /// there does not read before it writes, which the collector's
-    /// pre-pass nils. An interrupt point owes the frame word of every
-    /// other register its value (`metadata::verify_allocation`).
-    pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// For each instruction, the registers a frame stopped there needs no
+    /// more (`DeadSets`), in the form for a frame that retains its registers
+    /// if the body makes a block that names some by reference: an interrupt
+    /// point owes the frame word of every other register its value
+    /// (`metadata::verify_allocation`).
+    pub(crate) dead: Arc<DeadSets>,
+    /// Those the collector's pre-pass may drop in a frame that made no such
+    /// block, where they are more than `dead` says; `None` where they are
+    /// the same.
+    pub(crate) nilled: Option<Arc<DeadSets>>,
+    /// What the body's code says of its frames, read by no pass, for the
+    /// replay to check the compile's descriptions by; `None` where the
+    /// compile replays nothing (`internal_failures::replays_allocation`).
+    #[cfg(ns_jit)]
+    pub(crate) evidence: Option<Arc<BodyEvidence>>,
     /// The stretches of the body's inlined blocks' registers
     /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
-    /// pre-pass nils those registers too, so a frame keeps no word of
+    /// pre-pass drops those registers too, so a frame keeps no word of
     /// theirs there (`metadata::kept_at`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// The program counters of the loop heads whose entry check trapped
@@ -1117,26 +1260,259 @@ fn super_sends_read_as_never_run() -> bool {
     }
 }
 
-/// The registers tainted before each instruction of `code` by the leftover
-/// analysis, from one pass and without keeping them on the body: a
-/// snapshot owns its copy. Not the inlined blocks' ended temporaries,
-/// which `CompiledCode::tainted_before` adds: the allocation's check holds
-/// every edge to the dead set at its successor's top, which a stretch --
-/// ending where its evaluation's value was read, not where control flow
-/// stops reading the registers -- does not follow; the collector's
-/// pre-pass nils those registers in the frame all the same
-/// (`r[vm.compiler.inlined-temporaries-fresh]`).
-pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
+/// For each instruction of a body, the registers a frame needs no more
+/// before it, and in its send (`leftovers::Asked`), from one pass: what the
+/// snapshots of a body share (`dead_sets_of`). Not the
+/// inlined blocks' ended temporaries (`leftovers::Ended`): the allocation's
+/// check holds every edge to the dead set at its successor's top, which a
+/// stretch does not follow; the collector's pre-pass drops those registers
+/// in the frame all the same (`graph::nilled_at`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct DeadSets {
+    /// Every set's ranges, one set after another: for each instruction the
+    /// one before it and then the one in its send, which is empty for an
+    /// instruction that pushes no callee, and where nothing is dead.
+    ranges: Box<[Range<u16>]>,
+    /// Where each of them ends in `ranges`, two an instruction.
+    ends: Box<[u32]>,
+}
+
+/// How many ranges of dead registers one optimizing compile may still take:
+/// its snapshots, and what its passes copy of them for each step of the
+/// graph (`build::Flat::of_plan`), together hold no more than one body may
+/// (`leftovers::ANSWER_LIMIT`), however many bodies a crafted image has the
+/// compile look at and however often it has one inlined. A body that finds
+/// too few takes none of them.
+#[derive(Debug, Clone)]
+pub(crate) struct RangesLeft(u64);
+
+impl RangesLeft {
+    /// What a compile starts with.
+    pub(crate) fn of_a_compile() -> RangesLeft {
+        RangesLeft(ANSWER_LIMIT)
+    }
+
+    /// `ranges`, for a test of a compile with less.
+    #[cfg(test)]
+    pub(crate) fn with(ranges: u64) -> RangesLeft {
+        RangesLeft(ranges)
+    }
+
+    /// Takes `ranges`; false, and nothing taken, where fewer are left.
+    pub(crate) fn take(&mut self, ranges: u64) -> bool {
+        let left = self.0.checked_sub(ranges);
+        self.0 = left.unwrap_or(self.0);
+        left.is_some()
+    }
+}
+
+impl DeadSets {
+    /// The sets of a body of `instruction_count` instructions, from the
+    /// answers found for each, ascending by program counter and, for one,
+    /// by what was asked.
+    fn of_answers<'answers>(
+        instruction_count: usize,
+        answers: impl Iterator<Item = (u32, Asked, &'answers [Range<u16>])>,
+    ) -> DeadSets {
+        let mut ranges: Vec<Range<u16>> = Vec::new();
+        let mut ends: Vec<u32> = Vec::with_capacity(instruction_count * 2);
+        let end_of = |ranges: &Vec<Range<u16>>| {
+            u32::try_from(ranges.len()).expect("internal: ANSWER_LIMIT is below 4 Gi")
+        };
+        for (program_counter, asked, registers) in answers {
+            let set =
+                program_counter as usize * 2 + usize::from(matches!(asked, Asked::InSend { .. }));
+            // The sets nothing was asked for since the last are empty.
+            ends.resize(set, end_of(&ranges));
+            ranges.extend_from_slice(registers);
+            ends.push(end_of(&ranges));
+        }
+        ends.resize(instruction_count * 2, end_of(&ranges));
+        DeadSets {
+            ranges: ranges.into(),
+            ends: ends.into(),
+        }
+    }
+
+    /// `registers` before each instruction of a body, for a test.
+    #[cfg(test)]
+    pub(crate) fn of_each(registers: &[Vec<Range<u16>>]) -> DeadSets {
+        let answers = (0u32..).zip(registers).map(|(program_counter, registers)| {
+            let asked = Asked::Before { retaining: false };
+            (program_counter, asked, registers.as_slice())
+        });
+        DeadSets::of_answers(registers.len(), answers)
+    }
+
+    /// `registers` before the instruction at `program_counter` in place of
+    /// what the sets say, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_before(&mut self, program_counter: u32, registers: Vec<Range<u16>>) {
+        let set = program_counter as usize * 2;
+        let end = self.ends[set] as usize;
+        let start = set
+            .checked_sub(1)
+            .map_or(0, |before| self.ends[before] as usize);
+        let (more, fewer) = (registers.len(), end - start);
+        let mut ranges = std::mem::take(&mut self.ranges).into_vec();
+        ranges.splice(start..end, registers);
+        self.ranges = ranges.into();
+        for end in &mut self.ends[set..] {
+            *end = u32::try_from(*end as usize + more - fewer).expect("a test's ranges are few");
+        }
+    }
+
+    /// How many instructions the sets name.
+    pub(crate) fn instruction_count(&self) -> usize {
+        self.ends.len() / 2
+    }
+
+    /// How many ranges the sets hold together.
+    pub(crate) fn range_count(&self) -> u64 {
+        self.ranges.len() as u64
+    }
+
+    /// How much memory the sets take, in ranges: where each of them ends
+    /// takes as much as a range.
+    pub(crate) fn room(&self) -> u64 {
+        const { assert!(size_of::<u32>() == size_of::<Range<u16>>()) };
+        self.range_count() + self.ends.len() as u64
+    }
+
+    /// The set at `index` of `ends`; none for one a test's sets do not have.
+    fn set(&self, index: usize) -> &[Range<u16>] {
+        let Some(end) = self.ends.get(index) else {
+            return &[];
+        };
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.ranges[start as usize..*end as usize]
+    }
+
+    /// The registers needed no more before the instruction at
+    /// `program_counter`; none for one a test's sets do not name.
+    pub(crate) fn before(&self, program_counter: u32) -> &[Range<u16>] {
+        self.set(program_counter as usize * 2)
+    }
+
+    /// Those needed no more once the callee of the instruction at
+    /// `program_counter` runs, never fewer than before it.
+    pub(crate) fn in_send(&self, program_counter: u32) -> &[Range<u16>] {
+        match self.set(program_counter as usize * 2 + 1) {
+            [] => self.before(program_counter),
+            registers => registers,
+        }
+    }
+}
+
+/// `Snapshot::dead` and `Snapshot::nilled` of a body.
+pub(crate) type DeadForms = (Arc<DeadSets>, Option<Arc<DeadSets>>);
+
+/// How many ranges an instruction a body's dead registers may come to, both
+/// forms together, for the body to keep them (`KeptSets::keep_dead_sets`), so
+/// that no crafted body takes the room of every other. Every compiled body
+/// the tests know stays below it (`every_body_there_is_fits_one_compile`).
+pub(crate) const KEPT_RANGES_AN_INSTRUCTION: u64 = 64;
+
+/// `Snapshot::dead` and `Snapshot::nilled` of `code`; `keeps_every_variable`
+/// as the heap says, whose every change frees all optimized code
+/// (`Interpreter::attach_debugger`), so that no code meets a pre-pass that
+/// follows the other rule. What they hold, both forms, is taken off `left`;
+/// `None`, and nothing taken, for a body whose sets are too many to hold at
+/// once, or too many for what is `left` (`leftovers::RegisterSets::answer`).
+///
+/// The body keeps them for the next compile that looks at it: a compile
+/// takes a snapshot of every body it may inline, the same ones again and
+/// again, and finding their sets afresh took a sixth of the optimizer's
+/// time. It keeps them where `kept`, the heap's, has room for them, and has
+/// them found afresh each time where it has none.
+pub(crate) fn dead_sets_of(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+    kept: &KeptSets,
+    left: &mut RangesLeft,
+) -> Option<DeadForms> {
+    let ranges_of = |(dead, nilled): &DeadForms| {
+        dead.range_count() + nilled.as_ref().map_or(0, |nilled| nilled.range_count())
+    };
+    let forms = match code.jit.kept_dead_sets(keeps_every_variable) {
+        Some(forms) => forms,
+        None => {
+            let forms = found_dead_sets(code, keeps_every_variable, left)?;
+            let most = code.instruction_count() as u64 * KEPT_RANGES_AN_INSTRUCTION;
+            if ranges_of(&forms) <= most {
+                kept.keep_dead_sets(code, keeps_every_variable, &forms);
+            }
+            forms
+        }
+    };
+    left.take(ranges_of(&forms)).then_some(forms)
+}
+
+/// `dead_sets_of`, from a pass over the body each way, taking nothing off
+/// `left`.
+fn found_dead_sets(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+    left: &RangesLeft,
+) -> Option<DeadForms> {
+    let retaining = code
+        .body()
+        .created_blocks()
+        .any(|block| block.code.outer_reach > 0);
     let instructions = code.instructions();
-    let program_counters: Vec<u32> = (0..instructions.len())
-        .map(|index| u32::try_from(index).expect("internal: an instruction index fits a u32"))
-        .collect();
-    leftovers::tainted_at(
-        &instructions,
-        code.local_count,
-        code.register_count,
-        &program_counters,
-    )
+    let count = instructions.len();
+    let forms: &[bool] = if retaining { &[false, true] } else { &[false] };
+    let mut asks = Vec::with_capacity(count * 2 * forms.len());
+    for (program_counter, instruction) in (0u32..).zip(&instructions) {
+        // While every variable is kept, the tainted registers alone
+        // (`Heap::keeps_every_variable`).
+        if keeps_every_variable {
+            asks.push((program_counter, Asked::Tainted));
+            continue;
+        }
+        let before = forms.iter().map(|&retaining| Asked::Before { retaining });
+        asks.extend(before.map(|asked| (program_counter, asked)));
+        // A closure's creation, the one instruction without this form,
+        // pushes nothing.
+        let pushes = SnapshotInstruction::of_unclosed(instruction)
+            .is_some_and(|instruction| instruction.callee() != Callee::None);
+        if pushes {
+            let in_send = forms.iter().map(|&retaining| Asked::InSend { retaining });
+            asks.extend(in_send.map(|asked| (program_counter, asked)));
+        }
+    }
+    let answers = code.answer_registers_at(&instructions, &asks, left.0)?;
+    let form = |wanted: bool| {
+        let answers = asks.iter().zip(&answers);
+        let of_form = answers.filter(|((_, asked), _)| match asked {
+            Asked::Before { retaining } | Asked::InSend { retaining } => *retaining == wanted,
+            _ => true,
+        });
+        Arc::new(DeadSets::of_answers(
+            count,
+            of_form.map(|((program_counter, asked), registers)| {
+                (*program_counter, *asked, registers.as_slice())
+            }),
+        ))
+    };
+    Some(if retaining && !keeps_every_variable {
+        (form(true), Some(form(false)))
+    } else {
+        (form(false), None)
+    })
+}
+
+/// `Snapshot::evidence` of `code`, taken in a unit test in every build,
+/// since one may replay an allocation itself.
+#[cfg(ns_jit)]
+pub(crate) fn evidence_of(
+    code: &CompiledCode,
+    keeps_every_variable: bool,
+) -> Option<Arc<BodyEvidence>> {
+    if cfg!(test) || super::internal_failures::replays_allocation() {
+        return BodyEvidence::of_code(code, keeps_every_variable).map(Arc::new);
+    }
+    None
 }
 
 impl Snapshot {
@@ -1159,8 +1535,49 @@ impl Snapshot {
 
     /// The snapshot of `code`, its sends' cells found from
     /// `feedback_base`, for the copy `customization` names; the body and
-    /// its blocks are registered with `heap` if they were not yet.
+    /// its blocks are registered with `heap` if they were not yet. `None`
+    /// for a body whose dead registers are too many, on their own or for what
+    /// the compile has `left` (`dead_sets_of`), which is neither optimized
+    /// nor inlined.
     pub(crate) fn take(
+        code: &Rc<CompiledCode>,
+        heap: &mut Heap,
+        caches: &InlineCaches,
+        feedback_base: FeedbackBase,
+        customization: Option<Customization>,
+        left: &mut RangesLeft,
+    ) -> Option<Snapshot> {
+        let mut snapshot =
+            Snapshot::without_dead_sets(code, heap, caches, feedback_base, customization);
+        snapshot
+            .take_dead_sets(code, heap, left)
+            .then_some(snapshot)
+    }
+
+    /// Gives the snapshot of `code` its dead registers, and answers whether
+    /// they were few enough (`dead_sets_of`).
+    pub(crate) fn take_dead_sets(
+        &mut self,
+        code: &CompiledCode,
+        heap: &Heap,
+        left: &mut RangesLeft,
+    ) -> bool {
+        let found = dead_sets_of(code, heap.keeps_every_variable(), heap.kept_sets(), left);
+        let Some((dead, nilled)) = found else {
+            return false;
+        };
+        (self.dead, self.nilled) = (dead, nilled);
+        #[cfg(ns_jit)]
+        {
+            self.evidence = evidence_of(code, heap.keeps_every_variable());
+        }
+        true
+    }
+
+    /// `take` before its dead registers are known, which is all a weight
+    /// reads: a body too heavy to inline is asked for none
+    /// (`tree::Walk::method`).
+    pub(crate) fn without_dead_sets(
         code: &Rc<CompiledCode>,
         heap: &mut Heap,
         caches: &InlineCaches,
@@ -1190,7 +1607,10 @@ impl Snapshot {
                 .iter()
                 .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
                 .collect(),
-            tainted_before: tainted_before_each(code),
+            dead: Arc::default(),
+            nilled: None,
+            #[cfg(ns_jit)]
+            evidence: None,
             inlined_lifetimes: code.inlined_lifetimes.clone(),
             entries_trapped: code.jit.entries_trapped(),
             fallback_taken,
@@ -1272,12 +1692,14 @@ mod tests {
 
     use ns_syntax::Span;
 
-    use super::{Snapshot, SnapshotInstruction};
+    use super::{RangesLeft, Snapshot, SnapshotInstruction};
     use crate::bytecode::{CodeKind, CompiledCode, Instruction, IntegerOperation};
     use crate::interpreter::Interpreter;
     use crate::interpreter::inline_cache::FeedbackBase;
     use crate::{Lowering, Symbol};
 
+    /// A body of `instructions`, which nothing runs: its registers are
+    /// numbers alone, the header's among them.
     fn body(kind: CodeKind, instructions: Vec<Instruction>, arguments: u16) -> Rc<CompiledCode> {
         Rc::new(CompiledCode::new(
             kind,
@@ -1301,15 +1723,15 @@ mod tests {
         let code = body(
             CodeKind::Method,
             vec![
-                Instruction::LoadSelf { destination: 14 },
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 14,
-                    right: 14,
+                    destination: 15,
+                    left: 15,
+                    right: 15,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -1322,7 +1744,9 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+                &mut RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.instructions.len(), code.instruction_count());
             assert!(matches!(
                 snapshot.instructions[1],
@@ -1347,14 +1771,14 @@ mod tests {
         let code = body(
             CodeKind::Method,
             vec![
-                Instruction::LoadSelf { destination: 14 },
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::MakeClosure {
-                    destination: 15,
+                    destination: 16,
                     parameters: Rc::new(vec![Symbol::NEW]),
                     code: block.clone(),
-                    copied: vec![14],
+                    copied: vec![15],
                 },
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
             ],
             0,
         );
@@ -1367,7 +1791,9 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+                &mut RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted");
             let SnapshotInstruction::MakeClosure {
                 block: block_id,
                 parameter_count,
@@ -1379,7 +1805,7 @@ mod tests {
             };
             assert_eq!(*block_id, heap.code_id(&block));
             assert_eq!(*parameter_count, 1);
-            assert_eq!(copied, &vec![14]);
+            assert_eq!(copied, &vec![15]);
         });
     }
 
@@ -1389,54 +1815,54 @@ mod tests {
     fn a_body_of_three_speculations() -> Vec<Instruction> {
         use crate::bytecode::CallSite;
         vec![
-            Instruction::LoadSelf { destination: 14 },
+            Instruction::LoadSelf { destination: 15 },
             Instruction::SendPublic {
                 selector: Symbol::intern("count"),
-                receiver_register: 14,
-                argument_base: 15,
+                receiver_register: 15,
+                argument_base: 16,
                 argument_sources: Vec::new(),
-                destination: 15,
+                destination: 16,
                 call_site: CallSite { number: 0 },
             },
             Instruction::IntegerBinary {
                 operation: IntegerOperation::Add,
-                destination: 16,
-                left: 15,
-                right: 15,
+                destination: 17,
+                left: 16,
+                right: 16,
                 target: 4,
             },
             Instruction::Jump { target: 5 },
             Instruction::SendPublic {
                 selector: Symbol::intern("+"),
-                receiver_register: 15,
-                argument_base: 17,
-                argument_sources: vec![15],
-                destination: 16,
+                receiver_register: 16,
+                argument_base: 18,
+                argument_sources: vec![16],
+                destination: 17,
                 call_site: CallSite { number: 1 },
             },
             Instruction::JumpIfNotBoolean {
-                register: 16,
+                register: 17,
                 target: 9,
             },
             Instruction::BranchIfFalse {
-                register: 16,
+                register: 17,
                 target: 8,
             },
             Instruction::Jump { target: 11 },
             Instruction::Jump { target: 11 },
             Instruction::Move {
-                destination: 17,
-                source: 16,
+                destination: 18,
+                source: 17,
             },
             Instruction::SendInlinable {
                 selector: Symbol::intern("ifTrue:ifFalse:"),
-                receiver_register: 17,
-                argument_base: 18,
-                argument_sources: vec![14, 14],
-                destination: 16,
+                receiver_register: 18,
+                argument_base: 19,
+                argument_sources: vec![15, 15],
+                destination: 17,
                 call_site: CallSite { number: 2 },
             },
-            Instruction::Return { register: 16 },
+            Instruction::Return { register: 17 },
         ]
     }
 
@@ -1449,7 +1875,15 @@ mod tests {
         interpreter.enter(|mutator| {
             let base = mutator.caches.base_for(&code);
             assert!(!mutator.caches.note_trap(base, fallback_send_site));
-            let snapshot = Snapshot::take(&code, &mut mutator.heap, &mutator.caches, base, None);
+            let snapshot = Snapshot::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &mut RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted");
             assert_eq!(snapshot.sites.len(), code.instruction_count());
             assert_eq!(
                 snapshot.sites[send_index].map(|facts| facts.site),
@@ -1491,7 +1925,9 @@ mod tests {
                 &mutator.caches,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
-            );
+                &mut RangesLeft::of_a_compile(),
+            )
+            .expect("a compiled body is snapshotted");
             for facts in snapshot.sites.iter().flatten() {
                 assert!(facts.executed && facts.trapped, "site {}", facts.site);
             }
@@ -1703,6 +2139,11 @@ mod tests {
     #[test]
     fn a_snapshot_instruction_answers_what_its_instruction_does() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        let facts = super::BodyFacts::of_code(&body(
+            CodeKind::Method,
+            vec![Instruction::Return { register: 0 }],
+            0,
+        ));
         interpreter.enter(|mutator| {
             for instruction in every_instruction() {
                 let snapshot = SnapshotInstruction::of_instruction(&instruction, &mut mutator.heap);
@@ -1731,6 +2172,15 @@ mod tests {
                     instruction.argument_slots(),
                     "{instruction:?}"
                 );
+                // What a callee leaves is asked of both forms, but for one
+                // pushed above the window, which leaves nothing in it.
+                if !matches!(snapshot.callee(), super::Callee::AboveWindow { .. }) {
+                    assert_eq!(
+                        crate::jit::optimizing::plan::callee_covers_from(&facts, &snapshot),
+                        crate::bytecode::leftovers::taint_start(&instruction, 0, u16::MAX),
+                        "{instruction:?}"
+                    );
+                }
                 // The conversion loses nothing: back in the interpreter's
                 // form it is the instruction, but for a closure's block.
                 match snapshot.unsnapshot() {

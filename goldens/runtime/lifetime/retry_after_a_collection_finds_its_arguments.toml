@@ -1,0 +1,4 @@
+rules = ["runtime.memory.variable-lifetime", "semantics.exception.handler"]
+stdout = '''
+attempts: 200
+'''

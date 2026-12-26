@@ -17,13 +17,13 @@
 //! operand, and moves the stack pointer through a scratch register where the form
 //! it needs would read the zero register.
 //!
-//! A call is `blr`, which leaves the return address in `x30`; every
-//! address a call reaches begins by pushing it into a 16-byte slot on
-//! `sp` (`EnterCalled`), and a return pops it before `ret`, so `sp` stays
-//! 16-byte aligned and the return address lies at `[sp + 0]`, where the
-//! operations expect it. A conditional branch is one `b.cond` in both forms, reaching a
-//! mebibyte either way; past that the code does not assemble, rather than
-//! every forward check becoming a taken branch over an unconditional `b`.
+//! A call is `blr`, which leaves the return address in `x30`; code that
+//! makes a call of its own stores it first into the word it names
+//! (`EnterCalled`) and loads it back before its `ret`
+//! (`RestoreReturnAddress`), so that no call moves `sp`. A conditional branch
+//! is one `b.cond` in both forms, reaching a mebibyte either way; past that the
+//! code does not assemble, rather than every forward check becoming a taken
+//! branch over an unconditional `b`.
 //!
 //! Every opcode, field shift, field mask, condition code and limit is a
 //! named constant whose documentation cites the instruction's page of the
@@ -1180,16 +1180,16 @@ const BRANCH_DISTANCE_BITS: u32 = 26;
 const BRANCH_WITH_LINK: u32 = 0x9400_0000;
 
 /// How far `CallUnentered`'s `BL` calls: past itself and the `B` after it,
-/// to the save of `x30` (`STR`, pre-index), as `BL`'s byte distance.
+/// to the save of `x30` (`STR`), as `BL`'s byte distance.
 ///
 /// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/BL--Branch-with-link->
 const UNENTERED_SAVE_DISTANCE: i64 = 2 * INSTRUCTION_BYTES as i64;
 
-/// How far `CallUnentered`'s `B`, where the callee returns to, jumps: past
-/// itself, the save and the `BR`, to the next operation.
+/// How far `CallUnentered`'s `B`, where the callee returns to, jumps beside
+/// the length of the save: past itself and the `BR`, to the next operation.
 ///
 /// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/B--Branch->
-const UNENTERED_SKIP_DISTANCE: i64 = 3 * INSTRUCTION_BYTES as i64;
+const UNENTERED_SKIP_DISTANCE: i64 = 2 * INSTRUCTION_BYTES as i64;
 
 /// `B.cond label` — jump `imm19` instructions from the instruction when
 /// `cond`, at bits 3:0, holds.
@@ -1315,6 +1315,21 @@ fn move_immediate(code: &mut Vec<u8>, target: u32, value: u64) {
 /// which keeps the flags.
 fn move_through_add(code: &mut Vec<u8>, target: u32, source: u32) {
     emit(code, three_registers(ADD_IMMEDIATE, target, source, 0));
+}
+
+/// `target := source + amount`, each `sp` or a register: `add` and `sub`,
+/// never `adds`, so that the flags keep.
+fn add_keeping_flags(code: &mut Vec<u8>, target: u32, source: u32, amount: i32) {
+    if let Some(opcode) = signed_arithmetic(amount, ADD_IMMEDIATE, SUBTRACT_IMMEDIATE) {
+        emit(code, three_registers(opcode, target, source, 0));
+    } else {
+        let scratch = own(SCRATCH);
+        move_immediate(code, scratch, sign_extended(amount));
+        emit(
+            code,
+            three_registers(ADD_EXTENDED_REGISTER, target, source, scratch),
+        );
+    }
 }
 
 /// The `imm12` and `sh` bits of an add or subtract of `magnitude`, when
@@ -2023,19 +2038,15 @@ impl Encoder for Aarch64 {
                 test_immediate(code, width, left, right);
             }
             Operation::AddStack { amount } => {
-                let stack = own(SP);
-                // `add` and `sub`, never `adds`: the operation keeps the
-                // flags.
-                if let Some(opcode) = signed_arithmetic(amount, ADD_IMMEDIATE, SUBTRACT_IMMEDIATE) {
-                    emit(code, three_registers(opcode, stack, stack, 0));
-                } else {
-                    let scratch = own(SCRATCH);
-                    move_immediate(code, scratch, sign_extended(amount));
-                    emit(
-                        code,
-                        three_registers(ADD_EXTENDED_REGISTER, stack, stack, scratch),
-                    );
-                }
+                add_keeping_flags(code, own(SP), own(SP), amount);
+            }
+            Operation::LoadAddress { target, source } => {
+                add_keeping_flags(
+                    code,
+                    general_or_stack(target),
+                    general_or_stack(source.base),
+                    source.displacement,
+                );
             }
             Operation::MultiplyChecked { target, source } => {
                 let (target, source) =
@@ -2109,8 +2120,16 @@ impl Encoder for Aarch64 {
                     three_registers(BRANCH_WITH_LINK_REGISTER, 0, target, 0),
                 );
             }
-            Operation::CallUnentered { target } => {
+            Operation::CallUnentered { target, place } => {
                 let target = general(target, "a call");
+                assert!(
+                    target != general_or_stack(place.base),
+                    "a call's target is no part of its return address's place"
+                );
+                let mut saved = Vec::new();
+                access(&mut saved, Width::Word64, false, own(X30), place);
+                let skipped =
+                    UNENTERED_SKIP_DISTANCE + i64::try_from(saved.len()).unwrap_or(i64::MAX);
                 // `bl` to the save rather than an `adr` of the return
                 // address, so that the processor's return-address predictor
                 // sees the call the callee's `ret` returns from; that `ret`
@@ -2119,31 +2138,27 @@ impl Encoder for Aarch64 {
                 else {
                     unreachable!("a bl reaches two instructions on");
                 };
-                let Some(skip) = instruction_field(UNENTERED_SKIP_DISTANCE, BRANCH_DISTANCE_BITS)
-                else {
-                    unreachable!("a b reaches three instructions on");
+                let Some(skip) = instruction_field(skipped, BRANCH_DISTANCE_BITS) else {
+                    unreachable!("a b reaches past the save");
                 };
                 emit(code, BRANCH_WITH_LINK | save);
                 emit(code, BRANCH | skip);
-                push(code, own(X30));
+                code.extend_from_slice(&saved);
                 emit(code, three_registers(BRANCH_REGISTER, 0, target, 0));
             }
             Operation::JumpRegister { target } => {
                 let target = general(target, "a jump");
                 emit(code, three_registers(BRANCH_REGISTER, 0, target, 0));
             }
-            Operation::EnterCalled => push(code, own(X30)),
-            Operation::JumpIntoCalled { target } => {
-                let target = general(target, "a jump");
-                let skipping = own(SCRATCH);
-                // `add`, never `adds`: the jump keeps the flags. The save
-                // [`Operation::EnterCalled`] encodes is one instruction.
-                emit(
-                    code,
-                    three_registers(ADD_IMMEDIATE, skipping, target, 0)
-                        | (INSTRUCTION_BYTES << ARITHMETIC_IMMEDIATE_SHIFT),
-                );
-                emit(code, three_registers(BRANCH_REGISTER, 0, skipping, 0));
+            Operation::EnterCalled { place } => {
+                access(code, Width::Word64, false, own(X30), place);
+            }
+            Operation::LoadReturnAddress { target } => {
+                let target = general(target, "a return address");
+                emit(code, three_registers(MOVE_REGISTER, target, 0, own(X30)));
+            }
+            Operation::RestoreReturnAddress { place } => {
+                access(code, Width::Word64, true, own(X30), place);
             }
             Operation::Push { source } => push(code, general(source, "a push")),
             Operation::Pop { target } => pop(code, general(target, "a pop")),
@@ -2154,10 +2169,7 @@ impl Encoder for Aarch64 {
                 };
                 emit(code, instruction);
             }
-            Operation::Return => {
-                pop(code, own(X30));
-                emit(code, RETURN_TO_LINK_REGISTER);
-            }
+            Operation::Return => emit(code, RETURN_TO_LINK_REGISTER),
             Operation::Trap => emit(code, UNDEFINED),
         }
     }

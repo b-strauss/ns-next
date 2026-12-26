@@ -1,0 +1,6 @@
+rules = ["runtime.memory.variable-lifetime", "runtime.memory.ephemeron"]
+stdout = '''
+0
+0
+0
+'''

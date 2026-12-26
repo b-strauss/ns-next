@@ -391,10 +391,40 @@ fn a_class_given_a_new_application_moves_its_live_instances_with_it() {
 /// frame of it keeps the temporary when its registers are kept: a divorce
 /// keeps a body's named registers only, never its scratch.
 fn trivial_code() -> std::rc::Rc<CompiledCode> {
-    let registers = 1 + ns_runtime::bytecode::HEADER_REGISTERS + 1;
+    const HEADER: u16 = ns_runtime::bytecode::HEADER_REGISTERS;
+    let registers = 1 + HEADER + 1;
+    let block = CompiledCode::new(
+        CodeKind::Block,
+        vec![
+            Instruction::LoadOuterLocal {
+                destination: HEADER,
+                depth: 1,
+                index: 0,
+            },
+            Instruction::LoadOuterLocal {
+                destination: HEADER,
+                depth: 1,
+                index: 1 + HEADER,
+            },
+            Instruction::ImplicitReturn { register: HEADER },
+        ],
+        0,
+        HEADER + 1,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    );
     let mut code = CompiledCode::new(
         CodeKind::Method,
-        vec![Instruction::Return { register: 0 }],
+        vec![
+            Instruction::MakeClosure {
+                destination: 0,
+                parameters: std::rc::Rc::new(Vec::new()),
+                code: std::rc::Rc::new(block),
+                copied: Vec::new(),
+            },
+            Instruction::Return { register: 0 },
+        ],
         1,
         registers,
         0,

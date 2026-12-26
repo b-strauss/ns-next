@@ -35,20 +35,14 @@ pub(crate) const FORMAT: &str = "ns-next-trace";
 pub(crate) const VERSION: u32 = 1;
 
 /// The architecture the file's `code` records are instructions of: the
-/// one this binary's JIT emits for, the targets `ns-runtime`'s `build.rs`
-/// sets `cfg(ns_jit)` for; `None` where it has no JIT and so writes no
-/// `code` record.
+/// one this binary's JIT emits for; `None` where it has no JIT
+/// (`ns_runtime::HAS_A_JIT`) and so writes no `code` record.
 pub(crate) fn architecture() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
-        Some("x64")
-    } else if cfg!(all(
-        target_arch = "aarch64",
-        any(target_os = "linux", target_os = "macos")
-    )) {
-        Some("aarch64")
+    ns_runtime::HAS_A_JIT.then_some(if cfg!(target_arch = "aarch64") {
+        "aarch64"
     } else {
-        None
-    }
+        "x64"
+    })
 }
 
 /// How many module texts keep their line index: a run describes the

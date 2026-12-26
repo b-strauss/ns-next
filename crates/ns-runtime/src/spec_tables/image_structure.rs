@@ -1464,7 +1464,7 @@ fn every_image_is_laid_out_as_the_book_gives() {
     for sample in &samples {
         let walker = Walker::walk(&sample.bytes, &grammar, &body);
         let name = sample.name;
-        assert_eq!(walker.number("header.version"), 1, "{name}: the version");
+        assert_eq!(walker.number("header.version"), 2, "{name}: the version");
         assert_eq!(
             walker.number("header.flags"),
             u64::from(sample.flags),

@@ -1542,7 +1542,7 @@ struct MovedRange {
 /// rewrites -- the caches (`InlineCaches::apply_slide`), the heap's
 /// closures and frames (`Heap::compact_with`) -- and by the JIT, which frees
 /// the machine code compiled against a base that moved
-/// (`JitState::free_bodies_with_moved_bases`).
+/// (`JitState::unlink_bodies_with_moved_bases`).
 pub(crate) struct SiteSlide {
     ranges: Vec<MovedRange>,
     /// The packed table's length.
@@ -2491,8 +2491,15 @@ fn send_lexical_first<'gc, Mode: RunMode>(
     selector: Symbol,
     arguments: Arguments<'_, 'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
-    let (resolved, base, _, looked_up) =
-        decided_lexical_first(mutator, index, enclosing, origin, depth, selector);
+    let (resolved, base, _, looked_up) = decided_lexical_first(
+        mutator,
+        Sender::Running,
+        index,
+        enclosing,
+        origin,
+        depth,
+        selector,
+    );
     if Mode::COUNTING {
         let outcome = if looked_up {
             SendOutcome::Miss
@@ -2517,6 +2524,7 @@ fn send_lexical_first<'gc, Mode: RunMode>(
 /// privacy chooses.
 fn decided_lexical_first<'gc>(
     mutator: &mut Mutator<'gc>,
+    sender: Sender<'_>,
     index: usize,
     enclosing: Value<'gc>,
     origin: LexicalOrigin<'gc>,
@@ -2567,7 +2575,7 @@ fn decided_lexical_first<'gc>(
         superclass: None,
         current_class: None,
     };
-    fill(mutator, index, key, selector, &resolved);
+    fill(mutator, sender, index, key, selector, &resolved);
     (resolved, FeedbackBase::NOT_ASSIGNED, guard, true)
 }
 
@@ -2598,7 +2606,8 @@ fn global_found<'gc>(
     Some(found)
 }
 
-/// A `super` send's cached site, its activation's current class and S
+/// A `super` send's cached site, the current class of the code it is in,
+/// which `current_class` finds once the send is known to be cached, and S
 /// (`sends::super_start`): the one place that decides them, for
 /// `send_super` and the miss leaf's `decide_at`. `None` for an uncached
 /// site, and where there is no current class or no superclass, whose
@@ -2606,13 +2615,13 @@ fn global_found<'gc>(
 #[inline(always)]
 fn super_site<'gc>(
     mutator: &Mutator<'gc>,
-    activation: ActivationReference,
+    current_class: impl FnOnce(&Heap<'gc>) -> Option<ClassReference<'gc>>,
     feedback_base: FeedbackBase,
     family_size: u32,
     site: CallSite,
 ) -> Option<(usize, ClassReference<'gc>, ClassReference<'gc>)> {
     site_index(feedback_base, family_size, site).and_then(|index| {
-        let current_class = mutator.heap.activation_current_class(activation)?;
+        let current_class = current_class(&mutator.heap)?;
         let superclass = super::sends::super_start(&mutator.heap, current_class)?;
         Some((index, current_class, superclass))
     })
@@ -2653,9 +2662,14 @@ pub(crate) fn send_super<'gc, Mode: RunMode>(
     selector: Symbol,
     arguments: Arguments<'_, 'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
-    let Some((index, current_class, superclass)) =
-        super_site(mutator, activation, feedback_base, family_size, site)
-    else {
+    let Some((index, current_class, superclass)) = super_site(
+        mutator,
+        #[inline(always)]
+        |heap| heap.activation_current_class(activation),
+        feedback_base,
+        family_size,
+        site,
+    ) else {
         return decide_super_send::<Mode>(mutator, activation, selector, arguments);
     };
     let self_value = mutator.heap.activation_receiver(activation);
@@ -2771,6 +2785,7 @@ fn miss<'gc, Mode: RunMode>(
     };
     decided_miss(
         mutator,
+        Sender::Running,
         index,
         key,
         selector,
@@ -2827,6 +2842,7 @@ fn miss<'gc, Mode: RunMode>(
 #[inline(always)]
 fn decided_miss<'gc, Answer>(
     mutator: &mut Mutator<'gc>,
+    sender: Sender<'_>,
     index: usize,
     mut key: SendKey<'_, 'gc>,
     selector: Symbol,
@@ -2872,7 +2888,7 @@ fn decided_miss<'gc, Answer>(
         }
     }
     let found = resolve(mutator, known_lexical_class);
-    fill(mutator, index, key, selector, &found);
+    fill(mutator, sender, index, key, selector, &found);
     resolved(mutator, found)
 }
 
@@ -3055,21 +3071,27 @@ pub(crate) fn entry_called_at<'gc>(
             (index, key, enclosing)
         }),
         CachedSendKind::Super => {
-            super_site(mutator, activation, feedback_base, family_size, call_site).map(
-                |(index, current_class, superclass)| {
-                    let self_value = heap.activation_receiver(activation);
-                    let key = super_key(heap, &self_value, current_class, superclass);
-                    (
-                        index,
-                        Some((
-                            key.guard,
-                            CacheRule::Super,
-                            application_word(Some(superclass)),
-                        )),
-                        self_value,
-                    )
-                },
+            let current_class = |heap: &Heap<'gc>| heap.activation_current_class(activation);
+            super_site(
+                mutator,
+                current_class,
+                feedback_base,
+                family_size,
+                call_site,
             )
+            .map(|(index, current_class, superclass)| {
+                let self_value = heap.activation_receiver(activation);
+                let key = super_key(heap, &self_value, current_class, superclass);
+                (
+                    index,
+                    Some((
+                        key.guard,
+                        CacheRule::Super,
+                        application_word(Some(superclass)),
+                    )),
+                    self_value,
+                )
+            })
         }
     };
     let Some((index, key, receiver)) = keyed else {
@@ -3101,11 +3123,28 @@ pub(crate) fn entry_called_at<'gc>(
     (entry, receiver)
 }
 
+/// What a send is decided by, for machine code's leaves, which find it
+/// without an activation of the sender (`jit::leaves`'s `sending`): the
+/// code the send is in -- an inlined scope's own -- with its feedback base,
+/// the send, whom it is sent to -- a lexical send's enclosing object, a
+/// `super` send's `self` -- and, for those two kinds, the current class of
+/// that code. The interpreter's sends find the same from their activation,
+/// one by one as they need them.
+pub(crate) struct SendFacts<'gc> {
+    pub(crate) code: Rc<CompiledCode>,
+    pub(crate) feedback_base: FeedbackBase,
+    pub(crate) send: CachedSend,
+    pub(crate) receiver: Value<'gc>,
+    /// `None` for a public send, which is decided without it, and for code
+    /// without a current class.
+    pub(crate) current_class: Option<ClassReference<'gc>>,
+}
+
 /// A send's decision as `decision_at` makes it for machine code's leaves:
 /// what it resolved to and the activation's base, its receiver, the guard
 /// and site it was decided at, the global key its cells are refreshed
-/// under (`InlineCaches::refresh_cells`), and its selector and argument
-/// slots.
+/// under (`InlineCaches::refresh_cells`), and its selector and how many
+/// arguments it has.
 struct Decision<'gc> {
     resolved: Resolved<'gc>,
     base: FeedbackBase,
@@ -3114,49 +3153,43 @@ struct Decision<'gc> {
     index: usize,
     global_key: Option<(Symbol, CacheRule)>,
     selector: Symbol,
-    argument_base: u16,
     argument_count: u16,
 }
 
-/// The decision of the send at `program_counter` of `activation` -- a
-/// `SendPublic`, `SendLexical` or `SendSuper` -- for machine code's
-/// leaves: the decision the interpreter's cached send makes
-/// (`send_public`, `send_lexical`, `send_super`), through the same
-/// functions -- its site and key (`public_key`, `lexical_site`,
-/// `lexical_receiver` and `lexical_key`, `super_site` and `super_key`),
-/// the site's entry (`site_target`, materialized), the rest
+/// The decision of the send `facts` names -- a `SendPublic`, `SendLexical`
+/// or `SendSuper` -- for machine code's leaves: the decision the
+/// interpreter's cached send makes (`send_public`, `send_lexical`,
+/// `send_super`), through the same functions -- its site and key
+/// (`public_key`, `lexical_site`, `lexical_key`, `super_site` and
+/// `super_key`), the site's entry (`site_target`, materialized), the rest
 /// (`decided_miss`, or a vacant lexical site's `decided_lexical_first`),
 /// filling the caches as they fill them -- but no `act`. `None` for an
-/// uncached site, which only the interpreter decides, and for a `super`
-/// send without a current class or a superclass, whose error it raises.
-fn decision_at<'gc>(
-    mutator: &mut Mutator<'gc>,
-    activation: ActivationReference,
-    program_counter: u32,
-) -> Option<Decision<'gc>> {
-    let code = mutator.heap.activation_code(activation);
-    let feedback_base = mutator.heap.activation_feedback_base(activation);
+/// uncached site, which only the interpreter decides, and for a `super` send
+/// without a current class or a superclass, whose error it raises.
+fn decision_at<'gc>(mutator: &mut Mutator<'gc>, facts: &SendFacts<'gc>) -> Option<Decision<'gc>> {
+    let SendFacts {
+        ref code,
+        feedback_base,
+        send:
+            CachedSend {
+                kind,
+                selector,
+                call_site,
+                argument_base: _,
+                argument_count,
+            },
+        receiver,
+        current_class,
+    } = *facts;
     let family_size = code.family_size;
-    let Some(CachedSend {
-        kind,
-        selector,
-        call_site,
-        argument_base,
-        argument_count,
-    }) = code.cached_send(program_counter as usize)
-    else {
-        unreachable!("internal: only a cached send calls through its cell");
-    };
-    let (resolved, base, receiver, guard, index, global_key) = match kind {
-        CachedSendKind::Public {
-            receiver: receiver_register,
-        } => {
+    let sender = Sender::Code(code);
+    let (resolved, base, guard, index, global_key) = match kind {
+        CachedSendKind::Public { .. } => {
             let index = site_index(feedback_base, family_size, call_site)?;
-            let register_base = mutator.heap.activation_register_base(activation);
-            let receiver = mutator.heap.register(register_base, receiver_register);
             let key = public_key(&mutator.heap, &receiver);
             let (resolved, base) = decided(
                 mutator,
+                sender,
                 index,
                 key,
                 selector,
@@ -3164,7 +3197,7 @@ fn decision_at<'gc>(
                 |mutator, _| mutator.resolve_public(receiver, selector),
             );
             let global_key = Some((selector, CacheRule::Public));
-            (resolved, base, receiver, key.guard, index, global_key)
+            (resolved, base, key.guard, index, global_key)
         }
         CachedSendKind::Lexical { depth } => {
             let (index, privacy) = lexical_site(
@@ -3174,24 +3207,28 @@ fn decision_at<'gc>(
                 call_site,
                 code.is_declaration_code(),
             )?;
-            let (enclosing, origin) = lexical_receiver(&mutator.heap, activation, depth);
+            // `lexical_origin`'s, for code that is no body-less
+            // declaration's own, which has no cached site.
+            let origin = LexicalOrigin::Class(current_class);
             match privacy {
                 None => {
                     // The site's own cell is the only one its first send
                     // could have reached.
-                    let (resolved, base, guard, _) =
-                        decided_lexical_first(mutator, index, enclosing, origin, depth, selector);
-                    (resolved, base, enclosing, guard, index, None)
+                    let (resolved, base, guard, _) = decided_lexical_first(
+                        mutator, sender, index, receiver, origin, depth, selector,
+                    );
+                    (resolved, base, guard, index, None)
                 }
                 Some(private) => {
-                    let key = lexical_key(&mutator.heap, &enclosing, origin, depth, private);
+                    let key = lexical_key(&mutator.heap, &receiver, origin, depth, private);
                     let (resolved, base) = decided(
                         mutator,
+                        sender,
                         index,
                         key,
                         selector,
                         lexical_class_of(&origin, &depth),
-                        resolve_lexical_send(&enclosing, &origin, &depth, &selector),
+                        resolve_lexical_send(&receiver, &origin, &depth, &selector),
                     );
                     // The rule as `decided_miss` filled its payload in.
                     let rule = if private {
@@ -3201,24 +3238,22 @@ fn decision_at<'gc>(
                             dispatch::kth_lexical_class(&mutator.heap, origin, depth);
                         CacheRule::Lexical(lexical_dispatch_id(&mutator.heap, lexical_class))
                     };
-                    (
-                        resolved,
-                        base,
-                        enclosing,
-                        key.guard,
-                        index,
-                        Some((selector, rule)),
-                    )
+                    (resolved, base, key.guard, index, Some((selector, rule)))
                 }
             }
         }
         CachedSendKind::Super => {
-            let (index, current_class, superclass) =
-                super_site(mutator, activation, feedback_base, family_size, call_site)?;
-            let self_value = mutator.heap.activation_receiver(activation);
-            let key = super_key(&mutator.heap, &self_value, current_class, superclass);
+            let (index, current_class, superclass) = super_site(
+                mutator,
+                |_| current_class,
+                feedback_base,
+                family_size,
+                call_site,
+            )?;
+            let key = super_key(&mutator.heap, &receiver, current_class, superclass);
             let (resolved, base) = decided(
                 mutator,
+                sender,
                 index,
                 key,
                 selector,
@@ -3226,7 +3261,7 @@ fn decision_at<'gc>(
                 |mutator, _| mutator.resolve_super(superclass, selector),
             );
             let global_key = Some((selector, CacheRule::Super));
-            (resolved, base, self_value, key.guard, index, global_key)
+            (resolved, base, key.guard, index, global_key)
         }
     };
     Some(Decision {
@@ -3237,13 +3272,12 @@ fn decision_at<'gc>(
         index,
         global_key,
         selector,
-        argument_base,
         argument_count: crate::heap::register_number(argument_count),
     })
 }
 
-/// The miss leaf's decision (`jit::leaves`'s `miss`) of the send at
-/// `program_counter` of `activation`: `decision_at`'s, and so an uncached
+/// The miss leaf's decision (`jit::leaves`'s `miss`) of the send `facts`
+/// names: `decision_at`'s, and so an uncached
 /// site, which only the interpreter decides, refuses. A method machine
 /// code runs (`jit::runs_in_machine_code`) is its callee: its body is
 /// compiled when this entry is the one that compiles it
@@ -3264,8 +3298,7 @@ fn decision_at<'gc>(
 /// (`COUNTING`), which keys the miss's count (`trace_events::profile`).
 pub(crate) fn decide_at<'gc, const COUNTING: bool>(
     mutator: &mut Mutator<'gc>,
-    activation: ActivationReference,
-    program_counter: u32,
+    facts: &SendFacts<'gc>,
 ) -> (MissAnswer, Option<DispatchId>) {
     let Some(Decision {
         resolved,
@@ -3276,7 +3309,7 @@ pub(crate) fn decide_at<'gc, const COUNTING: bool>(
         global_key,
         argument_count,
         ..
-    }) = decision_at(mutator, activation, program_counter)
+    }) = decision_at(mutator, facts)
     else {
         return (MissAnswer::Refuse(MissOutcome::RefusedUncachedSite), None);
     };
@@ -3444,35 +3477,42 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
     MissAnswer::Enter(address)
 }
 
-/// The leaf stub's run (`jit::leaves`'s `act`) of the send at
-/// `program_counter` of `activation`, whose cell named the leaf stub for
-/// the target it records: `decision_at`'s decision -- which finds that
-/// entry, since a cell and its entry are written together -- acted on by
-/// `Mutator::act_for_machine_code`, on the send's arguments in its slots,
-/// where the call placed them. The value the send answers, or `None`
-/// where the interpreter must run the send, nothing having changed.
+/// The leaf stub's run (`jit::leaves`'s `act`) of the send `facts` names,
+/// whose cell named the leaf stub for the target it records: `decision_at`'s
+/// decision -- which finds that entry, since a cell and its entry are
+/// written together -- acted on by `Mutator::act_for_machine_code`, on the
+/// send's `arguments`, which the leaf read off the slots the call placed
+/// them in. The value the send answers, or `None` where the interpreter must
+/// run the send, nothing having changed.
 pub(crate) fn act_at<'gc>(
     mutator: &mut Mutator<'gc>,
-    activation: ActivationReference,
-    program_counter: u32,
+    facts: &SendFacts<'gc>,
+    arguments: Arguments<'_, 'gc>,
 ) -> Option<Value<'gc>> {
-    let decision = decision_at(mutator, activation, program_counter)?;
-    let register_base = mutator.heap.activation_register_base(activation);
-    let arguments = Arguments::Slots(crate::heap::ArgumentSlots::new(
-        register_base,
-        decision.argument_base,
-        decision.argument_count,
-    ));
-    // `Array new:`'s decline is recorded where the send is decided: by the
-    // interpreter's leaf and by the mirror method leaf the row's stub falls
-    // back to (`r[vm.machine.feedback-decides-layout]`). No cell names the
-    // leaf stub for the row -- `jit::stub_entry` names the row's stub -- and
-    // a cell that did would lose the fact here, and the interpreter's leaf
-    // would read a frame header machine code left stale.
-    debug_assert!(
-        !allocates_array(&decision.resolved),
-        "internal: the leaf stub decided `Array new:`, whose decline it does not record"
-    );
+    let decision = decision_at(mutator, facts)?;
+    // `Array new:`'s row records a decline of its inlined allocation at the
+    // innermost activation's send (`note_declined_interpreted_send`), and
+    // the sender here is none: another send of `new:` would be marked. No
+    // cell names the leaf stub for a method of the row, whose stub
+    // `jit::stub_entry` names, so that only a send of the row to the mirror
+    // comes here, and the interpreter runs it.
+    match &decision.resolved {
+        Resolved::Method { method, chain, .. } => debug_assert!(
+            !matches!(
+                method.fast_path(),
+                Some(crate::mixin::MethodFastPath::Mirror(row)) if allocates_array(row)
+            ) || matches!(
+                chain,
+                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
+            ),
+            "internal: a cell named the leaf stub for a method of `Array new:`'s row"
+        ),
+        Resolved::Primitive {
+            primitive: Primitive::Mirror(row),
+            ..
+        } if allocates_array(*row) => return None,
+        _ => {}
+    }
     mutator.act_for_machine_code(
         decision.resolved,
         decision.receiver,
@@ -3481,29 +3521,14 @@ pub(crate) fn act_at<'gc>(
     )
 }
 
-/// Whether `resolved` runs `Array new:`'s row: a method whose fast path
-/// it is, on any chain but a handler's.
-fn allocates_array(resolved: &Resolved<'_>) -> bool {
-    match resolved {
-        Resolved::Method { method, chain, .. } => {
-            !matches!(
-                chain,
-                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
-            ) && matches!(
-                method.fast_path(),
-                Some(crate::mixin::MethodFastPath::Mirror(row))
-                    if crate::builtins::primitive::mirror_entry(row).primitive
-                        == crate::builtins::primitive::Primitive::Collection(
-                            crate::builtins::primitive::CollectionPrimitive::Allocate,
-                        )
-            )
-        }
-        _ => false,
-    }
+/// Whether `row` is `Array new:`'s.
+fn allocates_array(row: crate::builtins::primitive::MirrorPrimitive) -> bool {
+    use crate::builtins::primitive::{CollectionPrimitive, mirror_entry};
+    mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate)
 }
 
-/// Records that the send `activation` makes at `program_counter` took a
-/// case `Array new:`'s inlined allocation does not take
+/// Records that the send at `program_counter` of `code`, which runs with
+/// `feedback_base`, took a case `Array new:`'s inlined allocation does not take
 /// (`collections::allocation_declines_inline`), for the cold path that
 /// decided it: the site's declined bit, by which no later optimizing
 /// compile expresses the allocation there (`InlineCaches::note_decline`).
@@ -3511,15 +3536,14 @@ fn allocates_array(resolved: &Resolved<'_>) -> bool {
 /// records no other fact.
 pub(crate) fn note_declined_send(
     mutator: &mut Mutator<'_>,
-    activation: ActivationReference,
-    program_counter: u32,
+    code: &CompiledCode,
+    feedback_base: FeedbackBase,
+    program_counter: usize,
 ) {
-    let code = mutator.heap.activation_code(activation);
-    let Some(send) = code.cached_send(program_counter as usize) else {
+    let Some(send) = code.cached_send(program_counter) else {
         return;
     };
     if send.call_site.number < code.family_size {
-        let feedback_base = mutator.heap.activation_feedback_base(activation);
         mutator
             .caches
             .note_decline(feedback_base, send.call_site.number);
@@ -3546,8 +3570,9 @@ pub(crate) fn note_declined_interpreted_send(mutator: &mut Mutator<'_>, selector
     let sent = code
         .cached_send(program_counter)
         .is_some_and(|send| send.selector == selector);
-    if let (true, Ok(program_counter)) = (sent, u32::try_from(program_counter)) {
-        note_declined_send(mutator, activation, program_counter);
+    if sent {
+        let feedback_base = mutator.heap.activation_feedback_base(activation);
+        note_declined_send(mutator, &code, feedback_base, program_counter);
     }
 }
 
@@ -3555,6 +3580,7 @@ pub(crate) fn note_declined_interpreted_send(mutator: &mut Mutator<'_>, selector
 /// (`site_target`, materialized), else `decided_miss`.
 fn decided<'gc>(
     mutator: &mut Mutator<'gc>,
+    sender: Sender<'_>,
     index: usize,
     key: SendKey<'_, 'gc>,
     selector: Symbol,
@@ -3568,6 +3594,7 @@ fn decided<'gc>(
     }
     decided_miss(
         mutator,
+        sender,
         index,
         key,
         selector,
@@ -3576,6 +3603,16 @@ fn decided<'gc>(
         |_mutator, found, base, _| (found, base),
         |_mutator, found| (found, FeedbackBase::NOT_ASSIGNED),
     )
+}
+
+/// Who makes a send being decided, whose feedback a fill changes.
+#[derive(Clone, Copy)]
+enum Sender<'send> {
+    /// The innermost activation: the interpreter's own send.
+    Running,
+    /// This code, in a frame of machine code, which no activation names.
+    #[cfg_attr(not(ns_jit), expect(dead_code, reason = "only machine code's leaves"))]
+    Code(&'send Rc<CompiledCode>),
 }
 
 /// Records `resolved` in the global cache and at the site -- unless the key
@@ -3587,6 +3624,7 @@ fn decided<'gc>(
 /// through `decided_miss`.
 fn fill<'gc>(
     mutator: &mut Mutator<'gc>,
+    sender: Sender<'_>,
     index: usize,
     key: SendKey<'_, 'gc>,
     selector: Symbol,
@@ -3614,13 +3652,19 @@ fn fill<'gc>(
         }
         // The sender's feedback changed: its optimization waits for it to
         // settle -- but under the optimize stress mode, whose budgets run
-        // out at once. The sender is the innermost activation, the
-        // interpreter's and the miss leaf's alike
-        // (`materialize::leaf_frame`).
+        // out at once.
         #[cfg(ns_jit)]
         if !mutator.jit.optimize_stress() {
-            jit::budgets::raise_running(&mut mutator.heap, jit::BUDGET_AFTER_CACHE_CHANGE);
+            let at_least = jit::BUDGET_AFTER_CACHE_CHANGE;
+            match sender {
+                Sender::Running => jit::budgets::raise_running(&mut mutator.heap, at_least),
+                Sender::Code(code) => {
+                    jit::budgets::raise_wait_of(&mut mutator.heap, code, at_least);
+                }
+            }
         }
+        #[cfg(not(ns_jit))]
+        let _ = sender;
     }
 }
 
@@ -4371,6 +4415,8 @@ mod tests {
         assert!(!slide.moves(not_assigned));
     }
 
+    /// A body of `family_size` sites, which nothing runs: the register it
+    /// returns is a number of its header.
     fn body(family_size: u32) -> Rc<CompiledCode> {
         let mut code = CompiledCode::new(
             CodeKind::Method,

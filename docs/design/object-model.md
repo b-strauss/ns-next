@@ -2597,7 +2597,8 @@ one nothing reaches is dropped, since nothing can compare it any more.
    minted again -- closed over superclass links and successors; then,
    until no further key comes alive, every application a live
    customized copy relied on once its key's receiver and entered
-   application live (`jit::copied_applications`), so that a nested
+   application live, and every one an unlinked copy names until it is
+   reclaimed (`jit::copied_applications`), so that a nested
    class's application, which loses its last class object whenever no
    instance of the enclosing class lives, is found again in the
    application cache under its id and the copies that tested it run on
@@ -2657,17 +2658,18 @@ one nothing reaches is dropped, since nothing can compare it any more.
    (`image::extra_bodies`).
 4. **Codes.** Every code id no marked closure or frame, no running
    activation, no live optimized copy that inlined its body
-   (`jit::inlined_code_ids`) and no breakpoint that patched its body
-   (`Breakpoints::patched_code_ids`; [debugger.md](debugger.md),
-   "Breakpoints by body, and reclaimed code ids") names is freed with
-   its `code_ids` entry (`Heap::free_unnamed_codes`), and the heap's
-   code-table epoch is renewed, so no body's cached id names a freed row
-   ([memory.md](memory.md), "A closure's code id without the map"). A
-   running activation names its body by id in its stack frame's code word,
-   a number no marking follows, so `Heap::stack_roots_into` lists them (`StackRoots::codes`);
-   a suspended one's frame names it, and the side table of suspensions is
-   a root. The body lives on with whoever else holds it, and a later push,
-   closure or frame registers it again.
+   (`jit::inlined_code_ids`), no machine code of its own that was unlinked
+   and not reclaimed yet (`jit::unlinked_code_ids`) and no breakpoint that
+   patched its body (`Breakpoints::patched_code_ids`;
+   [debugger.md](debugger.md), "Breakpoints by body, and reclaimed code ids")
+   names is freed with its `code_ids` entry (`Heap::free_unnamed_codes`), and
+   the heap's code-table epoch is renewed, so no body's cached id names a freed
+   row ([memory.md](memory.md), "A closure's code id without the map"). A
+   running activation names its body by id in its stack frame's code word, a
+   number no marking follows, so `Heap::stack_roots_into` lists them
+   (`StackRoots::codes`); a suspended one's frame names it, and the side table
+   of suspensions is a root. The body lives on with whoever else holds it, and a
+   later push, closure or frame registers it again.
 5. **Feedback ranges**, whether or not anything above was freed, since a
    body steps 3 and 4 let go of can end a family on its own: a family whose
    root body only the caches hold and whose base no marked closure and no
@@ -3012,7 +3014,7 @@ slot's getter and the entered level's factory selector otherwise, as the
 answers its usual error. A receiver replaced by another instance of the
 level's own application keeps the guard and never reaches the cold path.
 Machine code makes the same check, the compare inline and the cold path
-through a leaf that records the guard in the frame, and reads the slot
+through a leaf whose answer it records in the frame, and reads the slot
 base from the entered level's row of the application id table
 ([execution.md](execution.md), "The baseline JIT's foundation", "Own
 slots in machine code").
@@ -3259,9 +3261,9 @@ registered and given back past the bound after a full collection
 same check: an initializer's optimized copy is entered through the
 prologue every compiled initializer shares, and the inlining plan
 inlines no initializer invocation, so that no inlined scope of an
-initializer resets its guard (`Node::ResetOwnSlotGuard` stands only in
-a scope of a method body addressing its own slots, which no lowering
-of source inlines; `jit/materialize.rs`).
+initializer writes its guard and level (`Node::EnterOwnSlotLevel` stands
+only in a scope of a method's or a block's body addressing its own slots,
+which no lowering of source inlines; `jit/materialize.rs`).
 
 The display answers what the walk of the class objects did because the
 two chains are one: a class object's superclass is a class object of its

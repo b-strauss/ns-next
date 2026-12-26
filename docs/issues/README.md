@@ -37,6 +37,7 @@ copy.
 | [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
 | [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
 | [432](0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md) | `parse` takes about a mebibyte of a debug build's stack for 128 nested classes in open methods | bug | syntax | P1 |
+| [447](0447-a-stored-evaluation-block-reads-an-inlined-temporary-after-its-end.md) | A block an evaluation stores reads an inlined block's temporary after its end | bug, wrong-output | debugger, compiler | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [3](0003-optimized-code-makes-no-frame-object-for-an.md) | Optimized code makes no frame object for an inlined activation and no non-local return into an inlined home | enhancement | jit | P2 |
@@ -49,7 +50,7 @@ copy.
 | [33](0033-the-architecture-scan-misses-a-register-built-directly.md) | The architecture scan misses a register built directly, re-exported or aliased outside `jit/` | missing-test | jit, tooling | P2 |
 | [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
 | [36](0036-the-cells-and-the-application-ids-verification-is.md) | The cells' and the application ids' verification is loose in two places | missing-test | jit | P2 |
-| [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers, safepoints at compiled pushes and the miss leaf's stack use untested | missing-test | jit | P2 |
+| [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers and safepoints at compiled pushes untested | missing-test | jit | P2 |
 | [47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md) | Polymorphic and megamorphic sites count no receiver frequencies | enhancement | jit, interpreter | P2 |
 | [48](0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md) | The optimizing compiler runs synchronously at the safepoint, on no thread of its own | enhancement | jit | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
@@ -187,7 +188,6 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
-| [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
@@ -200,6 +200,11 @@ copy.
 | [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
 | [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [444](0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md) | Every optimized frame is rebuilt before anything observes it | enhancement | jit, interpreter, memory | P2 |
+| [446](0446-the-collect-stress-run-takes-far-longer-than-in-november.md) | The collect stress run takes far longer than in November | investigation | tooling, memory | P2 |
+| [448](0448-a-builder-from-source-takes-no-edit-before-its-install.md) | A builder of a new class takes no edit before its first install | enhancement | library | P2 |
+| [449](0449-a-builder-adds-no-member-to-a-newspeaknext-class.md) | A builder adds no member to a NewspeakNext class | bug | library | P2 |
+| [450](0450-super-is-accepted-as-an-operand-that-receives-no-message.md) | `super` is accepted as an operand that receives no message | spec-deviation | syntax | P2 |
+| [451](0451-claude-md-is-too-long-to-be-read-as-rules.md) | `CLAUDE.md` is too long to be read as rules | documentation | tooling | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
@@ -402,7 +407,6 @@ copy.
 | [362](0362-the-editor-ide-path-has-no-automated-test.md) | The editor's IDE path has no automated test | missing-test | plugin, analyzer | P3 |
 | [363](0363-the-packaged-artifact-left-test-gaps.md) | The packaged artifact left test gaps | missing-test | image, tooling | P3 |
 | [365](0365-numbers-sub-project-left-goldens-and-unit-tests.md) | The numbers sub-project left goldens and unit tests out | missing-test | library | P3 |
-| [367](0367-no-test-checks-accessible-words-end-after-reservation.md) | No test checks the accessible words' end after `Reservation::record_failure` | missing-test | memory | P3 |
 | [368](0368-workspace-takes-mimalloc-from-its-repository-at-tag.md) | The workspace takes mimalloc from its repository at a tag, not from crates.io | code-quality | tooling, memory | P3 |
 | [369](0369-inlining-corpus-tests-hang-on-order-symbols-are.md) | The inlining corpus's tests hang on the order symbols are interned in | code-quality | jit | P3 |
 | [370](0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md) | Every optimizing compile collects the inlining plan's decisions whether or not anything reads them | performance | jit, devtool | P3 |
@@ -450,4 +454,7 @@ copy.
 | [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
 | [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
 | [443](0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md) | The editor cannot turn a string concatenation into an interpolation | enhancement | analyzer, plugin | P3 |
+| [445](0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md) | Machine code does not run under an enforced shadow stack | enhancement | jit, memory | P3 |
+| [452](0452-largeinteger-arithmetic-has-no-row-stub.md) | `LargeInteger` arithmetic has no row stub | performance | jit, library | P3 |
+| [453](0453-the-lean-gate-writes-every-generated-input-as-a-file-of-its-own.md) | The lean gate writes every generated input as a file of its own | performance | tooling | P3 |
 <!-- end index -->

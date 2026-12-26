@@ -1530,7 +1530,9 @@ Burnikel-Ziegler division copies the divisor at every block and level;
 `Float`s by bits;
 [issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md),
 a program-chosen size can get the process OOM-killed on an
-overcommitting system.
+overcommitting system;
+[issue 452](../issues/0452-largeinteger-arithmetic-has-no-row-stub.md),
+`LargeInteger` arithmetic has no row stub.
 
 ## A non-integral literal is a binary float
 
@@ -2657,7 +2659,12 @@ root sends the kernel instance it keeps, and one the instance understands
   two. A removed or collected entry keeps its place with a `nil` key, so
   that the chains through it stay unbroken, until `at:put:` reuses it --
   having searched the whole chain for the key first, so that no key ends up
-  under two entries -- or a rehash drops it. The table is rehashed once
+  under two entries -- or a rehash drops it. `at:` and `removeKey:` read the
+  key once more after the entry's value, and `at:put:` after it stored a
+  value into the entry it found, so that no collection inside the call
+  clears an entry whose key only the call reaches before the value is out or
+  in. The read is `nil = key`: nil is asked, not the key, whose class may
+  declare `=`, so that no code of the program's runs. The table is rehashed once
   more than three quarters of it hold entries, and doubled only when more
   than half of it is live, so a map whose keys keep dying does not grow
   without end.
@@ -3526,7 +3533,8 @@ last its selector and arity alone: the decoder rebuilds it through
 `mixin::factory_entry`, which gives it its synthesized body; a
 primitive method occurs only on the mirror's class, which Rust builds, and
 the encoder panics on one. A body carries its kind, its counts, its
-statement position, its unwind marker, its span and every instruction
+statement position, its unwind marker, whether it is the kernel's
+`Object>>doesNotUnderstand:`, its span and every instruction
 whole, `SendMirror` and the call sites included; `family_size` and
 `outer_reach` are derived from the instructions through
 `CompiledCode::from_builder`, as the compiler derives them
@@ -4168,7 +4176,7 @@ with an argument that is no `Message` fails inside the handler, on
   two calls for one activation answer the same object and the coming
   `ActivationMirror` has an identity by frame already; an activation's
   `sender` — the activation it returns to, the stack frame below it or the
-  suspended frame it returns to (`Heap::frame_sender_frame`;
+  suspended frame it returns to (`ScopeCursor::sender`;
   [execution.md](execution.md), "Suspending and resuming"), or nil at the
   bottom or once it has returned; an activation's `methodName` --
   `'Shape>>area'`, the class declaring the method it runs, named as

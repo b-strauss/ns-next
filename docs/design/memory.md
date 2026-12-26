@@ -59,7 +59,7 @@
 > or writes by address lies at a fixed offset of one aligned reservation
 > at a random base, the cage, a region the system does not take back
 > whole staying claimed until the cage is released ("The cage"). The
-> collector's pre-pass nils what a frame does not read before it writes
+> collector's pre-pass drops what a frame does not read before it writes
 > it -- a callee's leftovers and an inlined block's registers outside the
 > body's inlined lifetimes -- before it traces the frame ("What the
 > collector traces").
@@ -848,7 +848,7 @@ check").
   sender's slots never lowers the top, so a sender's registers past a
   shorter callee stay below it ([execution.md](execution.md),
   "Representation"). A word below the top may so be one a callee or a
-  popped frame left, and the pre-pass below nils each before the trace
+  popped frame left, and the pre-pass below drops each before the trace
   reads it (`r[vm.activation.dead-registers-nilled]`,
   `r[vm.activation.top-at-window-end]`), so that it neither keeps an object
   alive nor names one a
@@ -859,71 +859,126 @@ check").
   (`forward_everything`: a compaction's, a stress move's, the bulk
   forward's) -- walks the frames from the top by their caller words and,
   in a pre-pass over each frame before it traces the frame's words,
-  writes `dead_register`'s word into every register the frame does not
-  read before writing it. That is
-  what `bytecode::leftovers` finds tainted before the program counter the
-  frame's header stores ([compiler.md](compiler.md), "What a callee
-  leaves"): for the top frame the instruction it runs next, which the run
-  loop writes back as it leaves for the safepoint; for every other the
-  instruction it stopped at, which stored its own index before it handed
-  control on -- a send, which the frame resumes after, an instruction
-  that met an unresolved future, which it runs again, or an instruction
-  that raised an error, below whose `signal` the frame stays while the
-  handler runs (`tainted_at`'s doc comment names each write). To that
-  set the registers of every inlined block whose temporaries live in no
-  stretch of the body's inlined lifetimes at that program counter are
-  added (`leftovers::with_ended_temporaries`;
-  `r[bytecode.register.inlined-lifetimes]`): an evaluation that ended
-  keeps nothing alive, as a real block's returned activation keeps
-  nothing ([compiler.md](compiler.md), "Control-flow inlining"). A frame
-  whose callee lies on its slots stopped at that send, which taints every
-  register from its slot end, so it loses as well every register from
-  there to its own window's end. A
-  word inside the window of a frame above is left to that frame, a word at
-  or past the top to none, and a frame's arguments and header are never
-  written: a callee's arguments are its sender's slots. Each body keeps
-  the sets the pre-pass asked of it, by program counter
-  (`leftovers::TaintedSets`), so a frame costs a lookup and its writes;
-  the analysis runs once per body and program counter, at the first
-  collection that finds a frame there, after a `check` of the body, since
-  the shipped code is decoded unverified and an answer for a body `check`
-  refuses would nil live registers. The stack is walked once: a frame
-  whose set is kept is nilled as the walk meets it and then traced --
-  its words but those of the windows above, which the frames above
-  traced and no frame below writes -- and one whose set is missing is
-  deferred with the windows above it that reach into its own; after the
-  walk the missing sets are filled body by body, each body's from one
-  pass, so a collection analyses a body once however many frames run
-  it, and the deferred frames are nilled against the windows recorded
-  for them and traced. Last, as a net, a word below the top in no
-  frame's window would be traced as it lies; none is, since the bottom
-  frame starts at 0 and the top is always some live frame's window end
-  -- a push raises it to its frame's, a pop gives back the top its frame
-  was pushed at -- and a debug build refuses one. A deferred frame costs
-  the walk a `DeferredFrame` of 72 bytes, its body and program counter
-  among the missing ones, 16, and at most one recorded claim, 16, since
-  at most one merged window above reaches into a frame -- one not laid
-  on its sender's slots starts at the top, at or past every window end
-  below it, so what reaches in lies on the slots, merged: at most 104
-  bytes, freed when the trace ends, no more than the 13 header words the
-  frame has of its own on the stack. The first collection of a
-  101,000-frame recursion, every frame deferred, holds about 10.5 MB of
-  it for the length of the trace. The walk keeps the set it looked up
-  last, so a frame of the same body at the same program counter as the
-  frame above it -- a deep recursion's frames -- costs the reads of its
-  header, its writes and its trace, no lookup. Nilling and tracing in
-  one walk loads each frame's header lines once per trace: a separate
-  pre-pass, a walk of its own before a linear trace of `[0, top)`,
-  loaded them twice and cost a 99,000-frame recursion under about 30
-  scavenges 3.4% of its run, which the one walk removes. It is the only
-  guard: no push or pop writes the registers it nils. A full collection
-  runs it twice, in its marking's trace and in its forwarding's, which
-  is idempotent on purpose. A frame object traced as
-  it lies takes no such register either: a suspension copies the frame's
-  registers less those the pre-pass would nil, a divorce its named ones
-  only. In a debug build the word it writes is `Word::DEAD_REGISTER`,
-  which every tracer passes over and an instruction's read refuses
-  ([execution.md](execution.md), "Representation").
+  writes `Word::DEAD_REGISTER` into every register the frame needs no
+  more: a variable past its last read
+  (`r[runtime.memory.variable-lifetime]`), what a callee or a popped frame
+  left, and an ended evaluation's temporary. `bytecode::leftovers` answers
+  which those are ([compiler.md](compiler.md), "What a body still needs"),
+  by the program counter the frame's header stores and by one of these
+  questions (`leftovers::Asked`, chosen by `ActivationStack::asks`):
+
+  - `Before`, for the top frame, whose program counter is the instruction
+    it runs next, which the run loop writes back as it leaves for the
+    safepoint, and for a frame below something that is no callee
+    delivering to it -- a future's `resolve`, after which the instruction
+    runs again, an unwind block, an evaluation: what the instruction reads
+    is kept.
+  - `InSend`, for a frame whose callee delivers to it (its continuation is
+    `Continuation::Deliver`, a nil word): the callee has the arguments, so
+    what the send alone read is dropped, and so is the destination.
+  - Each in a second form, `retaining`, for a frame whose
+    `retains_registers` flag is set, which keeps what the body's blocks
+    name by reference. The form is chosen per activation, since two frames
+    at one program counter can differ in it.
+  - `Tainted`, for every frame while a debugger keeps every variable
+    (`Heap::keeps_every_variable`) or an evaluation runs above one of them
+    (`Heap::set_evaluation_runs`), whose block reads the stopped frame by
+    reference without any body saying so: only leftovers and ended
+    temporaries are dropped.
+
+  A callee's arguments are its sender's slots, one word for two frames, so
+  neither can decide one alone: the walk leaves the arguments of the frame
+  it has just met to the next frame down (`CalleeArguments`), which drops
+  such a word only where both sets hold it. A frame whose callee lies on
+  its slots loses as well every register from the callee's header to its
+  own window's end. A word inside the window of a frame above is left to
+  that frame, and a frame's header is never written. The registers an
+  eliminated block copied are kept beside the sets while its frame waits at
+  a poll to go back into its code, since only they hold the block's values
+  (`Heap::keep_for_blocks`; [execution.md](execution.md), "Inlining").
+
+  Each body keeps the answers the pre-pass asked of it, by program counter
+  and question (`leftovers::RegisterSets`), so a frame costs a lookup and
+  its writes. A body the analysis refused, or found past its bounds, is
+  remembered as such and never weighed again. The answers are given only
+  after a `check` of the body, since the shipped code is decoded unverified
+  and an answer for a body `check` refuses would drop live registers. The
+  stack is walked once, each frame dropped and traced as the walk meets it
+  -- its words but those of the windows above, which the frames above
+  traced and no frame below writes. At the first frame whose answer is
+  missing, one look down the rest of the stack collects every missing
+  question, and each body is answered in one pass each way for all of its
+  own (`fill_missing_sets`), so a collection analyses a body once however
+  many frames run it. The look holds 16 bytes for
+  each run of frames that ask the same missing question, freed before the
+  walk goes on: at most 1.6 MB for 101,000 frames, a seventh of the
+  14 header words each of them has on the stack. Last, as a net, a word
+  below the top in no frame's window would be traced as it lies; none is,
+  since the bottom frame starts at 0 and the top is always some live
+  frame's window end -- a push raises it to its frame's, a pop gives back
+  the top its frame was pushed at -- and a debug build refuses one. The
+  walk keeps the answer it looked up last, so a frame of the same body at
+  the same program counter as the frame above it -- a deep recursion's
+  frames -- costs the reads of its header, its writes and its trace, no
+  lookup. Dropping and tracing in one walk loads each frame's header lines
+  once per trace: a separate pre-pass, a walk of its own before a linear
+  trace of `[0, top)`, loaded them twice and cost a 99,000-frame recursion
+  under about 30 scavenges 3.4% of its run, which the one walk removes. It
+  is the only guard: no push or pop writes the registers it drops. A full
+  collection runs it twice, in its marking's trace and in its
+  forwarding's, which is idempotent on purpose.
+
+  What an optimizing compile holds of answers over all the bodies it
+  snapshots and every step of its graph is bounded as one body's are
+  ([compiler.md](compiler.md), "What a body still needs"). What the bodies
+  of a heap keep of them is bounded over all of them (`leftovers::KeptSets`),
+  at most five questions an instruction, each 24 bytes and 4 a range. A body
+  all of whose questions fit `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however
+  its registers lie, keeps its answers for good, as every compiled body does
+  with a few hundred bytes. A crafted body of thousands of registers may not
+  fit: the forward pass's answers alone can come to hundreds of millions of
+  ranges, and none can be cut short, since a tainted register left out may
+  be a stale handle. All such bodies share one `ANSWER_LIMIT`: where the
+  walk needs a set of one and there is no room, the sets of all of them go,
+  and those of the next frames that run any of them are filled, as many as
+  fit, the walk looking no further (`fill_missing_sets`). Asking again costs
+  a pass over each of those bodies for as many questions as fit, never
+  memory. Since an image can bring any number of bodies that do fit, what is
+  kept for good comes to one `ANSWER_LIMIT` as well, and a body that finds
+  too little of it left shares the others' room from then on; no program
+  comes near it, since every body of the goldens, the corpus, `benchmarks/`
+  and the core library, asked at every instruction as a snapshot asks, holds
+  less than half of it together (`every_body_there_is_fits_one_compile`).
+
+  A body also keeps its answers for the optimizing compiles that look at
+  it, in a form of their own (`JitSlot::dead_sets`; `snapshot::DeadSets`):
+  4 bytes a range and 8 an instruction, twice that for a body with a block
+  that names its registers. They are counted, before they are kept, in the
+  same room as what is held for good (`KeptSets::keep_dead_sets`), and a
+  body that finds too little of it left keeps none, so that each compile
+  finds them afresh, which costs a pass over the body and changes no
+  answer. A debugger's attachment forgets them and gives their room back,
+  the death of the body does not, as with every kept answer. Those of all
+  124,988 bodies of the goldens, the corpus, `benchmarks/` and the core
+  library under both lowerings, in one heap, take 6.3 million of the room's
+  8.4 million entries of 4 bytes. A run that optimizes more than that, the
+  bodies long dead counted, keeps none for the later ones.
+  Of the benchmark programs CD keeps the most, 310 KiB for 573 bodies, all
+  held for good there under 1% of the room; Havlak keeps 71 KiB, DeltaBlue
+  49 KiB, the others at most 33 KiB each. So a heap keeps no more than 64 MiB
+  of ranges, whatever it loads and whoever asks.
+
+  A frame object traced as it lies takes no dropped register either: a
+  suspension copies the frame's registers less those the pre-pass would
+  drop, by the same questions, and a divorce those the body's blocks name
+  by reference (`Asked::Returned`), if the frame retains any.
+  `Word::DEAD_REGISTER` is a word no `Value` can be, in every build: every
+  tracer passes over it, whoever looks into a frame from outside -- the
+  debugger, a walk over the senders looking for a closure among arguments
+  -- asks `Heap::activation_held` or `Heap::frame_held`, which answer that
+  nothing is held, and a debug build refuses an instruction's read of it
+  ([execution.md](execution.md), "Representation"). An image's record of a
+  frame writes it as `nil`.
 - The side table of continuations (`Heap`'s `continuations`): each running
   activation's continuation other than `Deliver`, which its stack frame
   names by row (a frame that delivers names none), and the state it
@@ -2133,7 +2188,12 @@ band, whatever the damping gives back (`FrameStack::shrink`), and a push
 past it is a growth too, which raises the end again without a commit
 (`FrameStack::grow_to`) -- machine code's push past it calls the growth
 leaf, which does the same and lets the push go on
-(`jit::leaves::grow_stack`). The tables grow only by minting rows
+(`jit::leaves::grow_stack`). Either end lies at least the fault room below the
+committed one (`FrameStack::fault_room`), which code standing on the
+stack may need past its frame ([execution.md](execution.md), "The return
+addresses lie in the frames"); it lies in the stack's headroom, which is
+therefore never less than it and a page, whatever the pair says. The tables
+grow only by minting rows
 between two collections, so their high mark at a collection is their
 peak.
 
@@ -2477,8 +2537,11 @@ a temporary `Vec`.
 The activation stack is a root, and nothing there is reclaimed: a frame is
 popped when its activation returns, so the stack is bounded by the deepest the
 program has been. Marking traces every word of every live frame, frame by
-frame as `Heap::trace_stack` walks the stack -- the header's receiver, `current_class`, operand and `reified` words among
-them, every other header word a `SmallInteger` or nil, then the registers --
+frame as `Heap::trace_stack` walks the stack, but the header's first, the
+return address, which is raw and passed over by its place
+(`frame_header::FIRST_TAGGED`) -- the header's receiver, `current_class`,
+operand and `reified` words among them, every other header word a
+`SmallInteger` or nil, then the registers --
 and every row of the side table of continuations, which a frame whose
 continuation is not `Deliver` names by row.
 
@@ -2548,10 +2611,12 @@ Pinned by `heap.rs`'s
 `the_reclaim_keeps_the_entered_level_of_a_suspended_activation`.
 
 The stack is frames of tagged words in one reservation, every word of
-`[0, top)` of which the collector traces, with no stack map, walked
-frame by frame (`Heap::trace_stack`; [execution.md](execution.md),
-"Representation"), pinned by `heap.rs`'s
-`every_word_of_the_stack_is_a_tagged_value` and
+`[0, top)` of which but the frames' return addresses the collector traces,
+with no stack map, walked frame by frame (`Heap::trace_stack`;
+[execution.md](execution.md), "Representation"), pinned by `heap.rs`'s
+`every_word_of_the_stack_is_a_tagged_value`,
+`the_trace_skips_the_return_word`, without debug assertions, and
+`a_return_address_left_at_a_safepoint_is_found`, with them, and
 `a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
 
 What keeps a frame alive past its return is a closure's captured frame, or
@@ -2874,7 +2939,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
 - **One contiguous reservation per space**: `Reservation::reserve` rounds the
   size up to the platform's reservation granularity and commits nothing,
   and refuses a size past `isize::MAX` bytes as `InvalidRange`, the most a
-  slice may span, so `prefix` and `accessible` below need no comparison
+  slice may span, so `prefix` and `suffix` below need no comparison
   against it. The heap holds its object space in one, reserved once at a
   generous size --
   64 GiB on a 64-bit target and 1 GiB otherwise (`DEFAULT_RESERVATION`,
@@ -2891,8 +2956,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `prior-art/strongtalk/vm/runtime/os_nt.cpp:403-414`).
   The heap's activation stack is the second: 16 GiB on a 64-bit target
   and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`),
-  committed from its base as the stack deepens and given back above its
-  top and a headroom after a full collection ("Giving committed memory
+  committed from its end down as the stack deepens, the last eight words
+  zero and no frame's (`r[vm.machine.zero-words-above-outermost-frame]`,
+  `Reservation::keep_past_suffix`), and given back past
+  its top and a headroom after a full collection ("Giving committed memory
   back"). Where the operating system limits address
   space, either reservation falls back, halving the request down to no
   less than 1 GiB (`reserve_falling_back`, `heap/space.rs`; a request
@@ -2904,13 +2971,20 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   and the committed read-write range at the base up to an end, `0..end`, in
   O(1) (`prefix`, `prefix_mut`): the reservation keeps the end of that range
   as a field, refreshed whenever its page map changes, so lending it is one
-  comparison rather than a walk of the map. `accessible` and
-  `accessible_mut` lend that whole range with no check at all, its end
-  being the field -- kept in words beside the byte end, so that lending
-  it takes no shift either -- so what indexes the slice makes the
-  access's one bounds check, against the committed end: the activation
+  comparison rather than a walk of the map. `suffix`, `suffix_mut`,
+  `suffix_word`, `set_suffix_word` and `suffix_array` do the same for the
+  committed read-write range that ends at the reservation's high end, or
+  as many words below it as `keep_past_suffix` leaves out,
+  their words counted down from there, its length kept as a field
+  likewise -- in words, so that comparing an index with it takes no
+  shift -- and `accessible_suffix` lends the whole of it.
+  `suffix_word_at` and `set_suffix_word_at` take the complement of a
+  word's index instead, its place from the high end: the activation
   stack's register access, which the run loop makes on nearly every
-  instruction, where the shift cost `bench_loop.ns` about 2%. Dropping
+  instruction and whose one bounds check, against the committed end, it
+  is ([execution.md](execution.md), "The loop over locals"); a shift there
+  cost `bench_loop.ns` about 2%.
+  Dropping
   the reservation releases it. Ranges are byte offsets from the
   base: commit, decommit and protect take page-aligned, non-empty ranges
   inside the reservation, the slices 8-byte-aligned ones that are committed
@@ -2929,8 +3003,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   top finds no word: that slice is the bounds check the accessors rely on.
   The old space lies above the nursery, so the one slice covers all four
   regions and the object space needs no other; `split_words_mut` is unused
-  by the heap. The activation stack re-borrows its whole accessible range
-  (`FrameStack::word`, `words`) and indexes it by a word's offset, so
+  by the heap. The activation stack reads a word by its offset from the
+  suffix's end (`FrameStack::word`, `word_at_place`)
+  and re-borrows the suffix up to its top to copy, fill and trace
+  (`FrameStack::words`), so
   only an offset at or past the committed end finds no word; that an
   offset lies below the top, in a live frame, is the stack's to keep,
   which a debug build checks ([execution.md](execution.md),
@@ -3007,22 +3083,11 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   QEMU; the BSD and Apple AArch64 paths are checked by clippy alone (the
   `memory` gate). The bounds of the running thread's
   native stack are read there too (`native_stack.rs`), for the entry's
-  check of its room ([execution.md](execution.md), "The native stack
-  carries the return addresses"), and the words of the frames machine
-  code pushed, a return address or a raw double, which a leaf walking
-  them reads through `machine_word`: only between the stack pointer of
-  the code's running leaf call and a marker of the innermost
-  `CodeZone::enter`, so that no word of a Rust frame -- the shim's and
-  the leaf's lie below that stack pointer -- is ever read, whoever calls
-  it. The stack pointer is the entry block's word
-  `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
-  to restore its stack pointer from after it, so that the bound costs a
-  leaf call nothing: a marker the shim wrote, a local kept alive across
-  the leaf's call, cost DeltaBlueTon80, whose iterations make 32,000
-  leaf calls each, about 1% in two of three layouts; `EntryBlock::set` refuses that word, so that
-  no safe code moves the bound, and `enter` clears it and puts it back
-  for an entry it runs inside of. It refuses the four words `enter`
-  writes too -- the context, the shim, the leaf table and its length --
+  check of its room ([execution.md](execution.md), "The return addresses
+  lie in the frames"), and what a signal may write below the stack
+  pointer (`signal_frame_bytes`), for the fault room the activation stack
+  keeps committed. `EntryBlock::set` refuses the four words `enter`
+  writes -- the context, the shim, the leaf table and its length --
   which the shim dereferences, so that writing an entry block's words
   is sound whoever writes them; the caller's words name what the JIT's
   own machine code reads, under `CodeZone::enter`'s one trust.
@@ -3032,10 +3097,7 @@ Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 smaller leftovers;
 [issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
 `Reservation::prefix` growing back after `protect(ReadWrite)` has no
-test;
-[issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
-no test checks the accessible words' end after
-`Reservation::record_failure`.
+test.
 
 ### The cage
 
@@ -3108,22 +3170,25 @@ processes ran at about 745 ms; with it, 4 of 30 at about 355 ms; with
 the cage, 0 of 30.
 
 The offsets therefore put every region at a multiple of 256 MiB plus a
-sixteenth of that times a value of its own, distinct for every region:
-bits 24 to 27 of any two regions' addresses differ, those are the bits
-that fold into the top four of the hash, and so no two pages that each
-lie within the first 16 MiB of their region -- the nursery, the stack's
-hot frames, every table's first rows -- fold to the same value. The
-cage's base, a multiple of its size, folds the same into every address
-and drops out. The activation stack, whose stores are the hottest,
-folds onto no other region's first 16 MiB for its first 112 MiB -- every
-other value lies at least seven sixteenths past its own, counting round
-from 15 to 0 -- but the code zone's writable view's, which only Rust
-writes through:
+sixteenth of that times a value chosen for it, so that the 16 MiB each
+region is hot in -- the nursery, every table's first rows, and at the
+other end of its region the last 16 MiB of the activation stack, which
+grows downwards from there -- have a value of bits 24 to 27 that no other
+region's have (`Region::hot_nibble`). Those are the bits that fold into
+the top four of the hash, and so no two pages that each lie there fold to
+the same value. The activation stack's region starts at the words page's
+value, 15, at the end the stack uses last. The cage's base, a multiple of
+its size, folds the same into every address and drops out. The activation
+stack, whose stores are the hottest, folds onto no other region's first 16 MiB for its last 112 MiB -- it is
+hot at the value 14, one below the one it starts and, its capacity being
+whole granules, ends at, and every other value lies at least seven
+sixteenths below that, counting round from 0 to 15 -- but the code zone's
+writable view's, which only Rust writes through:
 
 | Region | Offset | Bits 24 to 27 | Capacity |
 |---|---|---|---|
 | object space | 0 | 0 | 64 GiB |
-| activation stack | 64 GiB + 128 MiB | 8 | 16 GiB |
+| activation stack | 64 GiB + 240 MiB | 15, hot at 14 | 16 GiB |
 | application id table | 80 GiB + 320 MiB | 4 | 2 GiB |
 | cells | 82 GiB + 544 MiB | 2 | 1 GiB + 64 MiB |
 | literal rows | 83 GiB + 784 MiB | 1 | 128 MiB |
@@ -3154,6 +3219,37 @@ page, a fixed place relative to every region, T9 ran slow in none of
 150 processes, D40 and D20 unchanged (medians 261 and 103 ms, 80
 processes each). The native stack is the one place machine code
 writes that the cage does not fix; no measurement has pointed at it.
+
+**T9 has two speeds**, the slow one 16 to 20% slower, a process keeping
+the one it starts with; D40 and D20 have one. It is not the slowness the
+words page ended, which was 38 to 48% and came and went from process to
+process. T9 is as slow as that, by 46%, where its bodies lie 2,048 bytes
+apart, but there every process is ([execution.md](execution.md), "What is
+measured, and what is not").
+Two things changed with the one stack, and they are apart:
+
+- *How often a process is slow.* 11 of 160 processes before and 52 of 160 with
+  the return addresses in the frames; in later sittings, over every place of
+  the code measured, 12 of 195 before, 36 of 225 at the earlier commits of the
+  one stack and 115 of 445 in the form it was built in; with the jump beside an
+  initializer's call gone, 29 of 101. A dozen processes do not show it: among
+  as many of the same machine code anything from none to two thirds were slow.
+- *How fast the fast ones are*, which went by where the code lies: 77.2 ms
+  before and 82.0 with the one stack, until a jump beside each initializer's
+  call was gone, and 74.9 since ([execution.md](execution.md), "What is
+  measured, and what is not").
+
+Where the frames lie has a part in the first: with sixteen locals more at a
+time in the method below, at fifteen positions and sixteen processes each, 7
+of 240 processes were slow, all at the first two, and before the one stack 5
+of 240, at the first and the ninth. The first is where the program's frames
+lie as it is written, and it was a slow one before as well; so the one
+stack did not move the frames onto such a position. Why more processes are
+slow there now is not known, nor what a slow one meets: the cage's base -- at
+each of five forced ones, 28 processes each, 7 to 10 were slow --, the core it
+runs on, the heap's and the native stack's addresses and the counts of
+compiles, exits and collections do not tell the two apart.
+
 The hash's width beyond bit 46 was not measured; another processor's
 predictor may fold other bits, which a layout fixed once is still the
 right shape for: its offsets are one table to change.
@@ -3429,8 +3525,10 @@ next reclaims those nothing else holds -- and its compaction, which then
 forwards only the living bodies' rows; the freed rows are emptied, a
 free range is the next body's first fit, and the table's free tail goes
 back to its end. No machine code reads a freed row: a body's code dies
-with the body, and an optimized copy keeps every body it inlined alive
-through the code table (`CopyDependencies`). The rows in use count
+with the body, an optimized copy keeps every body it inlined alive
+through the code table (`CopyDependencies`), and machine code that was
+unlinked holds its own body until it is reclaimed (`InstalledBody::kept`;
+[execution.md](execution.md), "The code zone"). The rows in use count
 against a growth limit like every table beside the space ("The trigger
 and the growth policy"), and the pages above the table's end and a
 headroom go back after a full collection ("Giving committed memory

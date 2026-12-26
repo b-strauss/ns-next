@@ -427,6 +427,11 @@ impl World {
     /// nothing towards it.
     pub(crate) fn collect(&mut self) {
         let start = std::time::Instant::now();
+        #[cfg(debug_assertions)]
+        self.mutator.jit.verify_unlinked_asked();
+        // Before anything is marked: machine code whose last frame has left
+        // since it was unlinked keeps nothing alive for this collection.
+        self.mutator.reclaim_unlinked();
         // Asked before the compaction lowers the space's occupancy.
         let for_a_table = self.mutator.heap.collecting_for_a_table();
         // Before marking, so that a resolved future nothing but object
@@ -466,7 +471,8 @@ impl World {
         }
         // After `reclaim_ids`, which let the bodies of freed code rows die:
         // their machine code is freed now, not when the zone fills.
-        self.mutator.jit.free_dead_bodies();
+        self.mutator.jit.unlink_dead_bodies();
+        self.mutator.reclaim_unlinked();
         // After `reclaim_ids`, which let the bodies of freed code rows and
         // dead families die, and before the compaction, which then
         // forwards only the live bodies' rows.
@@ -493,6 +499,8 @@ impl World {
             self.mutator.heap.count_table_collection();
         }
         self.shrink_committed_memory();
+        #[cfg(debug_assertions)]
+        self.mutator.verify_unlinked_stand();
         self.mutator.heap.record_collection(start.elapsed());
     }
 
@@ -564,6 +572,12 @@ impl World {
     pub(crate) fn set_table_floors(&mut self, floors: crate::TableFloors) {
         self.mutator.heap.set_table_floors(floors);
         self.mutator.caches.set_site_floor(floors.sites);
+    }
+
+    /// Whether every variable is kept to its method's end
+    /// (`Interpreter::keeps_every_variable`).
+    pub(crate) fn keeps_every_variable(&self) -> bool {
+        self.mutator.heap.keeps_every_variable()
     }
 
     /// The collector's counts and pauses (`Interpreter::collector_statistics`).

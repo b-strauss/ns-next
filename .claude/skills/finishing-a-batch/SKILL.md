@@ -22,7 +22,9 @@ Create a todo for each item.
 1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
    "The gates" against `git diff --stat master...HEAD` (or the batch's
    commits): every pull request that changes more than Markdown the commit
-   gate on Linux, Windows and macOS; one that changes a path under
+   gate on Linux on x64 and AArch64 and on Windows, and one that changes the
+   JIT, the memory layer or the assembler once by hand on macOS before the
+   merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites
    archived once, every stress run under the optimized lowering a job,
    `images`, `caches`, `benchmarks`, `release-checks` and `codegen`; one
@@ -74,7 +76,7 @@ Create a todo for each item.
    those that compile; `docs/design/README.md`, "The tests a gate leaves
    out"), and `run-corpus` reports "ran 6, failed 0, skipped 205". The
    pull request runs them under the optimized lowering only; the nightly
-   run on `master` runs both lowerings on Linux, macOS and Windows, so a
+   run on `master` runs both lowerings on Linux on x64 and AArch64 and on Windows, so a
    failure there after the merge is the batch's too, and is fixed at once
    on a branch of its own. `cargo xtask gates <group>` still runs any
    group by hand, `end-of-batch` all of the runtime's at once, for a
@@ -133,17 +135,16 @@ Create a todo for each item.
    `ToolSearch`; German, one line under 200 characters, the question
    first), since the user has often walked away by the end of a batch. On
    the user's word, push with a bare `git push -u
-   origin <branch>` (never piped), open the pull request with the GitHub
-   MCP tools (`mcp__plugin_github_github__create_pull_request`; its body
-   what the batch built, the decisions taken, the gates run and their
-   results, a section "Closes" and a section "Opens" listing the issues
+   origin <branch>` (never piped), open the pull request with
+   `gh pr create --body-file <file>` (its body what the batch built, the
+   decisions taken, the gates run and their results, a section "Closes" and a section "Opens" listing the issues
    the batch closed and filed, each as a link to its file on the branch,
    `https://github.com/b-strauss/ns-next/blob/<branch>/docs/issues/<file>`,
    with its title -- or "none" -- and the attribution lines), and start
    watching it at once with the skill `watching-a-pull-request`. A pull
    request is a draft only while findings of the branch's reviews are
    still open; once the last review and its re-reviews are clean, it is
-   marked ready for review (`update_pull_request`, `draft: false`) with
+   marked ready for review (`gh pr ready`) with
    the push of their fixes, not after its checks pass (decided with the
    user 2026-12-06). The merge, a merge commit, waits for the user's word
    as well.

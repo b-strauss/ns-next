@@ -30,9 +30,46 @@ alignment (`zone::CompactionPlan`). `ns-assembler` aligns data only, with zero
 bytes after the last instruction (`Assembler::align_data`), and has no NOP
 beyond what an encoder emits for itself.
 
+Measured while the one stack was built, 2026-12-25, three release builds a
+side, processes interleaved, medians, "before" the tree without it
+([execution.md](../design/execution.md), "The one stack, measured
+2026-12-25"):
+
+- **The baseline's bodies start on a line already.** One with data words
+  begins and ends at a multiple of 64, so it takes up today's paddings, and
+  the bodies of the three builds begin alike in their lines. The protocol's
+  builds have not sampled a body's phase since the data words were aligned,
+  and builds b and c can place the bodies alike altogether: on the tree before
+  they begin at the same places modulo 2,048 in all three programs below.
+- **64-byte starts can make things worse.** Classes of 9, 20 and 40 mixin
+  levels instantiated, each level's initializer the same code a fixed distance
+  on: with every optimized body at a multiple of 64 the tree before takes
+  113.5, 24.2 and 90.5 ms where it takes 77, 18.7 and 50 at multiples of 16;
+  the one stack 76.2, 20.0 and 49.1 against 81.9, 19.8 and 51.6.
+- **The distance between bodies does that, not their start.** Bodies of 1,990
+  bytes come to lie 2,048 apart. Free bytes after each body, no instruction
+  touched, make the chain of 9 take 112 to 116 ms at 2,048, 3,072 and 4,096
+  bytes on either tree, the chain of 20 24, 24 and 45, and the chain of 40
+  74 to 96 at the first two and 138 to 173 at 4,096, against 50. Rounding
+  starts to 64 makes such a distance likelier for bodies of one length, which
+  a chain of alike callees has; a policy that aligns starts has to be measured
+  on these three programs besides those below.
+- **One sensitivity was no matter of placement**: a jump right after an
+  initializer's call returned, over a store hardly run, cost the chain of 9
+  up to 9% at some places three bytes apart. With the store out of line it
+  takes 75.0 to 76.0 ms at sixteen places a byte apart.
+- The counters show no more mispredicted branches in the slow runs. The
+  return predictor, the frames' addresses and, for the chain of 9, the
+  instruction cache's sets are excluded; the branch target buffer, the
+  micro-op cache and a load predictor indexed by address are not.
+
 ### Proposal
 
-Decided with the user on 2026-12-06, four decisions; not built.
+Decided with the user on 2026-12-06, four decisions; not built. Scheduled by
+the user on 2026-12-25 for right after the branch `feature/standing-frames`,
+once that branch's code, which the policy places, is final. The design is
+amended first and put to the user: the four decisions align starts, and
+nothing in them keeps alike bodies from the distances measured above.
 
 1. **Processor-independent, at 64 bytes.** The policy aligns to the cache
    line, 64 bytes, on x64 and AArch64 alike, with no switch by vendor, model or

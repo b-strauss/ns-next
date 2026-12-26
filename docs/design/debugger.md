@@ -326,10 +326,11 @@ debugging API at the safepoint". What it and the later stages build on:
 - **The JIT** materializes every compiled frame of its stretch into the
   interpreter's frames at an exit (`r[vm.machine.observers-after-exit]`;
   `jit/materialize.rs`); a frame running
-  machine code is the interpreter's word for word at every interrupt
-  point, with one exception: a poll's exit in optimized code is light. It
+  machine code reads as the interpreter's word for word once an exit has
+  written it, with one exception: a poll's exit in optimized code is
+  light. It
   writes the inlined scopes' headers but defers making the blocks the copy
-  eliminated (`materialize::defer_the_poll_s_blocks`), and once the
+  eliminated (`materialize::defer_blocks`), and once the
   safepoint is served the frame goes back into its optimized code at the
   poll (`vm::after_safepoint`, `jit::resumed_at_poll`), restoring what the
   code past the poll reads from frame words or from the code's constants
@@ -428,6 +429,36 @@ breakpoint takes ("Exceptions"); at a stop an expression is evaluated in
 a stopped frame, and may write its variables ("Evaluation"), a variable
 is set, and a frame restarted or forced to return ("Writing a frame",
 "Restart frame and force return").
+
+### Every variable is kept
+
+A variable keeps its object only until its last read
+(`r[runtime.memory.variable-lifetime]`), and a debugger shows every
+variable of a frame. So `attach_debugger` switches the interpreter to
+keeping every variable to its method's end
+(`debugger/mod.rs`'s `keep_every_variable`,
+`Interpreter::keeps_every_variable`), as HotSpot does where a debugger may
+read them:
+
+- every trace, suspension and divorce asks for the leftovers alone
+  (`leftovers::Asked::Tainted`), and every body's kept answers are cleared;
+- every optimized copy is freed, since it was compiled to keep no word of a
+  dead variable, and a stopped frame of one goes on in baseline code; the
+  trace says so (`invalidated cause=debugger`). A copy compiled from then
+  on keeps every variable.
+
+It holds until the end of the run in which the debugger went, a detach
+included, since a block an evaluation made may still read a frame of that
+run; then the same happens the other way round. A stress mode never
+switches it on, the step and pause modes included, so their stops read
+frames with dropped variables. An evaluation the pause mode runs keeps every
+variable while it runs, since its block reads the stopped frame by reference
+and no body says so (`Heap::set_evaluation_runs`).
+
+A debugger attached in the middle of a run finds what collections before
+dropped: such a variable is not available. A frame that lacks an argument, a
+captured value or its indirection vector refuses a restart
+(`interpreter/unwind.rs`'s `can_start_again`), since the body would read it.
 
 ### The attachment and the remote
 
@@ -1075,14 +1106,14 @@ frame").
 
 The run's frames (`stack::frames`) are walked from the top activation
 through each sender down to the run's floor
-(`Heap::activation_position`): the activations below belong to the host's
+(`Heap::lies_above`): the activations below belong to the host's
 sends that started this run, which the stop does not show. Not every
 frame of the run is on the activation stack: a suspension
 (`Heap::suspend_activations`, which the suspend stress mode makes at the
 safepoints its schedule picks; [execution.md](execution.md),
 "Activations") moves every activation of the run into its frame object
 and resumes the top one, whose stack frame then returns to the suspended
-frame (`Heap::activation_suspended_sender`) rather than to the one below.
+frame (`ScopeCursor::sender`, `heap/walk.rs`) rather than to the one below.
 From the activation whose sender is suspended the walk goes on through the
 senders the suspended frames name (`Heap::frame_sender`) until one names
 none. That chain stays within the run: only the run's own safepoint
@@ -1200,7 +1231,12 @@ name, the body's own coming first -- each read where it lives:
   closure that hopped to it reads its creator by reference, whose creation
   marked it, which covers a frame an image decoded; otherwise the variable
   lives nowhere any more and has no value, shown as not available
-  (decision 10);
+  (decision 10). An image has no word for a register a return dropped and
+  writes `nil` for it, so a decoded frame's `nil` is shown as not available
+  too where its return would have dropped the register
+  (`leftovers::Asked::Returned`). That is wrong of one frame alone: one that
+  returned while a debugger had every variable kept and was written to an
+  image after, where the `nil` was the variable's value;
 - in a slot of an indirection vector, read through the register that
   holds it, its own frame's or one `hops` out; a vector variable read
   before its vector is made, a register still `nil`, reads `nil`, as
@@ -1258,15 +1294,14 @@ argument registers, and `register K` for each register past the frame's
 header registers (`HEADER_REGISTERS`) up to the body's `local_count`, the
 first scratch register. A scratch register is never shown (decision 13).
 A register of the frame's own the leftover analysis finds tainted before
-the frame's stored program counter (`CompiledCode::tainted_before`;
+the frame's stored program counter (`Heap::tainted_before`;
 `bytecode::leftovers`) is not read -- a named one is not available, a
 numbered one left out (`r[vm.activation.debugger-reads-no-dead-register]`)
--- as the collector's pre-pass nils it
-(`Heap::trace_stack`) and a suspension nils it in the frame object: such
-a word may be one a callee or a popped frame left, a stale handle, or a
-debug build's poison, whose read a debug build refuses. The analysis taints
-no register below `local_count` today, since a push
-fills them all; the check keeps the reader to it should that change.
+-- since such a word may be one a callee or a popped frame left, a stale
+handle. A register that holds `Word::DEAD_REGISTER` is not available
+either (`Heap::activation_held`, `Heap::frame_held`): a collection before
+the attachment dropped a variable past its last read
+("Every variable is kept" above).
 
 Reading changes nothing: no compiled mark is cleared, and every frame goes
 on as it would have, but the one the stop deoptimized, in baseline code.
@@ -1686,7 +1721,11 @@ stop, before the chain was kept it parsed a long module for each
 evaluation, nearly all of a stressed run's time.
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
-safepoint. Every golden and the corpus run under it, so reading a stopped
+safepoint. A stop that falls due where a collection is asked for reads the
+stack and evaluates nothing: an evaluation keeps every variable ("Every
+variable is kept"), and the collection would keep what it drops without the
+mode. Every
+golden and the corpus run under it, so reading a stopped
 stack and evaluating its top frame's variables are shown never to change
 a program's outcome nor to read a register the leftover analysis calls
 dead, which a debug build refuses -- a variable table that named a dead
@@ -3506,7 +3545,7 @@ so that only the frame the program goes on in is flooded, never one the
 unwind passes, which a deep recursion's unwind would otherwise patch, its
 machine code freed, at every frame. The report finds the popped frame as
 the one whose offset lies above the stack's top
-(`Heap::activation_lies_above_the_top`), since nothing is pushed between
+(`Heap::lies_above_the_top`), since nothing is pushed between
 the pop and the report, and every name the step knew it by becomes
 `Holder::Left`, which no activation is (`stepping::popped`) -- for a frame
 returning to a suspended sender before the sender is resumed, which may
@@ -4589,11 +4628,8 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   -- so the stack holds at most L + `DEPTH_RESERVE` + E counted
   activations, plus the reserve of an error signalled within the
   evaluation, and the frame bound of "The depth limit" grows by that
-  term. The native stack's need does not: the stop is a safepoint,
-  where no compiled frame holds a return address, so machine code
-  within the evaluation nests at most E + `DEPTH_RESERVE` frames above
-  its base, or as far as L and its reserve allow when the base lies far
-  below L. JDI and pdb give an evaluation no room beyond the program's
+  term. The native stack's need does not, since machine code's frames
+  take none of it. JDI and pdb give an evaluation no room beyond the program's
   limit; their limit's headroom, like ours, is for the error's handler.
 - **Hot conditions.** A breakpoint's condition and a logpoint's message
   are compiled once per breakpoint, body and slot and kept on the
@@ -4819,7 +4855,10 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   user asked them to.
 
 Open: [issue 177](../issues/0177-an-evaluation-abort-names-no-evaluation.md),
-an evaluation abort names no evaluation.
+an evaluation abort names no evaluation;
+[issue 447](../issues/0447-a-stored-evaluation-block-reads-an-inlined-temporary-after-its-end.md),
+a block an evaluation stores reads an inlined block's temporary after its
+end.
 
 ### Assigning a captured variable
 
@@ -5374,8 +5413,11 @@ refused leaves the program stopped where it was, nothing begun.
   it, and the registers it keeps are the arguments, the header and a
   block's copied values, while it nils the named temporaries between the
   copied values and `local_count`; the scratch registers are tainted at
-  index 0 anyway. A block's copied values stay (Primordial Soup's restart,
-  `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under the optimized
+  index 0 anyway. It is refused where a collection before the attachment
+  dropped one of those arguments or copied values, or the frame's vector
+  ("Every variable is kept"). A block's copied values stay (Primordial
+  Soup's restart, `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under
+  the optimized
   lowering a body with vector variables makes its indirection vector at
   index 0, outside every statement's range; a restart there would make a
   fresh vector, and blocks made in the first run would keep the old one

@@ -14,9 +14,8 @@ From [execution.md](../design/execution.md), "The deoptimization contract",
 "Observers": any other request for an inlined activation as an object runs after
 an exit, which writes it as an activation, and its frame goes on in baseline
 code -- the debugger, a stack trace, an activation mirror; every write to an
-activation, a restart and a forced return likewise. A leaf that reads its own
-frame inside an inlined scope reads the scope's activation as the interpreter's
-(`jit/materialize.rs`, `inlined_leaf_frame`).
+activation, a restart and a forced return likewise. No leaf reads an inlined
+scope's activation: each is handed its operands' values.
 
 ### Proposal
 
@@ -28,4 +27,4 @@ open to the debugger.
 
 - [execution.md](../design/execution.md), "The deoptimization contract",
   "Observers"
-- `jit/materialize.rs`, `inlined_leaf_frame`
+- `jit/materialize.rs`, `rebuild`, which writes an inlined scope's activation
