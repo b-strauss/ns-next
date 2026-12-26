@@ -12141,7 +12141,13 @@ Richards +1.0%, DeltaBlue +0.9%, `bench_while.ns` +2.0%, `bench_signal.ns`
 whose prologue lost three to four, ran between 8.8% faster
 (`bench_running_maximum.ns`) and 3.9% slower (`bench_recursion.ns`), the
 builds separated for the worse only on `bench_signal.ns` (+2.2%), whose
-cause was not looked for. It is no pointer: it survives the stack's
+cause was not looked for. A register stored in the eight-byte form as
+`255 - n`, as Strongtalk stores it, saves the loop one operation an access and
+still ran 25 programs 1.1% slower in the mean, so the form holds `n`
+(measured 2026-12-26;
+[issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md) has
+the figures and what a generated interpreter would gain by it). The base is no
+pointer: it survives the stack's
 reservation committing more and a move, which touches no register window,
 and so it sits in `FrameRegisters` across a safepoint. It
 carries the danger an `ActivationReference` does
