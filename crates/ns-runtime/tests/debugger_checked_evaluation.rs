@@ -1383,23 +1383,25 @@ fn a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone() {
 /// answers. The second of two such hovers in a row always begins so, the
 /// first's allocations in eden. The rest of the threshold is the room the
 /// hover's other allocations take: under the suspend stress mode, the
-/// frame objects of every activation it suspends at the safepoints its
-/// schedule picks, which under the reference lowering came to a third of
-/// the `Array`s' bytes.
+/// `Array` with the registers of every activation it suspends at the
+/// safepoints its schedule picks, made anew at each suspension, and the
+/// frame objects. They follow how often the loop turns, not how large its
+/// `Array`s are, so that few turns with large ones leave them the room: a
+/// quarter of the `Array`s' bytes under the reference lowering.
 #[cfg(debug_assertions)]
 // spec: vm.activation.evaluation-checked
 #[test]
 fn a_hover_refused_for_a_scavenge_is_run_again_once() {
-    let hover = "| sum | sum:: 0. 1 to: 72 do: [:each | sum:: sum + (Array new: 125) size]. sum";
+    let hover = "| sum | sum:: 0. 1 to: 36 do: [:each | sum:: sum + (Array new: 500) size]. sum";
     for lowering in LOWERINGS {
         let (mut interpreter, instance) =
-            module_instance(HOVERS, "hovers", lowering, Some(128 * 1024));
+            module_instance(HOVERS, "hovers", lowering, Some(256 * 1024));
         let ((first, second), _) = to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
             (evaluate(remote, hover, true), evaluate(remote, hover, true))
         });
         for answered in [first, second] {
             assert!(
-                matches!(&answered, Evaluation::Value(value) if value.label == "9000"),
+                matches!(&answered, Evaluation::Value(value) if value.label == "18000"),
                 "{lowering:?}: the hover answers, not {answered:?}"
             );
         }
