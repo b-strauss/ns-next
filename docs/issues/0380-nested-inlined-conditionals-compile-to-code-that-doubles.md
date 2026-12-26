@@ -116,7 +116,8 @@ tests of `compiler/shared_literals.rs`, which also compile each literal at every
 maker, over every golden, benchmark and shipped module, and compare.
 
 Built on the branch `feature/standing-frames`, as Task 19a of its plan, in
-`ace15da3`, `68e4b8b4`, `5475c981` and `dc5b4324`. The mechanism is described in
+`ace15da3`, `68e4b8b4`, `5475c981`, `dc5b4324` and `66db5812`. The mechanism is
+described in
 [execution.md](../design/execution.md), "Fallback blocks", and the bound in
 [compiler.md](../design/compiler.md), "Limits".
 
