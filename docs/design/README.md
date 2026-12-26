@@ -762,6 +762,10 @@ commit gate bounding them; a night the archives 6 (Linux), 9 (macOS) and
 all. Before the archive every stress job built the suite itself: on
 Windows about ten of a job's thirteen minutes.
 
+Linux on AArch64's commit gate took 23 minutes on PR #31 (2026-12-26),
+without a build cache, which only `master` saves: the suite's step 13, the
+plugin's 5.
+
 Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
 the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
 runs; [issue 446](../issues/0446-the-collect-stress-run-takes-far-longer-than-in-november.md),
