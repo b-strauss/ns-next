@@ -3517,7 +3517,8 @@ program counter, its receiver, its class and the object and closure its code
 reads, and at the stop itself every other word that holds a tagged value live
 past it. A word no frame of the stretch needs names no object that anything
 reads afterwards: a build with debug assertions writes a word there that names
-none. Code takes no `Float64`'s shadow past a frame node from a register that
+none, but where the register stands for a block the code never made, whose word
+holds `nil`. Code takes no `Float64`'s shadow past a frame node from a register that
 only a block reads by reference where another register the frame needs holds the
 value. Every body a frame stands in, the stopped one and unlinked ones included,
 stays where it is through the collection, and what its frames name by number --

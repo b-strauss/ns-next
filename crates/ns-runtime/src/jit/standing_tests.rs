@@ -399,36 +399,182 @@ crate::for_each_lowering! {
     // spec: runtime.memory.variable-lifetime
     // spec: vm.activation.dead-registers-nilled
     fn a_dead_slot_keeps_nothing_alive(lowering) {
-        for optimizes in [false, true] {
-            let mut subject = Subject::new(A_DEAD_SLOT, lowering, optimizes);
-            subject.warm("run:", 100, 9);
-            let ran = subject.send("run:", 100);
-            assert_eq!(ran.answer, 9);
-            if a_stress_mode_is_on() || lowering == Lowering::Reference {
-                continue;
-            }
-            let tier = if optimizes {
-                Tier::Optimized
-            } else {
-                Tier::Baseline
-            };
-            assert!(ran.stood_in(&mut subject, "caller:", tier) >= 3);
-        }
+        assert_a_dead_slot_keeps_nothing_alive(lowering, false);
     }
 }
+
+crate::for_each_lowering! {
+    /// So it does where optimized code left it in the frame: the map of the
+    /// call names it no more, and the word is not written either.
+    // spec: vm.machine.standing-frames
+    // spec: runtime.memory.variable-lifetime
+    fn a_dead_slot_of_optimized_code_keeps_nothing_alive(lowering) {
+        assert_a_dead_slot_keeps_nothing_alive(lowering, true);
+    }
+}
+
+fn assert_a_dead_slot_keeps_nothing_alive(lowering: Lowering, optimizes: bool) {
+    let mut subject = Subject::new(A_DEAD_SLOT, lowering, optimizes);
+    subject.warm("run:", 100, 9);
+    let ran = subject.send("run:", 100);
+    assert_eq!(ran.answer, 9);
+    if a_stress_mode_is_on() || lowering == Lowering::Reference {
+        return;
+    }
+    let tier = if optimizes {
+        Tier::Optimized
+    } else {
+        Tier::Baseline
+    };
+    assert!(ran.stood_in(&mut subject, "caller:", tier) >= 3);
+}
+
+/// A loop that asks for a full collection at each of its polls once `size`
+/// is large, where it holds a block that optimized code never makes, and
+/// nothing names the block's body but the copy that runs.
+const AN_UNMADE_BLOCK: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      public run: size = (
+        | index ::= 0. sum ::= 0. step = 2. add last |
+        add:: [:value | value + step].
+        [index < 30] whileTrue: [
+          last:: Array new: size.
+          sum:: add value: sum.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
 
 crate::for_each_lowering! {
     /// The blocks a frame leaves unmade at a poll are of the bodies they
     /// were, though the safepoint frees the copy that named those by their
     /// ids and then reclaims what nothing names: a block made afterwards by
-    /// its id alone ran the body that was given the id next.
+    /// its id was of whatever body had been given the id, or of none.
     // spec: vm.machine.code-ids-kept-with-code
     // spec: vm.machine.back-into-optimized-code
     fn a_block_left_unmade_at_a_poll_keeps_its_body(lowering) {
-        let mut subject = Subject::new(A_DEAD_SLOT, lowering, true);
-        subject.interpreter.set_invalidate_stress(true);
-        for _ in 0..200 {
-            assert_eq!(subject.send("run:", 100).answer, 9);
+        let mut subject = Subject::new(AN_UNMADE_BLOCK, lowering, true);
+        // Of a size the leaf makes, as the run's is: optimized code makes a
+        // smaller one itself, and traps where it is larger.
+        subject.warm("run:", 300, 60);
+        subject.interpreter.set_every_safepoint_exits(true);
+        subject.interpreter.enter(|mutator| mutator.jit.copies_freed_at_safepoints = true);
+        let ran = subject.send("run:", 400_000);
+        assert_eq!(ran.answer, 60);
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        let (before, after) = (ran.before, ran.after);
+        assert!(after.invalidated_copies > before.invalidated_copies, "{after:?}");
+        let made = after.materialized_blocks - before.materialized_blocks;
+        assert!(made > 0, "the block was made where the copy was gone: {after:?}");
+    }
+}
+
+/// `two:` sends a block that is never made on into the loop of `do:`, which
+/// the copy inlines with it, and `nested:` one that would copy another:
+/// optimized code reads the words of both again past each allocation.
+const UNMADE_BLOCKS: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      public two: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + ({index. 7} inject: 0 into: [:left :right |
+            (left + right) + (Array new: 5) size]).
+        ].
+        ^sum
+      )
+
+      public nested: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          | adder twice |
+          adder:: [:value | value + index].
+          twice:: [:value | adder value: (adder value: value)].
+          sum:: sum + ({index. 7} inject: 0 into: [:left :right |
+            (twice value: left + right) + (Array new: 5) size]).
+          {1. 2} do: [:each | sum:: sum + (twice value: each) + (Array new: 3) size].
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// What `two:` answers.
+fn sum_of_two(count: i64) -> i64 {
+    (1..=count).map(|index| index + 7 + 10).sum()
+}
+
+/// What `nested:` answers.
+fn sum_of_nested(count: i64) -> i64 {
+    (1..=count)
+        .map(|index| {
+            let injected = (index + 2 * index + 5) + 7 + 2 * index + 5;
+            injected + (1 + 2 * index + 3) + (2 + 2 * index + 3)
+        })
+        .sum()
+}
+
+crate::for_each_lowering! {
+    /// The word that stands for a block the code never made is read again
+    /// after a collection the frame stood through, though no map calls it
+    /// tagged: it holds `nil` before and after.
+    // spec: vm.machine.standing-frames
+    fn a_block_never_made_is_handed_on_past_a_collection(lowering) {
+        let mut subject = Subject::new(UNMADE_BLOCKS, lowering, true);
+        subject.warm("two:", 40, sum_of_two(40));
+        subject.warm("nested:", 40, sum_of_nested(40));
+        subject.interpreter.set_scavenge_threshold(16 * 1024);
+        for (selector, expected) in [("two:", sum_of_two(2_000)), ("nested:", sum_of_nested(2_000))] {
+            let ran = subject.send(selector, 2_000);
+            assert_eq!(ran.answer, expected, "{selector}");
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let held = ran.stood.iter().flatten().any(|frame| {
+                frame.point.as_ref().is_some_and(|point| {
+                    point.scopes.iter().any(|scope| {
+                        scope
+                            .registers
+                            .iter()
+                            .any(|(_, place)| matches!(place, DescribedPlace::Virtual(_)))
+                    })
+                })
+            });
+            assert!(held, "a frame stood holding a block it never made: {selector}");
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// Every body compiled at its first entry and optimized as soon as it
+    /// has feedback answers the same where a stress mode collects or moves
+    /// at the safepoints its frames stand through: the modes the gates set
+    /// one at a time, set together.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.standing-registers-traced
+    fn optimized_code_answers_alike_under_each_collecting_mode(lowering) {
+        let modes: [fn(&mut Interpreter); 3] = [
+            |interpreter| interpreter.set_stress_scavenge(true),
+            |interpreter| interpreter.set_stress_moves(true),
+            |interpreter| interpreter.set_stress_collect(true),
+        ];
+        for set in modes {
+            for (source, selector, count, expected) in [
+                (UNMADE_BLOCKS, "two:", 100, sum_of_two(100)),
+                (UNMADE_BLOCKS, "nested:", 100, sum_of_nested(100)),
+                (A_CALLER, "run:", 100, 93),
+                (A_DEAD_SLOT, "run:", 100, 9),
+            ] {
+                let mut subject = Subject::new(source, lowering, true);
+                subject.interpreter.set_optimize_stress(true);
+                set(&mut subject.interpreter);
+                for _ in 0..6 {
+                    assert_eq!(subject.send(selector, count).answer, expected, "{selector}");
+                }
+            }
         }
     }
 }

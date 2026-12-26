@@ -2056,6 +2056,11 @@ pub(crate) struct JitState {
     /// for a test (`standing::stands`).
     #[cfg(ns_jit)]
     pub(crate) every_safepoint_exits: bool,
+    /// Whether a test has every safepoint of the run loop free every
+    /// optimized copy before it collects, as the invalidate stress mode's
+    /// rounds do.
+    #[cfg(all(test, ns_jit))]
+    pub(crate) copies_freed_at_safepoints: bool,
     /// What the exit that ends the stretch of machine code has left to do
     /// (`settle_after_exit`): the arming its entry frame withheld, noted by
     /// the budget leaf, and the frames of optimized code a collection's
@@ -2612,6 +2617,8 @@ impl JitState {
             standing: None,
             #[cfg(ns_jit)]
             every_safepoint_exits: false,
+            #[cfg(all(test, ns_jit))]
+            copies_freed_at_safepoints: false,
             #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
@@ -3967,6 +3974,8 @@ impl JitState {
             standing: None,
             #[cfg(ns_jit)]
             every_safepoint_exits: false,
+            #[cfg(all(test, ns_jit))]
+            copies_freed_at_safepoints: false,
             #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
@@ -11796,6 +11805,10 @@ pub(crate) fn invalidate_all_optimized(mutator: &mut Mutator<'_>, cause: Invalid
 /// outside the mode, or before the countdown is spent.
 #[cfg(ns_jit)]
 pub(crate) fn invalidate_optimized_for_stress(mutator: &mut Mutator<'_>) {
+    #[cfg(test)]
+    if mutator.jit.copies_freed_at_safepoints {
+        invalidate_all_optimized(mutator, InvalidationCause::Stress);
+    }
     if !mutator.jit.invalidate_stress() || !mutator.jit.invalidation_due_for_stress() {
         return;
     }

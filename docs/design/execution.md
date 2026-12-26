@@ -16631,6 +16631,13 @@ an optimized frame is stale after the collection and read by nobody:
 every other. A debug build writes the dead word into each of them, so that code
 which reads one all the same finds no handle.
 
+The word of a register that stands for a block the code never made is the one
+that is unlisted and still read. The description names the block there and no
+tagged word, and the code hands the value on to a scope it inlined. It is `nil`
+on every way to the point (`Node::EliminatedBlock`), so that it names no object
+a collection could move. The debug build leaves it as it is and checks that it
+is `nil`.
+
 **What the collector reads.** `Heap::trace_stack` begins with the marked words
 and the saved registers (`trace_standing`) and goes on below the entry with the
 interpreter's frames. The return addresses are no part of either

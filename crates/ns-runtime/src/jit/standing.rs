@@ -27,6 +27,8 @@ use crate::interpreter::{FeedbackBase, Mutator};
 use super::macro_assembler::{Abi, Roles};
 use super::materialize::return_address_of;
 use super::optimizing::description::NotedWord;
+#[cfg(debug_assertions)]
+use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
 use super::stubs::{BlockWord, ExitKind, REFUSED_AT_THE_BOUND, SavedRegisters};
 use super::{BodyIndex, Called, OptimizedMetadata, Resumption};
 use ns_memory::CodeOffset;
@@ -764,7 +766,11 @@ fn mark_needed(
 /// optimized code that holds a tagged word at times and that no map lists
 /// here, so that code which reads one all the same finds no stale handle:
 /// everything before the raw area but the words of a header that are none,
-/// and the words of the callee.
+/// the words of the callee, and those of a block the code did not make. Such
+/// a word is described as the block and not as tagged, and the code may go on
+/// reading it, to hand the block on to a scope it inlined: it holds `nil`,
+/// which names no object, on every way there (`Node::EliminatedBlock`), which
+/// is checked here, so that no collection has to know it.
 #[cfg(debug_assertions)]
 fn poison(mutator: &mut Mutator<'_>, standing: &StandingFrames, frame: &Frame) {
     let body = &mutator.jit.bodies[frame.body as usize];
@@ -796,6 +802,14 @@ fn poison(mutator: &mut Mutator<'_>, standing: &StandingFrames, frame: &Frame) {
                 .map(u32::from),
         );
     }
+    for number in unmade_words(&copy, &point) {
+        assert_eq!(
+            mutator.heap.walked_word(frame.registers.register(number)),
+            crate::heap::Immediate::NIL.bits(),
+            "internal: the word of a block that was not made holds nil"
+        );
+        kept.push(number);
+    }
     kept.sort_unstable();
     let end = frame
         .callee_from
@@ -806,6 +820,30 @@ fn poison(mutator: &mut Mutator<'_>, standing: &StandingFrames, frame: &Frame) {
             mutator.heap.drop_standing_word(position);
         }
     }
+}
+
+/// The registers of the frame that stand at `point` for a block the code has
+/// not made, those among them a block of its scope would copy.
+#[cfg(debug_assertions)]
+fn unmade_words(copy: &OptimizedMetadata, point: &Point) -> Vec<u32> {
+    let mut words = Vec::new();
+    let mut add = |scope: u16, places: &[(u16, DescribedPlace)]| {
+        let offset = copy.inlined_scope(scope).map_or(0, |scope| scope.offset);
+        let unmade = places
+            .iter()
+            .filter(|(_, place)| matches!(place, DescribedPlace::Virtual(_)));
+        words.extend(unmade.map(|(register, _)| u32::from(offset + register)));
+    };
+    for scope in &point.scopes {
+        add(scope.scope, &scope.registers);
+        if let Some(retained) = &scope.retained {
+            add(scope.scope, &retained.registers);
+        }
+    }
+    for VirtualObject::Block { home, copied, .. } in &point.objects {
+        add(*home, copied);
+    }
+    words
 }
 
 /// Adds what the frames that stand name by number to the roots a full
