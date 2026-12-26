@@ -301,7 +301,7 @@ pub(crate) mod steps {
 
 /// Counts `count` steps of the lowering in a test build (`steps`).
 #[inline(always)]
-fn take_steps(count: usize) {
+pub(super) fn take_steps(count: usize) {
     #[cfg(test)]
     steps::take(count);
     #[cfg(not(test))]

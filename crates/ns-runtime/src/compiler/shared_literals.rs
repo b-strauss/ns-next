@@ -121,6 +121,14 @@ mod tests {
     /// The first method of the module class of `source` compiled with the
     /// debugger's tables, those tables, and the steps that took.
     fn compiled(source: &str) -> (Rc<CompiledCode>, MetadataCollector, u64) {
+        compiled_with(source, crate::Lowering::Optimized)
+    }
+
+    /// `compiled` through `lowering`.
+    fn compiled_with(
+        source: &str,
+        lowering: crate::Lowering,
+    ) -> (Rc<CompiledCode>, MetadataCollector, u64) {
         let module = ns_syntax::parse(source).expect("parse");
         let origin = crate::SourceOrigin::File("t.ns".into());
         let Ok(resolved) = crate::resolve(module, Rc::from(source), origin) else {
@@ -135,12 +143,7 @@ mod tests {
             .expect("a method");
         let collector = MetadataCollector::new();
         let (steps, code) = steps::during(|| {
-            crate::compiler::compile_method(
-                method,
-                &resolved.bindings,
-                crate::Lowering::Optimized,
-                Some(&collector),
-            )
+            crate::compiler::compile_method(method, &resolved.bindings, lowering, Some(&collector))
         });
         (Rc::new(code), collector, steps)
     }
@@ -214,6 +217,37 @@ mod tests {
         }
     }
 
+    /// A body printed for a failed assertion prints each body it makes once
+    /// and names it wherever another makes it again: four times as long for
+    /// twice the levels, as the instructions are, where a print a maker
+    /// doubles with each conditional.
+    #[test]
+    fn a_body_printed_prints_a_shared_one_once() {
+        let printed = |levels: usize| {
+            let (code, ..) = compiled(&nested_conditionals(levels));
+            let text = format!("{code:?}");
+            assert_eq!(
+                text.matches("CompiledCode {").count(),
+                1 + 2 * levels,
+                "each body once"
+            );
+            assert!(text.contains("CompiledCode printed above ("));
+            assert_eq!(format!("{code:?}"), text, "a print leaves nothing behind");
+            eprintln!("{levels} levels: {} characters", text.len());
+            text.len()
+        };
+        let (once, twice) = (printed(3), printed(6));
+        assert!(
+            twice <= once * 4 + once / 4,
+            "{once} characters at 3 levels, {twice} at 6"
+        );
+        let (once, twice) = (printed(15), printed(30));
+        assert!(
+            twice <= once * 4 + once / 4,
+            "{once} characters at 15 levels, {twice} at 30"
+        );
+    }
+
     /// What a block past a limit lowered before it passed it goes with it:
     /// the call sites' numbers, and the literals that carry them with the
     /// debugger's tables of theirs, whether the inline copy of a
@@ -265,31 +299,40 @@ mod tests {
 
     /// A method of `count` variables and as many conditionals, each of whose
     /// arms makes a block that reads one variable: twice as many take twice
-    /// the steps, so that no literal pays for the variables it does not
-    /// name -- not in the layouts around it, nor in the names a stop shows.
+    /// the steps, under either lowering, so that no literal pays for the
+    /// variables it does not name -- not in the layouts around it, nor in
+    /// the names a stop shows.
     // spec: vm.compiler.fallback-closure-by-reference
     #[test]
     fn many_literals_and_many_variables_compile_in_linear_steps() {
-        let grown = |count: usize| {
-            let variables: String = (0..count)
-                .map(|index| format!("v{index} ::= 1. "))
-                .collect();
-            let statements: String = (0..count)
-                .map(|index| format!("a ifTrue: [ a keep: [ v{index} ] ].\n    "))
-                .collect();
-            let source = format!(
-                "class X = Object new () (\n  run: a = (\n    | {variables}|\n    {statements}^a\n  )\n) : ()\n"
+        for lowering in [crate::Lowering::Optimized, crate::Lowering::Reference] {
+            let grown = |count: usize| {
+                let variables: String = (0..count)
+                    .map(|index| format!("v{index} ::= 1. "))
+                    .collect();
+                let statements: String = (0..count)
+                    .map(|index| format!("a ifTrue: [ a keep: [ v{index} ] ].\n    "))
+                    .collect();
+                let source = format!(
+                    "class X = Object new () (\n  run: a = (\n    | {variables}|\n    {statements}^a\n  )\n) : ()\n"
+                );
+                let (code, collector, steps) = compiled_with(&source, lowering);
+                let bodies = bodies(&code);
+                assert_eq!(bodies.len(), 1 + 2 * count);
+                // Listed when asked for, `a` and every variable are there.
+                let innermost = collector.take(bodies.last().expect("a body"));
+                let names = innermost.expect("its tables").enclosing.list().len();
+                assert_eq!(names, 1 + count);
+                eprintln!("{lowering:?}, {count} literals and variables: {steps} steps");
+                steps
+            };
+            let (once, twice) = (grown(200), grown(400));
+            assert!(once >= 200, "{lowering:?} counts its steps");
+            assert!(
+                twice <= once * 2 + once / 10,
+                "{lowering:?}: {once} steps at 200, {twice} at 400"
             );
-            let (code, _, steps) = compiled(&source);
-            assert_eq!(bodies(&code).len(), 1 + 2 * count);
-            eprintln!("{count} literals and variables: {steps} steps");
-            steps
-        };
-        let (once, twice) = (grown(200), grown(400));
-        assert!(
-            twice <= once * 2 + once / 10,
-            "{once} steps at 200, {twice} at 400"
-        );
+        }
     }
 
     /// Whatever body makes a literal -- the frame that inlines the

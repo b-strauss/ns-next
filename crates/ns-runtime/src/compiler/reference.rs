@@ -273,6 +273,78 @@ enum FrameAccess {
     Vector { depth: u16, index: u16, slot: u16 },
 }
 
+/// A body around the one being lowered: what a local of it is reached and
+/// named by there.
+#[derive(Clone)]
+struct EnclosingBody {
+    /// Maps the resolver index of a local onto the register it sits in
+    /// (`register_of_local`).
+    argument_count: u16,
+    /// Its own variables by resolver index, the list every block in it
+    /// shares; empty when no metadata is collected.
+    names: Rc<[DeclaredVariable]>,
+}
+
+/// The register the local at resolver index `index` of a body of
+/// `argument_count` arguments sits in: a parameter's is its index, a
+/// temporary's is past the header's numbers.
+fn register_of_local(argument_count: u16, index: u16) -> u16 {
+    if index < argument_count {
+        index
+    } else {
+        index.checked_add(HEADER_REGISTERS).expect(
+            "internal: a local's register past u16::MAX in a body whose locals were checked",
+        )
+    }
+}
+
+/// The variables a block's body sees in the bodies around it, those bodies
+/// outermost first, listed when the debugger asks for them: every block
+/// sees every variable around it, so a list a block would grow with the
+/// literals times the variables.
+#[derive(Clone)]
+pub(crate) struct ByReferenceVariables(Rc<[EnclosingBody]>);
+
+impl ByReferenceVariables {
+    /// The variables of each enclosing body, outward. Nothing is copied
+    /// into a closure, so every one is read through the captured frames, in
+    /// the register its declaring body keeps it in
+    /// (`docs/design/debugger.md`, decision 10).
+    pub(crate) fn list(&self) -> Vec<VariableEntry> {
+        self.0
+            .iter()
+            .rev()
+            .enumerate()
+            .flat_map(|(offset, body)| {
+                // One per enclosing body, and the parser bounds the nesting
+                // far below `u16::MAX`.
+                let depth = u16::try_from(offset + 1)
+                    .expect("internal: more block nesting than the parser admits");
+                super::lower::take_steps(body.names.len());
+                body.names
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, declared)| VariableEntry {
+                        name: declared.name,
+                        assignable: declared.assignable,
+                        depth,
+                        place: VariablePlace::Outer {
+                            hops: depth,
+                            register: register_of_local(
+                                body.argument_count,
+                                super::local_index(index),
+                            ),
+                        },
+                        copied_by: Box::new([]),
+                        scope: None,
+                        block: None,
+                        once: false,
+                    })
+            })
+            .collect()
+    }
+}
+
 /// One body being lowered: a method, a block, an initializer or a
 /// superclass-clause body.
 struct Body<'a> {
@@ -286,10 +358,8 @@ struct Body<'a> {
     /// register from here on is written by exactly one instruction.
     first_scratch: u16,
     next_register: u16,
-    /// The argument count of every body this one is nested in, outermost
-    /// first: what maps an outer local's resolver index onto the register
-    /// it sits in, in the frame that declares it.
-    enclosing_argument_counts: Vec<u16>,
+    /// Every body this one is nested in, outermost first.
+    enclosing: Rc<[EnclosingBody]>,
     /// The limit the body passed, if any: more registers than a `u16`
     /// numbers, more than `ARGUMENT_LIMIT` arguments taken or sent, more
     /// than `INSTRUCTION_LIMIT` instructions (`docs/design/compiler.md`,
@@ -306,10 +376,6 @@ struct Body<'a> {
     /// `lower.rs`'s `Lowerer` does; no instruction depends on it.
     collector: Option<&'a MetadataCollector>,
     collected: Option<Collected>,
-    /// The variables of every body this one is nested in, outermost
-    /// first, parallel to `enclosing_argument_counts`; empty when no
-    /// metadata is collected.
-    enclosing_variable_names: Vec<Rc<[DeclaredVariable]>>,
     /// Where the stopped frame keeps each variable an evaluated expression
     /// names (`Binding::FrameVariable`), for the expression's body and every
     /// block in it; `None` outside an evaluation (`super::evaluation`).
@@ -381,13 +447,12 @@ impl<'a> Body<'a> {
             argument_count: super::saturated_count(argument_count),
             first_scratch,
             next_register: first_scratch,
-            enclosing_argument_counts: Vec::new(),
+            enclosing: Rc::from([]),
             too_large,
             code: CodeBuilder::new(),
             statement_program_counter: Vec::new(),
             collector,
             collected,
-            enclosing_variable_names: Vec::new(),
             frame_variables: None,
         }
     }
@@ -398,15 +463,9 @@ impl<'a> Body<'a> {
     fn local_register(&self, depth: u16, index: u16) -> u16 {
         let argument_count = match usize::from(depth) {
             0 => self.argument_count,
-            depth => self.enclosing_argument_counts[self.enclosing_argument_counts.len() - depth],
+            depth => self.enclosing[self.enclosing.len() - depth].argument_count,
         };
-        if index < argument_count {
-            index
-        } else {
-            index.checked_add(HEADER_REGISTERS).expect(
-                "internal: a local's register past u16::MAX in a body whose locals were checked",
-            )
-        }
+        register_of_local(argument_count, index)
     }
 
     /// A register nothing has written yet. Checked in every build rather than
@@ -453,7 +512,7 @@ impl<'a> Body<'a> {
             .frame_variables
             .as_ref()
             .expect("internal: a frame variable outside an evaluation");
-        let to_stopped = u16::try_from(self.enclosing_argument_counts.len() + 1)
+        let to_stopped = u16::try_from(self.enclosing.len() + 1)
             .expect("internal: more block nesting than the parser admits");
         let further = |hops: u16| {
             to_stopped
@@ -735,6 +794,7 @@ impl<'a> Body<'a> {
     /// Every expression's value is written by one instruction of its own,
     /// so it can be produced in any register: answers `into` when given.
     fn value_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
+        super::lower::take_steps(1);
         match &expression.kind {
             ExpressionKind::Literal(literal) => self.literal(lower_literal(literal), into),
             ExpressionKind::Interpolation(interpolation) => self.interpolation(interpolation, into),
@@ -1339,13 +1399,19 @@ impl<'a> Body<'a> {
             self.bindings,
             collecting,
         );
-        inner.enclosing_argument_counts = self.enclosing_argument_counts.clone();
-        inner.enclosing_argument_counts.push(self.argument_count);
+        inner.enclosing = self
+            .enclosing
+            .iter()
+            .cloned()
+            .chain(std::iter::once(EnclosingBody {
+                argument_count: self.argument_count,
+                names: self
+                    .collected
+                    .as_ref()
+                    .map_or_else(|| Rc::from([]), |collected| Rc::clone(&collected.names)),
+            }))
+            .collect();
         inner.frame_variables = self.frame_variables.clone();
-        if let Some(collected) = &self.collected {
-            inner.enclosing_variable_names = self.enclosing_variable_names.clone();
-            inner.enclosing_variable_names.push(collected.names.clone());
-        }
         inner.local_initializers(&block.body.temporaries);
         inner.statements_and_end(&block.body.statements);
         let code = inner.finish(block.span);
@@ -1461,6 +1527,7 @@ impl<'a> Body<'a> {
 
     /// This body's own variables, for the debugger's metadata.
     fn collected_variables(&self, names: &[DeclaredVariable]) -> Vec<VariableEntry> {
+        super::lower::take_steps(names.len());
         let own = names
             .iter()
             .enumerate()
@@ -1477,42 +1544,6 @@ impl<'a> Body<'a> {
         own.collect()
     }
 
-    /// The variables of each enclosing body, outward. Nothing is copied
-    /// into a closure, so every one is read through the
-    /// captured frames, in the register its declaring body keeps it in
-    /// (`docs/design/debugger.md`, decision 10).
-    fn enclosing_variables(&self) -> EnclosingVariables {
-        let listed = self
-            .enclosing_variable_names
-            .iter()
-            .rev()
-            .enumerate()
-            .flat_map(|(offset, names)| {
-                // One per enclosing body, and the parser bounds the nesting
-                // far below `u16::MAX`.
-                let depth = u16::try_from(offset + 1)
-                    .expect("internal: more block nesting than the parser admits");
-                names
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, declared)| VariableEntry {
-                        name: declared.name,
-                        assignable: declared.assignable,
-                        depth,
-                        place: VariablePlace::Outer {
-                            hops: depth,
-                            register: self.local_register(depth, super::local_index(index)),
-                        },
-                        copied_by: Box::new([]),
-                        scope: None,
-                        block: None,
-                        once: false,
-                    })
-            })
-            .collect();
-        EnclosingVariables::Listed(listed)
-    }
-
     /// Answers the body, and records its debugger metadata when it is
     /// collected. A body past a limit has none (`Lowerer::finish`).
     fn finish(mut self, source: Span) -> CompiledCode {
@@ -1527,7 +1558,9 @@ impl<'a> Body<'a> {
         let metadata = self.collected.take().map(|collected| BodyMetadata {
             source,
             variables: self.collected_variables(&collected.names).into(),
-            enclosing: self.enclosing_variables(),
+            enclosing: EnclosingVariables::ByReference(ByReferenceVariables(Rc::clone(
+                &self.enclosing,
+            ))),
             statements: collected.statements.into(),
             sends: collected.sends.into(),
             block_sends: collected.block_sends.into(),

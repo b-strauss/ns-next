@@ -27,6 +27,9 @@ thread_local! {
     /// How many ranges and registers this thread compared to find one among
     /// many (`super::holds`, `super::ranges_without`).
     pub(crate) static COMPARED: Cell<u64> = const { Cell::new(0) };
+    /// How many instructions of blocks this thread read to find what they
+    /// name (`super::named_by_blocks`).
+    pub(crate) static BLOCKS_READ: Cell<usize> = const { Cell::new(0) };
 }
 
 /// `super::tainted_at` without a limit.
@@ -2796,6 +2799,66 @@ fn a_block_shared_thirty_times_over_is_read_once() {
     assert_eq!(dead_at(&body, false, 17), vec![0, 1, 2, 3]);
     assert_eq!(dead_at(&body, true, 16), Vec::<usize>::new());
     assert_eq!(dead_at(&body, true, 17), vec![0, 1, 2, 3]);
+}
+
+/// A method that sends its first temporary once and then runs `and:` and
+/// `or:` nested in each other `levels` times (issue 380's program).
+fn read_before_nested_conditionals(levels: usize) -> CompiledCode {
+    let mut nested = String::from("1");
+    for _ in 0..levels {
+        nested = format!("a and: [(b g: a) or: [{nested}]]");
+    }
+    compile_first_method(
+        &format!(
+            "class X = Object new () (\n  run: a with: b = (\n    | early |\n    early:: a g: b.\n    b g: early.\n    ^{nested}\n  )\n) : ()\n"
+        ),
+        Lowering::Optimized,
+    )
+}
+
+/// What the blocks of a body name is found by reading each of them once a
+/// level, however many of the blocks around it make it: twice the levels
+/// are twice the bodies, each twice as long.
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn nested_blocks_are_read_once_for_what_they_name() {
+    let read = |levels: usize| {
+        let code = Rc::new(read_before_nested_conditionals(levels));
+        let mut bodies = Vec::new();
+        collect(&code, &mut bodies);
+        bodies.pop();
+        let instructions: usize = bodies.iter().map(|body| body.instruction_count()).sum();
+        let before = BLOCKS_READ.get();
+        super::named_by_blocks(&code, &code.instructions());
+        let read = BLOCKS_READ.get() - before;
+        eprintln!("{levels} levels: {read} instructions read of {instructions}");
+        // The innermost block names nothing and is not read.
+        assert!(read <= instructions, "{read} read of {instructions}");
+        assert!(read > instructions - 10, "{read} read of {instructions}");
+        read
+    };
+    let (once, twice) = (read(20), read(40));
+    assert!(twice <= once * 4 + once / 4, "{once} at 20, {twice} at 40");
+}
+
+/// A variable past its last read is dead at every closure made after it,
+/// however deep the conditionals that make them nest.
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_variable_is_dead_past_its_last_read_before_sixty_nested_conditionals() {
+    let code = read_before_nested_conditionals(60);
+    let early = first_named(code.argument_count);
+    let dead: BTreeSet<usize> = dead_at(&code, false, early).into_iter().collect();
+    let instructions = code.instructions();
+    let last_read = instructions
+        .iter()
+        .rposition(|instruction| registers_read(instruction).any(|read| read == early))
+        .expect("`early` is read");
+    let reached = reached_instructions(&instructions);
+    let kept: Vec<usize> = (last_read + 1..instructions.len())
+        .filter(|index| reached[*index] && !dead.contains(index))
+        .collect();
+    assert_eq!(kept, Vec::<usize>::new(), "kept past {last_read}");
 }
 
 #[test]

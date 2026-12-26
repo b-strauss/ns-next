@@ -1358,6 +1358,15 @@ restarted it (`stack::shown_variables`) --, and, for a factory, the header's fac
 stop stands (`header_pattern`). Every span is in the module's current text (decision
 11).
 
+A block sees every variable around it, so a list a block would grow with the
+literals times the variables. The metadata keeps instead what each lowering
+knew of the bodies around it, their lists of names shared by every block in
+them, and lists the enclosing variables when a stop asks
+(`EnclosingVariables`): the optimized lowering's by its layouts
+(`lower::VisibleVariables`), the reference lowering's by its own rule, every
+variable by reference (`reference::ByReferenceVariables`), so that the two
+share the lists and neither the other's judgement.
+
 - **Both lowerers collect.** The reference lowering is an independent
   module, not a mode ([compiler.md](compiler.md), "The reference
   lowering"), so both lowerers collect. Every entry point of

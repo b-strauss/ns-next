@@ -572,7 +572,7 @@ pub(crate) enum EvaluationPart {
     Block,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CompiledCode {
     pub kind: CodeKind,
     /// The instructions, stored only in their eight-byte encoding
@@ -1139,6 +1139,96 @@ impl CompiledCode {
 
     pub(crate) fn body_mut(&mut self) -> &mut EncodedBody {
         &mut self.body
+    }
+}
+
+thread_local! {
+    /// The bodies the print under way on this thread has printed, by their
+    /// addresses, which its borrow of the outermost keeps; `None` while
+    /// none is under way.
+    static PRINTED: std::cell::RefCell<Option<std::collections::HashSet<usize>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The print of the outermost body: once it ends, however it ends, the next
+/// one prints every body again.
+struct OutermostPrint;
+
+impl Drop for OutermostPrint {
+    fn drop(&mut self) {
+        PRINTED.set(None);
+    }
+}
+
+/// Every field, a body made in several others printed where the first makes
+/// it and named by its source at the rest (`disassemble` does the same): the
+/// ways from a body to one inside it may be exponentially many, and a failed
+/// assertion prints both its sides.
+impl std::fmt::Debug for CompiledCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let address = std::ptr::from_ref(self).addr();
+        let (outermost, first) = PRINTED.with_borrow_mut(|printed| {
+            let outermost = printed.is_none();
+            (
+                outermost.then(|| OutermostPrint),
+                printed.get_or_insert_default().insert(address),
+            )
+        });
+        if !first {
+            return write!(formatter, "CompiledCode printed above ({:?})", self.source);
+        }
+        let CompiledCode {
+            kind,
+            stands_in,
+            body,
+            argument_count,
+            register_count,
+            statement_program_counter,
+            family_size,
+            copied_count,
+            local_count,
+            outer_reach,
+            addresses_own_slots,
+            unwind_marker,
+            is_kernel_does_not_understand,
+            inlined_lifetimes,
+            source,
+            code_id_cache,
+            literal_base_cache,
+            register_sets,
+            declaration_code,
+            evaluation,
+            jit,
+        } = self;
+        let written = formatter
+            .debug_struct("CompiledCode")
+            .field("kind", kind)
+            .field("stands_in", stands_in)
+            .field("body", body)
+            .field("argument_count", argument_count)
+            .field("register_count", register_count)
+            .field("statement_program_counter", statement_program_counter)
+            .field("family_size", family_size)
+            .field("copied_count", copied_count)
+            .field("local_count", local_count)
+            .field("outer_reach", outer_reach)
+            .field("addresses_own_slots", addresses_own_slots)
+            .field("unwind_marker", unwind_marker)
+            .field(
+                "is_kernel_does_not_understand",
+                is_kernel_does_not_understand,
+            )
+            .field("inlined_lifetimes", inlined_lifetimes)
+            .field("source", source)
+            .field("code_id_cache", code_id_cache)
+            .field("literal_base_cache", literal_base_cache)
+            .field("register_sets", register_sets)
+            .field("declaration_code", declaration_code)
+            .field("evaluation", evaluation)
+            .field("jit", jit)
+            .finish();
+        drop(outermost);
+        written
     }
 }
 

@@ -14,6 +14,7 @@ use ns_syntax::Span;
 use crate::Symbol;
 use crate::bytecode::{CallSite, CompiledCode};
 use crate::compiler::lower::VisibleVariables;
+use crate::compiler::reference::ByReferenceVariables;
 
 pub(crate) mod again;
 pub(crate) mod breakable;
@@ -202,6 +203,9 @@ pub(crate) enum EnclosingVariables {
     /// Listed when asked for, off what the optimized lowering kept of the
     /// frames around the body.
     Visible(Rc<VisibleVariables>),
+    /// Listed when asked for, off the names of the bodies around it, which
+    /// every block in one shares, as the reference lowering reaches them.
+    ByReference(ByReferenceVariables),
 }
 
 impl EnclosingVariables {
@@ -209,6 +213,7 @@ impl EnclosingVariables {
         match self {
             EnclosingVariables::Listed(entries) => entries.to_vec(),
             EnclosingVariables::Visible(visible) => visible.list(),
+            EnclosingVariables::ByReference(variables) => variables.list(),
         }
     }
 }

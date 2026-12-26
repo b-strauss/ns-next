@@ -1430,9 +1430,14 @@ kept at once, each from its target down to its first source.
   And `ENDED_LIMIT`, 2^26 stretches of inlined blocks times instructions,
   past which an ended evaluation's temporary is kept as any register is,
   since each answer goes over every stretch.
-- **The blocks** a body makes are read by a worklist, at most
-  `INSTRUCTION_LIMIT` instructions of them in all; a block past those is
-  taken to name every argument and named local.
+- **The blocks** a body makes are read by a stack of their own, each once a
+  level however many blocks around it make it: what one names, the blocks
+  inside it included, is kept and joined into every maker's
+  (`leftovers::BlockNames`). So conditionals nested ever deeper cost what
+  their bodies hold (`nested_blocks_are_read_once_for_what_they_name`). At
+  most `INSTRUCTION_LIMIT` instructions are read and `JOINED_LIMIT` registers
+  joined in all; a block past those is taken to name every argument and named
+  local.
 
 Measured: 257 jumps out of 128 loops over 65,535 registers, crafted, take
 386 bitsets, 3,162,112 bytes and 50,179 walks of 771 instructions; every

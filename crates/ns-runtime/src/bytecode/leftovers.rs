@@ -63,7 +63,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
@@ -1210,18 +1210,19 @@ fn first_named(code: &CompiledCode) -> u16 {
 /// instruction and those registers, sorted disjoint ranges.
 type NamedByBlocks = BTreeMap<u32, Vec<Range<u16>>>;
 
-/// Finds them, by a worklist, since an image decides how deep blocks nest,
-/// each block once however many of the blocks around it make it, and
-/// within `INSTRUCTION_LIMIT` instructions read in all: a block past
-/// them is taken to name every argument and named local. None names a
-/// register of a fallback closure's body, whose frame no step outward
-/// counts (`CompiledCode::stands_in`).
+/// Finds them. None names a register of a fallback closure's body, whose
+/// frame no step outward counts (`CompiledCode::stands_in`).
 fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedByBlocks {
     let mut found = NamedByBlocks::new();
     if code.stands_in() {
         return found;
     }
-    let mut budget = INSTRUCTION_LIMIT as usize;
+    let mut blocks = BlockNames {
+        frame: code,
+        found: HashMap::new(),
+        instructions_left: INSTRUCTION_LIMIT as usize,
+        registers_left: JOINED_LIMIT,
+    };
     for (index, instruction) in (0u32..).zip(instructions) {
         let Instruction::MakeClosure { code: block, .. } = instruction else {
             continue;
@@ -1229,65 +1230,129 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
         if block.outer_reach == 0 {
             continue;
         }
-        let mut registers: Vec<u16> = Vec::new();
-        let mut past_the_budget = false;
-        // Each block and how many frames in from the body's it runs, no
-        // fallback closure's counted.
-        let mut worklist: Vec<(Rc<CompiledCode>, u32)> = vec![(Rc::clone(block), 1)];
-        let mut walked: HashSet<(usize, u32)> = HashSet::new();
-        while let Some((block, level)) = worklist.pop() {
-            if !walked.insert((Rc::as_ptr(&block).addr(), level)) {
-                continue;
-            }
-            let inside = level + u32::from(!block.stands_in());
-            let count = block.instruction_count();
-            let Some(left) = budget.checked_sub(count) else {
-                past_the_budget = true;
-                break;
-            };
-            budget = left;
-            for position in 0..count {
-                match block.instruction(position) {
-                    Instruction::LoadOuterLocal { depth, index, .. }
-                    | Instruction::StoreOuterLocal { depth, index, .. }
-                        if u32::from(depth) == level
-                            || (u32::from(depth) > level && ends_the_walk_out(code)) =>
-                    {
-                        registers.push(index);
+        let named = match blocks.named_by(block) {
+            Some(registers) => {
+                let mut joined: Vec<Range<u16>> = Vec::new();
+                for register in registers.iter().copied() {
+                    match joined.last_mut() {
+                        Some(last) if last.end == register => last.end = register + 1,
+                        _ => joined.push(register..register + 1),
                     }
-                    Instruction::MakeClosure { code: inner, .. }
-                        if u32::from(inner.outer_reach) >= inside =>
-                    {
-                        worklist.push((inner, inside));
-                    }
-                    _ => {}
                 }
+                joined
             }
-        }
-        let named = if past_the_budget {
-            std::iter::once(0..code.local_count.min(code.register_count)).collect()
-        } else {
-            registers.sort_unstable();
-            registers.dedup();
-            let mut joined: Vec<Range<u16>> = Vec::new();
-            for register in registers {
-                // An index past the file, which only a crafted body holds,
-                // names nothing.
-                if register >= code.register_count {
-                    break;
-                }
-                match joined.last_mut() {
-                    Some(last) if last.end == register => last.end = register + 1,
-                    _ => joined.push(register..register + 1),
-                }
-            }
-            joined
+            None => std::iter::once(0..code.local_count.min(code.register_count)).collect(),
         };
         if !named.is_empty() {
             found.insert(index, named);
         }
     }
     found
+}
+
+/// The most registers `BlockNames` joins from the blocks inside a block
+/// into its own, in all: four times what 128 levels of conditionals, as
+/// deep as the parser lets them nest, join when each level names a
+/// variable of its own.
+const JOINED_LIMIT: usize = 4 * INSTRUCTION_LIMIT as usize;
+
+/// A block, by its address, and how many frames in from the analysed
+/// body's it runs, no fallback closure's counted.
+type BlockAtLevel = (usize, u32);
+
+/// What the blocks a body makes name of its frame by reference, each block
+/// read once a level, however many of the blocks around it make it: what
+/// one names, the blocks inside it included, is kept and joined into every
+/// maker's. Within `INSTRUCTION_LIMIT` instructions read and `JOINED_LIMIT`
+/// registers joined: a block past them is taken to name every argument and
+/// named local.
+struct BlockNames<'code> {
+    frame: &'code CompiledCode,
+    /// The registers each block read names, ascending.
+    found: HashMap<BlockAtLevel, Rc<[u16]>>,
+    instructions_left: usize,
+    registers_left: usize,
+}
+
+/// A block being read: what it names so far, and the blocks inside it
+/// still to be joined.
+struct OpenBlock {
+    key: BlockAtLevel,
+    registers: Vec<u16>,
+    inside: Vec<(Rc<CompiledCode>, u32)>,
+}
+
+impl BlockNames<'_> {
+    /// The registers `block`, which the analysed body makes, names, itself
+    /// or through a block it makes; `None` past a limit. By a stack of its
+    /// own, since an image decides how deep blocks nest.
+    fn named_by(&mut self, block: &Rc<CompiledCode>) -> Option<Rc<[u16]>> {
+        let key = (Rc::as_ptr(block).addr(), 1);
+        if let Some(found) = self.found.get(&key) {
+            return Some(Rc::clone(found));
+        }
+        let mut open = vec![self.read(block, 1)?];
+        while let Some(top) = open.last_mut() {
+            if let Some((inner, level)) = top.inside.last() {
+                match self.found.get(&(Rc::as_ptr(inner).addr(), *level)) {
+                    Some(named) => {
+                        self.registers_left = self.registers_left.checked_sub(named.len())?;
+                        top.registers.extend(named.iter());
+                        top.inside.pop();
+                    }
+                    None => {
+                        let inner = self.read(inner, *level)?;
+                        open.push(inner);
+                    }
+                }
+                continue;
+            }
+            let mut registers = std::mem::take(&mut top.registers);
+            registers.sort_unstable();
+            registers.dedup();
+            self.found.insert(top.key, registers.into());
+            open.pop();
+        }
+        self.found.get(&key).map(Rc::clone)
+    }
+
+    /// Reads `block`, which runs `level` frames in; `None` past the limit.
+    fn read(&mut self, block: &Rc<CompiledCode>, level: u32) -> Option<OpenBlock> {
+        let count = block.instruction_count();
+        self.instructions_left = self.instructions_left.checked_sub(count)?;
+        #[cfg(test)]
+        tests::BLOCKS_READ.set(tests::BLOCKS_READ.get() + count);
+        let within = level + u32::from(!block.stands_in());
+        let mut registers = Vec::new();
+        let mut inside = Vec::new();
+        let mut listed = HashSet::new();
+        for position in 0..count {
+            match block.instruction(position) {
+                // An index past the file, which only a crafted body holds,
+                // names nothing.
+                Instruction::LoadOuterLocal { depth, index, .. }
+                | Instruction::StoreOuterLocal { depth, index, .. }
+                    if index < self.frame.register_count
+                        && (u32::from(depth) == level
+                            || (u32::from(depth) > level && ends_the_walk_out(self.frame))) =>
+                {
+                    registers.push(index);
+                }
+                Instruction::MakeClosure { code: inner, .. }
+                    if u32::from(inner.outer_reach) >= within
+                        && listed.insert(Rc::as_ptr(&inner).addr()) =>
+                {
+                    inside.push((inner, within));
+                }
+                _ => {}
+            }
+        }
+        Some(OpenBlock {
+            key: (Rc::as_ptr(block).addr(), level),
+            registers,
+            inside,
+        })
+    }
 }
 
 /// Whether an access by reference that walks out past `code`'s frame stops
