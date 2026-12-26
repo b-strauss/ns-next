@@ -76,8 +76,7 @@ them beside the local ones (decided with the user 2026-12-26):
    nor rebased.
 3. Start the watch, if none runs.
 4. Go on working. Neither the next task nor a review waits for the
-   pipeline; a check that fails is handled when the watch reports it. Only
-   a merge waits for the checks.
+   pipeline; a check that fails is handled when the watch reports it.
 
 ## Keeping the description true
 
