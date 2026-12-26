@@ -16608,8 +16608,18 @@ address (`materialize::walk_frames`) and ends where that one ends, at the frame
 the run loop pushed or called; below it lie the interpreter's frames, those of
 an older stretch among them, which its exit has written. So it takes as many
 steps as the stretch has frames, and one full collection reads what it found
-for its marking and again for its forwarding. For each frame it marks the
-words the frame needs, a bit a word:
+for its marking and again for its forwarding.
+
+What a return address says of its frame is the same for every frame that stands
+there with its callee as far up. So it is worked out once a safepoint, as a map
+of the frame's words from its register 0 (`FrameMap`), and laid over the
+stretch's bitmap at each of those frames. The walk looks an address up only
+where it is not the one that followed the last frame's before (`Site`), so that
+the frames of a recursion, through however many bodies, cost a step and a map
+each and no lookup. The lists keep their room from one safepoint to the next
+(`JitState::last_stretch`). What a frame says itself is read frame by frame:
+whether it keeps its registers for a block, and the guard and the level its
+header records. A map names the words the frame needs:
 
 - in optimized code, the words the description's maps name
   (`Descriptions::tagged_slots`), those a retaining scope needs where the noted
@@ -16626,13 +16636,14 @@ words the frame needs, a bit a word:
   and what a refused call handed its callee.
 
 A frame's callee may lie on its slots, so the marks of all frames are joined
-before anything is dropped: a word of a baseline frame and an argument of an
-optimized one that no frame needs is overwritten with the dead word in every
-build, since an exit later takes both as they lie. Any other unlisted word of
-an optimized frame is stale after the collection and read by nobody:
-`materialize::rebuild` writes every register the description names and drops
-every other. A debug build writes the dead word into each of them, so that code
-which reads one all the same finds no handle.
+before anything is dropped. Each map names beside them the words its frame has
+no use for, a dead register of a baseline frame and the arguments of an
+optimized one; those no frame needs are overwritten with the dead word in every
+build, since an exit later takes both as they lie (`Heap::stand`). Any other
+unlisted word of an optimized frame is stale after the collection and read by
+nobody: `materialize::rebuild` writes every register the description names and
+drops every other. A debug build's maps name each of them among the words of no
+use, so that code which reads one all the same finds no handle.
 
 The word of a register that stands for a block the code never made is the one
 that is unlisted and still read. The description names the block there and no
@@ -16650,12 +16661,15 @@ a tagged word that waits in a slot of the innermost frame's, which
 registers are written back into the saved ones
 (`r[vm.machine.standing-registers-traced]`).
 
-**What a full collection keeps.** The walk notes what the frames name by number:
-their bodies, code ids, feedback bases -- an inlined scope's among them --,
-guards and levels, which are roots of the reclaiming (`standing::roots_into`). A
-body one of them stands in is neither reclaimed nor moved, a copy that was
-unlinked while a frame stood in it as little (`standing::bodies`), and the slide
-of the feedback sites rewrites the standing code as it rewrites every other.
+**What a full collection keeps.** The description notes what the frames name by
+number: their bodies, with the code ids, and the guards and levels in their
+headers. These and the bodies' feedback bases, an inlined scope's among them,
+are roots of the reclaiming (`standing::roots_into`). The bases are read off the
+bodies at each collection, since one that slides them rewrites them there, and a
+debug build may make a second at the same safepoint. A body one of them stands
+in is neither reclaimed nor moved, a copy that was unlinked while a frame stood
+in it as little (`standing::bodies`), and the slide of the feedback sites
+rewrites the standing code as it rewrites every other.
 
 **A shadow only a block reads.** A `Float64`'s shadow may lie in the frame word
 of a register that nothing but a block naming it by reference still reads. The

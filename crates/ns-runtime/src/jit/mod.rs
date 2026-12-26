@@ -2047,6 +2047,10 @@ pub(crate) struct JitState {
     /// (`materialize::walk_exit`).
     #[cfg(ns_jit)]
     pub(crate) raw_walk: materialize::RawWalk,
+    /// The last stretch of frames that stood, as `standing::describe` read
+    /// it: read by nothing, kept for its lists' room.
+    #[cfg(ns_jit)]
+    pub(crate) last_stretch: standing::Description,
     /// The compiled frames that stand while the run loop's safepoint
     /// collects or moves objects; `None` at every other time.
     #[cfg(ns_jit)]
@@ -2613,6 +2617,8 @@ impl JitState {
             walk: materialize::Walk::default(),
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
+            #[cfg(ns_jit)]
+            last_stretch: standing::Description::default(),
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
@@ -3970,6 +3976,8 @@ impl JitState {
             walk: materialize::Walk::default(),
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
+            #[cfg(ns_jit)]
+            last_stretch: standing::Description::default(),
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]

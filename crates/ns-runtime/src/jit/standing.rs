@@ -14,10 +14,12 @@
 //! takes the full exit from there: the registers are loaded again and the
 //! exit stub runs as though the exit were made only then.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
+use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
 use crate::heap::standing::{StandingEntry, StandingFrames};
 use crate::heap::walk::StackPosition;
@@ -25,12 +27,12 @@ use crate::heap::{ActivationReference, CodeId, Heap, Word};
 use crate::interpreter::Mutator;
 
 use super::macro_assembler::{Abi, Roles};
-use super::materialize::return_address_of;
+use super::materialize::{WalkCompiled, WalkedFrame, return_address_of};
 use super::optimizing::description::NotedWord;
 #[cfg(debug_assertions)]
 use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
 use super::stubs::{BlockWord, ExitKind, REFUSED_AT_THE_BOUND, SavedRegisters};
-use super::{BodyIndex, Called, OptimizedMetadata, Resumption};
+use super::{BodyIndex, Called, OptimizedMetadata, Resumption, ReturnCall};
 use ns_memory::CodeOffset;
 
 /// How the run loop entered the stretch, which says what its end leaves to
@@ -226,28 +228,11 @@ pub(super) fn left_standing(mutator: &mut Mutator<'_>, entered: EnteredBy) -> Re
     }
 }
 
-/// A frame of the stretch as `describe` reads it.
-#[derive(Clone, Copy)]
-struct Frame {
-    /// Where its register 0 lies.
-    registers: StackPosition,
-    body: BodyIndex,
-    /// The address of its code it stands at: a call's return address, or
-    /// the exit's.
-    address: usize,
-    /// The number, among the frame's registers, from which on its words are
-    /// its callee's: the callee's header, since its arguments are the
-    /// frame's slots, or for a refused push the callee's register 0, on
-    /// which a stub may have laid a block's arguments over the frame's
-    /// registers; none for the innermost, which has no callee.
-    callee_from: Option<u32>,
-    waits: Awaits,
-}
-
 /// What a frame waits for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Awaits {
     /// Its callee's value.
+    #[default]
     Value,
     /// Its callee's value, whose push was refused, so that it may run
     /// its send again.
@@ -256,16 +241,492 @@ enum Awaits {
     Nothing,
 }
 
-/// A question to a body's analysis, and the frames of the body that ask it.
-type AskingFrames = std::collections::BTreeMap<(BodyIndex, u32, Asked), Vec<Frame>>;
+/// No site, no map: the end of a list of either.
+const NONE: u32 = u32::MAX;
+
+/// An address of the code at which frames of the stretch stand.
+struct Site {
+    address: usize,
+    /// The call that returns there.
+    call: ReturnCall,
+    /// Whether a frame of its body notes in its header whether it keeps its
+    /// registers for a block.
+    reifies: bool,
+    /// The site of the frame below the last one met here: the first the walk
+    /// tries next, since callers mostly follow one another alike.
+    followed_by: u32,
+    /// The maps of the frames that stand here (`FrameMap::next`).
+    first_map: u32,
+}
+
+/// What every frame of the stretch says alike that stands at one address,
+/// with its callee as far up, and keeps its registers for a block or does
+/// not: which of its words are tagged, by their registers' numbers. Worked
+/// out once, so that a frame costs what its words do.
+struct FrameMap {
+    body: BodyIndex,
+    /// The address of its code the frame stands at: a call's return address,
+    /// or the exit's.
+    address: usize,
+    /// Where a frame of baseline code stands in its bytecode.
+    program_counter: u32,
+    /// The number, among the frame's registers, from which on its words are
+    /// its callee's: the callee's header, since its arguments are the
+    /// frame's slots, or for a refused push the callee's register 0, on
+    /// which a stub may have laid a block's arguments over the frame's
+    /// registers; none for the innermost, which has no callee.
+    callee_from: Option<u32>,
+    waits: Awaits,
+    /// Whether the header of a frame of baseline code says that it keeps its
+    /// registers for a block.
+    retaining: bool,
+    /// The next map of the same site.
+    next: u32,
+    argument_count: u16,
+    /// Whether the header records a guard and an entered level.
+    addresses_own_slots: bool,
+    /// The words the frame needs, and those it has no use for, though another
+    /// may have: maps in `Description::words`.
+    needed: Range<usize>,
+    unneeded: Range<usize>,
+    /// The words it needs where it says so itself: a range of
+    /// `Description::noted`.
+    noted: Range<usize>,
+    /// The words that stand for a block the code did not make.
+    #[cfg(debug_assertions)]
+    unmade: Vec<u32>,
+}
+
+/// A frame of the stretch.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// Where its register 0 lies.
+    registers: StackPosition,
+    /// What it says, by its index in `Description::maps`.
+    map: u32,
+}
+
+/// The stretch as the walk reads it. The room of the last one's lists is kept
+/// for the next (`JitState::last_stretch`), which a collection would else
+/// grow anew.
+#[derive(Default)]
+pub(crate) struct Description {
+    sites: Vec<Site>,
+    by_address: IdentityMap<u64, u32>,
+    maps: Vec<FrameMap>,
+    /// Innermost first; the callee of a refused push is not among them, since
+    /// it was never pushed.
+    frames: Vec<Frame>,
+    words: Vec<u64>,
+    noted: Vec<(NotedWord, Range<usize>)>,
+    /// The site of the frame the walk stands at.
+    site: u32,
+    /// Where the words begin of its callee (`FrameMap::callee_from`).
+    callee: StackPosition,
+    /// What the next frame waits for.
+    waits: Awaits,
+    /// The frame the interpreter pushed, if it entered the stretch by one:
+    /// its header says whether it keeps its registers for a block whatever
+    /// its body, since the interpreter may have made the block before, in a
+    /// copy that noted it.
+    pushed: Option<StackPosition>,
+}
+
+impl WalkCompiled for Description {
+    #[inline(always)]
+    fn call_returning_to(&mut self, jit: &super::JitState, return_address: usize) -> ReturnCall {
+        let last = self.sites.get(self.site as usize);
+        if let Some(site) = last.and_then(|last| self.sites.get(last.followed_by as usize))
+            && site.address == return_address
+        {
+            let call = site.call;
+            self.site = self.sites[self.site as usize].followed_by;
+            return call;
+        }
+        self.site_at(jit, return_address)
+    }
+
+    #[inline(always)]
+    fn meet(&mut self, mutator: &Mutator<'_>, frame: WalkedFrame) {
+        let site = &self.sites[self.site as usize];
+        let arguments = frame.call.frame_arguments;
+        let retaining = (site.reifies || self.pushed == Some(frame.registers))
+            && mutator
+                .heap
+                .walked_retains(frame.registers.header(arguments));
+        let callee_from = frame.registers.register_at(self.callee);
+        let mut map = site.first_map;
+        while let Some(found) = self.maps.get(map as usize)
+            && (found.callee_from, found.waits, found.retaining)
+                != (callee_from, self.waits, retaining)
+        {
+            map = found.next;
+        }
+        if map == NONE {
+            map = self.add_map(FrameMap::unread(
+                frame.call.body,
+                site.address,
+                frame.call.program_counter,
+                (callee_from, self.waits, retaining),
+            ));
+            let site = &mut self.sites[self.site as usize];
+            self.maps[map as usize].next = site.first_map;
+            site.first_map = map;
+        }
+        self.frames.push(Frame {
+            registers: frame.registers,
+            map,
+        });
+        self.callee = frame.registers.register(u32::from(arguments));
+        self.waits = Awaits::Value;
+    }
+}
+
+impl FrameMap {
+    /// The map of the frames that stand so, before anything is read of what
+    /// they hold.
+    fn unread(
+        body: BodyIndex,
+        address: usize,
+        program_counter: u32,
+        (callee_from, waits, retaining): (Option<u32>, Awaits, bool),
+    ) -> FrameMap {
+        FrameMap {
+            body,
+            address,
+            program_counter,
+            callee_from,
+            waits,
+            retaining,
+            next: NONE,
+            argument_count: 0,
+            addresses_own_slots: false,
+            needed: 0..0,
+            unneeded: 0..0,
+            noted: 0..0,
+            #[cfg(debug_assertions)]
+            unmade: Vec::new(),
+        }
+    }
+
+    /// Whether the register `number` lies before the callee's words.
+    fn owns(&self, number: u32) -> bool {
+        self.callee_from.is_none_or(|callee| number < callee)
+    }
+}
+
+impl Description {
+    /// Reads the stretch, whose exit left the frame register at `innermost`
+    /// in `body`. The walk is the exit's (`materialize::walk_frames`), and
+    /// ends where that one does, at the frame the run loop entered or called:
+    /// below it lies the interpreter's.
+    fn read(
+        mutator: &mut Mutator<'_>,
+        asked_by: AskedBy,
+        innermost: StackPosition,
+        body: BodyIndex,
+        pushed: Option<StackPosition>,
+    ) -> Description {
+        let mut description = std::mem::take(&mut mutator.jit.last_stretch);
+        description.sites.clear();
+        description.by_address.clear();
+        description.maps.clear();
+        description.frames.clear();
+        description.words.clear();
+        description.noted.clear();
+        description.site = NONE;
+        description.callee = innermost;
+        description.waits = Awaits::RefusedCallee;
+        description.pushed = pushed;
+        if asked_by != AskedBy::Push {
+            let block = &mutator.jit.block;
+            let installed = &mutator.jit.bodies[body as usize];
+            let header = innermost.header(installed.argument_count);
+            let retaining = (installed.reifies || pushed == Some(innermost))
+                && mutator.heap.walked_retains(header);
+            let map = description.add_map(FrameMap::unread(
+                body,
+                return_address_of(block.get(BlockWord::ExitCodeAddress.index())),
+                u32::try_from(block.get(BlockWord::ExitProgramCounter.index()))
+                    .expect("internal: an exit's program counter fits 32 bits"),
+                (None, Awaits::Nothing, retaining),
+            ));
+            description.frames.push(Frame {
+                registers: innermost,
+                map,
+            });
+            description.callee = innermost.register(u32::from(installed.argument_count));
+            description.waits = Awaits::Value;
+        }
+        super::materialize::walk_frames(mutator, innermost, &mut description);
+        description
+    }
+
+    /// Finds or makes the site of `return_address`, which did not follow the
+    /// last one before.
+    #[inline(never)]
+    fn site_at(&mut self, jit: &super::JitState, return_address: usize) -> ReturnCall {
+        let next = u32::try_from(self.sites.len()).expect("internal: the code zone is small");
+        let site = *self.by_address.entry(return_address as u64).or_insert(next);
+        if site == next {
+            let Some(call) = jit.return_call(return_address) else {
+                unreachable!("internal: a frame's return address lies in an installed body");
+            };
+            self.sites.push(Site {
+                address: return_address,
+                call,
+                reifies: jit.bodies[call.body as usize].reifies,
+                followed_by: NONE,
+                first_map: NONE,
+            });
+        }
+        if let Some(last) = self.sites.get_mut(self.site as usize) {
+            last.followed_by = site;
+        }
+        self.site = site;
+        self.sites[site as usize].call
+    }
+
+    fn add_map(&mut self, map: FrameMap) -> u32 {
+        self.maps.push(map);
+        u32::try_from(self.maps.len() - 1).expect("internal: a frame has one map")
+    }
+
+    /// Works out every map, those of optimized code by its descriptions,
+    /// those of baseline code by the analysis of its bodies.
+    fn fill_maps(&mut self, mutator: &Mutator<'_>) {
+        let mut asking = Vec::new();
+        for index in 0..self.maps.len() {
+            let map = &mut self.maps[index];
+            let body = &mutator.jit.bodies[map.body as usize];
+            let Some(code) = body.code.upgrade() else {
+                unreachable!("internal: the body of a frame that stands lives");
+            };
+            map.argument_count = body.argument_count;
+            map.addresses_own_slots = code.addresses_own_slots;
+            if body.tier == super::Tier::Optimized {
+                self.fill_optimized(mutator, index);
+            } else {
+                let retaining = map.retaining;
+                // A frame whose callee's push was refused asks what it needs
+                // to run its send again, which is no less than what it needs
+                // past it.
+                let asked = match map.waits {
+                    Awaits::Value => Asked::InSend { retaining },
+                    Awaits::Nothing | Awaits::RefusedCallee => Asked::Before { retaining },
+                };
+                if let Some(dead) = code.kept_registers_at(map.program_counter, asked) {
+                    fill_registers(&mut self.words, map, body, &code, &dead);
+                } else {
+                    asking.push((map.body, map.program_counter, asked, index));
+                }
+            }
+        }
+        asking.sort_unstable();
+        self.fill_baseline(mutator, &asking);
+    }
+
+    /// The words the maps of optimized code list, and the frame's own
+    /// arguments, which are its sender's slots, as those it has no use for:
+    /// what neither lists goes. No other word of it does, since whoever
+    /// writes the interpreter's frame from it writes every register
+    /// (`materialize::rebuild`); a debug build drops those too
+    /// (`undescribed`).
+    fn fill_optimized(&mut self, mutator: &Mutator<'_>, index: usize) {
+        let map = &mut self.maps[index];
+        let (copy, offset) = copy_and_offset(mutator, map);
+        let Some(tagged) = copy.descriptions.tagged_slots(offset) else {
+            unreachable!("internal: every address optimized code is left at is described");
+        };
+        map.needed = add_map_words(&mut self.words, tagged.always.words());
+        let first = self.noted.len();
+        for (noted, slots) in tagged.retained() {
+            let words = add_map_words(&mut self.words, slots.words());
+            self.noted.push((noted, words));
+        }
+        map.noted = first..self.noted.len();
+        let arguments = 0..u32::from(map.argument_count);
+        #[cfg(not(debug_assertions))]
+        let unneeded = arguments;
+        #[cfg(debug_assertions)]
+        let unneeded = {
+            let (undescribed, unmade) = undescribed(mutator, map);
+            map.unmade = unmade;
+            arguments.chain(undescribed)
+        };
+        map.unneeded = add_map_of(&mut self.words, unneeded);
+    }
+
+    /// Fills the maps of baseline code whose bodies keep no answer yet:
+    /// `asking` holds what each asks of its body -- what the interpreter's
+    /// frame would (`ActivationStack::asks`) --, ascending. The questions of
+    /// one body are answered together, as many at a time as there is room
+    /// for, and used before the next are.
+    fn fill_baseline(&mut self, mutator: &Mutator<'_>, asking: &[(BodyIndex, u32, Asked, usize)]) {
+        for of_one_body in asking.chunk_by(|first, second| first.0 == second.0) {
+            let body = &mutator.jit.bodies[of_one_body[0].0 as usize];
+            let Some(code) = body.code.upgrade() else {
+                unreachable!("internal: the body of a frame that stands lives");
+            };
+            let questions: Vec<_> = of_one_body
+                .chunk_by(|first, second| (first.1, first.2) == (second.1, second.2))
+                .collect();
+            for at_once in questions.chunks(mutator.heap.answers_at_once(&code)) {
+                let asks: Vec<(u32, Asked)> = at_once
+                    .iter()
+                    .map(|alike| (alike[0].1, alike[0].2))
+                    .collect();
+                mutator.heap.keep_registers_asked(&code, &asks);
+                for (alike, (program_counter, asked)) in at_once.iter().zip(asks) {
+                    let dead = mutator
+                        .heap
+                        .unneeded_registers(&code, program_counter, asked);
+                    for (_, _, _, index) in *alike {
+                        fill_registers(&mut self.words, &mut self.maps[*index], body, &code, &dead);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Marks each frame's words by its map, and adds the ids its header
+    /// records to `names`.
+    fn apply(
+        &self,
+        mutator: &Mutator<'_>,
+        standing: &mut StandingFrames,
+        names: &mut NamedByFrames,
+    ) {
+        for Frame { registers, map } in &self.frames {
+            let map = &self.maps[*map as usize];
+            standing.mark_words(*registers, &self.words[map.needed.clone()]);
+            standing.add_unneeded(*registers, &self.words[map.unneeded.clone()]);
+            for (noted, words) in &self.noted[map.noted.clone()] {
+                if holds(mutator, *registers, map, *noted) {
+                    standing.mark_words(*registers, &self.words[words.clone()]);
+                }
+            }
+            if map.addresses_own_slots {
+                let header = registers.header(map.argument_count);
+                let (guard, level) = mutator.heap.walked_own_slot_ids(header);
+                // A recursion's frames mostly name the same.
+                if names.guards.last() != Some(&guard) {
+                    names.guards.push(guard);
+                }
+                if names.levels.last() != Some(&level) {
+                    names.levels.push(level);
+                }
+            }
+            #[cfg(debug_assertions)]
+            for number in &map.unmade {
+                assert_eq!(
+                    mutator.heap.walked_word(registers.register(*number)),
+                    crate::heap::Immediate::NIL.bits(),
+                    "internal: the word of a block that was not made holds nil"
+                );
+            }
+        }
+    }
+}
+
+/// Adds the map `map` to `words`, and answers where it lies there.
+fn add_map_words(words: &mut Vec<u64>, map: &[u64]) -> Range<usize> {
+    let start = words.len();
+    words.extend_from_slice(map);
+    start..words.len()
+}
+
+/// `add_map_words` of the map of the registers `numbers`, in any order.
+fn add_map_of(words: &mut Vec<u64>, numbers: impl Iterator<Item = u32>) -> Range<usize> {
+    let start = words.len();
+    for number in numbers {
+        let index = start + (number / u64::BITS) as usize;
+        if index >= words.len() {
+            words.resize(index + 1, 0);
+        }
+        words[index] |= 1 << (number % u64::BITS);
+    }
+    start..words.len()
+}
+
+/// Whether the frame whose register 0 lies at `registers` says in `noted`
+/// that a scope of it made a block.
+fn holds(
+    mutator: &Mutator<'_>,
+    registers: StackPosition,
+    map: &FrameMap,
+    noted: NotedWord,
+) -> bool {
+    let count = map.argument_count;
+    let slot = noted.slot.position(registers.header(count), count);
+    mutator.heap.walked_word(slot) >> noted.bit & 1 == 1
+}
+
+/// Fills `map`, of frames of `body`'s baseline code, which was compiled from
+/// `code`: with the words of its header that a frame goes on reading -- the
+/// receiver, the current class, the closure a block runs for, and the object
+/// of a frame that may have one -- and each register before its callee's
+/// words, needed but for the `dead` ones.
+fn fill_registers(
+    words: &mut Vec<u64>,
+    map: &mut FrameMap,
+    body: &super::InstalledBody,
+    code: &CompiledCode,
+    dead: &[Range<u16>],
+) {
+    let count = body.argument_count;
+    let arguments = u32::from(count);
+    let first_above = arguments + u32::from(HEADER_REGISTERS);
+    let above = u32::try_from(code.registers_above_header())
+        .expect("internal: a body's registers are numbered in 16 bits");
+    let end = map.callee_from.map_or(first_above + above, |callee| {
+        callee.min(first_above + above)
+    });
+    let start = words.len();
+    let length = (end.max(first_above) / u64::BITS) as usize + 1;
+    words.resize(start + 2 * length, 0);
+    let (needed, unneeded) = words[start..].split_at_mut(length);
+    let set = |into: &mut [u64], number: u32| {
+        into[(number / u64::BITS) as usize] |= 1 << (number % u64::BITS);
+    };
+    set(needed, u32::from(Heap::receiver_register(count)));
+    set(needed, u32::from(Heap::current_class_register(count)));
+    if body.is_block {
+        set(needed, u32::from(Heap::operand_register(count)));
+    }
+    if body.reifies {
+        set(needed, u32::from(Heap::reified_register(count)));
+    }
+    let mut dead = dead.iter().peekable();
+    for number in (0..arguments.min(end)).chain(first_above..end) {
+        while dead
+            .next_if(|range| u32::from(range.end) <= number)
+            .is_some()
+        {}
+        let is_dead = dead
+            .peek()
+            .is_some_and(|range| u32::from(range.start) <= number);
+        set(
+            if is_dead {
+                &mut *unneeded
+            } else {
+                &mut *needed
+            },
+            number,
+        );
+    }
+    map.needed = start..start + length;
+    map.unneeded = start + length..start + 2 * length;
+}
 
 /// Hands the heap the tagged words of the stretch that stands, and keeps
 /// what its frames name by number: one walk, before the safepoint does
 /// anything, whatever it then does. A register no frame needs is dropped
-/// here (`r[vm.activation.dead-registers-nilled]`). It reads each word of
-/// the frames a bounded number of times: a frame of optimized code by its
-/// map, one of baseline code by the analysis of its body, whose answers are
-/// filled body by body, a pass for every room-full of them.
+/// (`r[vm.activation.dead-registers-nilled]`). What a return address says of
+/// its frame is worked out once for all that stand there (`FrameMap`); a
+/// frame's own cost is a step of the walk and its map laid over the
+/// stretch's, and the frames of a recursion, through however many bodies,
+/// look nothing up.
 pub(crate) fn describe(mutator: &mut Mutator<'_>) {
     let Some(standing) = &mutator.jit.standing else {
         unreachable!("internal: a stretch is described while it stands");
@@ -274,15 +735,25 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
     let Some(entered) = standing.entered else {
         unreachable!("internal: a stretch is described once the run loop has it");
     };
-    let frames = frames_of_the_stretch(mutator, asked_by, innermost, body);
+    let entry_registers = super::materialize::entry_registers(mutator);
+    let pushed = matches!(entered, EnteredBy::APush(_)).then_some(entry_registers);
     #[cfg(all(test, debug_assertions))]
-    record_stood(mutator, &frames, asked_by);
-    let Some(outermost) = frames.last() else {
+    let lookups_before = mutator.jit.return_lookups.get();
+    let mut description = Description::read(mutator, asked_by, innermost, body, pushed);
+    #[cfg(all(test, debug_assertions))]
+    READ.with_borrow_mut(|all| {
+        let lookups = mutator.jit.return_lookups.get() - lookups_before;
+        all.push((description.frames.len(), lookups, description.maps.len()));
+    });
+    description.fill_maps(mutator);
+    #[cfg(all(test, debug_assertions))]
+    record_stood(mutator, &description, asked_by);
+    let (Some(first), Some(outermost)) = (description.frames.first(), description.frames.last())
+    else {
         unreachable!("internal: a stretch has a frame");
     };
-    let entry = &mutator.jit.bodies[outermost.body as usize];
+    let entry = &mutator.jit.bodies[description.maps[outermost.map as usize].body as usize];
     let argument_count = entry.argument_count;
-    let entry_registers = outermost.registers;
     let called = match entered {
         EnteredBy::APush(_) => None,
         EnteredBy::ACall { .. } => Some(
@@ -306,97 +777,32 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
             standing_frames.mark(entry_registers.register(u32::from(argument_count) + word));
         }
     }
-    match asked_by {
-        AskedBy::Push => mark_refused_callee(mutator, &mut standing_frames, body, innermost),
-        AskedBy::Poll | AskedBy::FullEden => {
-            mark_beyond_the_map(mutator, &mut standing_frames, &frames[0]);
-        }
+    let first_map = &description.maps[first.map as usize];
+    if asked_by == AskedBy::Push {
+        mark_refused_callee(mutator, &mut standing_frames, body, innermost);
+        mark_refused_send(mutator, &mut standing_frames, first.registers, first_map);
+    } else {
+        mark_beyond_the_map(mutator, &mut standing_frames, first.registers, first_map);
     }
     let mut names = NamedByFrames::default();
-    let mut asking = AskingFrames::new();
-    let mut unneeded: Vec<StackPosition> = Vec::new();
-    for frame in &frames {
-        note_names(mutator, &mut names, frame);
-        if frame.waits == Awaits::RefusedCallee {
-            mark_refused_slots(mutator, &mut standing_frames, frame);
-        }
-        if mutator.jit.bodies[frame.body as usize].tier == super::Tier::Optimized {
-            mark_optimized(mutator, &mut standing_frames, &mut unneeded, frame);
-        } else {
-            mark_baseline_header(mutator, &mut standing_frames, frame);
-            let was_pushed =
-                matches!(entered, EnteredBy::APush(_)) && frame.registers == entry_registers;
-            ask_of(mutator, &mut asking, frame, was_pushed);
-        }
-    }
-    mark_baseline_registers(mutator, &mut standing_frames, &mut unneeded, &asking);
-    // Once every frame has said what it needs: a callee's arguments are its
-    // sender's slots.
-    for position in unneeded {
-        let argument = entry_registers
-            .register_at(position)
-            .is_some_and(|number| number < u32::from(argument_count));
-        // The entry's arguments are the frame's below as well, whose needs
-        // the trace knows (`StandingFrames::arguments`).
-        if !argument && !standing_frames.is_marked(position) {
-            mutator.heap.drop_standing_word(position);
-        }
-    }
-    #[cfg(debug_assertions)]
-    for frame in &frames {
-        poison(mutator, &standing_frames, frame);
-    }
+    description.apply(mutator, &mut standing_frames, &mut names);
+    names.bodies = description.maps.iter().map(|map| map.body).collect();
     names.bodies.sort_unstable();
     names.bodies.dedup();
+    for index in &names.bodies {
+        let body = &mutator.jit.bodies[*index as usize];
+        let Some(code) = body.code.upgrade() else {
+            unreachable!("internal: the body of a frame that stands lives");
+        };
+        let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
+        let code_id = super::materialize::code_id(&mut mutator.heap, &code, method.as_ref());
+        names.codes.push(code_id);
+    }
+    mutator.jit.last_stretch = description;
     if let Some(standing) = &mut mutator.jit.standing {
         standing.names = names;
     }
     mutator.heap.stand(standing_frames);
-}
-
-/// The frames of the stretch, innermost first, the callee of a refused push
-/// not among them: it was never pushed. The walk is the exit's
-/// (`materialize::walk_frames`), and ends where that one does, at the frame
-/// the run loop entered or called: below it lies the interpreter's.
-fn frames_of_the_stretch(
-    mutator: &mut Mutator<'_>,
-    asked_by: AskedBy,
-    innermost: StackPosition,
-    body: BodyIndex,
-) -> Vec<Frame> {
-    super::materialize::walk_frames(mutator, innermost);
-    let mut frames = Vec::with_capacity(mutator.jit.raw_walk.frames.len() + 1);
-    let mut callee = (innermost, mutator.jit.bodies[body as usize].argument_count);
-    if asked_by != AskedBy::Push {
-        frames.push(Frame {
-            registers: innermost,
-            body,
-            address: return_address_of(mutator.jit.block.get(BlockWord::ExitCodeAddress.index())),
-            callee_from: None,
-            waits: Awaits::Nothing,
-        });
-    }
-    for walked in std::mem::take(&mut mutator.jit.raw_walk.frames) {
-        let (callee_registers, callee_arguments) = callee;
-        let Some(start) = walked.registers.register_at(callee_registers) else {
-            unreachable!("internal: a callee lies above its caller's register 0");
-        };
-        let refused = frames.is_empty();
-        let arguments = if refused { 0 } else { callee_arguments };
-        frames.push(Frame {
-            registers: walked.registers,
-            body: walked.call.body,
-            address: return_address_of(walked.return_address),
-            callee_from: Some(start + u32::from(arguments)),
-            waits: if refused {
-                Awaits::RefusedCallee
-            } else {
-                Awaits::Value
-            },
-        });
-        callee = (walked.registers, walked.call.frame_arguments);
-    }
-    frames
 }
 
 /// Marks what a refused call handed its callee, whose prologue runs again:
@@ -436,41 +842,62 @@ fn mark_refused_callee(
     }
 }
 
-/// Marks the slots a refused send of `frame` placed its arguments on, which
-/// the send takes them from if it runs again
-/// (`materialize::give_back_the_sources`): a block's callee lies past them.
-fn mark_refused_slots(mutator: &Mutator<'_>, standing: &mut StandingFrames, frame: &Frame) {
-    let Some(slots) = super::materialize::argument_slots_of(mutator, frame.body, frame.address)
-    else {
-        return;
-    };
-    for number in slots {
-        standing.mark(frame.registers.register(number));
+/// Marks what the frame needs beside its map whose send's callee was refused,
+/// if it runs the send again: the slots it placed its arguments on, which the
+/// send takes them from (`materialize::give_back_the_sources`), since a
+/// block's callee lies past them; and in optimized code what the description
+/// of the refused call lists.
+fn mark_refused_send(
+    mutator: &Mutator<'_>,
+    standing: &mut StandingFrames,
+    registers: StackPosition,
+    map: &FrameMap,
+) {
+    let slots = super::materialize::argument_slots_of(mutator, map.body, map.address);
+    for number in slots.into_iter().flatten() {
+        standing.mark(registers.register(number));
     }
+    if mutator.jit.bodies[map.body as usize].tier != super::Tier::Optimized {
+        return;
+    }
+    let (copy, offset) = copy_and_offset(mutator, map);
+    let Some(point) = copy.descriptions.refused(offset) else {
+        unreachable!("internal: a call that can be refused is described for it");
+    };
+    let holds = |noted: NotedWord| holds(mutator, registers, map, noted);
+    // One the call wrote over, the send takes back from a slot.
+    point.each_tagged_word(holds, |slot| {
+        let number = u32::from(slot.0);
+        if map.owns(number) {
+            standing.mark(registers.register(number));
+        }
+    });
 }
 
 /// Marks what the code of the innermost frame goes on reading that no
 /// description lists: words of its frame, and machine registers.
-fn mark_beyond_the_map(mutator: &Mutator<'_>, standing: &mut StandingFrames, frame: &Frame) {
-    let body = &mutator.jit.bodies[frame.body as usize];
+fn mark_beyond_the_map(
+    mutator: &Mutator<'_>,
+    standing: &mut StandingFrames,
+    registers: StackPosition,
+    map: &FrameMap,
+) {
+    let body = &mutator.jit.bodies[map.body as usize];
     if body.tier == super::Tier::Baseline {
         return;
     }
-    let stand = mutator
-        .jit
-        .offset_in(body, frame.address)
-        .and_then(|offset| {
-            let place = body
-                .stands
-                .binary_search_by_key(&offset, |stand| stand.exit)
-                .ok()?;
-            Some(&body.stands[place])
-        });
+    let stand = mutator.jit.offset_in(body, map.address).and_then(|offset| {
+        let place = body
+            .stands
+            .binary_search_by_key(&offset, |stand| stand.exit)
+            .ok()?;
+        Some(&body.stands[place])
+    });
     let Some(stand) = stand else {
         unreachable!("internal: a frame of optimized code stands at an exit that says how");
     };
     for number in &stand.words {
-        standing.mark(frame.registers.register(*number));
+        standing.mark(registers.register(*number));
     }
     let mut left = stand.registers;
     while left != 0 {
@@ -480,74 +907,6 @@ fn mark_beyond_the_map(mutator: &Mutator<'_>, standing: &mut StandingFrames, fra
         let word = SavedRegisters::word_of(number);
         standing.add_register(word, mutator.jit.block.get(word));
     }
-}
-
-/// Adds what `frame` names by number: its body, the id its code runs under,
-/// and the guard and the level its header records.
-fn note_names(mutator: &mut Mutator<'_>, names: &mut NamedByFrames, frame: &Frame) {
-    let body = &mutator.jit.bodies[frame.body as usize];
-    let Some(code) = body.code.upgrade() else {
-        unreachable!("internal: the body of a frame that stands lives");
-    };
-    let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
-    let argument_count = body.argument_count;
-    names.bodies.push(frame.body);
-    if code.addresses_own_slots {
-        let header = frame.registers.header(argument_count);
-        let (guard, level) = mutator.heap.walked_own_slot_ids(header);
-        names.guards.push(guard);
-        names.levels.push(level);
-    }
-    let code_id = super::materialize::code_id(&mut mutator.heap, &code, method.as_ref());
-    names.codes.push(code_id);
-}
-
-/// Marks the words the maps of a frame of optimized code list, and adds its
-/// own arguments, which are its sender's slots, to `unneeded`: what neither
-/// lists goes. No other word of it does, since whoever writes the
-/// interpreter's frame from it writes every register
-/// (`materialize::rebuild`).
-fn mark_optimized(
-    mutator: &Mutator<'_>,
-    standing: &mut StandingFrames,
-    unneeded: &mut Vec<StackPosition>,
-    frame: &Frame,
-) {
-    let (copy, offset) = copy_and_offset(mutator, frame);
-    let argument_count = mutator.jit.bodies[frame.body as usize].argument_count;
-    let holds = |noted: NotedWord| {
-        let slot = noted
-            .slot
-            .position(frame.registers.header(argument_count), argument_count);
-        mutator.heap.walked_word(slot) >> noted.bit & 1 == 1
-    };
-    let Some(tagged) = copy.descriptions.tagged_slots(offset) else {
-        unreachable!("internal: every address optimized code is left at is described");
-    };
-    for slot in tagged.always.slots() {
-        standing.mark(frame.registers.register(u32::from(slot.0)));
-    }
-    for (noted, slots) in tagged.retained() {
-        if holds(noted) {
-            for slot in slots.slots() {
-                standing.mark(frame.registers.register(u32::from(slot.0)));
-            }
-        }
-    }
-    if frame.waits == Awaits::RefusedCallee {
-        let Some(point) = copy.descriptions.refused(offset) else {
-            unreachable!("internal: a call that can be refused is described for it");
-        };
-        // One the call wrote over, the send takes back from a slot
-        // (`mark_refused_slots`).
-        point.each_tagged_word(holds, |slot| {
-            let number = u32::from(slot.0);
-            if frame.callee_from.is_none_or(|callee| number < callee) {
-                standing.mark(frame.registers.register(number));
-            }
-        });
-    }
-    unneeded.extend((0..u32::from(argument_count)).map(|number| frame.registers.register(number)));
 }
 
 /// A frame of a stretch that stood, for a test to read.
@@ -569,20 +928,27 @@ thread_local! {
     /// innermost first.
     pub(super) static STOOD: std::cell::RefCell<Vec<Vec<Stood>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Of each stretch described since a test took them: how many frames it
+    /// had, how many calls its walk looked up by their return addresses, and
+    /// how many maps it worked out.
+    pub(super) static READ: std::cell::RefCell<Vec<(usize, u64, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(all(test, debug_assertions))]
-fn record_stood(mutator: &mut Mutator<'_>, frames: &[Frame], asked_by: AskedBy) {
-    let stood = frames
+fn record_stood(mutator: &mut Mutator<'_>, description: &Description, asked_by: AskedBy) {
+    let stood = description
+        .frames
         .iter()
         .map(|frame| {
-            let body = &mutator.jit.bodies[frame.body as usize];
+            let map = &description.maps[frame.map as usize];
+            let body = &mutator.jit.bodies[map.body as usize];
             let (tier, code) = (body.tier, body.code.upgrade().expect("it lives"));
             let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
             let mut bodies = vec![(code, method)];
             let mut point = None;
             if tier == super::Tier::Optimized {
-                let (copy, offset) = copy_and_offset(mutator, frame);
+                let (copy, offset) = copy_and_offset(mutator, map);
                 point = copy.descriptions.point(offset);
                 bodies.extend(
                     point
@@ -609,171 +975,34 @@ fn record_stood(mutator: &mut Mutator<'_>, frames: &[Frame], asked_by: AskedBy) 
     STOOD.with_borrow_mut(|all| all.push(stood));
 }
 
-/// The metadata of the copy `frame` runs, and where in its code it stands.
-fn copy_and_offset(mutator: &Mutator<'_>, frame: &Frame) -> (Rc<OptimizedMetadata>, u32) {
-    let Some(found) = mutator.jit.copy_and_offset(frame.body, frame.address) else {
+/// The metadata of the copy a frame runs that stands as `map` says, and
+/// where in its code it stands.
+fn copy_and_offset(mutator: &Mutator<'_>, map: &FrameMap) -> (Rc<OptimizedMetadata>, u32) {
+    let Some(found) = mutator.jit.copy_and_offset(map.body, map.address) else {
         unreachable!("internal: optimized code keeps its metadata while a frame stands in it");
     };
     found
 }
 
-/// Marks the words of its header that a frame of baseline code goes on
-/// reading: the receiver, the current class, the closure a block runs for,
-/// and the object of a frame that may have one.
-fn mark_baseline_header(mutator: &Mutator<'_>, standing: &mut StandingFrames, frame: &Frame) {
-    let body = &mutator.jit.bodies[frame.body as usize];
-    let argument_count = body.argument_count;
-    standing.mark(
-        frame
-            .registers
-            .register(u32::from(Heap::receiver_register(argument_count))),
-    );
-    standing.mark(
-        frame
-            .registers
-            .register(u32::from(Heap::current_class_register(argument_count))),
-    );
-    if body.is_block {
-        standing.mark(
-            frame
-                .registers
-                .register(u32::from(Heap::operand_register(argument_count))),
-        );
-    }
-    if body.reifies {
-        standing.mark(
-            frame
-                .registers
-                .register(u32::from(Heap::reified_register(argument_count))),
-        );
-    }
-}
-
-/// Adds `frame`, of baseline code, to the frames that ask what it asks of
-/// its body: what the interpreter's frame would (`ActivationStack::asks`).
-/// A frame whose callee's push was refused asks what it needs to run its
-/// send again, which is no less than what it needs past it. Its flags word
-/// says whether it keeps its registers for a block where one was written:
-/// by code that makes blocks, or by the interpreter, which `was_pushed`
-/// says pushed it, and whose frame may have made the block before, in a copy
-/// that noted it.
-fn ask_of(mutator: &Mutator<'_>, asking: &mut AskingFrames, frame: &Frame, was_pushed: bool) {
-    let body = &mutator.jit.bodies[frame.body as usize];
-    let retaining = (body.reifies || was_pushed)
-        && mutator
-            .heap
-            .walked_retains(frame.registers.header(body.argument_count));
-    let (program_counter, asked) = match frame.waits {
-        Awaits::Nothing => (
-            u32::try_from(mutator.jit.block.get(BlockWord::ExitProgramCounter.index()))
-                .expect("internal: an exit's program counter fits 32 bits"),
-            Asked::Before { retaining },
-        ),
-        Awaits::Value | Awaits::RefusedCallee => {
-            let Some(call) = mutator.jit.return_call(frame.address) else {
-                unreachable!("internal: a frame waits at a call's return address");
-            };
-            let asked = if frame.waits == Awaits::Value {
-                Asked::InSend { retaining }
-            } else {
-                Asked::Before { retaining }
-            };
-            (call.program_counter, asked)
-        }
-    };
-    asking
-        .entry((frame.body, program_counter, asked))
-        .or_default()
-        .push(*frame);
-}
-
-/// Marks each register a frame of baseline code still needs, and adds each
-/// other to `unneeded`. The questions of one body are answered together, as
-/// many at a time as there is room for, and used before the next are.
-fn mark_baseline_registers(
-    mutator: &Mutator<'_>,
-    standing: &mut StandingFrames,
-    unneeded: &mut Vec<StackPosition>,
-    asking: &AskingFrames,
-) {
-    let questions: Vec<_> = asking.iter().collect();
-    for of_one_body in questions.chunk_by(|first, second| first.0.0 == second.0.0) {
-        let body = &mutator.jit.bodies[of_one_body[0].0.0 as usize];
-        let Some(code) = body.code.upgrade() else {
-            unreachable!("internal: the body of a frame that stands lives");
-        };
-        for at_once in of_one_body.chunks(mutator.heap.answers_at_once(&code)) {
-            let asks: Vec<(u32, Asked)> = at_once
-                .iter()
-                .map(|((_, program_counter, asked), _)| (*program_counter, *asked))
-                .collect();
-            mutator.heap.keep_registers_asked(&code, &asks);
-            for ((_, program_counter, asked), frames) in at_once {
-                let dead = mutator
-                    .heap
-                    .unneeded_registers(&code, *program_counter, *asked);
-                for frame in *frames {
-                    mark_needed(standing, unneeded, (&code, &dead), frame);
-                }
-            }
-        }
-    }
-}
-
-/// `mark_baseline_registers` for one frame, running `code`, of which `dead`
-/// are the registers it needs no more.
-fn mark_needed(
-    standing: &mut StandingFrames,
-    unneeded: &mut Vec<StackPosition>,
-    (code, dead): (&CompiledCode, &[std::ops::Range<u16>]),
-    frame: &Frame,
-) {
-    let arguments = u32::from(code.argument_count);
-    let first_above = arguments + u32::from(HEADER_REGISTERS);
-    let above = u32::try_from(code.registers_above_header())
-        .expect("internal: a body's registers are numbered in 16 bits");
-    let mut dead = dead.iter().peekable();
-    for number in (0..arguments).chain(first_above..first_above + above) {
-        if frame.callee_from.is_some_and(|callee| number >= callee) {
-            break;
-        }
-        while dead
-            .next_if(|range| u32::from(range.end) <= number)
-            .is_some()
-        {}
-        let is_dead = dead
-            .peek()
-            .is_some_and(|range| u32::from(range.start) <= number);
-        let position = frame.registers.register(number);
-        if is_dead {
-            unneeded.push(position);
-        } else {
-            standing.mark(position);
-        }
-    }
-}
-
-/// Writes the word of a dead register into every word of a frame of
-/// optimized code that holds a tagged word at times and that no map lists
-/// here, so that code which reads one all the same finds no stale handle:
-/// everything before the raw area but the words of a header that are none,
-/// the words of the callee, and those of a block the code did not make. Such
-/// a word is described as the block and not as tagged, and the code may go on
-/// reading it, to hand the block on to a scope it inlined: it holds `nil`,
-/// which names no object, on every way there (`Node::EliminatedBlock`), which
-/// is checked here, so that no collection has to know it.
+/// The words of a frame of optimized code past its arguments that hold a
+/// tagged word at times, for the check that code reads none that no map
+/// lists here -- everything before the raw area but the words of a header
+/// that are none, the words of the callee, and those of a block the code did
+/// not make --, and those last. Such a word is described as the block and not
+/// as tagged, and the code may go on reading it, to hand the block on to a
+/// scope it inlined: it holds `nil`, which names no object, on every way
+/// there (`Node::EliminatedBlock`), which `Description::apply` checks, so
+/// that no collection has to know it.
 #[cfg(debug_assertions)]
-fn poison(mutator: &mut Mutator<'_>, standing: &StandingFrames, frame: &Frame) {
-    let body = &mutator.jit.bodies[frame.body as usize];
-    if body.tier != super::Tier::Optimized {
-        return;
-    }
-    let (raw_start, argument_count) = (body.layout.raw_start, u32::from(body.argument_count));
-    let (copy, offset) = copy_and_offset(mutator, frame);
+fn undescribed(mutator: &Mutator<'_>, map: &FrameMap) -> (Vec<u32>, Vec<u32>) {
+    let body = &mutator.jit.bodies[map.body as usize];
+    let (raw_start, argument_count) = (body.layout.raw_start, u32::from(map.argument_count));
+    let (copy, offset) = copy_and_offset(mutator, map);
     let Some(point) = copy.descriptions.point(offset) else {
         unreachable!("internal: every address optimized code is left at is described");
     };
-    let mut kept: Vec<u32> = Vec::new();
+    let unmade = unmade_words(&copy, &point);
+    let mut kept = unmade.clone();
     for scope in &point.scopes {
         let Some(inlined) = copy.inlined_scope(scope.scope) else {
             kept.extend(argument_count..argument_count + u32::from(HEADER_REGISTERS));
@@ -793,24 +1022,12 @@ fn poison(mutator: &mut Mutator<'_>, standing: &StandingFrames, frame: &Frame) {
                 .map(u32::from),
         );
     }
-    for number in unmade_words(&copy, &point) {
-        assert_eq!(
-            mutator.heap.walked_word(frame.registers.register(number)),
-            crate::heap::Immediate::NIL.bits(),
-            "internal: the word of a block that was not made holds nil"
-        );
-        kept.push(number);
-    }
     kept.sort_unstable();
-    let end = frame
-        .callee_from
-        .map_or(raw_start, |callee| callee.min(raw_start));
-    for number in argument_count..end {
-        let position = frame.registers.register(number);
-        if kept.binary_search(&number).is_err() && !standing.is_marked(position) {
-            mutator.heap.drop_standing_word(position);
-        }
-    }
+    let undescribed = (argument_count..raw_start)
+        .take_while(|number| map.owns(*number))
+        .filter(|number| kept.binary_search(number).is_err())
+        .collect();
+    (undescribed, unmade)
 }
 
 /// The registers of the frame that stand at `point` for a block the code has

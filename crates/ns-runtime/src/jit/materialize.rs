@@ -215,7 +215,11 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     };
     #[cfg(test)]
     let lookups_before = mutator.jit.return_lookups.get();
-    walk_frames(mutator, innermost);
+    let mut walk = std::mem::take(&mut mutator.jit.raw_walk);
+    walk.frames.clear();
+    walk.innermost_registers = innermost;
+    walk_frames(mutator, innermost, &mut walk);
+    mutator.jit.raw_walk = walk;
     #[cfg(test)]
     {
         let entered_by_call = mutator.jit.block.get(BlockWord::EnteredByCall.index()) != 0;
@@ -228,20 +232,46 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     mutator.jit.raw_walk.frames.len() as u64 + 1
 }
 
-/// The walk of `walk_exit` from `innermost`, into `JitState::raw_walk`: of
-/// the frames as machine code left them, whether they are to be materialized
-/// or stand (`standing::describe`).
-pub(super) fn walk_frames(mutator: &mut Mutator<'_>, innermost: StackPosition) {
+/// What a walk of the compiled frames asks at each return address, and what
+/// it does with the frame it finds there.
+pub(super) trait WalkCompiled {
+    /// The call that returns to `return_address`, found once a frame.
+    fn call_returning_to(&mut self, jit: &super::JitState, return_address: usize) -> ReturnCall;
+    /// The frame that made it, innermost first.
+    fn meet(&mut self, mutator: &Mutator<'_>, frame: WalkedFrame);
+}
+
+impl WalkCompiled for RawWalk {
+    fn call_returning_to(&mut self, jit: &super::JitState, return_address: usize) -> ReturnCall {
+        let Some(call) = jit.return_call(return_address) else {
+            unreachable!("internal: a compiled frame's return address lies in an installed body");
+        };
+        call
+    }
+
+    fn meet(&mut self, _mutator: &Mutator<'_>, frame: WalkedFrame) {
+        self.frames.push(frame);
+    }
+}
+
+/// The walk from `innermost` over the frames as machine code left them,
+/// whether they are to be materialized (`walk_exit`) or stand
+/// (`standing::describe`): each but the innermost is met once.
+#[inline(always)]
+pub(super) fn walk_frames<W: WalkCompiled>(
+    mutator: &Mutator<'_>,
+    innermost: StackPosition,
+    walk: &mut W,
+) {
     let block = &mutator.jit.block;
     let refused = block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
     let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
     let entry = entry_registers(mutator);
-    mutator.jit.raw_walk.frames.clear();
-    mutator.jit.raw_walk.innermost_registers = innermost;
     let mut registers = innermost;
-    let word = |mutator: &Mutator<'_>, registers, arguments| {
-        let place = return_address_place(registers, arguments);
-        mutator.heap.walked_word(place)
+    let word = |registers, arguments| {
+        mutator
+            .heap
+            .walked_word(return_address_place(registers, arguments))
     };
     // The body the exit left, `None` for a call a stub refused. A block's
     // prologue refuses a call where the block would lie, a stub on the
@@ -249,11 +279,8 @@ pub(super) fn walk_frames(mutator: &mut Mutator<'_>, innermost: StackPosition) {
     let left = mutator.jit.frame_of_the_body_at(left_at);
     let mut past_slots = left.is_some_and(|(_, is_block)| is_block);
     let mut return_address = match left {
-        _ if refused => mutator
-            .jit
-            .block
-            .get(BlockWord::RefusedReturnAddress.index()),
-        Some((arguments, _)) => word(mutator, innermost, arguments),
+        _ if refused => block.get(BlockWord::RefusedReturnAddress.index()),
+        Some((arguments, _)) => word(innermost, arguments),
         None => unreachable!("internal: an exit but a refused call's leaves an installed body"),
     };
     while registers != entry {
@@ -261,20 +288,21 @@ pub(super) fn walk_frames(mutator: &mut Mutator<'_>, innermost: StackPosition) {
             registers.is_above(entry),
             "internal: the walk ends at the stretch's entry frame"
         );
-        // The call is found once a frame, here, and handed on to its
-        // materialization: an exit walks every compiled frame of its
-        // stretch.
-        let Some(call) = mutator.jit.return_call(return_address_of(return_address)) else {
-            unreachable!("internal: a compiled frame's return address lies in an installed body");
-        };
+        // The call is found once a frame, here, and handed on: an exit walks
+        // every compiled frame of its stretch.
+        let call = walk.call_returning_to(&mutator.jit, return_address_of(return_address));
         registers = caller_of(registers, past_slots, &call);
         past_slots = call.from_a_block;
-        mutator.jit.raw_walk.frames.push(WalkedFrame {
-            registers,
-            return_address,
-            call,
-        });
-        return_address = word(mutator, registers, call.frame_arguments);
+        let made = return_address;
+        return_address = word(registers, call.frame_arguments);
+        walk.meet(
+            mutator,
+            WalkedFrame {
+                registers,
+                return_address: made,
+                call,
+            },
+        );
     }
 }
 

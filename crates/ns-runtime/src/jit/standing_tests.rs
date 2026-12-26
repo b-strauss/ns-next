@@ -6,7 +6,7 @@ use indoc::indoc;
 
 use super::Tier;
 use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
-use super::standing::{AskedBy, STOOD, Stood};
+use super::standing::{AskedBy, READ, STOOD, Stood};
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
 use crate::{HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, Symbol};
@@ -657,6 +657,71 @@ crate::for_each_lowering! {
             let (shallow, deep) = (had("shallow:", 10), had("deep:", 4_000));
             assert!(deep > 0 && deep * 3 < shallow, "{deep} at depth, {shallow} without");
         }
+    }
+}
+
+/// A recursion through three bodies, one of them at two sends, with a loop of
+/// allocations at its bottom.
+const A_MUTUAL_RECURSION: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      fill: count = (
+        | index ::= 0. last |
+        [index < count] whileTrue: [
+          last:: Array new: 300.
+          index:: index + 1.
+        ].
+        ^0
+      )
+
+      first: depth count: count = (
+        depth = 0 ifTrue: [^self fill: count].
+        ^(self second: depth - 1 count: count) + 1
+      )
+
+      second: depth count: count = (
+        depth = 0 ifTrue: [^self fill: count].
+        ^(depth \\\\ 4) = 1
+          ifTrue: [(self third: depth - 1 count: count) + 1]
+          ifFalse: [1 + (self third: depth - 1 count: count)]
+      )
+
+      third: depth count: count = (
+        depth = 0 ifTrue: [^self fill: count].
+        ^(self first: depth - 1 count: count) + 1
+      )
+
+      public shallow: count = (
+        ^self first: 12 count: count
+      )
+
+      public deep: count = (
+        ^self first: 3000 count: count
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// What a return address says of its frame is worked out once for all
+    /// that stand there: a deep recursion looks no more up than a shallow
+    /// one through the same sends.
+    // spec: vm.machine.standing-frames
+    fn a_deep_stretch_looks_up_each_address_once(lowering) {
+        let mut subject = Subject::new(A_MUTUAL_RECURSION, lowering, true);
+        subject.warm("shallow:", 10, 12);
+        READ.take();
+        assert_eq!(subject.send("deep:", 5_000).answer, 3_000);
+        let read = READ.take();
+        // Under the reference lowering the bodies run otherwise.
+        if a_stress_mode_is_on() || lowering == Lowering::Reference {
+            return;
+        }
+        let deepest = read.iter().max().expect("a stretch stood");
+        // Optimized code may have inlined two of the three.
+        assert!(deepest.0 >= 1_000, "{deepest:?}");
+        // Four sends of the recursion, the one of `fill:`, and those the
+        // stretch begins with.
+        let most = read.iter().map(|(_, lookups, maps)| (*lookups).max(*maps as u64)).max();
+        assert!(most.is_some_and(|most| most < 12), "{read:?}");
     }
 }
 

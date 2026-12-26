@@ -35,6 +35,9 @@ pub(crate) struct StandingFrames {
     /// since a callee's arguments are its sender's slots, and a word must
     /// be handed to a collector that moves objects once.
     tagged: Vec<u64>,
+    /// The words a frame has no use for, a bit a word as `tagged`, though
+    /// another may have.
+    unneeded: Vec<u64>,
     /// The machine registers that hold tagged words: the entry block's word
     /// each was saved in, and what it holds.
     registers: Vec<(usize, u64)>,
@@ -43,36 +46,72 @@ pub(crate) struct StandingFrames {
 /// How many words a word of `StandingFrames::tagged` covers.
 const WORDS_A_MAP_WORD: usize = 64;
 
+/// Adds to `into` the bits of `map`, its bit 0 at the word `number`.
+#[inline(always)]
+fn add_words(into: &mut Vec<u64>, number: usize, map: &[u64]) {
+    let (first, shift) = (number / WORDS_A_MAP_WORD, number % WORDS_A_MAP_WORD);
+    // One more, for what the shift pushes out of the last. The frames are
+    // met from the innermost, whose words lie furthest.
+    let end = first + map.len() + 1;
+    if end > into.len() {
+        into.resize(end, 0);
+    }
+    for (word, bits) in into[first..end].iter_mut().zip(map) {
+        *word |= bits << shift;
+    }
+    if shift != 0 {
+        for (word, bits) in into[first + 1..end].iter_mut().zip(map) {
+            *word |= bits >> (WORDS_A_MAP_WORD - shift);
+        }
+    }
+}
+
 impl StandingFrames {
     pub(crate) fn new(entry: StandingEntry) -> StandingFrames {
         StandingFrames {
             entry,
             tagged: Vec::new(),
+            unneeded: Vec::new(),
             registers: Vec::new(),
         }
     }
 
     /// Says that the word at `position` is tagged.
     pub(crate) fn mark(&mut self, position: StackPosition) {
-        let (index, bit) = self.place_of(position);
-        if index >= self.tagged.len() {
-            self.tagged.resize(index + 1, 0);
-        }
-        self.tagged[index] |= bit;
+        let number = self.number_of(position);
+        add_words(&mut self.tagged, number, &[1]);
+    }
+
+    /// Says that each word is tagged of the frame whose register 0 lies at
+    /// `registers` that `map` has a bit for, by its register's number.
+    #[inline(always)]
+    pub(crate) fn mark_words(&mut self, registers: StackPosition, map: &[u64]) {
+        let number = self.number_of(registers);
+        add_words(&mut self.tagged, number, map);
+    }
+
+    /// Says of each such word that the frame has no use for it.
+    #[inline(always)]
+    pub(crate) fn add_unneeded(&mut self, registers: StackPosition, map: &[u64]) {
+        let number = self.number_of(registers);
+        add_words(&mut self.unneeded, number, map);
     }
 
     /// Whether the word at `position` was said to be tagged.
-    pub(crate) fn is_marked(&self, position: StackPosition) -> bool {
-        let (index, bit) = self.place_of(position);
-        self.tagged.get(index).is_some_and(|word| word & bit != 0)
+    fn is_marked(&self, position: StackPosition) -> bool {
+        let number = self.number_of(position);
+        self.tagged
+            .get(number / WORDS_A_MAP_WORD)
+            .is_some_and(|word| word >> (number % WORDS_A_MAP_WORD) & 1 != 0)
     }
 
-    fn place_of(&self, position: StackPosition) -> (usize, u64) {
+    /// The number of the word at `position`, from the entry's register 0.
+    #[inline(always)]
+    fn number_of(&self, position: StackPosition) -> usize {
         let Some(number) = self.entry.registers.register_at(position) else {
             unreachable!("internal: a frame of the stretch lies above its entry's register 0");
         };
-        let number = number as usize;
-        (number / WORDS_A_MAP_WORD, 1 << (number % WORDS_A_MAP_WORD))
+        number as usize
     }
 
     /// Says that the machine register saved in word `word` of the entry
@@ -192,12 +231,31 @@ pub(super) fn trace_standing<T: crate::trace::Tracer>(
 
 impl Heap<'_> {
     /// Has every trace of the stack find `frames` above the frames of the
-    /// interpreter, until `take_standing`.
+    /// interpreter, until `take_standing`. Each word one of them has no use
+    /// for and none needs is dropped here, once all have said what they
+    /// need, since a callee's arguments are its sender's slots: it is
+    /// written over with the word the collector's pre-pass drops a register
+    /// by. The entry's arguments are the frame's below as well, whose needs
+    /// the trace knows (`StandingFrames::arguments`).
     pub(crate) fn stand(&mut self, frames: StandingFrames) {
         debug_assert!(
             self.stack.standing.is_none(),
             "internal: one stretch stands at a time"
         );
+        let first = frames.entry.registers.words();
+        let arguments = usize::from(frames.entry.argument_count);
+        for (index, unneeded) in frames.unneeded.iter().enumerate() {
+            let mut left = unneeded & !frames.tagged.get(index).copied().unwrap_or(0);
+            while left != 0 {
+                let number = index * WORDS_A_MAP_WORD + left.trailing_zeros() as usize;
+                left &= left - 1;
+                if number >= arguments {
+                    self.stack
+                        .frames
+                        .set_committed_word(first + number, Word::DEAD_REGISTER_BITS);
+                }
+            }
+        }
         self.stack.standing = Some(frames);
     }
 
@@ -205,12 +263,6 @@ impl Heap<'_> {
     /// since left them.
     pub(crate) fn take_standing(&mut self) -> Option<StandingFrames> {
         self.stack.standing.take()
-    }
-
-    /// Writes the word the collector's pre-pass drops a register by at
-    /// `position`: a register no frame of a stretch that stands needs.
-    pub(crate) fn drop_standing_word(&mut self, position: StackPosition) {
-        self.set_walked_word(position, Word::DEAD_REGISTER_BITS);
     }
 
     /// Whether the flags word of `frame`, one that machine code runs and
@@ -284,5 +336,32 @@ impl Heap<'_> {
             super::DispatchId::from_bits(number(frame_header::GUARD)),
             super::ApplicationIndex::from_raw(number(frame_header::ENTERED_LEVEL)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame's map lands on the frame's words wherever the frame begins,
+    /// a bit past the last word of the map's and of the stretch's included.
+    #[test]
+    fn a_map_is_laid_over_the_words_from_its_frame_on() {
+        for map in [vec![1u64 << 63 | 1], vec![1 << 63 | 5, 1 << 63 | 2]] {
+            for number in 0..130 {
+                let mut into = vec![1u64];
+                add_words(&mut into, number, &map);
+                let is_set = |words: &[u64], bit: usize| {
+                    words
+                        .get(bit / WORDS_A_MAP_WORD)
+                        .is_some_and(|word| word >> (bit % WORDS_A_MAP_WORD) & 1 == 1)
+                };
+                for bit in 0..into.len() * WORDS_A_MAP_WORD {
+                    let expected = bit == 0 || bit >= number && is_set(&map, bit - number);
+                    assert_eq!(is_set(&into, bit), expected, "{bit} of a map at {number}");
+                }
+                assert!(into.len() * WORDS_A_MAP_WORD >= number + map.len() * WORDS_A_MAP_WORD);
+            }
+        }
     }
 }

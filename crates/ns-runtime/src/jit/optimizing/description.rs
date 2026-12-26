@@ -273,6 +273,11 @@ pub(crate) struct SlotMap<'descriptions> {
 }
 
 impl<'descriptions> SlotMap<'descriptions> {
+    /// The map itself: bit `n` of word `m` is slot `m * SLOTS_A_WORD + n`.
+    pub(crate) fn words(self) -> &'descriptions [u64] {
+        self.words
+    }
+
     /// The slots, ascending.
     pub(crate) fn slots(self) -> impl Iterator<Item = FrameSlot> + 'descriptions {
         (0_u16..).zip(self.words).flat_map(|(index, word)| {
