@@ -19468,7 +19468,13 @@ that make everything that grows reclaimable (plan
     goes through the unlinked bodies alone, and leaves those for a later
     call; a full collection makes one before it marks. No frame stands in
     machine code at a safepoint yet, so every body unlinked is reclaimed
-    in the same call today.
+    in the same call today. A debug build checks at every entry into
+    machine code, and as a collection and a compaction begin, that the
+    frames were asked about every body unlinked before
+    (`JitState::verify_unlinked_asked`), which finds a path that forgets
+    the call, and after each collection, compaction and slide that a
+    frame stands in whatever is still unlinked
+    (`Mutator::verify_unlinked_stand`).
   - A twin goes with its lean body and an optimized twin with its copy, in
     both steps, so a frame in either keeps both. An unlinked copy
     transfers into no twin -- its transfer words are 0, and the twin leaf

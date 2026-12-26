@@ -427,6 +427,8 @@ impl World {
     /// nothing towards it.
     pub(crate) fn collect(&mut self) {
         let start = std::time::Instant::now();
+        #[cfg(debug_assertions)]
+        self.mutator.jit.verify_unlinked_asked();
         // Before anything is marked: machine code whose last frame has left
         // since it was unlinked keeps nothing alive for this collection.
         self.mutator.reclaim_unlinked();
@@ -497,6 +499,8 @@ impl World {
             self.mutator.heap.count_table_collection();
         }
         self.shrink_committed_memory();
+        #[cfg(debug_assertions)]
+        self.mutator.verify_unlinked_stand();
         self.mutator.heap.record_collection(start.elapsed());
     }
 

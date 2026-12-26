@@ -418,7 +418,7 @@ impl JitState {
         #[cfg(ns_jit)]
         for guard in body.depended_on_guards() {
             if let Some(handles) = self.dependents.get_mut(&guard) {
-                handles.retain(|handle| handle.installation != body.installation);
+                handles.remove(&body.installation);
                 if handles.is_empty() {
                     self.dependents.remove(&guard);
                 }
@@ -548,6 +548,14 @@ impl JitState {
         standing
     }
 
+    /// Whether one of `standing`, ascending, is the body at `body` or the
+    /// one reclaimed only with it.
+    fn stands(&self, body: BodyIndex, standing: &[BodyIndex]) -> bool {
+        std::iter::once(body)
+            .chain(self.reclaimed_with(body))
+            .any(|each| standing.binary_search(&each).is_ok())
+    }
+
     /// Reclaims each body unlinked since `self.unlinked` was `since` long
     /// that none of `standing`, ascending, keeps, answering the bytes
     /// reclaimed; one a frame stands in, or in the body that goes only with
@@ -559,14 +567,17 @@ impl JitState {
             if self.bodies[body as usize].is_reclaimed() {
                 continue;
             }
-            let stands = std::iter::once(body)
-                .chain(self.reclaimed_with(body))
-                .any(|each| standing.binary_search(&each).is_ok());
-            if stands {
+            if self.stands(body, standing) {
                 self.unlinked.push(body);
             } else {
                 bytes += self.reclaim(body);
             }
+        }
+        // What lies below `since` was not asked about now: counted only if
+        // it was before, so that no later question hides one forgotten.
+        #[cfg(debug_assertions)]
+        if self.unlinked_asked >= since {
+            self.unlinked_asked = self.unlinked.len();
         }
         bytes
     }
@@ -591,6 +602,21 @@ impl JitState {
         if let Some(table) = self.optimized_copies.as_mut() {
             table.write(block, &[]);
         }
+    }
+
+    /// A debug build's check, where nothing is being freed -- at every entry
+    /// into machine code, and as a full collection and a compaction begin --
+    /// that the frames were asked about every body unlinked before: a path
+    /// that unlinks and forgets `Mutator::reclaim_unlinked` is found here,
+    /// whichever it is, though the next collection would reclaim what it
+    /// left. It asks no frame itself, so an entry pays one comparison.
+    #[cfg(debug_assertions)]
+    pub(crate) fn verify_unlinked_asked(&self) {
+        assert_eq!(
+            self.unlinked_asked,
+            self.unlinked.len(),
+            "internal: machine code was unlinked and no one asked whether a frame stands in it"
+        );
     }
 
     /// Whether the body at `index` is still what its code's slot names:
@@ -1534,8 +1560,12 @@ impl Mutator<'_> {
         self.jit.reclaim_unlinked_since(0, &standing);
     }
 
-    /// The installed bodies a frame stands in, ascending
-    /// (`Heap::standing_bodies`).
+    /// The installed bodies a frame stands in, ascending, whose bytes must
+    /// not become stops: those a return address in a frame names
+    /// (`Heap::standing_bodies`, which says what that leaves out). Whoever
+    /// lets frames stand while bodies are reclaimed adds the rest here,
+    /// where every caller asks: the topmost frame's own body, and the body
+    /// of a frame whose return address was replaced by a stub's.
     #[cfg(ns_jit)]
     fn standing_bodies(&self) -> Vec<BodyIndex> {
         let standing = self
@@ -1581,6 +1611,25 @@ impl Mutator<'_> {
         self.compact_code_zone_freeing(Freeing::EveryInactiveBody, spared);
     }
 
+    /// A debug build's check, after every collection, compaction and slide,
+    /// that a frame stands in each body still unlinked, or in the one that
+    /// goes only with it: any other was to be reclaimed in the operation
+    /// that unlinked it.
+    #[cfg(debug_assertions)]
+    pub(crate) fn verify_unlinked_stand(&self) {
+        self.jit.verify_unlinked_asked();
+        if self.jit.unlinked.is_empty() {
+            return;
+        }
+        let standing = self.standing_bodies();
+        for &body in &self.jit.unlinked {
+            assert!(
+                self.jit.stands(body, &standing),
+                "internal: a body nothing enters and no frame stands in was not reclaimed"
+            );
+        }
+    }
+
     /// The compaction, in Cog's order: the bodies marked, freed and
     /// planned; every address outside the bodies remapped before the bytes
     /// move, as Cog updates the stack zone and relocates its methods'
@@ -1599,6 +1648,8 @@ impl Mutator<'_> {
             self.jit.entries_in_progress, 0,
             "internal: the zone is compacted only between entries"
         );
+        #[cfg(debug_assertions)]
+        self.jit.verify_unlinked_asked();
         self.jit.compaction_requested = false;
         self.jit.held_compiles = 0;
         let Some(wanted) = self
@@ -1695,13 +1746,17 @@ impl Mutator<'_> {
     /// the caches and the heap took the new bases, between entries.
     pub(crate) fn free_code_of_moved_bases(&mut self, slide: &SiteSlide) {
         self.free_moved_code(slide);
+        // Here, past every way out of it: a copy goes though no body's own
+        // base moved.
+        self.reclaim_unlinked();
         // As after a compaction: every slide of the collect stress mode
         // checks that no cell and no machine entry row names freed code.
         #[cfg(all(ns_jit, debug_assertions))]
         self.verify_code_zone_holders();
     }
 
-    /// `free_code_of_moved_bases`'s work, before its check.
+    /// `free_code_of_moved_bases`'s unlinking, before what it unlinked is
+    /// reclaimed.
     fn free_moved_code(&mut self, slide: &SiteSlide) {
         // A copy whose own base stayed but which inlined a body whose base
         // moved goes as an invalidation frees it, its baseline code staying.
@@ -1729,7 +1784,6 @@ impl Mutator<'_> {
             }
         }
         self.caches.refresh_cells_entering_any(&entries, &self.jit);
-        self.reclaim_unlinked();
     }
 
     /// A debug build's check, after every compaction and every slide of the
@@ -1742,6 +1796,7 @@ impl Mutator<'_> {
     /// compaction and every slide they make.
     #[cfg(all(ns_jit, debug_assertions))]
     fn verify_code_zone_holders(&self) {
+        self.verify_unlinked_stand();
         // Only a lean body or the optimized code beside it is ever named:
         // a twin is entered by its lean body's and its optimized code's
         // transfers and by a resumption alone. Sorted, so that each holder
@@ -2083,6 +2138,48 @@ mod tests {
         ) : ()
     "};
 
+    /// An interpreter that compiles a body at its first entry and optimizes
+    /// it at once.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn optimizing_interpreter() -> crate::interpreter::Interpreter {
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_jit_stress(true);
+        interpreter.set_optimize_stress(true);
+        interpreter.set_switch_stress(false);
+        interpreter
+    }
+
+    /// An instance of the module `source` declares.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn instance_of(interpreter: &mut crate::interpreter::Interpreter, source: &str) -> crate::Root {
+        let resolved = crate::resolve(
+            ns_syntax::parse(source).expect("parse"),
+            std::rc::Rc::from(source),
+            crate::types::SourceOrigin::File(std::path::PathBuf::from("t.ns")),
+        )
+        .expect("resolve");
+        let class = interpreter.load_module(&resolved);
+        match interpreter.instantiate(&class, &[]) {
+            Ok(instance) => instance,
+            Err(_) => panic!("no instance"),
+        }
+    }
+
+    /// Whether the process runs under a stress mode.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn a_stress_mode_is_on() -> bool {
+        std::env::vars_os().any(|(name, value)| {
+            name.to_str()
+                .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+                && !value.is_empty()
+                && value != "0"
+        })
+    }
+
     /// `total` of `AN_INLINED_CALLEE_WITH_A_LITERAL` with its baseline code
     /// and a customized copy installed: the interpreter, an instance and the
     /// code. `None` under a stress mode, which may have freed either, or
@@ -2093,26 +2190,8 @@ mod tests {
         crate::Root,
         std::rc::Rc<crate::bytecode::CompiledCode>,
     )> {
-        let source = AN_INLINED_CALLEE_WITH_A_LITERAL;
-        let module = ns_syntax::parse(source).expect("parse");
-        let resolved = crate::resolve(
-            module,
-            std::rc::Rc::from(source),
-            crate::types::SourceOrigin::File(std::path::PathBuf::from("t.ns")),
-        )
-        .expect("resolve");
-        let mut interpreter =
-            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
-        interpreter.set_switch_stress(false);
-        let class = interpreter.load_module(&resolved);
-        let Ok(subject) = interpreter.instantiate(&class, &[]) else {
-            panic!("a Subject");
-        };
+        let mut interpreter = optimizing_interpreter();
+        let subject = instance_of(&mut interpreter, AN_INLINED_CALLEE_WITH_A_LITERAL);
         let mut send =
             |selector: &str| match interpreter.send(&subject, crate::Symbol::intern(selector), &[])
             {
@@ -2122,13 +2201,7 @@ mod tests {
         send("run");
         send("run");
         let nested = send("aClass");
-        let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
-            name.to_str()
-                .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
-                && !value.is_empty()
-                && value != "0"
-        });
-        if a_stress_mode_is_on {
+        if a_stress_mode_is_on() {
             return None;
         }
         let code = interpreter.enter(|mutator| {
@@ -2291,6 +2364,127 @@ mod tests {
             rows_with_the_module - 2,
             "the literals of `total` and `part:` go with them"
         );
+    }
+
+    /// A copy freed since the feedback base of a body it inlined moved is
+    /// reclaimed within the collection that moved it, also where no installed
+    /// body's own base did: `total:`'s range lies below the hole another
+    /// module leaves, `part:`'s above it, and `part:`, whose every call is
+    /// inlined, has no code of its own any more.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.code-ids-kept-with-code
+    // spec: vm.machine.moved-base-frees-code
+    #[test]
+    fn a_copy_whose_inlined_body_alone_moved_is_reclaimed_at_once() {
+        let mut interpreter = optimizing_interpreter();
+        let subject = instance_of(
+            &mut interpreter,
+            indoc::indoc! {"
+                class Subject = Object new () (
+                  part: value = (
+                    ^value yourself yourself.
+                  )
+
+                  public total: count = (
+                    |
+                      sum ::= 0.
+                      index ::= 0.
+                    |
+                    [index < count] whileTrue: [
+                      sum:: sum + (part: index).
+                      index:: index + 1.
+                    ].
+                    ^sum.
+                  )
+                ) : ()
+            "},
+        );
+        let total = crate::Symbol::intern("total:");
+        let sum_to = |interpreter: &mut crate::interpreter::Interpreter, count: i64| {
+            let count = interpreter.stash(crate::Value::small_integer(count));
+            assert!(interpreter.send(&subject, total, &[count]).is_ok());
+        };
+        // `total:`'s range, then the other module's, then `part:`'s.
+        sum_to(&mut interpreter, 0);
+        let between = instance_of(
+            &mut interpreter,
+            indoc::indoc! {"
+                class Between = Object new () (
+                  public answer = (
+                    ^self yourself yourself yourself yourself yourself.
+                  )
+                ) : ()
+            "},
+        );
+        assert!(
+            interpreter
+                .send(&between, crate::Symbol::intern("answer"), &[])
+                .is_ok()
+        );
+        for _ in 0..3 {
+            sum_to(&mut interpreter, 100);
+        }
+        if a_stress_mode_is_on() {
+            return;
+        }
+        drop(between);
+        let lean = interpreter.enter(|mutator| {
+            let copies: Vec<_> = (0..)
+                .zip(&mutator.jit.bodies)
+                .filter(|(_, body)| {
+                    body.tier == crate::jit::Tier::Optimized
+                        && !body.dependencies.feedback_bases.is_empty()
+                })
+                .map(|(index, _): (BodyIndex, _)| index)
+                .collect();
+            let [copy] = copies[..] else {
+                panic!("one copy that inlined a body: {copies:?}");
+            };
+            let copy = &mutator.jit.bodies[copy as usize];
+            let own = copy.feedback_base.raw();
+            assert!(
+                copy.dependencies
+                    .feedback_bases
+                    .iter()
+                    .any(|base| base.raw() > own),
+                "`part:`'s range lies above"
+            );
+            let lean = copy.baseline.expect("a copy has a baseline body");
+            // `part:` ran on its own before it was inlined.
+            let above: Vec<_> = mutator
+                .jit
+                .bodies
+                .iter()
+                .filter(|body| body.feedback_base.raw() > own && body.lean.is_none())
+                .filter_map(|body| body.code.upgrade())
+                .collect();
+            for code in above {
+                crate::jit::abandon(mutator, &code);
+            }
+            assert!(
+                mutator
+                    .jit
+                    .bodies
+                    .iter()
+                    .all(|body| body.is_reclaimed() || body.feedback_base.raw() <= own),
+                "no installed body's own base moves"
+            );
+            mutator.caches.set_eager_slides(true);
+            lean
+        });
+        let slides = interpreter.cache_statistics().site_slides;
+        let invalidated = interpreter.jit_statistics().invalidated_copies;
+        interpreter.collect_now();
+        assert_eq!(interpreter.cache_statistics().site_slides, slides + 1);
+        assert_eq!(
+            interpreter.jit_statistics().invalidated_copies,
+            invalidated + 1
+        );
+        interpreter.enter(|mutator| {
+            assert_eq!(states(mutator, &[lean]), [Entrant], "its base stayed");
+            assert_eq!(mutator.jit.unlinked, [], "no frame stands in the copy");
+        });
+        sum_to(&mut interpreter, 100);
     }
 
     /// An unlinked body's bytes stay as they are, for the frames that return
@@ -2535,6 +2729,116 @@ mod tests {
                 assert_eq!(states(mutator, &pair), [Reclaimed, Reclaimed]);
             });
         }
+    }
+
+    /// An unlinked copy transfers nowhere: the twin its `MakeClosure` went
+    /// to goes with its baseline body, while a frame may still stand in the
+    /// copy, so its transfer words are 0; and the twin leaf, which such a
+    /// frame then calls, compiles nothing for it.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.code-ids-kept-with-code
+    #[test]
+    fn an_unlinked_copy_s_closures_transfer_nowhere() {
+        let mut interpreter = optimizing_interpreter();
+        let subject = instance_of(
+            &mut interpreter,
+            indoc::indoc! {"
+                class Subject = Object new (
+                  |
+                    kept
+                  |
+                ) (
+                  public total = (
+                    |
+                      index ::= 0.
+                    |
+                    [index < 100] whileTrue: [
+                      kept:: [:value | value].
+                      index:: index + 1.
+                    ].
+                    ^index.
+                  )
+                ) : ()
+            "},
+        );
+        for _ in 0..3 {
+            let answer = interpreter.send(&subject, crate::Symbol::intern("total"), &[]);
+            assert!(answer.is_ok());
+        }
+        if a_stress_mode_is_on() {
+            return;
+        }
+        interpreter.enter(|mutator| {
+            let copies: Vec<BodyIndex> = (0..)
+                .zip(&mutator.jit.bodies)
+                .filter(|(_, body)| {
+                    body.is_entrant() && body.baseline.is_some() && !body.twin_transfers.is_empty()
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let [copy] = copies[..] else {
+                panic!("one copy that makes a closure: {copies:?}");
+            };
+            let body = &mutator.jit.bodies[copy as usize];
+            let code = body.code.upgrade().expect("its code");
+            let lean = body.baseline.expect("a copy has a baseline body");
+            let twin = crate::jit::compile_twin(&mut mutator.jit, lean).expect("a twin");
+            let words = |mutator: &crate::interpreter::Mutator<'_>| -> Vec<u64> {
+                let body = &mutator.jit.bodies[copy as usize];
+                let zone = mutator.jit.zone.as_ref().expect("a zone");
+                body.twin_transfers
+                    .iter()
+                    .map(|transfer| {
+                        let start = body.start + transfer.offset;
+                        let bytes = zone.writer.bytes(start..start + 8).expect("committed");
+                        u64::from_le_bytes(bytes[..].try_into().expect("eight bytes"))
+                    })
+                    .collect()
+            };
+            assert!(
+                words(mutator).iter().all(|word| *word != 0),
+                "into the twin"
+            );
+            stand_in(mutator, &[copy]);
+            crate::jit::abandon(mutator, &code);
+            assert_eq!(
+                states(mutator, &[lean, twin, copy]),
+                [Reclaimed, Reclaimed, NotEntrant]
+            );
+            assert!(words(mutator).iter().all(|word| *word == 0), "nowhere");
+
+            let start = mutator.jit.bodies[copy as usize].start;
+            let zone = mutator.jit.zone.as_ref().expect("a zone");
+            let inside = zone
+                .writer
+                .zone()
+                .executable_address(ns_memory::CodeOffset(start))
+                + 1;
+            let installed = mutator.jit.bodies.len();
+            assert!(!crate::jit::compile_twin_at(&mut mutator.jit, inside));
+            assert_eq!(mutator.jit.bodies.len(), installed, "nothing is installed");
+        });
+    }
+
+    /// A path that unlinks and asks no frame is found at the next entry into
+    /// machine code, collection or compaction.
+    #[cfg(all(ns_jit, debug_assertions))]
+    #[should_panic(expected = "no one asked whether a frame stands in it")]
+    // spec: vm.machine.code-ids-kept-with-code
+    #[test]
+    fn an_unlinking_no_one_reclaims_after_is_refused() {
+        use crate::jit::tests::machine::{body_making_a_closure, enter_twice};
+        let mut interpreter = optimizing_interpreter();
+        interpreter.enter(|mutator| {
+            let code = body_making_a_closure();
+            enter_twice(&mut mutator.jit, &code);
+            mutator.jit.unlink(
+                code.jit.map.get(),
+                Some(crate::trace_events::FreeCause::Abandoned),
+            );
+        });
+        interpreter.collect_now();
     }
 
     /// The body a frame stands in is the one its callee's frame keeps the

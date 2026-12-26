@@ -4264,6 +4264,7 @@ mod polls {
             &[installation],
             crate::trace_events::InvalidationCause::Edit,
         );
+        mutator.reclaim_unlinked();
         let fresh = copy.and_then(|copy| crate::jit::optimized_twin(mutator, copy));
         assert!(
             a_stress_mode_is_on() || fresh.is_some(),

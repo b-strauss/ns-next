@@ -644,9 +644,12 @@ impl<'gc> Heap<'gc> {
         std::iter::successors(Some(scope), |scope| scope.below(self))
     }
 
-    /// The installed bodies a frame on the stack stands in, ascending and
-    /// each once: those `returned_into` answers for the return addresses the
-    /// frames keep, each leading into the code of the frame below. One pass
+    /// The installed bodies the return addresses in the stack's frames lead
+    /// into, as `returned_into` answers them, ascending and each once: each
+    /// address leads into the code of the frame below the one that keeps it.
+    /// Not every body a frame may stand in: no frame above keeps an address
+    /// into the topmost frame's own body, and a return address replaced by a
+    /// stub's names the stub (`Mutator::standing_bodies`). One pass
     /// over the frames, whose caller asks it once for all the bodies it
     /// means to reclaim. Empty at every safepoint so far, since every exit
     /// takes the return addresses out of the frames it leaves

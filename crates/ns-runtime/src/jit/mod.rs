@@ -53,11 +53,15 @@ pub(crate) mod targets;
 pub(crate) mod zone;
 
 use std::cell::{Cell, RefCell};
+#[cfg(ns_jit)]
+use std::collections::{BTreeMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ns_memory::{CodeOffset, CodeWriter, EntryBlock};
 
 use crate::bytecode::CompiledCode;
+#[cfg(ns_jit)]
+use crate::hash::IdentityBuildHasher;
 use crate::hash::IdentityMap;
 #[cfg(ns_jit)]
 use crate::heap::walk::ScopeCursor;
@@ -1940,16 +1944,16 @@ impl InstalledBody {
 
 /// An installed copy of optimized code as the dependency index lists it
 /// (`JitState::dependents`): its body and key, which an invalidation
-/// frees it by, which of the state's installs it was, which tells it
-/// from a copy installed for the same body and key after it was freed,
-/// and whether it is an optimized twin, which an invalidation frees
-/// alone, its copy staying.
+/// frees it by, and whether it is an optimized twin, which an
+/// invalidation frees alone, its copy staying. Listed by which of the
+/// state's installs it was, which tells it from a copy installed for the
+/// same body and key after it was freed, and by which it leaves the lists
+/// without a walk of them, however many copies an application has.
 #[cfg(ns_jit)]
 #[derive(Clone)]
 struct CopyHandle {
     code: Weak<CompiledCode>,
     key: Option<CustomizationKey>,
-    installation: u64,
     twin: bool,
 }
 
@@ -2180,6 +2184,12 @@ pub(crate) struct JitState {
     /// free walks the installed bodies for them. An entry reclaimed since
     /// is passed over.
     unlinked: Vec<BodyIndex>,
+    /// How many of `unlinked`, from its start, the frames were asked about
+    /// (`Mutator::reclaim_unlinked`): all of them, wherever no operation is
+    /// freeing code (`verify_unlinked_asked`). Debug builds only, whose
+    /// assertion reads it.
+    #[cfg(debug_assertions)]
+    unlinked_asked: usize,
     /// The installs whose bodies pass for ones a frame stands in, by
     /// `InstalledBody::installation`, which a compaction leaves alone.
     #[cfg(all(test, ns_jit))]
@@ -2299,7 +2309,7 @@ pub(crate) struct JitState {
     /// (`install_optimized`), pruned at its unlinking (`unlink_one`), and no
     /// list is left empty.
     #[cfg(ns_jit)]
-    dependents: IdentityMap<DispatchId, Vec<CopyHandle>>,
+    dependents: IdentityMap<DispatchId, BTreeMap<u64, CopyHandle>>,
     /// The state of the sequence that draws the next safepoint's
     /// countdown from `DEOPTIMIZATION_ROTATION` (`DEOPTIMIZATION_SEED`).
     deoptimization_draw: u64,
@@ -2629,6 +2639,8 @@ impl JitState {
             fruitless_compactions: 0,
             bytes_freed_since_compaction: 0,
             unlinked: Vec::new(),
+            #[cfg(debug_assertions)]
+            unlinked_asked: 0,
             #[cfg(all(test, ns_jit))]
             stand_in: Vec::new(),
             zone_damping: crate::heap::limits::ShrinkDamping::default(),
@@ -2806,6 +2818,10 @@ impl JitState {
         }
         self.bodies.clear();
         self.unlinked.clear();
+        #[cfg(debug_assertions)]
+        {
+            self.unlinked_asked = 0;
+        }
         #[cfg(ns_jit)]
         self.dependents.clear();
         // Every row's entry lies in the old zone.
@@ -3996,6 +4012,8 @@ impl JitState {
             fruitless_compactions: 0,
             bytes_freed_since_compaction: 0,
             unlinked: Vec::new(),
+            #[cfg(debug_assertions)]
+            unlinked_asked: 0,
             #[cfg(all(test, ns_jit))]
             stand_in: Vec::new(),
             zone_damping: crate::heap::limits::ShrinkDamping::default(),
@@ -10866,6 +10884,7 @@ fn enter_block(
             mutator.jit.entries_in_progress, 0,
             "internal: an entry into machine code nests in another"
         );
+        mutator.jit.verify_unlinked_asked();
         mutator.jit.entries_in_progress += 1;
     }
     // The leaves the code calls: the counting copies while the profile
@@ -11810,6 +11829,10 @@ fn invalidate_copies_of(
     wait.map(|version| rearm_after_a_free(mutator, code, version))
 }
 
+/// The keys of some of a body's copies.
+#[cfg(ns_jit)]
+type CopyKeys = HashSet<CustomizationKey, IdentityBuildHasher>;
+
 /// Frees each of `copies` -- a body and the key of one of its copies,
 /// `None` for its uncustomized one -- as an invalidation for `cause` does
 /// (`invalidate_copies_of`), adding the addresses cells may name of them
@@ -11822,20 +11845,20 @@ fn invalidate_dependent_copies(
     cause: InvalidationCause,
     entries: &mut Vec<u64>,
 ) -> Vec<(Rc<CompiledCode>, i64)> {
-    let mut by_body: Vec<(Rc<CompiledCode>, Vec<CustomizationKey>, bool)> = Vec::new();
+    // In the order of `copies`, which the events are traced in.
+    let mut by_body: Vec<(Rc<CompiledCode>, CopyKeys, bool)> = Vec::new();
+    let mut positions: IdentityMap<usize, usize> = IdentityMap::default();
     for (code, key) in copies {
-        let position = match by_body
-            .iter()
-            .position(|(known, _, _)| Rc::ptr_eq(known, &code))
-        {
-            Some(position) => position,
-            None => {
-                by_body.push((code, Vec::new(), false));
+        let position = *positions
+            .entry(Rc::as_ptr(&code) as usize)
+            .or_insert_with(|| {
+                by_body.push((code, CopyKeys::default(), false));
                 by_body.len() - 1
-            }
-        };
+            });
         match key {
-            Some(key) => by_body[position].1.push(key),
+            Some(key) => {
+                by_body[position].1.insert(key);
+            }
             None => by_body[position].2 = true,
         }
     }
@@ -12081,14 +12104,14 @@ impl JitState {
         let handle = CopyHandle {
             code: body.code.clone(),
             key: body.key,
-            installation: body.installation,
             twin: body.twin_of_copy.is_some(),
         };
+        let installation = body.installation;
         for guard in body.depended_on_guards() {
             self.dependents
                 .entry(guard)
                 .or_default()
-                .push(handle.clone());
+                .insert(installation, handle.clone());
         }
     }
 
@@ -12102,17 +12125,16 @@ impl JitState {
         &self,
         guards: &std::collections::HashSet<DispatchId, crate::hash::IdentityBuildHasher>,
     ) -> Dependents {
-        let mut handles: Vec<&CopyHandle> = guards
+        // By installation, so ascending and each once.
+        let handles: BTreeMap<&u64, &CopyHandle> = guards
             .iter()
             .filter_map(|guard| self.dependents.get(guard))
             .flatten()
             .collect();
-        handles.sort_unstable_by_key(|handle| handle.installation);
-        handles.dedup_by_key(|handle| handle.installation);
         let mut dependents = Dependents::default();
-        for handle in handles {
+        for (installation, handle) in handles {
             if handle.twin {
-                dependents.twins.push(handle.installation);
+                dependents.twins.push(*installation);
             } else if let Some(code) = handle.code.upgrade() {
                 dependents.copies.push((code, handle.key));
             }
@@ -12142,11 +12164,10 @@ impl JitState {
             "internal: the dependency index lists other applications than the copies depend on"
         );
         for (guard, installations) in &mut expected {
-            let mut listed: Vec<u64> =
-                self.dependents.get(guard).map_or_else(Vec::new, |handles| {
-                    handles.iter().map(|handle| handle.installation).collect()
-                });
-            listed.sort_unstable();
+            let listed: Vec<u64> = self
+                .dependents
+                .get(guard)
+                .map_or_else(Vec::new, |handles| handles.keys().copied().collect());
             installations.sort_unstable();
             assert_eq!(
                 *installations, listed,
@@ -12202,16 +12223,19 @@ impl JitState {
         }
     }
 
-    /// Every live body with optimized code installed, each once.
+    /// Every live body with optimized code installed, each once, in the
+    /// order their first such code was installed, which is the order an
+    /// invalidation's events are traced in.
     #[cfg(ns_jit)]
     fn codes_with_optimized_bodies(&self) -> Vec<Rc<CompiledCode>> {
         let mut codes: Vec<Rc<CompiledCode>> = Vec::new();
+        let mut known: HashSet<usize, IdentityBuildHasher> = HashSet::default();
         for body in &self.bodies {
             if !body.is_entrant() || body.tier != Tier::Optimized {
                 continue;
             }
             if let Some(code) = body.code.upgrade()
-                && !codes.iter().any(|known| Rc::ptr_eq(known, &code))
+                && known.insert(Rc::as_ptr(&code) as usize)
             {
                 codes.push(code);
             }
