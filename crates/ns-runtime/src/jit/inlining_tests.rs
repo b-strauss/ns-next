@@ -3901,6 +3901,7 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
 /// its copy at.
 fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPoll)) {
     let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
+    interpreter.set_every_safepoint_exits(true);
     interpreter.set_switch_stress(true);
     let run = |interpreter: &mut Interpreter| {
         for (choice, selector) in [
@@ -4035,6 +4036,9 @@ mod polls {
         interpreter.set_jit_enabled(true);
         interpreter.set_jit_stress(true);
         interpreter.set_optimize_stress(true);
+        // What becomes of a frame that left its code at a poll is asked here;
+        // a scavenge would let it stand.
+        interpreter.set_every_safepoint_exits(true);
         let class = interpreter.load_module(&resolved);
         before_warming(&mut interpreter);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -5332,6 +5336,7 @@ mod polls {
             (hold_an_array_for_a_block, true),
         ] {
             let (mut interpreter, _, instance) = subject_of(A_VARIABLE_NOTHING_READS_ON, true);
+            interpreter.set_every_safepoint_exits(true);
             interpreter.set_switch_stress(true);
             for _ in 0..6 {
                 assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
@@ -5459,6 +5464,7 @@ mod polls {
             1,
         );
         let (mut interpreter, _, instance) = subject_of(&instantiated, true);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_switch_stress(true);
         for _ in 0..6 {
             assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 6);
@@ -5729,6 +5735,8 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     interpreter.set_stress_step(false);
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
+    // A scavenge's exit is one of those that arm.
+    interpreter.set_every_safepoint_exits(true);
     interpreter.set_optimization_budget(5_000);
     let class = interpreter.load_module(&resolved);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -5974,6 +5982,8 @@ mod leftover_armings {
             interpreter.set_stress_step(false);
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
+            // A scavenge's exit is one of those that arm.
+            interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(budget);
             let class = interpreter.load_module(&resolved);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -7155,6 +7165,8 @@ mod trapped_frames {
             interpreter.set_stress_step(false);
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
+            // A scavenge's exit is one of those that arm.
+            interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(5_000);
             let class = interpreter.load_module(&resolved);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");

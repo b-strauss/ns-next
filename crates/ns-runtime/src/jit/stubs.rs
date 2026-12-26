@@ -622,7 +622,11 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// each frame's caller from its place and its call, then materializes each
 /// frame, outermost first (`Leaf::MaterializeFrame`), then the innermost
 /// (`Leaf::MaterializeInnermost`), so that every frame reads as an interpreted
-/// one before the run loop or any observer runs. The callee the call stub
+/// one before the run loop or any observer runs. Before all that, once what
+/// the exit left is in the block, an exit a collection may be behind asks
+/// whether the frames stand through it instead (`Leaf::Stands`): then nothing
+/// is walked or written, and the frames go on in the same code through the
+/// resume stub (`assemble_resume_stub`). The callee the call stub
 /// called is a compiled frame too, whose walk `jit::called` seeded: the walk
 /// ends at its frame, and with none above it the stub materializes it as the
 /// innermost. Then it resets the stack pointer to the one the entry stub saved,
@@ -640,7 +644,9 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     // Jumped to, never called: no return address of its own to save.
     macro_assembler.save_registers();
     let assembler = macro_assembler.assembler();
-    let (left, walk, next, innermost, done) = (
+    let (left, asks, leaves, walk, next, innermost, done) = (
+        assembler.label(),
+        assembler.label(),
         assembler.label(),
         assembler.label(),
         assembler.label(),
@@ -657,7 +663,26 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     assembler.compare_immediate(roles.exit_kind(), ExitKind::PushRefused as i32);
     assembler.jump_if(Condition::NotEqual, left);
     macro_assembler.take_refused_return_address(scratch);
-    macro_assembler.assembler().bind(left);
+    let assembler = macro_assembler.assembler();
+    assembler.jump(asks);
+    assembler.bind(left);
+    assembler.compare_immediate(roles.exit_kind(), ExitKind::Safepoint as i32);
+    assembler.jump_if(Condition::Equal, asks);
+    assembler.compare_immediate(roles.exit_kind(), ExitKind::EdenFull as i32);
+    assembler.jump_if(Condition::NotEqual, leaves);
+    assembler.bind(asks);
+    macro_assembler.call_leaf(
+        Leaf::Stands.index(),
+        [
+            LeafArgument::Register(roles.frame),
+            LeafArgument::Block(BlockWord::ExitKind),
+            LeafArgument::Block(BlockWord::ExitCodeAddress),
+        ],
+    );
+    let assembler = macro_assembler.assembler();
+    assembler.compare_immediate(roles.leaf_result, 0);
+    assembler.jump_if(Condition::NotEqual, done);
+    assembler.bind(leaves);
     // Nothing above the body the stub called: the entry stub's is the
     // frame the run loop entered, interpreted already, while the call
     // stub's is a callee no frame stands for yet, which is the innermost.
@@ -714,6 +739,38 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
         assembler.pop(*register);
     }
     macro_assembler.return_to_rust();
+    finish_stub(macro_assembler)
+}
+
+/// The resume stub, through which frames that stood through a collection go
+/// on (`jit::standing`): entered as the entry stub is, it saves what the
+/// convention has its callee preserve in the same places, so that the exit
+/// stub and the code after the entry's call find them where they look; then
+/// it loads every register from the word the exit stub saved it in, which the
+/// collector has kept current, and jumps to the address in `MachineEntry`,
+/// where the code goes on, or to the exit stub, which runs as though the exit
+/// were made only now. No call of its own: the frames keep the return
+/// addresses they hold, the entry's among them, the one of the stub it was
+/// entered through.
+pub(crate) fn assemble_resume_stub(abi: Abi) -> Assembled {
+    let mut macro_assembler = MacroAssembler::new(abi);
+    let roles = macro_assembler.roles();
+    let machine_entry = macro_assembler.block_word(BlockWord::MachineEntry);
+    let saved_stack_pointer = macro_assembler.block_word(BlockWord::SavedStackPointer);
+    macro_assembler.enter_from_rust();
+    let assembler = macro_assembler.assembler();
+    for register in abi.callee_saved() {
+        assembler.push(*register);
+    }
+    macro_assembler.save_host_preserved_floats();
+    let assembler = macro_assembler.assembler();
+    assembler.move_register(roles.context, abi.first_argument());
+    assembler.store(Width::Word64, saved_stack_pointer, roles.stack_pointer);
+    macro_assembler.fix_leaf_frame();
+    macro_assembler.load_registers();
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, roles.idiom_scratch, machine_entry);
+    assembler.jump_register(roles.idiom_scratch);
     finish_stub(macro_assembler)
 }
 
@@ -1061,6 +1118,13 @@ pub(super) mod testing {
         (block_words, machine_word_values): GivenWords<'_>,
     ) -> (MachineExit, [u64; ENTRY_BLOCK_WORDS]) {
         const ROOM_PAST_THE_FRAME: usize = 1024;
+        // The exit stub asks whether the frames stand, which none here does.
+        let mut every_leaf: Vec<Leaf<C>> = leaves.to_vec();
+        let stands = crate::jit::leaves::Leaf::Stands.index().0 as usize;
+        every_leaf.resize(every_leaf.len().max(stands + 1), |_, _| {
+            panic!("a leaf the test gives none for")
+        });
+        every_leaf[stands] = |_, _| 0;
         let [entry, exit] = stubs;
         let block = EntryBlock::new();
         let set = |word: BlockWord, value: u64| block.set(word.index(), value);
@@ -1121,7 +1185,7 @@ pub(super) mod testing {
         for (word, value) in block_words {
             set(*word, *value);
         }
-        let kind = zone.enter(entry, &block, context, leaves);
+        let kind = zone.enter(entry, &block, context, &every_leaf);
         assert_eq!(kind, block.get(BlockWord::ExitKind.index()));
         let written = stack[ROOM_PAST_THE_FRAME..].iter().rev();
         for (position, (word, written)) in (0..).zip(frame.iter_mut().zip(written)) {
@@ -1143,7 +1207,7 @@ mod host_float_tests {
 
     use super::{
         SavedRegisters, assemble_call_stub, assemble_closure_call_stub, assemble_entry_stub,
-        assemble_exit_stub,
+        assemble_exit_stub, assemble_resume_stub,
     };
     use crate::jit::macro_assembler::{Abi, Roles};
 
@@ -1160,6 +1224,10 @@ mod host_float_tests {
         depth_at_first_store: Option<i64>,
         general_into_the_block: Vec<(u8, i64)>,
         floats_into_the_block: Vec<(u8, i64)>,
+        /// The general registers loaded from the entry block, by number, and
+        /// from which displacement, and the float ones.
+        general_from_the_block: Vec<(u8, i64)>,
+        floats_from_the_block: Vec<(u8, i64)>,
     }
 
     fn x64_accesses(assembled: &Assembled) -> Accesses {
@@ -1211,10 +1279,30 @@ mod host_float_tests {
                         instruction.memory_displacement64().cast_signed(),
                     ));
                 }
+                Mnemonic::Mov
+                    if instruction.op1_kind() == OpKind::Memory
+                        && instruction.memory_base() == Register::R14 =>
+                {
+                    let number = instruction.op0_register() as u32 - Register::RAX as u32;
+                    accesses.general_from_the_block.push((
+                        u8::try_from(number).expect("a whole register"),
+                        instruction.memory_displacement64().cast_signed(),
+                    ));
+                }
                 Mnemonic::Movsd if instruction.memory_base() == Register::R14 => {
-                    assert_eq!(instruction.op0_kind(), OpKind::Memory);
-                    accesses.floats_into_the_block.push((
-                        float(instruction.op1_register()).0,
+                    let (floats, register) = if instruction.op0_kind() == OpKind::Memory {
+                        (
+                            &mut accesses.floats_into_the_block,
+                            instruction.op1_register(),
+                        )
+                    } else {
+                        (
+                            &mut accesses.floats_from_the_block,
+                            instruction.op0_register(),
+                        )
+                    };
+                    floats.push((
+                        float(register).0,
                         instruction.memory_displacement64().cast_signed(),
                     ));
                 }
@@ -1262,6 +1350,22 @@ mod host_float_tests {
                     }
                     _ => panic!("a part of a register saved: {instruction}"),
                 }
+                continue;
+            }
+            if let (
+                Opcode::LDR | Opcode::LDUR,
+                Operand::RegPreIndex(CONTEXT, displacement, false),
+            ) = (instruction.opcode, instruction.operands[1])
+            {
+                let displacement = i64::from(displacement);
+                let (loads, number) = match instruction.operands[0] {
+                    Operand::Register(_, number) => (&mut accesses.general_from_the_block, number),
+                    Operand::SIMDRegister(_, number) => {
+                        (&mut accesses.floats_from_the_block, number)
+                    }
+                    _ => panic!("no register loaded: {instruction}"),
+                };
+                loads.push((u8::try_from(number).expect("a register"), displacement));
                 continue;
             }
             // Only a memory access of a float register is a save or a
@@ -1343,6 +1447,47 @@ mod host_float_tests {
             let restored: Vec<FloatRegister> =
                 exit.loads.iter().map(|(register, _)| *register).collect();
             assert_eq!(restored, preserved, "{abi:?}: the exit stub restores");
+        }
+    }
+
+    /// The resume stub saves what the host preserves where the entry stubs
+    /// do, for the exit stub or the code after the entry's call to restore,
+    /// and loads from the entry block every register the exit stub stored,
+    /// but the block's own address and the scratch register it jumps
+    /// through.
+    // spec: vm.machine.host-float-registers-preserved
+    // spec: vm.machine.standing-frames
+    #[test]
+    fn the_resume_stub_loads_what_the_exit_stub_stored() {
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let roles = Roles::of_abi(abi);
+            let resume = accesses(abi, &assemble_resume_stub(abi));
+            let entry = accesses(abi, &assemble_entry_stub(abi));
+            assert_eq!(resume.stores, entry.stores, "{abi:?}");
+            assert!(resume.loads.is_empty(), "{abi:?}");
+            let exit = accesses(abi, &assemble_exit_stub(abi));
+            let first = i64::try_from(SavedRegisters::word_of(0) * 8).expect("small");
+            let sorted = |accesses: &[(u8, i64)]| {
+                let mut sorted: Vec<(u8, i64)> = accesses
+                    .iter()
+                    .filter(|(number, place)| {
+                        *place >= first
+                            && ![roles.context.0, roles.idiom_scratch.0].contains(number)
+                    })
+                    .copied()
+                    .collect();
+                sorted.sort_unstable();
+                sorted
+            };
+            assert_eq!(
+                sorted(&resume.general_from_the_block),
+                sorted(&exit.general_into_the_block),
+                "{abi:?}"
+            );
+            assert_eq!(
+                resume.floats_from_the_block, exit.floats_into_the_block,
+                "{abi:?}"
+            );
         }
     }
 

@@ -24,11 +24,12 @@ whose first two parts are built and measured on the branch
 `feature/standing-frames` ("What is measured, and what is not" there): the
 groundwork -- a variable that keeps its object until its last read, one
 walk over the frames, the descriptions of optimized frames, and templates
-and leaves that take operands -- and the one stack. Next are
-frames that survive a collection, calls into callees without machine
-code that leave the caller standing, arguments in registers and direct
-calls, and the escaping blocks of inlined methods ("The order of building
-it" there). The eighth waits for its count.
+and leaves that take operands -- and the one stack. Of the third part, frames
+survive a collection ("Frames stand through a collection" there). Next are code
+left at the return and moved under standing frames, calls into callees without
+machine code that leave the caller standing, arguments in registers and direct
+calls, and the escaping blocks of inlined methods ("The order of building it"
+there). The eighth waits for its count.
 
 **A shorter `CLAUDE.md`**, right after that branch (the user, 2026-12-24;
 [issue 451](issues/0451-claude-md-is-too-long-to-be-read-as-rules.md)): the
@@ -314,13 +315,13 @@ point of every later deoptimization, and a sixth stress mode runs every golden
 on from suspended frames ([execution.md](design/execution.md), "Suspending and
 resuming"); every running activation is a frame of tagged words in one
 reservation of the heap's, every word of which but the return addresses is
-traced, with no stack map, walked frame by frame (`Heap::trace_stack`), and
-measured no slower than the stack of entries before it -- nineteen of
-twenty-four programs faster, the rest level, with three builds a side that
-vary the block layout inside `vm::run`
-([execution.md](design/execution.md), "What frames as words moved"). Road step 6
-and `new` as compiled code are built, so a factory and the initializers are
-compiled code the JIT tiers will compile like any other.
+traced, with no stack map but those of the compiled frames that stand through a
+collection, walked frame by frame (`Heap::trace_stack`), and measured no slower
+than the stack of entries before it -- nineteen of twenty-four programs faster,
+the rest level, with three builds a side that vary the block layout inside
+`vm::run` ([execution.md](design/execution.md), "What frames as words moved").
+Road step 6 and `new` as compiled code are built, so a factory and the
+initializers are compiled code the JIT tiers will compile like any other.
 
 **What 5b1 cost.** Measured in release, three pinned builds a side, against
 master (`4c6fe489`) and task by task: every program within noise, but

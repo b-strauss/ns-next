@@ -91,6 +91,9 @@ pub enum ProfileKind {
     /// A register of an activation that has its registers off the stack was
     /// read or stored by an outer-local instruction (`outer-local`).
     OuterLocal,
+    /// An exit a collection may be behind asked whether its frames stand
+    /// through it (`stands`).
+    Stands,
     /// A future's forcing was decided (`forcing`).
     Forcing,
     /// A non-local return set out on its cut (`cut`).
@@ -144,6 +147,7 @@ impl ProfileKind {
             ProfileKind::ClosureSite => "closure-site",
             ProfileKind::OuterLocalSite => "outer-local-site",
             ProfileKind::OuterLocal => "outer-local",
+            ProfileKind::Stands => "stands",
             ProfileKind::Forcing => "forcing",
             ProfileKind::Cut => "cut",
             ProfileKind::CutFrame => "cut-frame",
@@ -186,6 +190,7 @@ impl ProfileKind {
             | ProfileKind::ClosureSite
             | ProfileKind::OuterLocalSite
             | ProfileKind::OuterLocal
+            | ProfileKind::Stands
             | ProfileKind::Forcing
             | ProfileKind::Cut
             | ProfileKind::CutFrame

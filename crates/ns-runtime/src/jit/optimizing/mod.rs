@@ -351,6 +351,7 @@ fn compile_planned(
     let emit::Emitted {
         push_entry,
         polls,
+        stands,
         positions,
     } = emit::emit(&scopes, &graph, &allocation, &metadata, &mut body)?;
     let eliminated = eliminated_blocks(plan, tree);
@@ -392,14 +393,45 @@ fn compile_planned(
         })
         .collect();
     return_offsets.sort_unstable();
+    let bound = |label: ns_assembler::Label| {
+        code.label_offsets[label.index()].expect("internal: every poll's labels are bound")
+    };
+    let mut stands: Vec<emit::StandingExit> = stands
+        .iter()
+        .map(|stand| {
+            let values = &allocation.standing_at[&stand.position];
+            let described = metadata
+                .descriptions
+                .tagged_slots(stand.point, description::Way::Again)
+                .expect("internal: an exit's point is described");
+            let mut listed: Vec<u16> = described.always.slots().map(|slot| slot.0).collect();
+            listed.sort_unstable();
+            let words = values
+                .words
+                .iter()
+                .filter(|register| listed.binary_search(register).is_err())
+                .map(|register| u32::from(*register))
+                .chain(
+                    values
+                        .raw_slots
+                        .iter()
+                        .map(|slot| layout.raw_start + u32::from(*slot)),
+                )
+                .collect();
+            emit::StandingExit {
+                exit: bound(stand.exit),
+                resume: bound(stand.resume),
+                registers: values.registers,
+                words,
+            }
+        })
+        .collect();
+    stands.sort_unstable_by_key(|stand| stand.exit);
     let descriptions = description::Descriptions::of_code(
         std::mem::take(&mut metadata.descriptions),
         &sites,
         &return_offsets,
     );
-    let bound = |label: ns_assembler::Label| {
-        code.label_offsets[label.index()].expect("internal: every poll's labels are bound")
-    };
     // What a frame that did not leave the code at a poll must hold to
     // enter it there, read off the same graph, allocation and plan the
     // code was emitted from.
@@ -458,6 +490,7 @@ fn compile_planned(
         eliminated,
         push_entry,
         polls,
+        stands,
         type_case_arms: type_case_arms(&graph),
         inlined_sites: graph.inlined_sites,
         annotations,

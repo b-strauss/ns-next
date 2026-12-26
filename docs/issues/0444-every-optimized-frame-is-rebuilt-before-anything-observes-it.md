@@ -11,12 +11,12 @@ related: [3, 10, 17, 75, 82, 445, 455]
 
 ### Motivation
 
-Machine code exits before the collector, the unwinder or the debugger
-looks at a frame, and an optimized frame is the interpreter's word for
-word at every interrupt point. So a collection throws every optimized
-caller out of its code, a call into a callee without machine code is a
-full exit, and a value has a place across a send only where an
-interpreter register is bound to it.
+Machine code exits before the unwinder, the debugger, an install or a compaction
+of the code zone looks at a frame or its code, and every value of an optimized
+frame that lives across a send has the place of an interpreter register. So each
+of these throws every optimized caller out of its code, a call into a callee
+without machine code is a full exit, and a value has a place across a send only
+where an interpreter register is bound to it.
 
 Before the switch back after a collection, a caller thrown out went back
 only once a budget of 240,000 instructions had run out in baseline code.
@@ -50,12 +50,14 @@ faster in its first runs and 0.8% slower once warm
 ([execution.md](../design/execution.md), "On-stack replacement into
 optimized code").
 
-What remains is the exit itself: at every collection each optimized
-frame of the stretch is written out as the interpreter's and leaves its
-code, a loop runs one turn interpreted before it is back, and a frame
-that stands in no loop finishes in baseline code. The full exit at a
-call into a callee without machine code and the values bound to
-interpreter registers across a send are as above.
+Frames now stand through a collection ([execution.md](../design/execution.md),
+"Frames stand through a collection"): none is written out, and the switch back
+serves the other safepoints. What remains is the exit of those: each optimized
+frame of the stretch is written out as the interpreter's and leaves its code, a
+loop runs one turn interpreted before it is back, and a frame that stands in no
+loop finishes in baseline code. The full exit at a call into a callee without
+machine code and the values bound to interpreter registers across a send are as
+above.
 
 ### Proposal
 

@@ -477,6 +477,7 @@ fn jit_statistics_print_one_line_to_stderr() {
          # inlined frames materialized, # budget exits \
          (# recompilees above), # poll re-entries, \
          # poll deoptimizations, # polls without an entry, \
+         # stretches left standing, \
          # optimized switches (# of reified frames, # folding scopes, # refused), \
          # switch-back armings"
     );
@@ -588,10 +589,9 @@ const AN_ELIMINATED_BLOCK_MADE_AT_A_TRAP: &str = indoc! {"
 /// inlined, the type-case arms, the block eliminated and made, the
 /// inlined frames the exit wrote and the budget exits whose walk found
 /// the recompilee above, and answers the interpreter's sums; a loop whose
-/// inlined callees allocate through a leaf counts the polls it went back
-/// into its code at, after each scavenge; and a loop whose copy allocates
-/// inline leaves it at each full eden by an exit that is no trap, counted
-/// as an exit for a full eden, its copy never retired.
+/// inlined callees allocate through a leaf, and one whose copy allocates
+/// inline, count the scavenges that found their frames standing, with no
+/// exit for a full eden, no trap and no copy retired.
 #[test]
 fn jit_statistics_count_what_inlining_did() {
     let directory = ScratchDirectory::new("jit-statistics-inlining");
@@ -616,17 +616,17 @@ fn jit_statistics_count_what_inlining_did() {
         return;
     };
     assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
-    let reentries = plain_jit_counts(
+    let stands = plain_jit_counts(
         &common::golden("runtime/optimizer/leaf_allocating_loop"),
         "40000400000
 40
 8200040
 ",
-        &["poll re-entries", "polls without an entry"],
+        &["stretches left standing", "poll re-entries"],
     )
     .expect("a target with a JIT");
-    assert!(reentries[0] > 0, "{reentries:?}");
-    assert_eq!(reentries[1], 0, "{reentries:?}");
+    assert!(stands[0] > 0, "{stands:?}");
+    assert_eq!(stands[1], 0, "{stands:?}");
     let inline = plain_jit_counts(
         &common::golden("runtime/optimizer/allocating_inlined_loop"),
         "40000400000
@@ -636,16 +636,15 @@ fn jit_statistics_count_what_inlining_did() {
         &[
             "traps,",
             "made not entrant",
-            "inlined frames materialized",
             "for a full eden)",
+            "stretches left standing",
         ],
     )
     .expect("a target with a JIT");
-    assert_eq!(inline[..2], [0, 0], "{inline:?}");
-    assert!(inline[2] > 0, "{inline:?}");
+    assert_eq!(inline[..3], [0, 0, 0], "{inline:?}");
     assert!(
         inline[3] > 0,
-        "the copy left for each full eden: {inline:?}"
+        "the copy stood at each full eden: {inline:?}"
     );
 }
 

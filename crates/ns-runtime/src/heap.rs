@@ -56,6 +56,8 @@ pub(crate) mod reclaim;
 mod records;
 mod scavenge;
 mod space;
+#[cfg(ns_jit)]
+pub(crate) mod standing;
 mod symbols;
 mod tables;
 mod value;
@@ -875,6 +877,10 @@ struct ActivationStack {
     /// from, while that code runs (`Heap::note_entered_frame`).
     #[cfg(ns_jit)]
     entered: Option<ReturnedFrame>,
+    /// The compiled frames above the interpreter's, while they stand
+    /// through a safepoint (`Heap::stand`).
+    #[cfg(ns_jit)]
+    standing: Option<standing::StandingFrames>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -885,7 +891,8 @@ struct ActivationStack {
 /// stack pointer it returned with on an architecture whose calls push, where
 /// an exception, an asynchronous procedure call or a signal may have written
 /// over it (`r[vm.machine.returned-frame-never-read]`). None of them names an
-/// object, and no safepoint lies between the entry and the pop.
+/// object, so that a collection the frames stand through leaves them as they
+/// are.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy)]
 struct ReturnedFrame {
@@ -1010,6 +1017,18 @@ impl CodeAddresses {
             );
         });
         trace_words(words, tracer);
+    }
+
+    /// `trace_stack_words` of one word, taken out of its place: of a frame
+    /// that stands, whose words lie past the top, or of a machine register.
+    #[cfg(ns_jit)]
+    fn trace_stack_word<T: crate::trace::Tracer>(self, bits: &mut u64, tracer: &mut T) {
+        #[cfg(debug_assertions)]
+        assert!(
+            !self.refuses(*bits),
+            "internal: a map calls the address {bits:#x} of machine code a tagged word"
+        );
+        trace_words(std::iter::once(bits), tracer);
     }
 }
 
@@ -2196,6 +2215,8 @@ impl ActivationStack {
             kept_for_blocks: Vec::new(),
             #[cfg(ns_jit)]
             entered: None,
+            #[cfg(ns_jit)]
+            standing: None,
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -2338,6 +2359,13 @@ impl ActivationStack {
             "internal: a frame's caller word records a top at or past its caller's window end"
         );
         top
+    }
+
+    /// `top_without` for a walk of the stack, which reads the caller word of
+    /// the frame at `offset` itself.
+    fn top_when_pushed(&self, offset: u32, argument_count: u16) -> usize {
+        let caller = self.header_word(offset, frame_header::CALLER);
+        self.top_without(offset, usize::from(argument_count), caller)
     }
 
     /// Takes the innermost frame, at `offset`, which takes `argument_count`
@@ -12723,6 +12751,17 @@ impl<'gc> Heap<'gc> {
         argument_count + current_class
     }
 
+    /// The register number of a frame's header word that names its frame
+    /// object (`frame_header::REIFIED`), placed as `receiver_register`
+    /// places the receiver.
+    #[cfg(ns_jit)]
+    pub(crate) fn reified_register(argument_count: u16) -> u16 {
+        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
+            unreachable!("internal: the header's words are numbered from 0 to 13");
+        };
+        argument_count + reified
+    }
+
     /// The register number machine code reads the closure of a block's
     /// frame at: the header word `OPERAND`, placed as `receiver_register`
     /// places the receiver.
@@ -14090,7 +14129,7 @@ impl<'gc> Heap<'gc> {
 
     /// Only `allocate_block` and the remembered set's overflow ask, and only
     /// flags are set: the run loop's next safepoint scavenges.
-    fn request_scavenge(&mut self, tenure_all: bool) {
+    pub(crate) fn request_scavenge(&mut self, tenure_all: bool) {
         self.scavenge_requested = true;
         self.tenure_all_requested |= tenure_all;
         self.request_safepoint();
@@ -14312,8 +14351,23 @@ impl<'gc> Heap<'gc> {
         #[cfg(debug_assertions)]
         let mut callee_kind = kind_tag::METHOD;
         let mut last: Option<LastSet<'_>> = None;
-        let mut offset = stack.innermost;
-        loop {
+        let mut next = Some(stack.innermost);
+        // Compiled frames that stand are traced by their maps, and the walk
+        // begins below them.
+        #[cfg(ns_jit)]
+        if let Some(below) = standing::trace_standing(stack, tracer) {
+            next = below.next;
+            claimed.push(below.claimed);
+            arguments = below.arguments;
+            raw_area = below.raw_area;
+            callee = Some(below.callee);
+            callee_delivers = below.callee_delivers;
+            #[cfg(debug_assertions)]
+            {
+                callee_kind = below.callee_kind;
+            }
+        }
+        while let Some(offset) = next {
             let start = stack.frame_start(offset);
             let header = offset as usize;
             debug_assert!(
@@ -14401,18 +14455,11 @@ impl<'gc> Heap<'gc> {
             {
                 callee_kind = stack.flags(offset).kind_tag;
             }
-            let pushed_at = stack.top_without(
-                offset,
-                usize::from(stack.flags(offset).argument_count),
-                stack.header_word(offset, frame_header::CALLER),
-            );
+            let pushed_at = stack.top_when_pushed(offset, stack.flags(offset).argument_count);
             if pushed_at < start {
                 raw_area = Some(pushed_at..start);
             }
-            match caller {
-                Some(caller) => offset = caller,
-                None => break,
-            }
+            next = caller;
         }
         let mut words = stack.frames.words_mut();
         arguments.settle(
@@ -14683,8 +14730,15 @@ impl<'gc> Heap<'gc> {
     /// memory back").
     pub(crate) fn shrink_reservations(&mut self) {
         let pairs = self.shrink_pairs;
-        let bytes = self.stack.frames.shrink(pairs.stack, pairs.damped);
-        self.count_decommit(bytes);
+        // Not under frames that stand, which reach past the top.
+        #[cfg(ns_jit)]
+        let stands = self.stack.standing.is_some();
+        #[cfg(not(ns_jit))]
+        let stands = false;
+        if !stands {
+            let bytes = self.stack.frames.shrink(pairs.stack, pairs.damped);
+            self.count_decommit(bytes);
+        }
         #[cfg(ns_jit)]
         {
             let machine_words = &self.machine_words;

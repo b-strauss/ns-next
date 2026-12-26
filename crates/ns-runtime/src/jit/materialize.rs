@@ -64,18 +64,18 @@ pub(crate) struct Walk {
 /// callee a refused call never pushed.
 #[derive(Default)]
 pub(crate) struct RawWalk {
-    frames: Vec<WalkedFrame>,
+    pub(super) frames: Vec<WalkedFrame>,
     innermost_registers: StackPosition,
 }
 
 /// A compiled frame the exit's walk stepped to from its callee's.
 #[derive(Clone, Copy)]
-struct WalkedFrame {
+pub(super) struct WalkedFrame {
     /// Where its register 0 lies.
-    registers: StackPosition,
+    pub(super) registers: StackPosition,
     /// The address the call it made returns to, and that call.
-    return_address: u64,
-    call: ReturnCall,
+    pub(super) return_address: u64,
+    pub(super) call: ReturnCall,
 }
 
 /// Where register 0 lies of the frame that made `call`, whose callee's lies
@@ -210,17 +210,32 @@ fn note_out_for_a_collection(
 /// which the stub has materialized one by one (`materialize_frame`) before
 /// the innermost.
 pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
-    let block = &mutator.jit.block;
-    #[cfg(test)]
-    let entered_by_call = block.get(BlockWord::EnteredByCall.index()) != 0;
-    let refused = block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
-    let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
     let Some(innermost) = mutator.heap.position_of_machine_address(frame_address) else {
         unreachable!("internal: a frame's registers lie in the activation stack");
     };
-    let entry = entry_registers(mutator);
     #[cfg(test)]
     let lookups_before = mutator.jit.return_lookups.get();
+    walk_frames(mutator, innermost);
+    #[cfg(test)]
+    {
+        let entered_by_call = mutator.jit.block.get(BlockWord::EnteredByCall.index()) != 0;
+        let walked = mutator.jit.raw_walk.frames.iter();
+        let registers = std::iter::once(innermost)
+            .chain(walked.map(|frame| frame.registers))
+            .collect();
+        super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
+    }
+    mutator.jit.raw_walk.frames.len() as u64 + 1
+}
+
+/// The walk of `walk_exit` from `innermost`, into `JitState::raw_walk`: of
+/// the frames as machine code left them, whether they are to be materialized
+/// or stand (`standing::describe`).
+pub(super) fn walk_frames(mutator: &mut Mutator<'_>, innermost: StackPosition) {
+    let block = &mutator.jit.block;
+    let refused = block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
+    let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
+    let entry = entry_registers(mutator);
     mutator.jit.raw_walk.frames.clear();
     mutator.jit.raw_walk.innermost_registers = innermost;
     let mut registers = innermost;
@@ -261,22 +276,13 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
         });
         return_address = word(mutator, registers, call.frame_arguments);
     }
-    #[cfg(test)]
-    {
-        let walked = mutator.jit.raw_walk.frames.iter();
-        let registers = std::iter::once(innermost)
-            .chain(walked.map(|frame| frame.registers))
-            .collect();
-        super::inlining_tests::record_walk(mutator, registers, entered_by_call, lookups_before);
-    }
-    mutator.jit.raw_walk.frames.len() as u64 + 1
 }
 
 /// Where register 0 lies of the frame the stretch began at, from the block's
 /// words every entry stub loaded the frame register from and the exit
 /// stub's test compares it with (`MacroAssembler::branch_on_stretch_entry`):
 /// one answer for the stub and the walk.
-fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
+pub(super) fn entry_registers(mutator: &Mutator<'_>) -> StackPosition {
     let block = &mutator.jit.block;
     let address = block.get(BlockWord::StackOrigin.index())
         - block.get(BlockWord::RegisterBase.index()) * WORD_BYTES;
@@ -609,6 +615,7 @@ pub(crate) fn rebuild<'gc>(
             .header(scope.code.argument_count)
     };
     let blocks = unmade.needed(
+        &mutator.heap,
         &copied
             .iter()
             .map(|copied| {
@@ -810,7 +817,10 @@ fn drop_unwritten_registers(
 /// A block optimized code eliminated that an exit found live, with
 /// everything it is made from (`make_blocks`).
 pub(crate) struct UnmadeBlock {
-    code_id: CodeId,
+    /// Its body, held and not named by its id: the safepoint a frame left
+    /// at a poll waits for with its blocks unmade may free the copy that
+    /// keeps the id, and then collect and mint it for another body.
+    code: Rc<CompiledCode>,
     /// The frame of its home's activation.
     home: PhysicalFrame,
     /// Each value it is handed, with the register of its home it is copied
@@ -874,11 +884,13 @@ impl Unmade {
     }
 
     /// Those a frame holds or runs and those they are handed, `copied`
-    /// each one's values and `home_frame` a scope's frame. A block only a
+    /// each one's values and `home_frame` a scope's frame, its body found by
+    /// the id the copy keeps in `heap`. A block only a
     /// register its frame does not keep would hold is not among them: no
     /// one could ever reach it.
     fn needed(
         self,
+        heap: &Heap<'_>,
         copied: &[Vec<(u16, Found)>],
         home_frame: impl Fn(u16) -> PhysicalFrame,
     ) -> Vec<UnmadeBlock> {
@@ -907,8 +919,11 @@ impl Unmade {
             .iter()
             .map(|number| {
                 let block = &self.blocks[*number];
+                let Some(code) = heap.code(block.code_id) else {
+                    unreachable!("internal: a copy keeps the bodies of its blocks named");
+                };
                 UnmadeBlock {
-                    code_id: block.code_id,
+                    code,
                     home: home_frame(block.home),
                     copied: copied[*number]
                         .iter()
@@ -1003,9 +1018,7 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
                 }
             })
             .collect();
-        let Some(code) = mutator.heap.code(block.code_id) else {
-            unreachable!("internal: a copy keeps the bodies of its blocks named");
-        };
+        let code = Rc::clone(&block.code);
         // Marked before reifying, as the interpreter's `MakeClosure` does.
         if code.outer_reach > 0 {
             mutator.heap.retain_registers_for(home, &code);
@@ -1444,6 +1457,28 @@ fn give_back_the_sources(
                 .set_walked_word(scope.register(u32::from(*source)), bits);
         }
     }
+}
+
+/// The registers of a frame of the installed body at `body` that the send
+/// whose call returns to `address` placed its arguments on; `None` for a
+/// call that places none on slots of its own.
+pub(super) fn argument_slots_of(
+    mutator: &Mutator<'_>,
+    body: super::BodyIndex,
+    address: usize,
+) -> Option<std::ops::Range<u32>> {
+    let call = mutator.jit.return_call(address)?;
+    let installed = super::upgraded(mutator.jit.kept_body(body)?, body)?;
+    let running = mutator.jit.running_at(&installed, address);
+    let instruction = running.code.instruction(call.program_counter as usize);
+    let (argument_base, sources) = instruction.argument_slots()?;
+    let offset = running
+        .inlined
+        .as_ref()
+        .map_or(0, |inlined| inlined.scope().offset);
+    let first = u32::from(offset) + u32::from(argument_base);
+    let count = u32::try_from(sources.len()).ok()?;
+    Some(first..first + count)
 }
 
 /// The frame of baseline code a walk met, stopped at `program_counter`: the

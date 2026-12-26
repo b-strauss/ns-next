@@ -2207,7 +2207,7 @@ there is no profiler measuring time per method and per send site.
   `own-slots`, `initializer`, `divorce`, `closure-site`,
   `outer-local-site`, `outer-local`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
   `twin`, `budget`, `materialize-frame`, `materialize-innermost`,
-  `walk-exit`;
+  `walk-exit`, `stands`;
   `miss:<outcome>`, the miss leaf's answer -- `entered`,
   `entered-stub`, `refused-uncached-site`, `refused-factory-arguments`,
   `refused-no-machine-entry`, `refused-unhandled`,

@@ -49,6 +49,10 @@ pub(crate) mod sends;
 #[cfg(ns_jit)]
 pub(crate) mod site_places;
 #[cfg(ns_jit)]
+pub(crate) mod standing;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod standing_tests;
+#[cfg(ns_jit)]
 pub(crate) mod stubs;
 #[cfg(ns_jit)]
 pub(crate) mod targets;
@@ -524,6 +528,9 @@ pub struct JitStatistics {
     /// Run-outs whose walk requested a frame above the one that ran its
     /// budget out: its sender, or a block's home.
     pub recompilees_above: u64,
+    /// Safepoints the compiled frames of a stretch stood through, spending
+    /// no exit (`standing`).
+    pub stands: u64,
     /// Frames of optimized code that left it at a poll and went back into
     /// that same code at that poll once the safepoint was served
     /// (`resumed_at_poll`): of `safepoint_exits`.
@@ -593,6 +600,9 @@ pub struct EntryCounts {
     pub at_a_loop_head: u64,
     /// At the poll a frame of optimized code left it at.
     pub at_a_poll: u64,
+    /// Through the resume stub, of frames that stood through a safepoint
+    /// (`standing`): no entry of its own, but where its stretch returned.
+    pub after_standing: u64,
     /// By an interpreter's send of a method, a factory or an initializer.
     pub by_a_call: u64,
     /// By an interpreter's send of a block.
@@ -1452,6 +1462,9 @@ struct Zone {
     /// compiled body (`stubs::assemble_closure_call_stub`).
     closure_call_stub: CodeOffset,
     exit_stub: CodeOffset,
+    /// The stub through which frames that stood through a collection go on
+    /// (`stubs::assemble_resume_stub`).
+    resume_stub: CodeOffset,
     /// The stub a cell names for a method whose body has no machine code
     /// yet (`stubs::assemble_miss_stub`).
     miss_stub: CodeOffset,
@@ -1820,6 +1833,11 @@ struct InstalledBody {
     /// code.
     #[cfg(ns_jit)]
     polls: Vec<optimizing::emit::PollEntry>,
+    /// Optimized code's exits a frame of it may stand at while a collection
+    /// runs, ascending (`standing`), by offsets as `polls`; none for
+    /// baseline code, whose polls hold every value in its frame.
+    #[cfg(ns_jit)]
+    stands: Vec<optimizing::emit::StandingExit>,
     /// Which of its state's installs this was, counted from the first:
     /// what tells a copy a frame left at a poll from one installed for the
     /// same body and key since that one was freed (`StoppedAtPoll`), whose
@@ -2029,6 +2047,15 @@ pub(crate) struct JitState {
     /// (`materialize::walk_exit`).
     #[cfg(ns_jit)]
     pub(crate) raw_walk: materialize::RawWalk,
+    /// The compiled frames that stand while the run loop's safepoint
+    /// collects or moves objects; `None` at every other time.
+    #[cfg(ns_jit)]
+    pub(crate) standing: Option<standing::Standing>,
+    /// Whether every safepoint is to find the interpreter's frames, for a
+    /// stress mode that does more there than collect or move objects, or
+    /// for a test (`standing::stands`).
+    #[cfg(ns_jit)]
+    pub(crate) every_safepoint_exits: bool,
     /// What the exit that ends the stretch of machine code has left to do
     /// (`settle_after_exit`): the arming its entry frame withheld, noted by
     /// the budget leaf, and the frames of optimized code a collection's
@@ -2581,6 +2608,10 @@ impl JitState {
             walk: materialize::Walk::default(),
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
+            #[cfg(ns_jit)]
+            standing: None,
+            #[cfg(ns_jit)]
+            every_safepoint_exits: false,
             #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
@@ -3933,6 +3964,10 @@ impl JitState {
             #[cfg(ns_jit)]
             raw_walk: materialize::RawWalk::default(),
             #[cfg(ns_jit)]
+            standing: None,
+            #[cfg(ns_jit)]
+            every_safepoint_exits: false,
+            #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
             trapped_out: Vec::new(),
@@ -4402,6 +4437,7 @@ fn zone_with_paddings(
         call_stub: CodeOffset(0),
         closure_call_stub: CodeOffset(0),
         exit_stub: CodeOffset(0),
+        resume_stub: CodeOffset(0),
         miss_stub: CodeOffset(0),
         refusing_stub: CodeOffset(0),
         cut_stub: CodeOffset(0),
@@ -4438,6 +4474,7 @@ fn zone_with_paddings(
     )
     .ok()?;
     zone.exit_stub = install(&mut zone, &stubs::assemble_exit_stub(Abi::host()).bytes).ok()?;
+    zone.resume_stub = install(&mut zone, &stubs::assemble_resume_stub(Abi::host()).bytes).ok()?;
     zone.miss_stub = install(&mut zone, &stubs::assemble_miss_stub(Abi::host()).bytes).ok()?;
     zone.refusing_stub =
         install(&mut zone, &stubs::assemble_refusing_stub(Abi::host()).bytes).ok()?;
@@ -6158,7 +6195,7 @@ fn install_body(
     feedback_base: FeedbackBase,
     body: baseline::BaselineBody,
     settings: CompileSettings,
-    optimized: Option<OptimizedInstall>,
+    mut optimized: Option<OptimizedInstall>,
 ) -> Result<u32, Refusal> {
     let baseline = optimized.as_ref().map(|optimized| optimized.baseline);
     let metadata = optimized
@@ -6321,6 +6358,9 @@ fn install_body(
         polls: optimized
             .as_ref()
             .map_or_else(Vec::new, |optimized| optimized.polls.clone()),
+        stands: optimized
+            .as_mut()
+            .map_or_else(Vec::new, |optimized| std::mem::take(&mut optimized.stands)),
         dependencies: optimized.map_or_else(CopyDependencies::default, |optimized| {
             optimized.dependencies
         }),
@@ -8521,6 +8561,7 @@ fn install_optimized(
         deepest_chain,
         layout,
         polls,
+        stands,
         annotations,
         positions,
         ..
@@ -8570,6 +8611,7 @@ fn install_optimized(
             layout,
             dependencies,
             polls,
+            stands,
             takes_kept_blocks,
         }),
     )
@@ -8598,6 +8640,7 @@ struct OptimizedInstall {
     layout: FrameLayout,
     dependencies: CopyDependencies,
     polls: Vec<optimizing::emit::PollEntry>,
+    stands: Vec<optimizing::emit::StandingExit>,
     takes_kept_blocks: bool,
 }
 
@@ -8711,6 +8754,27 @@ pub(crate) enum Resumption {
     /// as for a return it ran itself (`vm::finish`). Nothing reads the frame
     /// any more (`r[vm.machine.returned-frame-never-read]`).
     Returned { value: u64 },
+    /// The callee the run loop called returned the value whose word this is
+    /// to `sender`'s send, after its frames stood through a safepoint
+    /// (`standing::resumed`), where the call's own answer
+    /// (`Called::Returned`) came too late.
+    ReturnedToSend {
+        sender: ActivationReference,
+        value: u64,
+    },
+}
+
+/// The compiled frames that stood through the safepoint just served go on
+/// in their code (`standing::resumed`).
+#[cfg(ns_jit)]
+pub(crate) fn frames_go_on(mutator: &mut Mutator<'_>) -> Resumption {
+    standing::resumed(mutator)
+}
+
+/// Without a JIT no compiled frame stands.
+#[cfg(not(ns_jit))]
+pub(crate) fn frames_go_on(_mutator: &mut Mutator<'_>) -> Resumption {
+    unreachable!("internal: no frame stands without a JIT")
 }
 
 /// A frame of optimized code that its poll's light exit left at a
@@ -9984,8 +10048,6 @@ fn enter_machine_code(
     register_base: RegisterBase,
     (entry, end): EntryAndEnd,
 ) -> Resumption {
-    use stubs::{BlockWord, ExitKind};
-
     let Some(zone) = mutator.jit.zone.as_ref() else {
         panic!("internal: machine code is entered without a zone");
     };
@@ -10001,19 +10063,43 @@ fn enter_machine_code(
         (mutator.heap.last_word_address(end), return_address),
     );
     mutator.jit.statistics.machine_entries += 1;
+    forget_last_exit(mutator);
+    mutator.heap.note_entered_frame(activation);
+    let kind = enter_block(mutator, &code, entry_stub, &block);
+    left_a_push(mutator, activation, &block, kind)
+}
+
+/// Forgets what the last exit left behind, before machine code runs again.
+#[cfg(ns_jit)]
+fn forget_last_exit(mutator: &mut Mutator<'_>) {
     mutator.jit.walked = None;
     mutator.jit.walked_optimized = false;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
-    mutator.heap.note_entered_frame(activation);
-    let kind = enter_block(mutator, &code, entry_stub, &block);
+}
+
+/// What the run loop goes on with once the stretch of machine code entered
+/// at `activation` left with `kind`: with its return, with the safepoint its
+/// frames stand through, or where its exit left it.
+#[cfg(ns_jit)]
+fn left_a_push(
+    mutator: &mut Mutator<'_>,
+    activation: ActivationReference,
+    block: &EntryBlock,
+    kind: u64,
+) -> Resumption {
+    use stubs::{BlockWord, ExitKind};
+
     // A return first: the frame the run loop entered returned, so no frame
     // was materialized, none goes on interpreted and nothing exited.
     if kind == ExitKind::Returned as u64 {
         return Resumption::Returned {
             value: block.get(BlockWord::ExitProgramCounter.index()),
         };
+    }
+    if mutator.jit.standing.is_some() {
+        return standing::left_standing(mutator, standing::EnteredBy::APush(activation));
     }
     mutator.heap.forget_entered_frame();
     // The frame returns into the interpreter from here on: no address into
@@ -10029,10 +10115,10 @@ fn enter_machine_code(
         // standing for.
         None => match materialize::materialize_at_entry(mutator, activation, kind) {
             Some(innermost) => (innermost, true),
-            None => (activation, mutator.jit.exited_optimized(&block)),
+            None => (activation, mutator.jit.exited_optimized(block)),
         },
     };
-    resumption_after_exit(mutator, &block, kind, innermost, optimized)
+    resumption_after_exit(mutator, block, kind, innermost, optimized)
 }
 
 /// What an interpreter's send answers once it called a compiled
@@ -10112,6 +10198,7 @@ pub(crate) fn called<'gc>(
         register_base,
         (argument_base, code.argument_count),
         machine_entry,
+        true,
     );
     if matches!(called, Called::Returned { .. }) {
         mutator.jit.count_returned(|counts| &mut counts.by_a_call);
@@ -10181,6 +10268,7 @@ pub(crate) fn called_closure<'gc>(
         register_base,
         (argument_base, code.argument_count),
         machine_entry,
+        counted,
     );
     if matches!(called, Called::Returned { .. }) {
         mutator
@@ -10197,7 +10285,9 @@ pub(crate) fn called_closure<'gc>(
 /// entry is known and what its prologue is handed lies in the machine
 /// words: through the stub `stub` picks, its walk seeded with the sender,
 /// whose send's callee lies on its slots from register `argument_base`,
-/// as many as the callee takes (`slots`).
+/// as many as the callee takes (`slots`). `counted` says whether the
+/// activation counts against the depth limit, for whoever settles its count
+/// after its frames stood.
 #[cfg(ns_jit)]
 fn call_through(
     mutator: &mut Mutator<'_>,
@@ -10206,9 +10296,8 @@ fn call_through(
     register_base: RegisterBase,
     (argument_base, slots): (u16, u16),
     machine_entry: u64,
+    counted: bool,
 ) -> Called {
-    use stubs::{BlockWord, ExitKind};
-
     let Some(zone) = mutator.jit.zone.as_ref() else {
         unreachable!("internal: a body has machine code only in a zone");
     };
@@ -10231,18 +10320,33 @@ fn call_through(
         ),
     );
     mutator.jit.statistics.called_entries += 1;
-    mutator.jit.walked = None;
-    mutator.jit.walked_optimized = false;
-    mutator.jit.exited_physical = None;
-    mutator.jit.refused_for_an_uncompiled_callee = false;
-    mutator.jit.cut_declined_for_a_method_exit = false;
+    forget_last_exit(mutator);
     let kind = enter_block(mutator, &zone_code, call_stub, &block);
+    left_a_call(mutator, sender, &block, kind, counted)
+}
+
+/// What `sender`'s send goes on with once the stretch of machine code its
+/// call entered left with `kind` (`left_a_push`).
+#[cfg(ns_jit)]
+fn left_a_call(
+    mutator: &mut Mutator<'_>,
+    sender: ActivationReference,
+    block: &EntryBlock,
+    kind: u64,
+    counted: bool,
+) -> Called {
+    use stubs::{BlockWord, ExitKind};
+
     if kind == ExitKind::Returned as u64 {
         // No exit took the seed.
         mutator.jit.walk.clear();
         return Called::Returned {
             value: block.get(BlockWord::ExitProgramCounter.index()),
         };
+    }
+    if mutator.jit.standing.is_some() {
+        let entered = standing::EnteredBy::ACall { sender, counted };
+        return Called::Stopped(standing::left_standing(mutator, entered));
     }
     let Some((innermost, optimized)) = mutator.jit.take_walked() else {
         unreachable!("internal: an exit of a called body materializes its innermost frame");
@@ -10263,7 +10367,7 @@ fn call_through(
         return Called::Refused;
     }
     Called::Stopped(resumption_after_exit(
-        mutator, &block, kind, innermost, optimized,
+        mutator, block, kind, innermost, optimized,
     ))
 }
 
@@ -10376,12 +10480,28 @@ fn prepared_block(
 ) -> EntryBlock {
     use stubs::BlockWord;
 
-    let Some(zone) = mutator.jit.zone.as_ref() else {
-        panic!("internal: machine code is entered without a zone");
-    };
-    let exit_stub = zone.writer.zone().executable_address(zone.exit_stub) as u64;
     // Held apart from the mutator, which `enter` lends to the code.
     let block = mutator.jit.block.clone();
+    refresh_lasting_words(mutator, &block);
+    block.set(
+        BlockWord::RegisterBase.index(),
+        register_base_word(register_base),
+    );
+    block.set(BlockWord::MachineEntry.index(), machine_entry);
+    block.set(BlockWord::EnteredStackPointer.index(), stack_pointer);
+    block.set(BlockWord::EnteredReturnAddress.index(), return_address);
+    reset_counting_words(mutator, &block);
+    block
+}
+
+/// Writes the words of `block` that last between entries afresh, where
+/// something marked them stale.
+#[cfg(ns_jit)]
+fn refresh_lasting_words(mutator: &mut Mutator<'_>, block: &EntryBlock) {
+    let Some(zone) = mutator.jit.zone.as_ref() else {
+        unreachable!("internal: machine code is entered in a zone");
+    };
+    let exit_stub = zone.writer.zone().executable_address(zone.exit_stub) as u64;
     if mutator.jit.block_stale {
         for (word, value) in lasting_block_words(mutator, exit_stub) {
             block.set(word.index(), value);
@@ -10397,19 +10517,19 @@ fn prepared_block(
             "internal: a word of the entry block changed and nothing marked it stale"
         );
     }
-    block.set(
-        BlockWord::RegisterBase.index(),
-        register_base_word(register_base),
-    );
-    block.set(BlockWord::MachineEntry.index(), machine_entry);
-    block.set(BlockWord::EnteredStackPointer.index(), stack_pointer);
-    block.set(BlockWord::EnteredReturnAddress.index(), return_address);
+}
+
+/// Starts the counts code that counts keeps in `block` afresh, which the
+/// return into Rust adds to the statistics (`enter_block`).
+#[cfg(ns_jit)]
+fn reset_counting_words(mutator: &Mutator<'_>, block: &EntryBlock) {
+    use stubs::BlockWord;
+
     if mutator.jit.counting {
         block.set(BlockWord::BackEdges.index(), 0);
         block.set(BlockWord::CompiledCalls.index(), 0);
         block.set(BlockWord::DispatchedCalls.index(), 0);
     }
-    block
 }
 
 /// Has a debug build's trace of the activation stack refuse every address
@@ -11953,8 +12073,9 @@ pub(crate) fn unlinked_code_ids(_mutator: &Mutator<'_>) -> Vec<CodeId> {
 /// receiver and the entered application of the key it roots them by.
 pub(crate) struct CopiedApplications {
     /// The key both of whose applications must live, without the copy, for
-    /// it to root what it relied on; `None` for a copy that was unlinked,
-    /// which roots its applications, its key's among them, whatever lives.
+    /// it to root what it relied on; `None` for a copy that was unlinked or
+    /// that a frame stands in, which roots its applications, its key's among
+    /// them, whatever lives.
     pub(crate) rooted_by: Option<CustomizationKey>,
     pub(crate) relied_on: Vec<DispatchId>,
 }
@@ -11975,16 +12096,20 @@ pub(crate) struct CopiedApplications {
 /// not, roots all it names: a frame may stand in it, and what the copy
 /// speculated on must not be minted again for another application under
 /// that frame; it is reclaimed once none stands there, so it keeps no
-/// dead module alive.
+/// dead module alive. So does one a frame stands in while the collection
+/// runs, unlinked or not (`standing`).
 #[cfg(ns_jit)]
 pub(crate) fn copied_applications(mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
     mutator
         .jit
         .bodies
         .iter()
-        .filter(|body| !body.is_reclaimed() && body.tier == Tier::Optimized)
-        .filter_map(|body| {
-            if !body.is_entrant() {
+        .enumerate()
+        .filter(|(_, body)| !body.is_reclaimed() && body.tier == Tier::Optimized)
+        .filter_map(|(index, body)| {
+            let stands = u32::try_from(index)
+                .is_ok_and(|index| standing::bodies(&mutator.jit).binary_search(&index).is_ok());
+            if stands || !body.is_entrant() {
                 return Some(CopiedApplications {
                     rooted_by: None,
                     relied_on: body.depended_on_guards(),
@@ -15756,6 +15881,7 @@ mod tests {
             for (withhold, before_poll_reentry, before_resumption) in ways {
                 let (mut interpreter, subject) = loaded(EVERY_WAY_IN);
                 unstressed(&mut interpreter);
+                interpreter.set_every_safepoint_exits(true);
                 interpreter.set_jit_enabled(true);
                 interpreter.set_optimize_stress(true);
                 interpreter.set_scavenge_threshold(4 << 10);
@@ -16074,6 +16200,7 @@ mod cross_assembly_tests {
             ("call", stubs::assemble_call_stub(abi)),
             ("closure call", stubs::assemble_closure_call_stub(abi)),
             ("exit", stubs::assemble_exit_stub(abi)),
+            ("resume", stubs::assemble_resume_stub(abi)),
             ("cut", stubs::assemble_cut_stub(abi)),
             ("miss", stubs::assemble_miss_stub(abi)),
             ("refusing", stubs::assemble_refusing_stub(abi)),

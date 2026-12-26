@@ -658,7 +658,7 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
 /// What the JIT did in a run that a test holds it to.
 struct Done {
     optimized_bodies: u64,
-    eden_full_exits: u64,
+    stands: u64,
 }
 
 /// The lines `source`'s `run` writes, and what the optimizing tier did
@@ -690,6 +690,9 @@ enum Tier {
     /// Each body optimized at its first spend, under the optimize stress
     /// mode.
     Forced,
+    /// The same, every safepoint taking the exit, as one that does more than
+    /// collect does.
+    ForcedExiting,
     /// The JIT as a program meets it: a body optimized once its budget
     /// runs out, with the feedback its baseline code gathered by then --
     /// or as the environment's stress modes say.
@@ -710,9 +713,10 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     // Whatever the environment says: the stress gate runs the suite once
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
-    if tier == Tier::Forced {
+    if matches!(tier, Tier::Forced | Tier::ForcedExiting) {
         interpreter.set_optimize_stress(true);
     }
+    interpreter.set_every_safepoint_exits(tier == Tier::ForcedExiting);
     if !optimized {
         // The interpreted run is the oracle: what it prints does not
         // depend on a stress mode, so that it runs plain and the stress
@@ -755,7 +759,7 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     let statistics = interpreter.jit_statistics();
     let done = Done {
         optimized_bodies: statistics.optimized_bodies,
-        eden_full_exits: statistics.eden_full_exits,
+        stands: statistics.stands,
     };
     (lines, done)
 }
@@ -811,15 +815,21 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
     let (source, sources) = program();
     let (interpreted, _) = run(&source, false);
     let (optimized, done) = run(&source, true);
-    if let Some(position) = (0..interpreted.len().max(optimized.len()))
-        .find(|position| interpreted.get(*position) != optimized.get(*position))
-    {
-        panic!(
-            "line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
-            interpreted.get(position),
-            optimized.get(position),
-            method_at(&interpreted, position, &sources)
-        );
+    let mut runs = vec![optimized];
+    if !a_stress_mode_is_on() {
+        runs.push(run_in(&source, Tier::ForcedExiting, Lowering::Optimized).0);
+    }
+    for optimized in runs {
+        if let Some(position) = (0..interpreted.len().max(optimized.len()))
+            .find(|position| interpreted.get(*position) != optimized.get(*position))
+        {
+            panic!(
+                "line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
+                interpreted.get(position),
+                optimized.get(position),
+                method_at(&interpreted, position, &sources)
+            );
+        }
     }
     // The comparison means something only where the methods answered,
     // and were optimized.
@@ -833,12 +843,12 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
         "{} bodies optimized",
         done.optimized_bodies
     );
-    // The exit for a full eden ran, the boxes of the stored floats among
-    // the allocations that take it (`jit.rs`'s
-    // `an_optimized_float_box_with_eden_full_exits_without_a_trap` pins the
-    // box's alone).
+    // Collections found frames standing, the boxes of the stored floats
+    // among the allocations that find eden full (`jit.rs`'s
+    // `an_optimized_float_box_with_eden_full_takes_no_trap` pins the box's
+    // alone).
     if cfg!(debug_assertions) && !a_stress_mode_is_on() {
-        assert!(done.eden_full_exits >= 1, "no exit for a full eden");
+        assert!(done.stands >= 1, "no frame stood through a collection");
     }
 }
 

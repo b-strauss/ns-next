@@ -209,35 +209,33 @@ reads and writes -- the safepoint request word, the depth limit -- some
 of them set from another thread. An **exit** hands a frame running
 machine code to the interpreter at the instruction it reached; an exit
 at any depth **materializes** every compiled frame above it as the
-interpreter's frames. The **cut** carries out a non-local return in
+interpreter's frames. Frames **stand** through a safepoint they are not
+materialized for. The **cut** carries out a non-local return in
 machine code without an exit.
 
 The **baseline compiler** compiles a body's instructions one by one into
 **baseline code**, which keeps every value in the frame. A **poll** is
 the check of the safepoint request word machine code makes at a backward
-jump, taking its exit when a safepoint is requested. A body's **data
-words** lie in the code zone beside its code; among them its lean copy's
-**transfer words**, which name its twin, and its **budget word**, which
-names the body's row of **optimization budget**, the count its baseline
-code spends until it requests an optimized copy. The optimizing compile
-reads a **snapshot** of the body and of its callees, builds an **SSA
-graph** -- whose **frame nodes** store values into the frame -- inlines
-callees as **inlined scopes** behind a **type-case** on the receiver's
-application, and records at each interrupt point the **write-backs**
-that make the frame the interpreter's, or, for a guard that fails and
-**traps**, leaving the copy for the baseline code, which machine
-registers still hold its values; the point's **description** says where
-each value is. A **stretch** is the run of
-compiled frames machine code pushed since it was entered, at its **entry
-frame**. A body that keeps exiting is **abandoned** -- its code freed --
-and **revived** later. A method body's **dispatching word**, among its
-data words, names its block of dispatching rows. An optimized copy
-records its **dependencies** -- what it inlined and what it assumed --
-and is **invalidated** when one changes, **retired** when it keeps
-trapping or exiting; a cache's **executed** and **trapped** bits say
-whether its site ran and whether a guard there failed. The code zone is
-**compacted** -- its live bodies slid together -- when a compile finds
-no room.
+jump, leaving for the safepoint when one is requested. A body's **data words**
+lie in the code zone beside its code; among them its lean copy's **transfer
+words**, which name its twin, and its **budget word**, which names the body's
+row of **optimization budget**, the count its baseline code spends until it
+requests an optimized copy. The optimizing compile reads a **snapshot** of the
+body and of its callees, builds an **SSA graph** -- whose **frame nodes** store
+values into the frame -- inlines callees as **inlined scopes** behind a
+**type-case** on the receiver's application, and records at each interrupt point
+the **write-backs** that make the frame the interpreter's, or, for a guard that
+fails and **traps**, leaving the copy for the baseline code, which machine
+registers still hold its values; the point's **description** says where each
+value is. A **stretch** is the run of compiled frames machine code pushed since
+it was entered, at its **entry frame**. A body that keeps exiting is
+**abandoned** -- its code freed -- and **revived** later. A method body's
+**dispatching word**, among its data words, names its block of dispatching rows.
+An optimized copy records its **dependencies** -- what it inlined and what it
+assumed -- and is **invalidated** when one changes, **retired** when it keeps
+trapping or exiting; a cache's **executed** and **trapped** bits say whether its
+site ran and whether a guard there failed. The code zone is **compacted** -- its
+live bodies slid together -- when a compile finds no room.
 
 The **VM mirror** is the one object through which the shipped core
 library reaches the virtual machine's leaves. The **image loader**
@@ -290,16 +288,18 @@ r[vm.heap.roots-complete]
 Every place outside the object space that holds a handle or a stored
 word is enumerated to the collector and rewritten by every move: the
 bootstrap roots, the depth reserve's frame, every tagged word of the
-activation stack below its top, the side tables of continuations and of
-activations with registers off the stack, the host's root table, the frame class, the
-remembered set (for a scavenge), the literal table's rows (for a
-scavenge, the rows naming a young object, recorded as each is filled) and
-the weak tables (forwarded, not marked); marking,
-forwarding and the scavenge reach the mutator's roots through one
-enumeration. A continuation's row is freed only by the pop of its
-activation or moved into a suspension's row and back, or into a wrapper
-its activation names instead and back, and a suspended chain nothing else
-names stays alive while its rows remain.
+activation stack below its top -- of compiled frames that stand, each their maps
+name, with the machine registers their poll kept
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) --, the side
+tables of continuations and of activations with registers off the stack, the
+host's root table, the frame class, the remembered set (for a scavenge), the
+literal table's rows (for a scavenge, the rows naming a young object, recorded
+as each is filled) and the weak tables (forwarded, not marked); marking,
+forwarding and the scavenge reach the mutator's roots through one enumeration. A
+continuation's row is freed only by the pop of its activation or moved into a
+suspension's row and back, or into a wrapper its activation names instead and
+back, and a suspended chain nothing else names stays alive while its rows
+remain.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -1066,6 +1066,11 @@ bounds, from the moment a debugger is attached to the end of the run in which
 it is detached, and while an evaluation runs, only a leftover and an ended
 evaluation's temporary is dropped. Whoever reads another frame's register
 without an instruction of that frame's asks first whether it was dropped.
+Of a compiled frame that stands through a collection
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) the same
+registers of baseline code are overwritten, and of optimized code the arguments
+neither it nor its sender needs; its other words that no map names are neither
+read by the trace nor by anything after it.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
@@ -2525,15 +2530,16 @@ Protects:
 ## Machine code
 
 r[vm.machine.observers-after-exit]
-Every observer of an activation -- the collector, a suspension, the
-unwinder, the leaves that read activations, a deoptimization, an
-interpreted callee, the debugger, an image writer -- runs only after
-machine code has exited to the run loop, and from that exit on every
-frame of the activation stack reads as an interpreted frame word for
-word, its program counter written by the exit; a frame that left
-optimized code at a poll is sent on in baseline code, its eliminated
-blocks made, before anything reads or rebuilds the stack, and an image
-carries no machine state.
+Every observer of an activation but a collection and a move of the objects,
+which read the frames that stand through them
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) -- a suspension,
+the unwinder, the leaves that read activations, a deoptimization, an interpreted
+callee, the debugger, an optimizing compile, an image writer -- runs only after
+machine code has exited to the run loop, and from that exit on every frame of
+the activation stack reads as an interpreted frame word for word, its program
+counter written by the exit; a frame that left optimized code at a poll is sent
+on in baseline code, its eliminated blocks made, before anything reads or
+rebuilds the stack, and an image carries no machine state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
@@ -2794,18 +2800,21 @@ frame lies past it, its arguments copied there, so that no callee's words
 are over it and the callee's caller word may name a top past the caller's
 registers. Each such value is stored raw into its slot before the
 interrupt point, but at a trap, which leaves it in its float register,
-and nothing but the exit's walk reads the area: each value goes into its
-frame word as the word of a `Float`, boxed where it is no `SmallFloat64`,
-before any block the exit makes copies a register or anything else reads
-the frame. No trace of the stack reads the area, and the exit lays the
-frame's top back below it. A value bound to no
-frame register that no machine register is free for between two frame nodes
-waits in a raw slot of its own as its tagged word, which no interrupt point's
-description names and no collection reads, since none runs before the next frame
-node. The moves on a way into a merge are one parallel move: each reads what its
-place -- a register, a frame word or a raw slot -- held before any of them
-wrote, so that a loop's phis that take one another's values on its back edge
-each take the value of the turn before.
+and nothing but the frame's own code and the exit's walk reads it there: each
+value goes into its frame word as the word of a `Float`, boxed where it is no
+`SmallFloat64`, before any block the exit makes copies a register or anything
+else reads the frame. No trace of the stack reads a `Float64`'s slot, and the
+exit lays the frame's top back below the area. A value bound to no frame
+register that no machine register is free for between two frame nodes waits in a
+raw slot of its own as its tagged word, which no interrupt point's description
+names, since no exit needs it. Where one is live at the poll or the allocation a
+frame stands at ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
+what is recorded of that stop names the slot, and the collection reads and
+rewrites it; none is live at a frame node, so no frame further out holds one.
+The moves on a way into a merge are one parallel move: each reads what its place
+-- a register, a frame word or a raw slot -- held before any of them wrote, so
+that a loop's phis that take one another's values on its back edge each take the
+value of the turn before.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2813,29 +2822,30 @@ Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.ex
 
 r[vm.machine.entered-only-at-entries]
 Optimized code is entered only at its prologue, just past it at a push,
-at the entry of the poll a frame left it at, or at the entry of the poll
+at the entry of the poll a frame left it at, at the entry of the poll
 at a loop's head that a frame switches into at a backward jump
-(`vm.machine.switch-into-optimized-code`); a frame that goes on
-mid-body anywhere else goes on in its baseline code, which has an entry
-at every instruction, and installing optimized code writes afresh every
-cell that called the baseline code and clears the body's machine entry
+(`vm.machine.switch-into-optimized-code`), or, by a stretch that stood through a
+collection, with every register as it left them, past the poll, at the
+allocation or at the prologue it stopped at (`vm.machine.standing-frames`); a
+frame that goes on mid-body anywhere else goes on in its baseline code, which
+has an entry at every instruction, and installing optimized code writes afresh
+every cell that called the baseline code and clears the body's machine entry
 row.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind)
 
 r[vm.machine.back-into-optimized-code]
-A frame goes back into its optimized code at a poll only if its inlined
-scopes are still the stack's innermost chain and none is reified -- nor
-the copy's own frame, unless the copy makes its frame's object and so
-tests for one at its returns -- its code is the same copy by install
-serial, and both stacks and the depth limit leave room;
-the poll's entry restores every value the code past it reads from a
-frame word the frame kept or a constant -- a `Float64` decoded from the
-word its exit boxed it into, or from its constant's `SmallFloat64`, into
-its float register and its raw slot, never read from the raw area the
-frame left -- and a poll that cannot restore one has no entry, nor has one
-where a value the code holds lies only in words two activations of the
+A frame that left its optimized code at a poll goes back into it there only if
+its inlined scopes are still the stack's innermost chain and none is reified --
+nor the copy's own frame, unless the copy makes its frame's object and so tests
+for one at its returns -- its code is the same copy by install serial, and both
+stacks and the depth limit leave room; the poll's entry restores every value the
+code past it reads from a frame word the frame kept or a constant -- a `Float64`
+decoded from the word its exit boxed it into, or from its constant's
+`SmallFloat64`, into its float register and its raw slot, never read from the
+raw area the frame left -- and a poll that cannot restore one has no entry, nor
+has one where a value the code holds lies only in words two activations of the
 chain keep for blocks alone, one of which may have dropped it.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
@@ -2872,57 +2882,56 @@ such frame; a poll at a loop's head describes the looping scope at the head's
 own instruction, its first included -- which neither lowering makes a loop's
 head, but a body an image carries may -- since a backward jump to a scope's
 first instruction stands past the inlined scope's entry, which a poll
-describes at the sender's send. A frame of optimized code that a collection's
-exit threw out -- one made with a safepoint requested, but for a trap, which
-is never a collection's, or by an allocation that found eden full -- tries at
-its next backward jump in baseline code, if the copy has a poll that takes
-frames at a loop of its body, unless an entry of the body or a backward jump
-of another activation of it took the budget's run-out first, or a trap that
-threw another activation of it out ended the arming, after which it waits the
-budget; any other frame going on in baseline code tries once its body's budget
-has run out, which the install of a copy has it do at once. The collection's
-arming keeps the wait it replaced: its run-out, the frame switched or not,
-puts back what was left of it, less what was spent, and requests no
-optimization unless that wait ran out as well, so that no collection puts off
-the copy of another key. Until that run-out nothing else that arms or parks
-the body's budget ends the arming, but changes the kept wait alone, unless a
-copy of the body is freed and none that runs it is left, or the body's machine
+describes at the sender's send. A frame of optimized code that a safepoint's
+exit threw out, here called a collection's -- one made with a safepoint
+requested, but for a trap, which is never a collection's, or by an allocation
+that found eden full -- tries at its next backward jump in baseline code, if the
+copy has a poll that takes frames at a loop of its body, unless an entry of the
+body or a backward jump of another activation of it took the budget's run-out
+first, or a trap that threw another activation of it out ended the arming, after
+which it waits the budget; any other frame going on in baseline code tries once
+its body's budget has run out, which the install of a copy has it do at once.
+The collection's arming keeps the wait it replaced: its run-out, the frame
+switched or not, puts back what was left of it, less what was spent, and
+requests no optimization unless that wait ran out as well, so that no collection
+puts off the copy of another key. Until that run-out nothing else that arms or
+parks the body's budget ends the arming, but changes the kept wait alone, unless
+a copy of the body is freed and none that runs it is left, or the body's machine
 code is freed, or a trap holds a frame of the body out of its copy, which ends
 an install's arming too, the budget back at the wait the arming replaced. An
 exit that is neither a collection's nor a trap makes no arming, and ends none
 but one its own run-out spent: a frame it throws out waits its budget in
-baseline code unless an arming is left, which sends it back once, while one
-that goes on interpreted tries the switch at its next backward jump into
-machine code, and one that leaves baseline code for a safepoint at a backward
-jump's poll tries it at that jump. But a frame a trap threw out of a copy, the
-one that trapped or a caller that ran the same copy, enters that copy at no
-loop's head, a loop of a body the copy inlined among them, before its own
-body's budget has run out of its own wait, whichever activation runs it out:
-until then it is as if the frame had no such copy, while another copy, one
-installed in that one's place included, takes it as it takes any frame. A body
-past the last budget row has no wait, and none of its frames is held out. The
-run-out of an arming is not that of the wait: such a frame that takes one at a
-backward jump neither switches on it nor leaves its code for it, and the
-arming stands again whenever the frame does not run the body's baseline code
--- whichever way that stretch of machine code ended, by an exit or by the
-frame's return --, the wait beside it less what the frame spent, unless what
-ends any arming ended it. That a frame is held out is its activation's alone:
-it goes with it into a suspension and back, ends at its pop, holds for no
-activation pushed at its offset later, and is written into no image. A refused
-frame goes on in baseline code, the copy kept, and tries again when its body's
-budget runs out where its refusal may pass -- a value of another kind or
-constant, two words no longer one value, or no room -- but a frame reified
-among the activations a copy would inline, which none takes while it lives, is
-not sent to try, nor a reified frame its own copy can never take -- one that
-makes no object for its frame, one that does not share with the frame's blocks
-the registers they name, or one of whose own scope no poll takes frames --,
-nor a frame at its body's entry, which stands at no loop's head, nor a
-frame whose facts the poll fails for a reason that lasts as long as the frames
-live -- another scope chain, receiver class or feedback base, a reified frame,
-a frame marked to retain its registers where the scope's code notes none, an
+baseline code unless an arming is left, which sends it back once, while one that
+goes on interpreted tries the switch at its next backward jump into machine
+code, and one that leaves baseline code for a safepoint at a backward jump's
+poll tries it at that jump. But a frame a trap threw out of a copy, the one that
+trapped or a caller that ran the same copy, enters that copy at no loop's head,
+a loop of a body the copy inlined among them, before its own body's budget has
+run out of its own wait, whichever activation runs it out: until then it is as
+if the frame had no such copy, while another copy, one installed in that one's
+place included, takes it as it takes any frame. A body past the last budget row
+has no wait, and none of its frames is held out. The run-out of an arming is not
+that of the wait: such a frame that takes one at a backward jump neither
+switches on it nor leaves its code for it, and the arming stands again whenever
+the frame does not run the body's baseline code -- whichever way that stretch of
+machine code ended, by an exit or by the frame's return --, the wait beside it
+less what the frame spent, unless what ends any arming ended it. That a frame is
+held out is its activation's alone: it goes with it into a suspension and back,
+ends at its pop, holds for no activation pushed at its offset later, and is
+written into no image. A refused frame goes on in baseline code, the copy kept,
+and tries again when its body's budget runs out where its refusal may pass -- a
+value of another kind or constant, two words no longer one value, or no room --
+but a frame reified among the activations a copy would inline, which none takes
+while it lives, is not sent to try, nor a reified frame its own copy can never
+take -- one that makes no object for its frame, one that does not share with the
+frame's blocks the registers they name, or one of whose own scope no poll takes
+frames --, nor a frame at its body's entry, which stands at no loop's head, nor
+a frame whose facts the poll fails for a reason that lasts as long as the frames
+live -- another scope chain, receiver class or feedback base, a reified frame, a
+frame marked to retain its registers where the scope's code notes none, an
 eliminated block or no poll: such a frame asks for the recompile walk instead,
-and where the walk ends at the frame itself its budget waits the plain wait;
-the activations the copy inlined are taken out of the stack's bookkeeping as a
+and where the walk ends at the frame itself its budget waits the plain wait; the
+activations the copy inlined are taken out of the stack's bookkeeping as a
 poll's re-entry takes them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -3084,9 +3093,11 @@ again for each body whose code lives. Unlinked code keeps, through every
 full collection until it is reclaimed, what the frames that stand in it
 need, whatever else the program still holds: its body and its method, its
 code id and those of the bodies it inlined, the applications it relied on
-and its key names, its literals, its return sites and its descriptions.
-Reclaiming it drops all of these with its dependencies and poll entries
-and fills its bytes with stops at once, before any compaction.
+and its key names, its literals, its return sites and its descriptions. A block
+that an exit at a poll leaves unmade, whose copy the safepoint may free, holds
+its body itself and not its id. Reclaiming it drops all of these with its
+dependencies and poll entries and fills its bytes with stops at once, before any
+compaction.
 
 Protects: [`runtime.invoke`](runtime.md#r-runtime.invoke),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -3463,25 +3474,76 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 r[vm.machine.no-return-address-at-safepoint]
 At a safepoint -- a debugger's stop among them -- no frame of the
 activation stack holds a return address into the code zone, in its header
-or in a register, so the zone may be changed there, and no trace, move,
-suspension or image reads one. Each address ends where its frame leaves
+or in a register, but the frames of one stretch that stands through a
+collection ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
+so the zone may be compacted and a body's code freed wherever none stands, and
+no trace, move, suspension or image reads one: a trace passes the return word
+of a standing frame over. Each address ends where its frame leaves
 machine code: a return, a non-local return's cut and an unwind pop the
 frame, and what is left of it lies in registers its caller's code never
 reads and every trace drops; an exit writes 0 over the address of every
 frame it leaves to the interpreter; and a refused call's is taken out of
 its caller's window before anything reads it. A build with debug
-assertions refuses, in every trace of the stack, a frame whose return
-address word is not 0, and in every word the trace reads as a value one
-inside the code zone's range, unless its low bits are the tag of a
-number, which a program may have computed.
+assertions refuses, in every trace of the stack, a frame of the interpreter's
+whose return address word is not 0, and in every word the trace reads as a value
+one inside the code zone's range, unless its low bits are the tag of a number,
+which a program may have computed.
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`runtime.send`](runtime.md#r-runtime.send)
 
+r[vm.machine.standing-frames]
+A stretch of compiled frames whose poll finds a safepoint requested, whose
+allocation finds eden full, or whose push is refused for the request, stands
+through the safepoint where it does no more than collect: a scavenge, a full
+collection with its slide of the site ranges and its reclaiming of ids, or a
+stress mode's collection or move of every object. No frame of it is
+materialized, no exit is counted, and it goes on where it stopped in the same
+machine code. It takes the exit instead, its frames materialized before anything
+else happens, where an optimizing compile, a compaction of the code zone or
+anything of a debugger's is asked for, while every variable is kept for one,
+under a stress mode that suspends, patches, invalidates or compacts or that
+forced the stop, where a stub refused the push or the prologue of the body the
+run loop called, and where eden is empty and still too small. Whether it stands
+is decided once before anything is changed, and asked again before it goes on: a
+request of the other kind made meanwhile, or a stack without room, sends it from
+where it stands into the exit.
+
+The collection reads and rewrites, of each frame, exactly the words that the
+code at its return address, or at the stop, needs: those the description of
+optimized code names, a register only a block reads by reference where the frame
+made such a block, and in baseline code every register the frame needs at its
+program counter, its receiver, its class and the object and closure its code
+reads, and at the stop itself every other word that holds a tagged value live
+past it. A word no frame of the stretch needs names no object that anything
+reads afterwards: a build with debug assertions writes a word there that names
+none. Code takes no `Float64`'s shadow past a frame node from a register that
+only a block reads by reference where another register the frame needs holds the
+value. Every body a frame stands in, the stopped one and unlinked ones included,
+stays where it is through the collection, and what its frames name by number --
+code ids, bases of feedback, guards and levels -- is not reclaimed. Below the
+stretch's entry frame the trace goes on with the interpreter's frames.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
+[`runtime.send`](runtime.md#r-runtime.send),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
+r[vm.machine.standing-registers-traced]
+Every machine register that holds a tagged value the code goes on with past the
+stop of a stretch that stands -- a value live past the poll or the allocation,
+what a refused call handed its callee -- is saved before the collection, read
+and rewritten by it as a root, and loaded again before the code goes on, as
+is every other register, a `Float64`'s with its bits unread.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
 r[vm.machine.zone-compacted-at-safepoint]
-The code zone is compacted, and a body freed, only at the run loop's
-safepoint or between entries, where no return address into the zone
-exists; a compile from inside a leaf only requests the compaction.
+The code zone is compacted only at the run loop's safepoint or between entries,
+where no return address into the zone exists, and a body is freed there or by a
+collection that no frame of the body stands through; a compile from inside a
+leaf only requests the compaction.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send)
 
@@ -3581,9 +3643,10 @@ Protects:
 r[vm.machine.allocation-as-interpreter]
 Machine code allocates by bumping eden's cursor inline against the limit
 the interpreter's fast path bumps against, writing header and class word
-as the interpreter does; past the limit a leaf -- or, for an optimized
-node, the interpreter running the send again after the node's exit for
-a full eden -- makes the interpreter's cold-path decision -- request a
+as the interpreter does; past the limit an optimized node allocates again
+once a scavenge its frame stood through emptied eden, and otherwise a leaf --
+or, for such a node, the interpreter running the send again after the node's
+exit for a full eden -- makes the interpreter's cold-path decision -- request a
 scavenge, allocate old and born remembered once eden is spent -- and
 machine code never collects; a store into an object machine code has
 just allocated takes no barrier.
@@ -4066,14 +4129,14 @@ rules whose breach it finds.
 ```spec-table vm-detectors
 | Detector | Kind | What it checks | Rules |
 |---|---|---|---|
-| MOVES | stress | At the safepoints its schedule picks, shifts every object of the space by a varied offset and advances the move epoch, so a handle or stored word not rewritten names the old place and a debug build's epoch check refuses it where it is next used. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.non-pointer-words-untraced`, `vm.heap.remembered-set-exact`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.every-mover-realigns`, `vm.heap.bump-limit-within-committed`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.host-holds-only-roots`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.activation.frame-words-tagged`, `vm.activation.marriage`, `vm.compiler.code-holds-no-handle`, `vm.dispatch.caches-hold-no-handle`, `vm.machine.registers-held-between-frame-nodes`, `vm.machine.class-words-rewritten`, `vm.machine.code-holds-no-handle` |
+| MOVES | stress | At the safepoints its schedule picks, shifts every object of the space by a varied offset and advances the move epoch, so a handle or stored word not rewritten names the old place and a debug build's epoch check refuses it where it is next used. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.non-pointer-words-untraced`, `vm.heap.remembered-set-exact`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.every-mover-realigns`, `vm.heap.bump-limit-within-committed`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.host-holds-only-roots`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.activation.frame-words-tagged`, `vm.activation.marriage`, `vm.compiler.code-holds-no-handle`, `vm.dispatch.caches-hold-no-handle`, `vm.machine.registers-held-between-frame-nodes`, `vm.machine.class-words-rewritten`, `vm.machine.code-holds-no-handle`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
 | CACHES | stress | Vacates every inline cache, cell and verified slot-level pair at every safepoint, so every send fills afresh and a fill, transition or hit that departs from the lookup's answer changes an outcome the suite pins. | `vm.activation.unwind-marker-from-code`, `vm.dispatch.cache-records-lookup`, `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.guard-names-dependency`, `vm.dispatch.privacy-decided-once-per-site`, `vm.dispatch.slot-guard-checked`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter` |
-| COLLECT | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit` |
-| SCAVENGE | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter` |
+| COLLECT | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
+| SCAVENGE | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter`, `vm.machine.standing-frames`, `vm.machine.standing-registers-traced` |
 | WIDE | stress | Builds every instruction in its wide form, so the whole suite runs the wide arm, the four wide send forms and the reach derived for them. | `vm.activation.outer-reach` |
 | SUSPEND | stress | Suspends every activation of the run at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
 | JIT | stress | Compiles every body at its first entry and enters its machine code at every push, even code that exits at once, so the entry, the stubs, the exit and the resumption run under every golden. | `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.unguarded-sends-receiver-independent`, `vm.dispatch.exception-reports-change-nothing`, `vm.machine.observers-after-exit`, `vm.machine.call-writes-receiver-and-class`, `vm.machine.fallback-closure-as-interpreter`, `vm.machine.depth-count-agrees`, `vm.machine.on-stack-replacement-at-loops`, `vm.machine.decline-before-write`, `vm.machine.leaf-contract`, `vm.machine.own-slot-access-guarded`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter`, `vm.machine.block-frame-room`, `vm.machine.outer-local-at-its-frame`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.application-id-table`, `vm.machine.row-stub-as-leaf` |
-| EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
+| EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint that takes one were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
 | ZONE | stress | Compacts the code zone at the safepoints its schedule picks, freeing every body no activation runs, so every program runs with its bodies freed, compiled again and moved. | `vm.machine.back-into-optimized-code`, `vm.machine.reify-only-in-twin`, `vm.machine.dispatching-rows`, `vm.machine.code-ids-kept-with-code`, `vm.machine.cells-follow-entries`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.zone-compacted-at-safepoint`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.frame-names-body-by-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.code-holds-no-handle` |
 | OPTIMIZE | stress | Arms every body's optimization budget at 0, so its first spend requests an optimized copy the next safepoint compiles and installs. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.depth-count-agrees`, `vm.machine.entered-only-at-entries`, `vm.machine.feedback-decides-layout`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.code-ids-kept-with-code`, `vm.machine.observed-never-inlined`, `vm.machine.fallback-closure-as-interpreter`, `vm.machine.budget-words-name-own-row`, `vm.machine.float-rows-as-leaf`, `vm.machine.row-stub-as-leaf` |
 | DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout`, `vm.machine.raw-area` |
@@ -4119,7 +4182,8 @@ rules whose breach it finds.
 | returned frame overwriting | debug | After every return of machine code to Rust, before anything else is read, every word from the returned frame's return address on is written over with one that is no value, as far as the fault room reaches, on every architecture. | `vm.machine.returned-frame-never-read` |
 | entered frame check | debug | At every exit from machine code, the caller, the continuation, the argument count and the counted mark noted of the entered frame before the entry are compared with its header's. | `vm.machine.returned-frame-never-read` |
 | zero word check | debug | Every trace of the activation stack asserts that the words above the outermost frame are 0. | `vm.machine.zero-words-above-outermost-frame` |
-| return address word check | debug | Every trace of the activation stack asserts that each frame's word for its return address is 0. | `vm.machine.no-return-address-at-safepoint` |
+| standing frame check | debug | Before a collection a stretch stands through, every word of an optimized frame that holds a tagged word at times and that no map names is written over with one that names no object. | `vm.machine.standing-frames` |
+| return address word check | debug | Every trace of the activation stack asserts that the word for its return address of each of the interpreter's frames is 0. | `vm.machine.no-return-address-at-safepoint` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |
 | frame extent check | debug | At every exit from machine code but a refused push's, on an architecture whose calls push, the stack pointer the code left with is compared with the extent its frame's layout gives. | `vm.machine.return-address-slot` |

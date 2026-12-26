@@ -339,6 +339,9 @@ pub(crate) struct Allocation {
     pub(crate) poll_values: BTreeMap<u32, Vec<PolledValue>>,
     /// Each tagging's source and stores, by its node's use position.
     pub(crate) taggings: BTreeMap<u32, Tagging>,
+    /// What the code past each trap and each poll reads, by its position:
+    /// where a frame that stands there keeps it (`StandingValues`).
+    pub(crate) standing_at: BTreeMap<u32, StandingValues>,
     ranges: Vec<Vec<(u32, u32)>>,
 }
 
@@ -365,6 +368,21 @@ pub(crate) struct PolledValue {
     /// words the code past it takes for its shadow.
     pub(crate) shadowed: Vec<u16>,
     pub(crate) read_on: bool,
+}
+
+/// Where the tagged words lie that the code at a poll or a trap goes on
+/// reading, for a frame that stands there while a collection runs: found
+/// with one look at each machine register, binding and raw slot. A
+/// `Float64`'s bits, in a float register or a raw slot, are none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StandingValues {
+    /// The machine registers that hold one, a bit a register's number.
+    pub(crate) registers: u32,
+    /// The bytecode registers whose frame words the code takes to hold a
+    /// live value, or a live `Float64`'s shadow or its mark, ascending.
+    pub(crate) words: Vec<u16>,
+    /// The raw slots of the values bound to no register.
+    pub(crate) raw_slots: Vec<u16>,
 }
 
 /// The allocatable registers that hold a value live at each position,
@@ -658,6 +676,7 @@ fn allocate_with<const FLOATS: bool>(
             raw_slots: 0,
             poll_values: BTreeMap::new(),
             taggings: BTreeMap::new(),
+            standing_at: BTreeMap::new(),
             ranges: intervals.ranges.clone(),
         },
     };
@@ -1299,6 +1318,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     /// Records the trap at `position` of `block`, at its node `node` or at
     /// its end: what no frame word holds there, and where it is.
     fn trap_point(&mut self, position: u32, block: BlockId, node: Option<usize>) {
+        let standing = self.standing_values(position);
+        self.allocation.standing_at.insert(position, standing);
         let stores = self.dirty_stores();
         let raw_registers = self.raw_registers(true);
         self.allocation.dirty_at.push(DirtyPoint {
@@ -1309,6 +1330,41 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
             raw_stores: Vec::new(),
             raw_registers,
         });
+    }
+
+    /// Where the tagged words of the values live at `position`, here, lie
+    /// (`StandingValues`).
+    fn standing_values(&self, position: u32) -> StandingValues {
+        let live = |value: ValueId| self.intervals.live_at(value, position);
+        let registers = self
+            .state
+            .machine
+            .iter()
+            .zip(self.allocatable)
+            .filter(|(value, _)| value.is_some_and(live))
+            .fold(0, |mask, (_, register)| mask | 1 << register.0);
+        let words = (0_u16..)
+            .zip(&self.state.bindings)
+            .filter(|(_, binding)| {
+                binding.value.is_some_and(|value| {
+                    (binding.clean || self.is_float(value) && binding.holds_shadow_or_mark())
+                        && live(value)
+                })
+            })
+            .map(|(register, _)| register)
+            .collect();
+        let raw_slots = self
+            .state
+            .in_slot
+            .iter()
+            .filter(|value| !self.is_float(**value) && live(**value))
+            .filter_map(|value| self.allocation.raw_slot_of[value.index()])
+            .collect();
+        StandingValues {
+            registers,
+            words,
+            raw_slots,
+        }
     }
 
     /// Every value live at a poll, here, where it is and the registers
@@ -2101,6 +2157,8 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                 raw_stores,
                 raw_registers,
             });
+            let standing = self.standing_values(use_position);
+            self.allocation.standing_at.insert(use_position, standing);
             let values = self.polled_values(block);
             self.allocation.poll_values.insert(use_position, values);
         }

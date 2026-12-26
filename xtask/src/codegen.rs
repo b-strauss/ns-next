@@ -245,7 +245,7 @@ const BUDGETS: &[Budget] = &[
             "execute_method_for_machine_code",
             "trace_events",
         ],
-        functions: 23,
+        functions: 24,
     },
 ];
 

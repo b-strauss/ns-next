@@ -109,6 +109,9 @@ enum Arrival {
     /// A frame of optimized code that left it at a poll, going back in
     /// there once the safepoint is served (`jit::entered_at_poll`).
     AtPoll,
+    /// The frames above this one stood in machine code through a safepoint,
+    /// or this one and they, and go on there (`jit::standing::resumed`).
+    Standing,
 }
 
 /// Where control goes after a send, a return, an unwind or a forcing: one
@@ -432,6 +435,10 @@ enum AfterSafepoint {
 /// while no token lets it past, and request a stop that the kept stop's
 /// serving leaves pending for a later safepoint, in another frame.
 ///
+/// Where compiled frames stand through it, all the safepoint does is
+/// collect or move objects, and the frames go on in their code
+/// (`jit::standing`).
+///
 /// A safepoint that leaves a checked evaluation running -- one it pushed --
 /// runs it here, in its own loop (`run_checked`), until it ended.
 #[cold]
@@ -442,6 +449,9 @@ fn take_safepoint(
     floor: StackPosition,
     at_loop_head: bool,
 ) -> AfterSafepoint {
+    if interpreter.serve_under_standing_frames() {
+        return AfterSafepoint::Run(Some(Arrival::Standing));
+    }
     match served_safepoint(interpreter, frame, floor, at_loop_head) {
         (AfterSafepoint::Run(_), true) => run_checked(interpreter, frame, floor),
         (after, _) => after,
@@ -3168,7 +3178,7 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             activation,
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
-        Resumption::Returned { .. } => {
+        Resumption::Returned { .. } | Resumption::ReturnedToSend { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
     };
@@ -3421,8 +3431,9 @@ fn machine_code_switch<'gc>(
                 }
             }
             Arrival::AtPoll => crate::jit::entered_at_poll(mutator, activation, register_base),
+            Arrival::Standing => crate::jit::frames_go_on(mutator),
         };
-        match resumption {
+        let transfer = match resumption {
             Resumption::Interpreted {
                 activation,
                 program_counter,
@@ -3449,48 +3460,59 @@ fn machine_code_switch<'gc>(
                     Arrival::ReturnedTo => &mut counts.after_a_send,
                     Arrival::BackEdge => &mut counts.at_a_loop_head,
                     Arrival::AtPoll => &mut counts.at_a_poll,
+                    Arrival::Standing => &mut counts.after_standing,
                 });
                 let value = mutator.heap.machine_value(value);
                 let popped = mutator.heap.pop_returned();
                 let (then, counted) = (popped.then, popped.counted);
-                match apply_continuation(mutator, then, counted, value, floor, handoff) {
-                    Transfer::Switched => {
-                        activation = handoff.activation;
-                        code = handoff
-                            .code
-                            .take()
-                            .expect("internal: a switch names its code");
-                        program_counter = handoff.program_counter;
-                        let resume = std::mem::take(&mut handoff.resume_in_machine_code);
-                        arrives = if resume {
-                            Arrival::ReturnedTo
-                        } else {
-                            Arrival::Pushed
-                        };
-                        // A switch is a safepoint: one requested meanwhile
-                        // is taken before machine code runs again.
-                        if mutator.heap.safepoint_requested()
-                            || !(resume || (program_counter == 0 && code.jit.push_is_armed()))
-                        {
-                            // Interpreted from here, even the frame that
-                            // stopped in machine code: its bit goes.
-                            if resume {
-                                mutator.heap.clear_compiled(activation);
-                            }
-                            return Switched::Run(FrameRegisters {
-                                activation,
-                                code,
-                                program_counter,
-                                feedback_base: handoff.feedback_base,
-                                register_base: mutator.heap.activation_register_base(activation),
-                            });
-                        }
+                apply_continuation(mutator, then, counted, value, floor, handoff)
+            }
+            // The send of an interpreted frame, whose callee's frame no one
+            // pushed, so that none is popped.
+            Resumption::ReturnedToSend { sender, value } => {
+                mutator
+                    .jit
+                    .count_returned(|counts| &mut counts.after_standing);
+                let value = mutator.heap.machine_value(value);
+                resume_caller(mutator, sender, value, handoff)
+            }
+        };
+        match transfer {
+            Transfer::Switched => {
+                activation = handoff.activation;
+                code = handoff
+                    .code
+                    .take()
+                    .expect("internal: a switch names its code");
+                program_counter = handoff.program_counter;
+                let resume = std::mem::take(&mut handoff.resume_in_machine_code);
+                arrives = if resume {
+                    Arrival::ReturnedTo
+                } else {
+                    Arrival::Pushed
+                };
+                // A switch is a safepoint: one requested meanwhile is
+                // taken before machine code runs again.
+                if mutator.heap.safepoint_requested()
+                    || !(resume || (program_counter == 0 && code.jit.push_is_armed()))
+                {
+                    // Interpreted from here, even the frame that stopped
+                    // in machine code: its bit goes.
+                    if resume {
+                        mutator.heap.clear_compiled(activation);
                     }
-                    Transfer::Exited => return Switched::Exited,
-                    Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
-                        unreachable!("internal: a return switches or exits")
-                    }
+                    return Switched::Run(FrameRegisters {
+                        activation,
+                        code,
+                        program_counter,
+                        feedback_base: handoff.feedback_base,
+                        register_base: mutator.heap.activation_register_base(activation),
+                    });
                 }
+            }
+            Transfer::Exited => return Switched::Exited,
+            Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
+                unreachable!("internal: a return switches or exits")
             }
         }
     }

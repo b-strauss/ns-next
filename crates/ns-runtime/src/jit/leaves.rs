@@ -16,7 +16,8 @@
 //! registers at its return, the refill of a `MakeClosure`'s code ids, the
 //! activation stack's growth for a frame a prologue pushes past the
 //! ordinary end, the record of a body whose optimization budget ran out,
-//! and the exit's materialization of the frames machine code pushed.
+//! the decision whether an exit's frames stand through its safepoint, and
+//! the exit's materialization of the frames machine code pushed.
 //! Beside
 //! them the table holds the cut's two steps (`jit::cut`), which are no
 //! leaves by that rule: they read and pop the compiled frames of the
@@ -118,6 +119,9 @@ pub(crate) enum Leaf {
     /// Reads or stores a register of an activation that has registers off
     /// the stack and has not returned (`outer_local`).
     OuterLocal = 22,
+    /// Decides whether the frames of an exit stand through the safepoint it
+    /// asks for (`standing::stands`).
+    Stands = 23,
 }
 
 impl Leaf {
@@ -127,7 +131,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 23] = [
+    const ALL: [Leaf; 24] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -151,6 +155,7 @@ impl Leaf {
         Leaf::EntryBudget,
         Leaf::WalkExit,
         Leaf::OuterLocal,
+        Leaf::Stands,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -180,6 +185,7 @@ impl Leaf {
             Leaf::EntryBudget => "entry-budget",
             Leaf::WalkExit => "walk-exit",
             Leaf::OuterLocal => "outer-local",
+            Leaf::Stands => "stands",
         }
     }
 
@@ -200,7 +206,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::OuterLocal as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::Stands as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -220,7 +226,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -248,6 +254,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
         counted!(entry_budget),
         counted!(walk_exit),
         counted!(outer_local),
+        counted!(stands),
     ]
 }
 
@@ -261,7 +268,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 24] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -286,6 +293,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] 
         counting::<{ Leaf::EntryBudget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::WalkExit as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::OuterLocal as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Stands as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -344,6 +352,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         Leaf::WalkExit => (ProfileKind::WalkExit, None),
         Leaf::OuterLocalSite => (ProfileKind::OuterLocalSite, None),
         Leaf::OuterLocal => (ProfileKind::OuterLocal, None),
+        Leaf::Stands => (ProfileKind::Stands, None),
         Leaf::Cut => (ProfileKind::Cut, None),
         Leaf::CutFrame => (ProfileKind::CutFrame, None),
         Leaf::GrowStack => (ProfileKind::GrowStack, None),
@@ -1412,6 +1421,18 @@ fn cut_frame(mutator: &mut Mutator<'_>, _arguments: [u64; 3]) -> u64 {
 fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, _, _] = arguments;
     materialize::walk_exit(mutator, frame_address)
+}
+
+/// The exit stub's question whether the frames stand through the safepoint
+/// the exit asks for (`standing::stands`).
+fn stands(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    let [frame_address, kind, code_address] = arguments;
+    u64::from(super::standing::stands(
+        mutator,
+        frame_address,
+        kind,
+        code_address,
+    ))
 }
 
 /// The exit stub's last call of its walk: the exit's code address, kind

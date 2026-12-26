@@ -484,18 +484,19 @@ safepoint of the run loop (`r[vm.heap.collection-only-at-safepoint]`).
 `vm::run` polls one at every switch
 to another activation — a push, or a caller resumed — and at every backward
 jump, so every call and every loop iteration passes one, a loop that makes no
-send included; a forward jump does not poll. Across a safepoint `run`
-holds `FrameRegisters` — the running `ActivationReference`, its
-`Rc<CompiledCode>`, its `program_counter`, its `FeedbackBase` and its
-`RegisterBase` — and no handle the collector would move: each stretch of
-instructions between two safepoints is an entry of its own, and the
-safepoint is outside every one, so the compiler refuses anything else ("The
-brand" below); every live value is in a register
-on the activation stack or in one of the places "What the collector traces"
-below lists. A send's arguments are read in its slots, on the activation
-stack, while it is decided and pushed ([execution.md](execution.md), "No
-re-entry from Rust"), so the step state keeps no argument buffer that
-would have to be empty there.
+send included; a forward jump does not poll. Machine code that finds a request
+at its own poll goes back to the run loop for it, its frames standing where a
+collection is all that is asked for ([execution.md](execution.md), "Frames stand
+through a collection"). Across a safepoint `run` holds `FrameRegisters` — the
+running `ActivationReference`, its `Rc<CompiledCode>`, its `program_counter`,
+its `FeedbackBase` and its `RegisterBase` — and no handle the collector would
+move: each stretch of instructions between two safepoints is an entry of its
+own, and the safepoint is outside every one, so the compiler refuses anything
+else ("The brand" below); every live value is in a register on the activation
+stack or in one of the places "What the collector traces" below lists. A send's
+arguments are read in its slots, on the activation stack, while it is decided
+and pushed ([execution.md](execution.md), "No re-entry from Rust"), so the step
+state keeps no argument buffer that would have to be empty there.
 
 The one other place a collection is sound is between entries, where only
 roots hold values and no step is running: `Interpreter::collect_now`
@@ -520,15 +521,15 @@ elsewhere, and their right-hand column is what that costs their runtime code:
 Allocation as a collection point is rejected. Every allocating Rust path — each
 native, the compiler, the image decoder with its maps of placeholders — would
 have to root what it holds across every allocation, which is the burden V8 and
-HotSpot's runtime carry with handles and verifiers; and a JIT would need a
-stack map at every inline allocation and could not keep a handle in a register
-across one. HotSpot affords it for Java code only because its JIT emits the
-maps, and ns-next's Rust code has none. What the run-loop placement costs is
-overshoot: a request made during a step waits for the next safepoint, so the
-heap can pass its threshold by what one step allocates. A large object going
-straight to the old space and eden's reserve past its scavenge threshold
-absorb that, as they do in Cog and Primordial Soup, and an allocation that
-finds even the reserve spent goes old ("Generations").
+HotSpot's runtime carry with handles and verifiers; ns-next's Rust code has no
+maps, which HotSpot's JIT emits for Java code. Optimized code has one at each
+allocation it makes inline, by which its frame stands while the run loop
+collects. What the run-loop placement costs is overshoot: a request made during
+a step waits for the next safepoint, so the heap can pass its threshold by what
+one step allocates. A large object going straight to the old space and eden's
+reserve past its scavenge threshold absorb that, as they do in Cog and
+Primordial Soup, and an allocation that finds even the reserve spent goes old
+("Generations").
 
 **The poll** (in `vm::run_stretch`, forced inline into `vm::run`) is one
 compare with zero of the request word the heap owns
@@ -842,19 +843,28 @@ check").
 - The activation stack, every tagged word of `[0, top)`: every frame's
   header -- its receiver, `current_class`, the closure object or class its
   kind's operand names, the frame object it is married to, and numbers
-  the tracer passes over -- and its registers, with no stack map. The
-  words above the top are not traced, and
-  no push or pop writes a scratch register: a push writes its frame's
-  header and named locals only, a pop nothing, and a push laid on its
-  sender's slots never lowers the top, so a sender's registers past a
-  shorter callee stay below it ([execution.md](execution.md),
-  "Representation"). A word below the top may so be one a callee or a
-  popped frame left, and the pre-pass below drops each before the trace
-  reads it (`r[vm.activation.dead-registers-nilled]`,
+  the tracer passes over -- and its registers, with no stack map; of the
+  compiled frames that stand above it, what their maps name (below). The words
+  above the top are not traced, and no push or pop writes a scratch register: a
+  push writes its frame's header and named locals only, a pop nothing, and a
+  push laid on its sender's slots never lowers the top, so a sender's registers
+  past a shorter callee stay below it ([execution.md](execution.md),
+  "Representation"). A word below the top may so be one a callee or a popped
+  frame left, and the pre-pass below drops each before the trace reads it
+  (`r[vm.activation.dead-registers-nilled]`,
   `r[vm.activation.top-at-window-end]`), so that it neither keeps an object
-  alive nor names one a
-  collection moved meanwhile. The trace is `Heap::trace_stack`, in
-  `heap.rs`, where `ActivationStack`'s fields are private.
+  alive nor names one a collection moved meanwhile. The trace is
+  `Heap::trace_stack`, in `heap.rs`, where `ActivationStack`'s fields are
+  private.
+
+  Compiled frames that stand through the collection lie above the interpreter's
+  (`r[vm.machine.standing-frames]`). The trace begins with the words
+  `jit::standing::describe` marked in them, and with the machine registers saved
+  at their poll, and passes over every other word, their return addresses and
+  the raw doubles of their raw areas among them (`heap/standing.rs`,
+  `trace_standing`; [execution.md](execution.md), "Frames stand through a
+  collection"). What follows is of the interpreter's frames below, whose first
+  lets go of the arguments of the stretch's outermost one as of any callee's.
 
   Every trace of the stack -- the scavenge, marking, and every forward
   (`forward_everything`: a compaction's, a stress move's, the bulk
@@ -2627,12 +2637,12 @@ Pinned by `heap.rs`'s
 
 The stack is frames of tagged words in one reservation, every word of
 `[0, top)` of which but the frames' return addresses the collector traces,
-with no stack map, walked frame by frame (`Heap::trace_stack`;
-[execution.md](execution.md), "Representation"), pinned by `heap.rs`'s
-`every_word_of_the_stack_is_a_tagged_value`,
-`the_trace_skips_the_return_word`, without debug assertions, and
-`a_return_address_left_at_a_safepoint_is_found`, with them, and
-`a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
+with no stack map but those of the compiled frames that stand through it, walked
+frame by frame (`Heap::trace_stack`; [execution.md](execution.md),
+"Representation"), pinned by `heap.rs`'s
+`every_word_of_the_stack_is_a_tagged_value`, `the_trace_skips_the_return_word`,
+without debug assertions, and `a_return_address_left_at_a_safepoint_is_found`,
+with them, and `a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
 
 What keeps a frame alive past its return is a closure's captured frame, or
 another reified frame's `sender`/`home`. Closure conversion shrank what a

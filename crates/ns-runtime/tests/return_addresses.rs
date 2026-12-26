@@ -35,11 +35,18 @@ enum Setting {
     /// allocations.
     #[cfg(debug_assertions)]
     BaselineScavenging,
+    /// The same, every safepoint taking the exit, as one that does more than
+    /// collect does.
+    #[cfg(debug_assertions)]
+    BaselineExiting,
     /// Every body with feedback optimized at once.
     Optimized,
     /// The same, and a small eden.
     #[cfg(debug_assertions)]
     OptimizedScavenging,
+    /// The same, every safepoint taking the exit.
+    #[cfg(debug_assertions)]
+    OptimizedExiting,
     /// Optimized code left at one interrupt point after another.
     Deoptimizing,
     /// Baseline code, and a full collection at every safepoint.
@@ -61,7 +68,7 @@ impl Setting {
         match self {
             Setting::Optimized => true,
             #[cfg(debug_assertions)]
-            Setting::OptimizedScavenging => true,
+            Setting::OptimizedScavenging | Setting::OptimizedExiting => true,
             _ => false,
         }
     }
@@ -71,9 +78,13 @@ const SETTINGS: &[Setting] = &[
     Setting::Baseline,
     #[cfg(debug_assertions)]
     Setting::BaselineScavenging,
+    #[cfg(debug_assertions)]
+    Setting::BaselineExiting,
     Setting::Optimized,
     #[cfg(debug_assertions)]
     Setting::OptimizedScavenging,
+    #[cfg(debug_assertions)]
+    Setting::OptimizedExiting,
     Setting::Deoptimizing,
     #[cfg(debug_assertions)]
     Setting::Collecting,
@@ -149,14 +160,16 @@ fn answers_noting(
         None => {}
         Some(Setting::Baseline) => interpreter.set_jit_stress(true),
         #[cfg(debug_assertions)]
-        Some(Setting::BaselineScavenging) => {
+        Some(Setting::BaselineScavenging | Setting::BaselineExiting) => {
             interpreter.set_jit_stress(true);
+            interpreter.set_every_safepoint_exits(setting == Some(Setting::BaselineExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
         Some(Setting::Optimized) => interpreter.set_optimize_stress(true),
         #[cfg(debug_assertions)]
-        Some(Setting::OptimizedScavenging) => {
+        Some(Setting::OptimizedScavenging | Setting::OptimizedExiting) => {
             interpreter.set_optimize_stress(true);
+            interpreter.set_every_safepoint_exits(setting == Some(Setting::OptimizedExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
         Some(Setting::Deoptimizing) => {
@@ -293,12 +306,16 @@ ns_runtime::for_each_lowering! {
                     assert!(statistics.resumed_entries > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
-                Setting::BaselineScavenging => {
+                Setting::BaselineScavenging | Setting::OptimizedScavenging => {
+                    assert!(statistics.stands > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
+                Setting::BaselineExiting => {
                     assert!(statistics.safepoint_resumptions > 0, "{setting:?}: {statistics:?}");
                     assert!(statistics.back_edge_switches > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
-                Setting::OptimizedScavenging => {
+                Setting::OptimizedExiting => {
                     assert!(statistics.poll_reentries > 0, "{setting:?}: {statistics:?}");
                     assert!(statistics.optimized_switches > 0, "{setting:?}: {statistics:?}");
                 }
@@ -402,7 +419,11 @@ ns_runtime::for_each_lowering! {
                     assert!(statistics.folding_entries_returned > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
-                Setting::OptimizedScavenging => {
+                Setting::BaselineScavenging | Setting::OptimizedScavenging => {
+                    assert!(returned.after_standing > 0, "{setting:?}: {statistics:?}");
+                }
+                #[cfg(debug_assertions)]
+                Setting::OptimizedExiting => {
                     assert!(returned.at_a_poll > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]

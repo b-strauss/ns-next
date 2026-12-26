@@ -2012,13 +2012,42 @@ impl MacroAssembler {
             let word = self.saved_register(SavedRegisters::word_of_float(number));
             self.assembler.store_float(word, FloatRegister(number));
         }
-        // By which a debug build holds the stack pointer to the frame's
-        // extent (`jit::verify_stands_at_extent`).
-        #[cfg(debug_assertions)]
+        // Which `load_registers` takes up again, and by which a debug build
+        // holds it to the frame's extent (`jit::verify_stands_at_extent`).
         if self.abi.calls_push() {
             let stack_pointer = self.roles.stack_pointer;
             let word = self.saved_register(SavedRegisters::word_of(stack_pointer.0));
             self.assembler.store(Width::Word64, word, stack_pointer);
+        }
+    }
+
+    /// Loads every register `save_registers` stored back, but for the
+    /// context register, which holds the block's address already, and the
+    /// idiom scratch register, which holds nothing at an exit; then the
+    /// stack pointer of an architecture whose calls push, and, on any other,
+    /// what a refused call left in the link register
+    /// (`BlockWord::RefusedReturnAddress`), which is no value where no call
+    /// was refused. Keeps the flags.
+    pub(crate) fn load_registers(&mut self) {
+        let (registers, floats) = self.abi.registers_of_values();
+        for number in floats {
+            let word = self.saved_register(SavedRegisters::word_of_float(number));
+            self.assembler.load_float(FloatRegister(number), word);
+        }
+        let apart = [self.roles.context, self.roles.idiom_scratch];
+        for number in registers {
+            if !apart.contains(&Register(number)) {
+                let word = self.saved_register(SavedRegisters::word_of(number));
+                self.assembler.load(Width::Word64, Register(number), word);
+            }
+        }
+        if self.abi.calls_push() {
+            let stack_pointer = self.roles.stack_pointer;
+            let word = self.saved_register(SavedRegisters::word_of(stack_pointer.0));
+            self.assembler.load(Width::Word64, stack_pointer, word);
+        } else {
+            let refused = self.block_word(BlockWord::RefusedReturnAddress);
+            self.assembler.restore_return_address(refused);
         }
     }
 

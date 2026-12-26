@@ -156,6 +156,111 @@ impl Interpreter {
         outcome
     }
 
+    /// Serves the pending collection, and attaches the debugger a test
+    /// asked for after it (`attach_debugger_after_a_collection`).
+    fn serve_pending_collection_and_attach(&mut self) {
+        #[cfg(debug_assertions)]
+        let asked = (
+            self.world.collection_requested(),
+            self.world.scavenge_requested(),
+        );
+        self.serve_pending_collection();
+        #[cfg(debug_assertions)]
+        if let Some((remotes, _)) = self
+            .attach_after_collection
+            .take_if(|(_, after_a_scavenge)| asked.0 || *after_a_scavenge && asked.1)
+        {
+            let remote = self.attach_debugger();
+            remotes
+                .send(remote)
+                .expect("the test waits for the remote it asked for");
+        }
+    }
+
+    /// Serves the safepoint compiled frames stand through
+    /// (`jit::standing::stands`), if some do, and answers whether they do:
+    /// what is asked for of it is a scavenge or a full collection, or in a
+    /// debug build that the stress modes that make one of those, or move
+    /// every object, have their turn, in the order `serve_safepoint` gives
+    /// them. The frames are read once, before any of it, and not where no
+    /// stress mode has its turn. What is asked for
+    /// meanwhile stays asked for, as at any safepoint: the frames' next poll
+    /// or push meets it, and where it needs the interpreter's frames they
+    /// leave before they go on (`jit::standing::resumed`).
+    #[cfg(ns_jit)]
+    pub(crate) fn serve_under_standing_frames(&mut self) -> bool {
+        if self.enter(|mutator| mutator.jit.standing.is_none()) {
+            return false;
+        }
+        self.flush_trace();
+        #[cfg(debug_assertions)]
+        let (moves, collects, scavenges) = {
+            let traced_size = self.world.traced_size();
+            let stress = &mut self.stress;
+            (
+                stress
+                    .as_mut()
+                    .is_some_and(|stress| stress.due(traced_size)),
+                self.stress_collect
+                    .as_mut()
+                    .is_some_and(|stress| stress.due(traced_size)),
+                self.stress_scavenge
+                    .as_mut()
+                    .is_some_and(|stress| stress.due(traced_size)),
+            )
+        };
+        #[cfg(not(debug_assertions))]
+        let (moves, collects, scavenges) = (false, false, false);
+        // A stress mode stops at every safepoint and has its turn at few: the
+        // frames are walked where something reads them, or a deep recursion's
+        // would be at every push.
+        if moves
+            || collects
+            || scavenges
+            || self.world.collection_requested()
+            || self.world.scavenge_requested()
+        {
+            self.enter(crate::jit::standing::describe);
+        }
+        self.world.rotate_deoptimization_countdown();
+        #[cfg(debug_assertions)]
+        {
+            if moves {
+                self.world.move_everything();
+            }
+            if collects {
+                self.world.collect();
+            }
+            if scavenges {
+                self.world.verify_remembered_set();
+                self.world.verify_cells();
+                self.world.scavenge(false);
+            }
+        }
+        self.serve_pending_collection_and_attach();
+        let more = self.world.collection_requested()
+            || self.world.scavenge_requested()
+            || self.world.code_zone_compaction_requested();
+        if !more {
+            self.world.clear_safepoint_request();
+            #[cfg(debug_assertions)]
+            if self.stress.is_some()
+                || self.stress_collect.is_some()
+                || self.stress_scavenge.is_some()
+            {
+                self.world.set_safepoint_requested(true);
+            }
+        }
+        self.flush_trace();
+        true
+    }
+
+    /// Without a JIT no compiled frame stands.
+    #[cfg(not(ns_jit))]
+    pub(crate) fn serve_under_standing_frames(&mut self) -> bool {
+        false
+    }
+
     /// Delivers every trace event waiting for a flush.
     fn flush_trace(&mut self) {
         self.enter(|mutator| {
@@ -383,16 +488,7 @@ impl Interpreter {
         if checked && (self.world.collection_requested() || self.world.scavenge_requested()) {
             return SafepointOutcome::Refused { rebuilt };
         }
-        #[cfg(debug_assertions)]
-        let attaches = self.world.collection_requested();
-        self.serve_pending_collection();
-        #[cfg(debug_assertions)]
-        if attaches && let Some(remotes) = self.attach_after_collection.take() {
-            let remote = self.attach_debugger();
-            remotes
-                .send(remote)
-                .expect("the test waits for the remote it asked for");
-        }
+        self.serve_pending_collection_and_attach();
         // What was served leaves the request standing only if serving it
         // raised another -- a collection that freed a quarter of the code
         // zone asks for its compaction, a scavenge that left the old space
@@ -752,6 +848,37 @@ impl Interpreter {
         assert!(!self.running, "tenure_now is for between runs");
         self.world.scavenge(true);
     }
+
+    /// Says whether compiled frames may stand through a safepoint
+    /// (`jit::standing::stands`): not while a stress mode does more there
+    /// than collect or move objects, each of which needs the interpreter's
+    /// frames, nor where a test asked for every safepoint to take the full
+    /// exit.
+    fn compiled_frames_stand_unless_refused(&mut self) {
+        #[cfg(ns_jit)]
+        {
+            let refused = self.every_safepoint_exits;
+            #[cfg(debug_assertions)]
+            let refused = refused
+                || self.stress_caches
+                || self.stress_suspend.is_some()
+                || self.stress_zone.is_some()
+                || self.stress_pause.is_some()
+                || self.stress_breakpoints
+                || self.stress_step.is_some();
+            self.enter(|mutator| mutator.jit.every_safepoint_exits = refused);
+        }
+    }
+
+    /// Has every safepoint find the interpreter's frames alone, or no
+    /// longer: compiled frames that would stand through a collection leave
+    /// their code instead, as they do for every other safepoint. For tests
+    /// of what such an exit does.
+    #[doc(hidden)]
+    pub fn set_every_safepoint_exits(&mut self, exits: bool) {
+        self.every_safepoint_exits = exits;
+        self.compiled_frames_stand_unless_refused();
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -806,6 +933,7 @@ impl Interpreter {
             || self.stress_breakpoints
             || self.stress_step.is_some();
         self.world.set_safepoint_requested(enabled);
+        self.compiled_frames_stand_unless_refused();
     }
 
     /// Starts every stress mode's schedule afresh at the boot's end
@@ -948,7 +1076,18 @@ impl Interpreter {
         &mut self,
         remotes: std::sync::mpsc::Sender<crate::debugger::DebugRemote>,
     ) {
-        self.attach_after_collection = Some(remotes);
+        self.attach_after_collection = Some((remotes, false));
+    }
+
+    /// `attach_debugger_after_a_collection`, at a scavenge too, after which
+    /// no pre-pass has dropped what a frame no longer needs but where the
+    /// scavenge did.
+    #[doc(hidden)]
+    pub fn attach_debugger_after_a_scavenge(
+        &mut self,
+        remotes: std::sync::mpsc::Sender<crate::debugger::DebugRemote>,
+    ) {
+        self.attach_after_collection = Some((remotes, true));
     }
 
     /// Turns the breakpoint stress mode on or off for this interpreter,

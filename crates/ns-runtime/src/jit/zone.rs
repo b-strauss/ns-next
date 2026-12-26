@@ -473,7 +473,10 @@ impl JitState {
         body.described = false;
         body.dependencies = CopyDependencies::default();
         #[cfg(ns_jit)]
-        body.polls.clear();
+        {
+            body.polls.clear();
+            body.stands.clear();
+        }
         let (start, end, size) = (body.start, body.end, body.size());
         self.bytes_freed_since_compaction = self.bytes_freed_since_compaction.saturating_add(size);
         let Some(zone) = self.zone.as_mut() else {
@@ -1542,15 +1545,20 @@ impl Mutator<'_> {
 
     /// The installed bodies a frame stands in, ascending, whose bytes must
     /// not become stops: those a return address in a frame names
-    /// (`Heap::standing_bodies`, which says what that leaves out). Whoever
-    /// lets frames stand while bodies are reclaimed adds the rest here,
-    /// where every caller asks: the topmost frame's own body, and the body
-    /// of a frame whose return address was replaced by a stub's.
+    /// (`Heap::standing_bodies`, which says what that leaves out), and those
+    /// of the compiled frames that stand through a safepoint, the topmost's
+    /// own among them (`standing::bodies`).
     #[cfg(ns_jit)]
     fn standing_bodies(&self) -> Vec<BodyIndex> {
-        let standing = self
+        let mut standing = self
             .heap
             .standing_bodies(|address| self.jit.body_returned_into(address));
+        let frames = super::standing::bodies(&self.jit);
+        if !frames.is_empty() {
+            standing.extend_from_slice(frames);
+            standing.sort_unstable();
+            standing.dedup();
+        }
         #[cfg(test)]
         let standing = self.jit.with_stand_ins(standing);
         standing

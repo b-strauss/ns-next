@@ -397,16 +397,13 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
         .collect()
 }
 
-/// The registers whose frame words hold nothing of a value past the frame
-/// node `node`: those its frame needs no more once a callee of the
-/// instruction has its arguments, and those of ended stretches
-/// (`Graph::lost_at`). A register only a block reading the frame by
-/// reference may still read is none of them, although the pre-pass drops it
-/// in a frame that made no such block: code goes on past the node only
-/// where no collection ran under it, since a collection finds every
-/// compiled frame materialized
-/// (`r[vm.machine.no-return-address-at-safepoint]`).
-pub(crate) fn lost_at_frame(graph: &Graph, node: &Node) -> SortedRanges {
+/// The registers whose frame words nobody reads any more under the frame
+/// node `node`, whichever blocks its frame made: those it needs no more once
+/// a callee of the instruction has its arguments, and those of ended
+/// stretches (`Graph::lost_at`). One only a block reading the frame by
+/// reference may still read is none of them: a frame that made such a block
+/// is traced through that word, which so must hold a value or the mark.
+fn lost_at_frame(graph: &Graph, node: &Node) -> SortedRanges {
     let Node::Frame {
         scope,
         program_counter,
@@ -416,6 +413,61 @@ pub(crate) fn lost_at_frame(graph: &Graph, node: &Node) -> SortedRanges {
         return SortedRanges::default();
     };
     graph.lost_at(*scope, *program_counter, Standing::InSend)
+}
+
+/// The registers of `kept`, those the frame node `node` keeps, in whose
+/// frame words the code past the node finds no shadow of the `Float64`
+/// `bound` says each is bound to: `lost_at_frame`'s, and one only a block
+/// reading the frame by reference may still read (`Graph::nilled_at`) where
+/// another register the frame needs whichever blocks it made is bound to
+/// the same word. A collection under the node finds the frame standing and
+/// neither traces nor rewrites the word of such a register where the frame
+/// made no such block, which only the run decides
+/// (`r[vm.machine.standing-frames]`): the code takes the shadow from the
+/// other register, which has it in its own frame word. Where there is none
+/// the code reads the value no more, and what the word holds is for the
+/// frame that made the block, whose word is traced.
+pub(crate) fn unshadowed_past_frame(
+    graph: &Graph,
+    node: &Node,
+    kept: &[u16],
+    bound: impl Fn(u16) -> Option<ValueId>,
+) -> Vec<u16> {
+    let Node::Frame {
+        scope,
+        program_counter,
+        ..
+    } = node
+    else {
+        return Vec::new();
+    };
+    let floats: Vec<(u16, ValueId)> = kept
+        .iter()
+        .filter_map(|register| Some((*register, bound(*register)?)))
+        .filter(|(_, value)| graph.is_float(*value))
+        .collect();
+    if floats.is_empty() {
+        return Vec::new();
+    }
+    let lost = lost_at_frame(graph, node);
+    let nilled = graph.nilled_at(*scope, *program_counter, Standing::InSend);
+    // Sorted, so that a register asks for its word without looking at every
+    // other one's.
+    let mut needed: Vec<ValueId> = floats
+        .iter()
+        .filter(|(register, _)| !nilled.contains(*register))
+        .map(|(_, value)| word_of(graph, *value))
+        .collect();
+    needed.sort_unstable();
+    floats
+        .into_iter()
+        .filter(|(register, value)| {
+            lost.contains(*register)
+                || nilled.contains(*register)
+                    && needed.binary_search(&word_of(graph, *value)).is_ok()
+        })
+        .map(|(register, _)| register)
+        .collect()
 }
 
 /// The block a back edge's poll in `block` goes to, if `block` ends in
@@ -573,30 +625,22 @@ fn unwritten_shadow(graph: &Graph, held: Binding, source: ValueId) -> Option<Val
 /// `bind` at a frame node that keeps registers: a register the node
 /// keeps is one its instruction leaves alone -- its binding, and its frame
 /// word, stay as they are, but for the mark its write-back stores, and a
-/// shadow the collector's pre-pass may drop under it -- and every other is
-/// its frame word.
+/// shadow a collection under it may leave behind (`unshadowed_past_frame`) --
+/// and every other is its frame word.
 #[inline(never)]
 fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept: &[u16]) {
     let marked = marked_at_frame(graph, bindings, node);
-    let keeps_a_shadow = kept.iter().any(|register| {
-        bindings
-            .get(usize::from(*register))
-            .is_some_and(|binding| binding.value.is_some_and(|value| graph.is_float(value)))
+    let unshadowed = unshadowed_past_frame(graph, node, kept, |register| {
+        bindings.get(usize::from(register))?.value
     });
-    let lost = if keeps_a_shadow {
-        lost_at_frame(graph, node)
-    } else {
-        SortedRanges::default()
-    };
     for (register, binding) in bindings.iter_mut().enumerate() {
         let number = u16::try_from(register).expect("internal: a register number fits a u16");
         if !kept.contains(&number) {
             *binding = Binding::FRAME_WORD;
+        } else if unshadowed.contains(&number) {
+            *binding = binding.with_shadow(Shadow::None);
         } else if marked.contains(&number) {
             *binding = binding.with_shadow(Shadow::OrMark);
-        } else if lost.contains(number) && binding.value.is_some_and(|value| graph.is_float(value))
-        {
-            *binding = binding.with_shadow(Shadow::None);
         }
     }
 }

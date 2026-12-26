@@ -779,10 +779,14 @@ pub struct Interpreter {
     #[cfg(debug_assertions)]
     cache_invalidations: usize,
     /// Where the remote of the debugger the next collection a safepoint
-    /// serves attaches goes (`attach_debugger_after_a_collection`). Debug
-    /// builds only.
+    /// serves attaches goes, and whether a scavenge is one
+    /// (`attach_debugger_after_a_collection`,
+    /// `attach_debugger_after_a_scavenge`). Debug builds only.
     #[cfg(debug_assertions)]
-    attach_after_collection: Option<std::sync::mpsc::Sender<crate::debugger::DebugRemote>>,
+    attach_after_collection: Option<(std::sync::mpsc::Sender<crate::debugger::DebugRemote>, bool)>,
+    /// Whether a test has every safepoint take the full exit of compiled
+    /// frames (`set_every_safepoint_exits`).
+    every_safepoint_exits: bool,
     /// The attached debugger, which the run loop's safepoint serves
     /// (`attach_debugger`, `serve_debugger`); `None` until a host attaches
     /// one, and again once its remote is gone.
@@ -871,6 +875,7 @@ impl Interpreter {
             cache_invalidations: 0,
             #[cfg(debug_assertions)]
             attach_after_collection: None,
+            every_safepoint_exits: false,
             debugger: None,
             debugger_arming: crate::debugger::Arming::default(),
         };

@@ -32,7 +32,8 @@ use super::graph::{
     BlockId, Graph, GraphScope, HeaderBinding, Node, ScopeId, Standing, ValueId, ValueKind,
 };
 use super::liveness::{
-    Intervals, Positions, block_order, intervals_knowing, lost_at_frame, poll_target, word_of,
+    Intervals, Positions, block_order, intervals_knowing, poll_target, unshadowed_past_frame,
+    word_of,
 };
 use super::plan::EliminatedId;
 use super::verify::VerifyError;
@@ -1045,8 +1046,8 @@ fn replay(
                     })
                     .collect();
                 replay.raw.retain(|_, value| kept_values.contains(value));
-                // The collector's pre-pass may drop a kept register under
-                // the node: its word holds nothing past it. Every `Float64`
+                // A collection under the node may leave the word of a kept
+                // register behind: it holds nothing past it. Every `Float64`
                 // live past the node whose shadow a word held before it
                 // keeps one that holds it (`r[vm.machine.float-shadow]`).
                 let shadowed_before: Vec<ValueId> = kept_values
@@ -1054,14 +1055,11 @@ fn replay(
                     .copied()
                     .filter(|value| replay.shadow_held(*value))
                     .collect();
-                let lost = lost_at_frame(graph, node);
-                for register in kept {
-                    let index = usize::from(*register);
-                    if lost.contains(*register)
-                        && replay.interpreter[index].is_some_and(|value| graph.is_float(value))
-                    {
-                        replay.words[index] = Word::Stale;
-                    }
+                let unshadowed = unshadowed_past_frame(graph, node, kept, |register| {
+                    replay.interpreter[usize::from(register)]
+                });
+                for register in unshadowed {
+                    replay.words[usize::from(register)] = Word::Stale;
                 }
                 replay.reset_keeping(kept);
                 for value in shadowed_before {

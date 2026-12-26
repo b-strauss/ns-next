@@ -242,6 +242,27 @@ impl Point {
     }
 }
 
+impl Point {
+    /// Hands `visit` every tagged word of the frame a place of the point
+    /// names, those only a scope that made a block needs where `holds` says
+    /// of the word that notes it that it made one: some more than once.
+    /// Decoded from the point, for the one address in two that has no map of
+    /// its own, the refused call's (`Descriptions::refused`).
+    pub(crate) fn each_tagged_word(
+        &self,
+        holds: impl Fn(NotedWord) -> bool,
+        mut visit: impl FnMut(FrameSlot),
+    ) {
+        let mut visit_all = |words: &[u64]| SlotMap { words }.slots().for_each(&mut visit);
+        visit_all(&self.tagged_words());
+        for (noted, words) in self.retained_words() {
+            if holds(noted) {
+                visit_all(&words);
+            }
+        }
+    }
+}
+
 /// How many slots a word of a `SlotMap` covers.
 const SLOTS_A_WORD: u16 = 64;
 
@@ -440,14 +461,6 @@ impl Descriptions {
 
     /// The words of the frame that are tagged while it stands at
     /// `return_offset`; `None` for an offset no frame is met at.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a frame of optimized code never stands at a collection: every exit writes \
-                      the interpreter's frames, whose words the collector traces"
-        )
-    )]
     pub(crate) fn tagged_slots(&self, return_offset: u32) -> Option<TaggedWords<'_>> {
         self.address(return_offset)
             .map(|address| read_maps(&self.maps, address.here.map))

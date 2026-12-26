@@ -743,7 +743,9 @@ fn run_first_in_machine_code(
             assert!(innermost.same(activation), "{}: one frame", case.name);
             program_counter
         }
-        Resumption::Safepoint { .. } => panic!("{}: nothing polls", case.name),
+        Resumption::Safepoint { .. } | Resumption::ReturnedToSend { .. } => {
+            panic!("{}: nothing polls", case.name)
+        }
     };
     assert_eq!(
         program_counter,

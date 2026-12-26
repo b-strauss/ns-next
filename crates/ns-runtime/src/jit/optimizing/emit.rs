@@ -127,6 +127,9 @@ pub(crate) struct OptimizedBody {
     /// Each back edge's poll a frame goes back into the code at once the
     /// safepoint its exit stopped at is served.
     pub(crate) polls: Vec<PollEntry>,
+    /// Each exit of the code a frame may stand at while a collection runs,
+    /// in the order of their addresses: every poll's and every full eden's.
+    pub(crate) stands: Vec<StandingExit>,
     /// The arms of every type-case the code tests, which `--jit-statistics`
     /// counts (`jit::JitStatistics::type_case_arms`).
     pub(crate) type_case_arms: u32,
@@ -175,6 +178,36 @@ pub(crate) struct PollEntry {
     /// from, which the tests read before and after the safepoint.
     #[cfg(test)]
     pub(crate) machine_sources: Vec<u16>,
+}
+
+/// An exit a frame of the code may stand at while a collection runs
+/// (`jit::standing`), by offsets in the code: the address the exit hands
+/// over, and where the frame goes on in the code once every register holds
+/// what it held -- past the poll's test, or at the node that found eden
+/// full, which runs again, having written nothing. What it goes on reading
+/// lies in the words its description lists and in these beside them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StandingExit {
+    pub(crate) exit: u32,
+    pub(crate) resume: u32,
+    /// The machine registers that hold a tagged word, a bit a register's
+    /// number.
+    pub(crate) registers: u32,
+    /// The tagged words no description lists: frame words, numbered as
+    /// registers of the physical frame, the raw area's among them, which
+    /// lie past every register.
+    pub(crate) words: Box<[u32]>,
+}
+
+/// A `StandingExit` as the emitter lays it out, before the code's offsets
+/// are known.
+pub(crate) struct EmittedStandingExit {
+    pub(crate) exit: Label,
+    pub(crate) resume: Label,
+    /// Its interrupt point, and its position, at which the allocation
+    /// recorded what the code goes on reading (`Allocation::standing_at`).
+    pub(crate) point: usize,
+    pub(crate) position: u32,
 }
 
 /// A `PollEntry` as the emitter lays it out, before the code's offsets are
@@ -312,6 +345,7 @@ pub(in crate::jit) fn emit(
             .collect(),
         polls: Vec::new(),
         poll_entries: Vec::new(),
+        stands: Vec::new(),
         traps: Vec::new(),
         mixed_paths: Vec::new(),
         trampolines: Vec::new(),
@@ -350,6 +384,7 @@ pub(in crate::jit) fn emit(
     Ok(Emitted {
         push_entry,
         polls: emitter.poll_entries,
+        stands: emitter.stands,
         positions: emitter
             .positions
             .map_or_else(Vec::new, |positions| positions.recorded),
@@ -523,6 +558,7 @@ impl Positions {
 pub(crate) struct Emitted {
     pub(crate) push_entry: Label,
     pub(crate) polls: Vec<EmittedPoll>,
+    pub(crate) stands: Vec<EmittedStandingExit>,
     pub(crate) positions: Vec<(Label, EmittedPosition)>,
 }
 
@@ -566,12 +602,13 @@ struct MixedPath {
 
 /// A guard's trap, or an allocation's exit for a full eden, out of line:
 /// the label its failed test jumps to, the shift of the frame register
-/// there, its interrupt point, the instruction it runs again and which
-/// exit it is.
+/// there, its interrupt point and position, the instruction it runs again
+/// and which exit it is.
 struct Trap {
     label: Label,
     shift: i32,
     point: usize,
+    position: u32,
     scope: ScopeId,
     program_counter: u32,
     exit: TrapExit,
@@ -585,8 +622,9 @@ enum TrapExit {
     /// copy.
     Speculation { site: u32 },
     /// An allocation that found eden full (`ExitKind::EdenFull`): no
-    /// speculation failed, and nothing is counted against the copy.
-    EdenFull,
+    /// speculation failed, and nothing is counted against the copy. `again`
+    /// is where its node begins, which a frame that stood there runs again.
+    EdenFull { again: Label },
 }
 
 struct Emitter<'graph> {
@@ -607,6 +645,7 @@ struct Emitter<'graph> {
     polls: Vec<Poll>,
     /// Each poll's exit and entry, once laid out (`emit_polls`).
     poll_entries: Vec<EmittedPoll>,
+    stands: Vec<EmittedStandingExit>,
     traps: Vec<Trap>,
     mixed_paths: Vec<MixedPath>,
     /// The ways into a block from a template's jump made with the frame
@@ -2257,7 +2296,17 @@ impl Emitter<'_> {
         program_counter: u32,
         scope: ScopeId,
     ) -> Label {
-        self.push_trap(body, position, program_counter, scope, TrapExit::EdenFull)
+        // Every caller asks for the label before it emits any of the node,
+        // whose operands stay where they are until its result is written.
+        let again = body.macro_assembler.assembler().label();
+        body.macro_assembler.assembler().bind(again);
+        self.push_trap(
+            body,
+            position,
+            program_counter,
+            scope,
+            TrapExit::EdenFull { again },
+        )
     }
 
     /// Lays out, after the body, `exit` at the trap point at `position`,
@@ -2280,6 +2329,7 @@ impl Emitter<'_> {
             label,
             shift: body.macro_assembler.frame_shift(),
             point,
+            position,
             scope,
             program_counter,
             exit,
@@ -2308,9 +2358,24 @@ impl Emitter<'_> {
                 TrapExit::Speculation { site } => {
                     body.macro_assembler.trap(trap.program_counter, site);
                 }
-                TrapExit::EdenFull => body
-                    .macro_assembler
-                    .exit(ExitKind::EdenFull, trap.program_counter),
+                TrapExit::EdenFull { again } => {
+                    let exit = body
+                        .macro_assembler
+                        .exit_naming_its_address(ExitKind::EdenFull, trap.program_counter);
+                    // The frame register stands at the frame's own register
+                    // 0 at every exit.
+                    let resume = body.macro_assembler.assembler().label();
+                    body.macro_assembler.assembler().bind(resume);
+                    body.macro_assembler.assume_frame_shift(0);
+                    body.macro_assembler.shift_frame(trap.shift);
+                    body.macro_assembler.assembler().jump(again);
+                    self.stands.push(EmittedStandingExit {
+                        exit,
+                        resume,
+                        point: trap.point,
+                        position: trap.position,
+                    });
+                }
             }
             body.macro_assembler.set_site(Site::Undescribed);
         }
@@ -2343,6 +2408,12 @@ impl Emitter<'_> {
                 .macro_assembler
                 .exit_naming_its_address(ExitKind::Safepoint, program_counter);
             body.macro_assembler.set_site(Site::Undescribed);
+            self.stands.push(EmittedStandingExit {
+                exit,
+                resume: poll.resume,
+                point: poll.point,
+                position: poll.position,
+            });
             // A test's way to the exit of a poll without an entry, which
             // only a value no restore rebuilds makes otherwise.
             #[cfg(test)]

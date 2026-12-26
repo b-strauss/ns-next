@@ -97,6 +97,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} inlined frames materialized, {} budget exits \
          ({} recompilees above), {} poll re-entries, \
          {} poll deoptimizations, {} polls without an entry, \
+         {} stretches left standing, \
          {} optimized switches ({} of reified frames, {} folding scopes, {} refused), \
          {} switch-back armings",
         statistics.compiled_bodies,
@@ -130,6 +131,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.poll_reentries,
         statistics.poll_deoptimizations,
         statistics.polls_without_an_entry,
+        statistics.stands,
         statistics.optimized_switches,
         statistics.optimized_switches_reified,
         statistics.optimized_switches_folding,

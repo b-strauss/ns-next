@@ -45,6 +45,8 @@ impl Mutator<'_> {
             mut held,
         } = std::mem::take(&mut self.reclaim_buffers);
         self.heap.stack_roots_into(&mut stack);
+        #[cfg(ns_jit)]
+        crate::jit::standing::roots_into(self, &mut stack);
         // A running activation names its body by id, beside the marked
         // closures and frames: step 3 asks which bodies run, step 4 frees
         // the rest.

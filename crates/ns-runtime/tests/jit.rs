@@ -197,6 +197,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
             before.entries_without_room,
         ),
         entries_returned: entries_since(after.entries_returned, before.entries_returned),
+        stands: after.stands - before.stands,
         folding_entries_returned: after.folding_entries_returned - before.folding_entries_returned,
     }
 }
@@ -210,6 +211,7 @@ fn entries_since(after: EntryCounts, before: EntryCounts) -> EntryCounts {
         at_a_poll: after.at_a_poll - before.at_a_poll,
         by_a_call: after.by_a_call - before.by_a_call,
         by_a_closure_call: after.by_a_closure_call - before.by_a_closure_call,
+        after_standing: after.after_standing - before.after_standing,
     }
 }
 
@@ -647,14 +649,15 @@ const ALLOCATING_LOOP: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// The machine code exits at the poll that found the scavenge
-    /// requested, the interpreter takes the safepoint, and the frame goes
-    /// back into the machine code at the loop's head, where the rest of
-    /// the loop runs.
+    /// Where the safepoint takes the exit, the machine code exits at the poll
+    /// that found the scavenge requested, the interpreter takes the safepoint,
+    /// and the frame goes back into the machine code at the loop's head, where
+    /// the rest of the loop runs.
     // spec: vm.machine.safepoint-request-bits
     fn a_back_edge_poll_takes_the_safepoint(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP, lowering);
         interpreter.set_jit_stress(true);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 199_999);
@@ -703,13 +706,15 @@ const ALLOCATING_LOOP_WITH_A_CALL: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A compiled call made while a scavenge is requested is refused by
+    /// A compiled call made while a safepoint that takes the exit is
+    /// requested is refused by
     /// its callee's one depth compare, the request having lowered the
     /// depth limit word, and the interpreter takes the push.
     // spec: vm.machine.decline-before-write
     fn a_compiled_call_at_a_requested_safepoint_is_refused(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP_WITH_A_CALL, lowering);
         interpreter.set_jit_stress(true);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 199_999);
@@ -813,19 +818,18 @@ const ALLOCATING_CALLEE: &str = indoc! {"
     ) : ()
 "};
 
-/// A poll that finds a scavenge requested in a called body stops the
-/// body's frame at its loop's head, and once the safepoint is served the
-/// frame goes back into machine code there, wherever the stop reached the
-/// run loop: as the stop of a body called below a compiled sender, the
-/// exit materializing both frames, or below the interpreter's send, in the
-/// first twenty rounds, and as the stop of the machine code a frame went
-/// on in when a send returned to it, in the last twenty. The safepoint
-/// clears the request it served, so that the turn after it finds no poll
-/// to stop at: a scavenge takes one poll's exit at most, and each such
-/// exit is a called body's stop that goes back in here, since no request
-/// left standing stops the frame again for another way back to take it.
-/// Only the optimized lowering: the reference lowering's sends exit, and
-/// its answer is the same.
+/// A poll that finds a safepoint requested in a called body, which takes the
+/// exit, stops the body's frame at its loop's head, and once the safepoint is
+/// served the frame goes back into machine code there, wherever the stop
+/// reached the run loop: as the stop of a body called below a compiled sender,
+/// the exit materializing both frames, or below the interpreter's send, in the
+/// first twenty rounds, and as the stop of the machine code a frame went on in
+/// when a send returned to it, in the last twenty. The safepoint clears the
+/// request it served, so that the turn after it finds no poll to stop at: a
+/// scavenge takes one poll's exit at most, and each such exit is a called
+/// body's stop that goes back in here, since no request left standing stops
+/// the frame again for another way back to take it. Only the optimized
+/// lowering: the reference lowering's sends exit, and its answer is the same.
 // spec: vm.machine.switch-is-safepoint
 #[test]
 fn a_called_body_goes_back_into_machine_code_after_its_safepoint() {
@@ -833,6 +837,7 @@ fn a_called_body_goes_back_into_machine_code_after_its_safepoint() {
     // `run` stays interpreted, its sends calling machine code.
     interpreter.set_jit_compile_at_back_jump(u32::MAX);
     interpreter.set_jit_counting(true);
+    interpreter.set_every_safepoint_exits(true);
     let scavenges = interpreter.collector_statistics().scavenges;
     let (answer, done) = run_measured(&mut interpreter, &class);
     let scavenges = interpreter.collector_statistics().scavenges - scavenges;
@@ -1288,7 +1293,8 @@ const A_LOOP_OVER_AN_ALLOCATING_LOOP: &str = indoc! {"
 /// sends of it with `warming_turns` that make no arrays, every
 /// budget then armed at `budget` and a scavenge due every 64 KiB: answers
 /// what the JIT did and how many scavenges ran, the answer held to the
-/// interpreter's.
+/// interpreter's. Every safepoint takes the exit, as one that does more
+/// than collect does.
 #[cfg(debug_assertions)]
 fn run_over_collections(
     lowering: Lowering,
@@ -1305,6 +1311,7 @@ fn run_over_collections(
     let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_stress(true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     // `allocate:` gets its copy from its own loop, then its senders from
     // turns that make nothing -- `through:` one that inlines `loop:`, since
@@ -1433,12 +1440,13 @@ const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
 /// turn of its loop, then to a `Second`, making none -- it takes until
 /// `work:`'s copy for `Second` is installed, the one for `First` there
 /// from the start, `None` past 1,000 turns, and how many bodies a
-/// collection's exit armed meanwhile.
+/// collection's exit, which every safepoint takes, armed meanwhile.
 #[cfg(debug_assertions)]
 fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
     let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_stress(true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let first = class_answered(&mut interpreter, &subject, "first");
     let second = class_answered(&mut interpreter, &subject, "second");
@@ -1631,12 +1639,13 @@ const A_LOOP_THAT_COLLECTS_THEN_TRAPS: &str = indoc! {"
 
 /// What the JIT did, and how many scavenges ran, while `run:` of
 /// `A_LOOP_THAT_COLLECTS_THEN_TRAPS`, its copy made, ran 60 turns, after
-/// each of `settings` was sent.
+/// each of `settings` was sent, every safepoint taking the exit.
 #[cfg(debug_assertions)]
 fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
     let (mut interpreter, class) = load_spending_with(A_LOOP_THAT_COLLECTS_THEN_TRAPS, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_stress(true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     for _ in 0..10 {
         assert_eq!(
@@ -1713,7 +1722,8 @@ const A_LOOP_MAKING_ARRAYS_ITSELF: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An allocation that finds eden full leaves for a collection, though
+    /// Where every safepoint takes the exit, an allocation that finds eden
+    /// full leaves for a collection, though
     /// no safepoint is requested yet, also where the frame begins its
     /// stretch and nothing walks it: each such exit arms its loop's body.
     #[cfg(debug_assertions)]
@@ -1722,6 +1732,7 @@ ns_runtime::for_each_lowering! {
         let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
         interpreter.set_jit_stress(true);
+        interpreter.set_every_safepoint_exits(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..10 {
             assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 200_000);
@@ -3946,10 +3957,10 @@ const AN_ELIMINATED_BLOCK_S_VALUE: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A value a block captured is kept while the block lives, though
-    /// optimized code made no closure that would hold it: a scavenge at a
-    /// poll, after which the frame goes back into the code with the block
-    /// still unmade, finds it in its home's register. Pinned only under no
-    /// stress mode. Debug builds only, where a test sets the scavenge
+    /// optimized code made no closure that would hold it: a scavenge at a poll
+    /// that takes the exit, after which the frame goes back into the code with
+    /// the block still unmade, finds it in its home's register. Pinned only
+    /// under no stress mode. Debug builds only, where a test sets the scavenge
     /// threshold.
     #[cfg(debug_assertions)]
     // spec: runtime.memory.variable-lifetime
@@ -3960,6 +3971,7 @@ ns_runtime::for_each_lowering! {
         let pinned =
             run_until_inlining(&mut interpreter, &class, &subject, lowering, ("run:", 100), 2);
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let scavenges = interpreter.collector_statistics().scavenges;
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 20_000);
@@ -6719,13 +6731,15 @@ const COLLECTED_DEEP: &str = indoc! {"
 "};
 
 /// `COLLECTED_DEEP` under the scavenge stress mode, with the JIT on (its
-/// stress setting) or off: the answer and what the JIT did.
+/// stress setting) or off, and its frames left standing at a scavenge or,
+/// as `exits` says, materialized: the answer and what the JIT did.
 #[cfg(debug_assertions)]
-fn collected_deep(lowering: Lowering, jit: bool) -> (i64, JitStatistics) {
+fn collected_deep(lowering: Lowering, jit: bool, exits: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(COLLECTED_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
     interpreter.set_jit_stress(jit);
     interpreter.set_stress_scavenge(true);
+    interpreter.set_every_safepoint_exits(exits);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
     interpreter.set_stress_scavenge(false);
@@ -6737,9 +6751,11 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.class-words-rewritten
     fn a_scavenge_inside_a_three_deep_compiled_stretch_matches_the_interpreter(lowering) {
-        let (compiled, statistics) = collected_deep(lowering, true);
-        let (interpreted, _) = collected_deep(lowering, false);
+        let (compiled, statistics) = collected_deep(lowering, true, true);
+        let (interpreted, _) = collected_deep(lowering, false, false);
+        let (standing, stood) = collected_deep(lowering, true, false);
         assert_eq!(compiled, interpreted);
+        assert_eq!(standing, interpreted);
         if lowering == Lowering::Optimized {
             assert!(statistics.safepoint_exits >= 1, "a back edge took the held request");
             assert!(
@@ -6747,6 +6763,10 @@ ns_runtime::for_each_lowering! {
                 "the stretch was three compiled frames deep: {}",
                 statistics.materialized_frames
             );
+            if !a_stress_mode_is_on() {
+                assert!(stood.stands >= 1, "{stood:?}");
+                assert_eq!(stood.materialized_frames, 0, "{stood:?}");
+            }
         }
     }
 }
@@ -7741,24 +7761,32 @@ ns_runtime::for_each_lowering! {
 /// `source`'s `run` sent six times under the optimize stress mode, with
 /// eden's scavenge threshold a few dozen objects, and again with eden as
 /// it is: asserts that the answers are the interpreter's, and that the
-/// full edens -- one every few dozen allocations of the loop -- left the
-/// copies by an exit that is no trap: they trapped no more often and
-/// retired no copy more than the roomy eden's runs did, which trap only
-/// where a site had never run, and the last run, every site run before
-/// it, exited for eden in the copy again and again without a trap.
-/// Answers the first run's answer.
+/// full edens -- one every few dozen allocations of the loop -- found the
+/// copies' frames standing, which went on in them with no exit, or left
+/// them, where every safepoint takes the exit, by one that is no trap: they
+/// trapped no more often and retired no copy more than the roomy eden's
+/// runs did, which trap only where a site had never run, and the last run,
+/// every site run before it, met full edens in the copy again and again
+/// without a trap. Answers the first run's answer.
 #[cfg(debug_assertions)]
-fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
+fn assert_eden_full_traps_nothing(source: &str) -> i64 {
     let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
-    let (compiled, statistics, last) =
-        run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, small_eden);
     let (interpreted, _, _) =
         run_optimize_stressed_configured(source, Lowering::Optimized, false, 6, small_eden);
-    assert_eq!(compiled, interpreted);
-    if !a_stress_mode_is_on() {
+    for exits in [false, true] {
+        let configure = |interpreter: &mut Interpreter| {
+            small_eden(interpreter);
+            interpreter.set_every_safepoint_exits(exits);
+        };
+        let (compiled, statistics, last) =
+            run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, configure);
+        assert_eq!(compiled, interpreted);
+        if a_stress_mode_is_on() {
+            continue;
+        }
         let (_, roomy, _) = run_optimize_stressed(source, Lowering::Optimized, true, 6);
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
-        assert_eq!(roomy.eden_full_exits, 0, "{roomy:?}");
+        assert_eq!((roomy.eden_full_exits, roomy.stands), (0, 0), "{roomy:?}");
         assert_eq!(
             (statistics.traps, statistics.made_not_entrant),
             (roomy.traps, roomy.made_not_entrant),
@@ -7766,17 +7794,24 @@ fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
         );
         assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
         assert_eq!(last.traps, 0, "{last:?}");
+        let (met, other) = if exits {
+            (last.eden_full_exits, last.stands)
+        } else {
+            (last.stands, last.eden_full_exits)
+        };
         assert!(
-            last.eden_full_exits > 1,
+            met > 1,
             "the copy still allocates and finds eden full: {last:?}"
         );
+        assert_eq!(other, 0, "{last:?}");
     }
     interpreted[0]
 }
 
 /// An optimized `Array new:` whose eden is past its scavenge threshold
-/// leaves its copy by an exit that is no trap: the interpreter runs the
-/// send again, whose leaf allocates and asks for the scavenge, the site's
+/// takes no trap: its frame stands while eden is emptied and allocates
+/// again, or leaves its copy by an exit, the interpreter running the send
+/// again, whose leaf allocates and asks for the scavenge; the site's
 /// trapped bit stays clear and the copy is neither made not entrant nor
 /// abandoned, however often eden fills; and the answers are the
 /// interpreter's. Debug builds only, where a test sets the scavenge
@@ -7785,21 +7820,25 @@ fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
 // spec: vm.machine.row-stub-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(ARRAYS_ALLOCATED);
+fn an_optimized_array_new_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(ARRAYS_ALLOCATED);
     assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
 }
 
 /// `array` is dead at the loop's head and named by the fallback closure of
 /// the conditional, which never runs: at the head's poll only a frame that
 /// made such a block keeps it, so a frame goes back into its copy there
-/// with the word a scavenge dropped, which no code reads.
+/// with the word a scavenge dropped, which no code reads, where the
+/// safepoint takes the exit.
 #[cfg(debug_assertions)]
 // spec: vm.machine.back-into-optimized-code
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
-    let scavenging = |interpreter: &mut Interpreter| interpreter.set_stress_scavenge(true);
+    let scavenging = |interpreter: &mut Interpreter| {
+        interpreter.set_stress_scavenge(true);
+        interpreter.set_every_safepoint_exits(true);
+    };
     let (compiled, statistics, _) = run_optimize_stressed_configured(
         ARRAYS_ALLOCATED,
         Lowering::Optimized,
@@ -7824,8 +7863,8 @@ fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES_STORED);
+fn an_optimized_float_box_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(FLOAT_BOXES_STORED);
     assert!(answer > 10_000_000_000, "{answer}");
 }
 
@@ -7981,15 +8020,15 @@ const MIXED_BOXES: &str = indoc! {"
 "};
 
 /// A `SmallInteger`'s operation whose mixed path boxes a `Float` with
-/// eden past its scavenge threshold leaves its copy by an exit that is no
-/// trap, as a `Float` operation's node does. Debug builds only, where a
+/// eden past its scavenge threshold takes no trap, as a `Float`
+/// operation's node does. Debug builds only, where a
 /// test sets the scavenge threshold.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_mixed_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(MIXED_BOXES);
+fn an_optimized_mixed_box_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(MIXED_BOXES);
     assert!((2_000_000..=2_002_000).contains(&answer), "{answer}");
 }
 
@@ -15907,7 +15946,7 @@ fn twice_the_sum_to(count: i64) -> i64 {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A poll of optimized code that finds a scavenge requested inside an
+    /// A poll of optimized code that takes the exit for a scavenge inside an
     /// inlined scope leaves lightly, and once the safepoint is served the
     /// frame goes back into that same optimized code at that poll: every
     /// poll exit of `run:`'s loop goes back in, none goes on in baseline
@@ -15921,6 +15960,7 @@ ns_runtime::for_each_lowering! {
     fn a_scavenge_in_an_inlined_loop_goes_back_into_its_optimized_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let scavenges = interpreter.collector_statistics().scavenges;
         let before = interpreter.jit_statistics();
         assert_eq!(
@@ -15972,7 +16012,7 @@ const A_FLOAT_LOOP_THAT_ALLOCATES: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A poll of optimized code that finds a scavenge requested while the
+    /// A poll of optimized code that takes the exit for a scavenge while the
     /// loop holds its `Float` accumulator unboxed leaves, the exit boxing
     /// the accumulator into its frame word, and once the safepoint is
     /// served the frame goes back in at that poll, the accumulator decoded
@@ -15988,6 +16028,7 @@ ns_runtime::for_each_lowering! {
             assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 200);
         }
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let before = interpreter.jit_statistics();
         assert_eq!(
             send_integer(&mut interpreter, &subject, "run:", 20_000),
@@ -16100,7 +16141,8 @@ const A_LOOP_HEADED_BY_AN_INLINED_SEND: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A poll whose loop's head begins an inlined scope stops the frame at
+    /// A poll whose loop's head begins an inlined scope stops the frame,
+    /// where the safepoint takes the exit, at
     /// the send that scope is inlined at, which runs again there: with no
     /// stress mode the frame goes back in at every poll -- the load of the
     /// slot `index` the loop stores, which crosses the back edge bound to
@@ -16124,6 +16166,7 @@ ns_runtime::for_each_lowering! {
             Symbol::intern("run:"),
         ) == 1;
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let before = interpreter.jit_statistics();
         assert_eq!(
             send_integer(&mut interpreter, &subject, "run:", 20_000),
