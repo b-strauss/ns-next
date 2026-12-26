@@ -427,6 +427,9 @@ impl World {
     /// nothing towards it.
     pub(crate) fn collect(&mut self) {
         let start = std::time::Instant::now();
+        // Before anything is marked: machine code whose last frame has left
+        // since it was unlinked keeps nothing alive for this collection.
+        self.mutator.reclaim_unlinked();
         // Asked before the compaction lowers the space's occupancy.
         let for_a_table = self.mutator.heap.collecting_for_a_table();
         // Before marking, so that a resolved future nothing but object
@@ -466,7 +469,8 @@ impl World {
         }
         // After `reclaim_ids`, which let the bodies of freed code rows die:
         // their machine code is freed now, not when the zone fills.
-        self.mutator.jit.free_dead_bodies();
+        self.mutator.jit.unlink_dead_bodies();
+        self.mutator.reclaim_unlinked();
         // After `reclaim_ids`, which let the bodies of freed code rows and
         // dead families die, and before the compaction, which then
         // forwards only the live bodies' rows.

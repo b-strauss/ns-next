@@ -1705,6 +1705,7 @@ pub(crate) fn settle(mutator: &mut Mutator<'_>) {
     for code in &changed {
         crate::jit::free_for_patch(mutator, code);
     }
+    mutator.reclaim_unlinked();
     if std::mem::take(&mut mutator.breakpoints.fast_paths_switched) {
         crate::interpreter::inline_cache::vacate_every_cache(
             mutator,

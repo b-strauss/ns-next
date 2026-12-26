@@ -401,8 +401,10 @@ long as the body: the table holds the body weakly, by its address, and
 frees the range -- its rows emptied -- only at a full collection that
 finds the body dead, between marking and compaction. Machine code that
 reads a row by an offset compiled into it therefore reads its own body's
-row for as long as it can run, since a body's code dies with it and an
-optimized copy keeps every body it inlined alive; a row is filled once,
+row for as long as it can run: a body's code is entered by nothing once
+the body died, an optimized copy keeps every body it inlined alive, and
+machine code a frame may stand in after it was unlinked keeps its own
+body alive until it is reclaimed; a row is filled once,
 by the literal's first evaluation, never by a checked one.
 
 Protects: [`bytecode.instruction.load-literal`](bytecode.md#r-bytecode.instruction.load-literal),
@@ -2997,14 +2999,21 @@ Protects: [`runtime.install`](runtime.md#r-runtime.install),
 [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard)
 
 r[vm.machine.code-ids-kept-with-code]
-A body with machine code keeps a code id -- and its rows in the machine
-entry table, the optimization budgets and the dispatching rows -- for as
-long as its code lives, a body a live optimized copy or optimized twin
-inlined included even when no activation runs it; a full collection that
-frees the id of
-a body nothing runs mints one again for each body whose code lives, and
-the zone frees a copy's metadata, dependencies and poll entries with the
-copy.
+Machine code that is freed is first unlinked, after which nothing enters
+it -- no cell, row, push, switch or transfer --, and reclaimed only once
+no frame stands in it, a twin with its lean body and an optimized twin
+with its copy. A body with machine code keeps a code id -- and its rows
+in the machine entry table, the optimization budgets and the dispatching
+rows -- for as long as its code can be entered, a body a live optimized
+copy or optimized twin inlined included even when no activation runs it;
+a full collection that frees the id of a body nothing runs mints one
+again for each body whose code lives. Unlinked code keeps, through every
+full collection until it is reclaimed, what the frames that stand in it
+need, whatever else the program still holds: its body and its method, its
+code id and those of the bodies it inlined, the applications it relied on
+and its key names, its literals, its return sites and its descriptions.
+Reclaiming it drops all of these with its dependencies and poll entries
+and fills its bytes with stops at once, before any compaction.
 
 Protects: [`runtime.invoke`](runtime.md#r-runtime.invoke),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -3360,10 +3369,11 @@ this zone rather than entered at an offset that means nothing here.
 Protects: [`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.machine.zone-keeps-no-body-alive]
-The code zone holds its bodies weakly and records no code id, asking the
-heap for a body's id afresh, since a full collection may free an id and
-mint it again for another body; a body with a compiled frame is one that
-runs, and a cache entry holds its method and so its code, so no cell
+The code zone holds its bodies weakly -- but for one unlinked and not yet
+reclaimed, in which a frame may stand -- and records no code id of a
+body's own, asking the heap for a body's id afresh, since a full collection may
+free an id and mint it again for another body; a body with a compiled frame is
+one that runs, and a cache entry holds its method and so its code, so no cell
 names a dead body.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -3398,8 +3408,9 @@ r[vm.machine.compaction-remaps-every-holder]
 A compaction remaps every address outside the bodies -- every cell,
 machine entry row and dispatching row -- through its plan before any
 byte moves, a freed body's entry becoming the miss stub's and its row
-empty; it fills every byte the survivors no longer cover with stops, so
-an address a holder failed to remap traps, and it rewrites the JIT's own
+empty, also where the body, unlinked, is kept and moved for the frames
+that stand in it; it fills every byte the survivors no longer cover with stops,
+so an address a holder failed to remap traps, and it rewrites the JIT's own
 records, the lean bodies' transfer words among them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -3411,7 +3422,7 @@ by an address, so a frame stopped in code a compaction, an abandonment
 or a moved feedback base freed resumes interpreted; a leaf that finds
 its calling body by an address answers the body whose code occupies that
 address now, a remembered answer taken only when its body still holds
-the address and is not freed.
+the address and is not reclaimed.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind)

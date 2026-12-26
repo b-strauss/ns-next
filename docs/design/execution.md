@@ -15538,9 +15538,9 @@ it relied on frees it through the paths that free a copy -- an install
 that rebuilds one of its applications, a full collection that reclaims
 one, a slide that moves one of its feedback bases, a breakpoint that
 patches a body it inlined -- alone where its copy did not rely on it
-(`JitState::free_optimized_twins`, traced as a `code-zone` `freed` with
+(`JitState::unlink_optimized_twins`, traced as a `code-zone` `freed` with
 the tier `optimized-twin` and the invalidation's cause), the copy's link
-cleared (`zone::mark_free`), so that the next switch of a reified frame
+cleared (`JitState::unlink`), so that the next switch of a reified frame
 compiles a fresh twin from a tree taken then. It is freed whenever its
 copy is, too -- retired, invalidated, freed with its lean body, for a
 patch, a dead body or a moved feedback base -- since only the copy names
@@ -15618,8 +15618,8 @@ lives without the copy (`jit::copied_applications`; "Speculation",
 bases (`invalidate_copies_of_moved_bases`). The code ids never change under a
 live copy: a full collection names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
-its id. The zone frees a copy's metadata, dependencies and poll entries with
-it (`jit/zone.rs`, `mark_free`), or its scopes would keep every version an
+its id. The zone drops a copy's metadata, dependencies and poll entries when it
+is reclaimed (`JitState::reclaim`), or its scopes would keep every version an
 edit replaced -- and their families' sites -- alive. An optimized twin
 records and is freed by dependencies of its own, as a copy is, since its
 plan is its own and may inline what its copy's does not ("A reified frame
@@ -16199,7 +16199,7 @@ activations is one already. The copies an application makes stale are found thro
 application of the copies that depend on it, by their recorded
 dependencies or their key (`JitState::dependents`, read by
 `JitState::copies_depending_on`), written at a copy's install and pruned
-at its free (`jit/zone.rs`, `mark_free`), so that an install and a
+when it is unlinked (`jit/zone.rs`, `unlink_one`), so that an install and a
 reclaim walk no other copy; a debug build checks the lists against every
 installed copy at each install's invalidation (`verify_dependents`).
 Strongtalk marks by class (`code/zone.cpp:634-650`), HotSpot by its
@@ -16299,20 +16299,19 @@ the optimizing tier has no range analysis.
 **Not built** but for steps 1, 2 and 4 of "The order of building it", of
 step 3 the one stack the frames of every tier and machine code's return
 addresses lie on ("The return addresses lie in the frames"), and of step 5
-the descriptions, by which an exit rebuilds the frames
-([issue
+the descriptions, by which an exit rebuilds the frames, and code that is
+unlinked before it is reclaimed ("The code zone") ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
-Designed with the user on 2026-12-22 in ten decisions, made exact by
-eight more that day while its plan was prepared; every other
-section of this document describes what is built. Optimized frames
-stand while the collector, the unwinder and the debugger look at them,
-hold their values where the register allocator puts them, and lie with
-every other tier's frames on one stack of ns-next's own. Citations of Cog are to
-`prior-art/opensmalltalk-vm/src/spur64.cog/`, of its optimizing
-compiler, Oil, to `spur64.oil/` beside it, of V8 to `prior-art/v8/src/`,
-of HotSpot to `prior-art/jdk/src/hotspot/`, of Strongtalk to
-`prior-art/strongtalk/vm/`, of Eastasia to
-`prior-art/eastasia/crates/eastasia-core/src/`.
+Designed with the user on 2026-12-22 in ten decisions, made exact by eight more
+that day while its plan was prepared; every other section of this document
+describes what is built. Optimized frames stand while the collector, the
+unwinder and the debugger look at them, hold their values where the register
+allocator puts them, and lie with every other tier's frames on one stack of
+ns-next's own. Citations of Cog are to
+`prior-art/opensmalltalk-vm/src/spur64.cog/`, of its optimizing compiler, Oil,
+to `spur64.oil/` beside it, of V8 to `prior-art/v8/src/`, of HotSpot to
+`prior-art/jdk/src/hotspot/`, of Strongtalk to `prior-art/strongtalk/vm/`, of
+Eastasia to `prior-art/eastasia/crates/eastasia-core/src/`.
 
 ### Why the frames change
 
@@ -17058,7 +17057,9 @@ step is measured before the next.
    an exit rebuilds the interpreter's frames from them. So are what the
    frames of steps 3 and 5 are read and written by: one walk every reader
    of frames takes (`heap/walk.rs`), and templates and leaves that take
-   operands, wherever a value lies.
+   operands, wherever a value lies. And machine code is freed in two
+   steps, unlinked at once and reclaimed once no frame stands in it ("The
+   code zone").
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.
@@ -19414,24 +19415,24 @@ that make everything that grows reclaimable (plan
     slot no longer names (abandoned, compiled again, or compiled into
     another zone).
   - A full collection frees them at once, after it reclaimed the ids
-    (`JitState::free_dead_bodies`, from `World::collect`), as Cog's full
+    (`JitState::unlink_dead_bodies`, from `World::collect`), as Cog's full
     collection frees the machine code of every unmarked method
     (`freeUnmarkedMachineCode`, `:7642-7674`, from `cointerp.c:60218`).
     No holder needs writing: a cache entry holds its method, and so its
     code, so no cell names a dead body; its code id was freed with it,
     which cleared its machine entry row; and no activation runs it. The
-    bytes freed since the last compaction -- by a collection or an
-    abandonment -- are counted (`JitState.bytes_freed_since_compaction`,
-    Cog's `methodBytesFreedSinceLastCompaction`, `:13500`), and once they
-    reach a quarter of the bodies' room, the quarter Cog's compaction
-    aims at (`freeOlderMethodsForCompaction`, `:13522-13526`), the
-    collection asks for a compaction, which the run loop's next safepoint
-    serves. Cog compacts only when a compile finds no room; asking at the
-    collection as well keeps a zone full of dead code from refusing the
-    next compile first.
+    bytes reclaimed since the last compaction -- by a collection, an
+    abandonment or an invalidation -- are counted
+    (`JitState.bytes_freed_since_compaction`, Cog's
+    `methodBytesFreedSinceLastCompaction`, `:13500`), and once they reach a
+    quarter of the bodies' room, the quarter Cog's compaction aims at
+    (`freeOlderMethodsForCompaction`, `:13522-13526`), the collection asks for a
+    compaction, which the run loop's next safepoint serves. Cog compacts only
+    when a compile finds no room; asking at the collection as well keeps a zone
+    full of dead code from refusing the next compile first.
   - Then bodies are freed by usage, every body whose count is at most 0,
     then at most 1, and so on below 7, until the free bytes -- the gap at
-    the zone's end and the bodies marked free -- reach a quarter of the
+    the zone's end and the bodies reclaimed -- reach a quarter of the
     bodies' room past the stubs, as Cog's zone size is its method zone's
     past the trampolines, and what the refused compile needed
     (`freeOlderMethodsForCompaction`, `:13512-13542`). A body freed this
@@ -19441,21 +19442,52 @@ that make everything that grows reclaimable (plan
     shortfall until the plan reaches it or nothing more is freed
     (`JitState::plan_freeing`): a compaction that reached its aim by its
     own count reaches it in the zone too.
-  - An abandoned body is marked free at once (`JitState::free_body`, which
-    removes its return sites): abandonment runs only between entries,
-    where no return address into the zone exists, and a frame an exit
-    left stopped in its code resumes interpreted, as every frame stopped
-    in freed code does (below).
-  - A freed body is skipped by every lookup (`installed`,
-    `installed_body_at`, `body_of`, `returned_into`) until the next
-    compaction reclaims its bytes.
+  - **A body is freed in two steps**, as HotSpot makes an nmethod not
+    entrant before it unlinks and purges it (`nmethod::make_not_entrant`,
+    `share/code/nmethod.cpp`): each body is entrant, not entrant or
+    reclaimed (`BodyState`; `r[vm.machine.code-ids-kept-with-code]`).
+    `JitState::unlink` ends the entries. No lookup that is about to
+    enter, link or compile beside a body finds it (`installed`,
+    `named_body`, `copy_of`, `entrant_body`), its dispatching rows and
+    its place in the dependency index go, and whoever unlinked it writes
+    the cells and the machine entry row that named it afresh. What a
+    frame standing in it needs stays: every lookup by a return address or
+    an address inside the code (`body_of`, `returned_into`,
+    `installed_body_at`, `kept_body`) still answers it, with its return
+    sites and descriptions, and a full collection keeps its code id and
+    those of what it inlined (`jit::unlinked_code_ids`,
+    `jit::inlined_code_ids`), the applications it relied on and its key
+    names (`jit::copied_applications`), and, since the body holds its code
+    and its method from then on (`InstalledBody::kept`), its literal rows.
+    `JitState::reclaim` drops all of these, removes the body's own return
+    sites and fills its bytes with stops at once; the next compaction gives
+    the room away.
+  - `Mutator::reclaim_unlinked` follows every unlinking, once for all an
+    operation unlinked and after the holders were written afresh. It asks
+    the frames once which bodies they stand in (`Heap::standing_bodies`),
+    goes through the unlinked bodies alone, and leaves those for a later
+    call; a full collection makes one before it marks. No frame stands in
+    machine code at a safepoint yet, so every body unlinked is reclaimed
+    in the same call today.
+  - A twin goes with its lean body and an optimized twin with its copy, in
+    both steps, so a frame in either keeps both. An unlinked copy
+    transfers into no twin -- its transfer words are 0, and the twin leaf
+    compiles none for code that is not entrant, so that its `MakeClosure`
+    leaves for the interpreter -- and so outlives its baseline body.
+  - A body compiled again while a frame stands in the code it had has two:
+    its slot, the cells and the rows name the new one, and the old one
+    answers for the return addresses into it. A compaction moves both,
+    and an entry it finds into the old one becomes the miss stub's.
+  - Abandonment runs only between entries, where no return address into
+    the zone exists, and a frame an exit left stopped in its code resumes
+    interpreted, as every frame stopped in freed code does (below).
   - A lookup by an address inside the code -- which the step and
     initializer leaves make, handed the code's own address rather than a
     call's return address, which `returns` records -- goes through a
     direct-mapped table of 256 remembered answers (`jit::BodyLookup`)
     before it searches the installed bodies. An answer is only a hint:
     it is taken when the body it names still holds the address and is not
-    freed, which only the body holding it
+    reclaimed, which only the body holding it
     can be, since installed bodies never overlap, so no compaction, free
     or zone replacement has to clear the table. DeltaBlue made about 2.7
     million such lookups a run and spent about a sixth of its time in
@@ -19498,8 +19530,8 @@ that make everything that grows reclaimable (plan
      address a holder failed to remap traps rather than running stale
      code;
   7. rewrite the JIT's own records: the installed bodies, each
-     survivor's slot (its offset, first instruction and map index), the
-     return sites keyed by zone offset (a freed body's go), and the
+     survivor's slot (its offset, first instruction and map index; none
+     names an unlinked one), the return sites keyed by zone offset, and the
      zone's next offset;
   8. halve every survivor's usage;
   9. clear the request, and the exhaustion once enough is free; a debug
@@ -19625,13 +19657,13 @@ A full collection that slides the site ranges
 full collection") frees the machine code
 (`r[vm.machine.moved-base-frees-code]`) of every body compiled against
 a feedback base that moved, or against one no live range holds
-(`JitState::free_bodies_with_moved_bases`): a body's compiled sends
+(`JitState::unlink_bodies_with_moved_bases`): a body's compiled sends
 address their cells from the base it was compiled against
 (`InstalledBody.feedback_base`), and its closure templates write that
 base into every closure they make, so its code is stale once the base
-moves. It runs after `free_dead_bodies` and after the caches and the
+moves. It runs after `unlink_dead_bodies` and after the caches and the
 heap took the new bases (`Mutator::free_code_of_moved_bases`): each body
-is marked free as a dead one is, its returns dropped, and its slot, when
+is unlinked and reclaimed as a dead one is, and its slot, when
 it still names it, put back to counting, so that the body is compiled
 again against its family's new base at its second entry after the
 collection. Its machine entry row is cleared (`Heap::forget_machine_entry`)

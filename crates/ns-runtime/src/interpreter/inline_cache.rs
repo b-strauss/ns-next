@@ -1542,7 +1542,7 @@ struct MovedRange {
 /// rewrites -- the caches (`InlineCaches::apply_slide`), the heap's
 /// closures and frames (`Heap::compact_with`) -- and by the JIT, which frees
 /// the machine code compiled against a base that moved
-/// (`JitState::free_bodies_with_moved_bases`).
+/// (`JitState::unlink_bodies_with_moved_bases`).
 pub(crate) struct SiteSlide {
     ranges: Vec<MovedRange>,
     /// The packed table's length.

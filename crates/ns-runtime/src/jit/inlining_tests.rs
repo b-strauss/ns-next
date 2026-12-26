@@ -4254,13 +4254,13 @@ mod polls {
             None => Some(code.jit.optimized.get()),
         };
         let Some(twin) = copy
-            .and_then(|copy| mutator.jit.live_body(copy))
+            .and_then(|copy| mutator.jit.entrant_body(copy))
             .and_then(|copy| copy.optimized_twin)
         else {
             return;
         };
         let installation = mutator.jit.bodies[twin as usize].installation;
-        mutator.jit.free_optimized_twins(
+        mutator.jit.unlink_optimized_twins(
             &[installation],
             crate::trace_events::InvalidationCause::Edit,
         );
@@ -6638,8 +6638,8 @@ fn copy_and_twin(
         .map(|row| row.body)
         .collect();
     rows.into_iter().find_map(|copy| {
-        let twin = mutator.jit.live_body(copy)?.optimized_twin?;
-        mutator.jit.live_body(twin).map(|_| (copy, twin))
+        let twin = mutator.jit.entrant_body(copy)?.optimized_twin?;
+        mutator.jit.entrant_body(twin).map(|_| (copy, twin))
     })
 }
 
@@ -6782,13 +6782,14 @@ fn a_twin_relies_on_the_arm_only_it_inlined() {
     let before = interpreter.jit_statistics();
     interpreter.enter(|mutator| {
         crate::jit::free_for_patch(mutator, &vec_plus);
+        mutator.reclaim_unlinked();
         let copy = accumulate
             .jit
             .copies
             .borrow()
             .iter()
             .map(|row| row.body)
-            .find(|copy| mutator.jit.live_body(*copy).is_some())
+            .find(|copy| mutator.jit.entrant_body(*copy).is_some())
             .expect("the copy stays");
         assert_eq!(mutator.jit.bodies[copy as usize].optimized_twin, None);
     });
@@ -6964,7 +6965,7 @@ fn a_twin_first_compiled_after_an_edit_inlines_the_edited_method() {
             .borrow()
             .iter()
             .map(|row| row.body)
-            .filter(|copy| mutator.jit.live_body(*copy).is_some())
+            .filter(|copy| mutator.jit.entrant_body(*copy).is_some())
             .collect();
         assert!(!copies.is_empty(), "the copy is compiled");
         assert!(

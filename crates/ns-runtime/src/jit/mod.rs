@@ -516,7 +516,7 @@ pub struct JitStatistics {
     pub invalidated_copies: u64,
     /// Optimized twins freed alone, their copies staying, since something
     /// a twin relied on and its copy did not changed
-    /// (`JitState::free_optimized_twins`).
+    /// (`JitState::unlink_optimized_twins`).
     pub invalidated_twins: u64,
     /// Exits at a budget's run-out (`stubs::ExitKind::BudgetSpent`), for
     /// the walk that finds the recompilee (`find_recompilee`): of `exits`,
@@ -1626,11 +1626,34 @@ pub(crate) struct CallSiteOperands {
     pub(crate) selector: crate::Symbol,
 }
 
+/// The index of an installed body in `JitState::bodies`, which a compaction
+/// changes.
+pub(crate) type BodyIndex = u32;
+
+/// What may still use an installed body's machine code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BodyState {
+    /// Whatever holds its address may enter it: a push, a cell, a row, a
+    /// switch, a transfer.
+    Entrant,
+    /// Nothing enters it any more (`JitState::unlink`), but a frame may
+    /// still stand in it, whose return address leads there: its return
+    /// sites, its descriptions, and the code ids, the applications and the
+    /// literal rows it names stay, so that whoever looks at such a frame
+    /// reads what it was compiled with.
+    NotEntrant,
+    /// No frame stands in it either (`JitState::reclaim`): nothing of it is
+    /// left but its bytes, all stops, whose room the next compaction gives
+    /// to other bodies.
+    Reclaimed,
+}
+
 /// A body installed in the zone: which body, where its code lies, and its
 /// program-counter map.
 struct InstalledBody {
     /// The body itself, held weakly so that its code still dies with its
-    /// mixin's row: the zone keeps no body alive. Not its code id, which a
+    /// mixin's row: the zone keeps no body alive but one a frame may still
+    /// stand in after it was unlinked (`kept`). Not its code id, which a
     /// full collection may free and mint again for another body; the id is
     /// asked of the heap whenever it is wanted (`JitState::body_at`). An
     /// allocation a `Weak` points to is never reused while the `Weak`
@@ -1647,6 +1670,13 @@ struct InstalledBody {
     /// change that frees or replaces a row a frame still names must keep
     /// both alive instead.
     method: Option<Weak<MixinMethod>>,
+    /// The body and its method, held from its unlinking to its reclaiming:
+    /// the program may have dropped both, by an edit or with its module,
+    /// while a frame that stands in the code still reads them, and the
+    /// body's literal rows, which live as long as it does
+    /// (`heap/literal_rows.rs`). `None` for a body whose code died before
+    /// it was unlinked, in which nothing can stand.
+    kept: Option<(Rc<CompiledCode>, Option<Rc<MixinMethod>>)>,
     /// The feedback base the body's sends' cells were compiled against:
     /// its machine code is entered only by an activation with that base.
     feedback_base: FeedbackBase,
@@ -1664,7 +1694,7 @@ struct InstalledBody {
     lean: Option<u32>,
     /// A copy's optimized twin, by its index in `bodies`, once a switch of
     /// a reified frame compiled it (`optimized_twin`) and until it is
-    /// freed, with the copy or alone (`zone::mark_free`); `None` for every
+    /// unlinked, with the copy or alone (`JitState::unlink`); `None` for every
     /// other code.
     optimized_twin: Option<u32>,
     /// An optimized twin's copy, by its index in `bodies`; `None` for
@@ -1712,9 +1742,8 @@ struct InstalledBody {
     /// every compaction; a compaction short of room frees the least used
     /// first.
     usage: Cell<u8>,
-    /// Whether the body is freed: no lookup finds it, its returns are gone,
-    /// and the next compaction reclaims its bytes.
-    free: bool,
+    /// Whether anything may enter the body, or a frame still stand in it.
+    state: BodyState,
     /// The offset from the body's start of the data word its spends of
     /// the optimization budget read the row's address from
     /// (`MacroAssembler::spend_budget`), which a compaction keeps; `None`
@@ -1854,6 +1883,17 @@ struct TwinTransferWord {
 }
 
 impl InstalledBody {
+    /// Whether anything may still enter the body.
+    fn is_entrant(&self) -> bool {
+        self.state == BodyState::Entrant
+    }
+
+    /// Whether the body is gone: nothing enters it and no frame stands in
+    /// it.
+    fn is_reclaimed(&self) -> bool {
+        self.state == BodyState::Reclaimed
+    }
+
     /// Raises the usage of a body a cell or a machine entry row is written
     /// to name, while it is below `zone::LINKED_USAGE_CEILING`, as Cog
     /// raises a linked send's target below `CMMaxUsageCount / 2`
@@ -2130,11 +2170,20 @@ pub(crate) struct JitState {
     /// double the compiles held before the next is asked for; a compaction
     /// that ends the exhaustion resets it.
     fruitless_compactions: u32,
-    /// The bytes of the bodies freed since the last compaction: Cog's
+    /// The bytes of the bodies reclaimed since the last compaction: Cog's
     /// `methodBytesFreedSinceLastCompaction` (`cogitX64SysV.c:13500`). A
     /// full collection that finds a quarter of the bodies' room so freed
     /// asks for a compaction (`JitState::note_full_collection`).
     bytes_freed_since_compaction: u32,
+    /// Every body that is `BodyState::NotEntrant`, in the order they were
+    /// unlinked: what `Mutator::reclaim_unlinked` goes through, so that no
+    /// free walks the installed bodies for them. An entry reclaimed since
+    /// is passed over.
+    unlinked: Vec<BodyIndex>,
+    /// The installs whose bodies pass for ones a frame stands in, by
+    /// `InstalledBody::installation`, which a compaction leaves alone.
+    #[cfg(all(test, ns_jit))]
+    stand_in: Vec<u64>,
     /// How far the zone's next shrink goes (`shrink_zone`). It advances at
     /// every shrink the band allows, after a compaction and at the end of a
     /// full collection alike, so its ramp counts shrinks, not collections:
@@ -2247,7 +2296,7 @@ pub(crate) struct JitState {
     /// install and a reclaim find the copies an application makes stale
     /// without walking every body (`copies_depending_on`). A list holds
     /// only installed copies: written at a copy's install
-    /// (`install_optimized`), pruned at its free (`mark_free`), and no
+    /// (`install_optimized`), pruned at its unlinking (`unlink_one`), and no
     /// list is left empty.
     #[cfg(ns_jit)]
     dependents: IdentityMap<DispatchId, Vec<CopyHandle>>,
@@ -2579,6 +2628,9 @@ impl JitState {
             held_compiles: 0,
             fruitless_compactions: 0,
             bytes_freed_since_compaction: 0,
+            unlinked: Vec::new(),
+            #[cfg(all(test, ns_jit))]
+            stand_in: Vec::new(),
             zone_damping: crate::heap::limits::ShrinkDamping::default(),
             #[cfg(debug_assertions)]
             entries_in_progress: 0,
@@ -2745,7 +2797,7 @@ impl JitState {
     pub(crate) fn replace_zone(&mut self, bytes: usize) {
         // One event for the lot: no body's code is freed one by one here.
         if self.tracer.traces(TraceCategory::CodeZone) {
-            let bodies_freed = self.bodies.iter().filter(|body| !body.free).count();
+            let bodies_freed = self.bodies.iter().filter(|body| body.is_entrant()).count();
             self.tracer.record(Pending::about_body(
                 TraceCategory::CodeZone,
                 None,
@@ -2753,6 +2805,7 @@ impl JitState {
             ));
         }
         self.bodies.clear();
+        self.unlinked.clear();
         #[cfg(ns_jit)]
         self.dependents.clear();
         // Every row's entry lies in the old zone.
@@ -3148,7 +3201,7 @@ impl JitState {
 
     /// For each installed body, a return address into it -- the address
     /// one past its start -- the body, while it lives, and whether it is
-    /// freed: a freed body's returns are gone, though its code may live
+    /// reclaimed: a reclaimed body's returns are gone, though its code may live
     /// on, as a slide of the site ranges frees the code of a live body
     /// whose base moved.
     #[cfg(all(test, debug_assertions))]
@@ -3163,7 +3216,7 @@ impl JitState {
                     .writer
                     .zone()
                     .executable_address(CodeOffset(body.start));
-                (start + 1, body.code.upgrade(), body.free)
+                (start + 1, body.code.upgrade(), body.is_reclaimed())
             })
             .collect()
     }
@@ -3176,7 +3229,7 @@ impl JitState {
     #[inline(always)]
     pub(crate) fn return_call(&self, return_address: usize) -> Option<ReturnCall> {
         let site = self.call_return(return_address)?;
-        let body = self.live_body(site.body)?;
+        let body = self.kept_body(site.body)?;
         Some(ReturnCall {
             body: site.body,
             program_counter: site.program_counter,
@@ -3194,7 +3247,7 @@ impl JitState {
     /// is.
     #[inline(always)]
     pub(crate) fn returned_into(&self, call: &ReturnCall) -> Option<Installed> {
-        upgraded(self.live_body(call.body)?, call.body)
+        upgraded(self.kept_body(call.body)?, call.body)
     }
 
     /// Records that the calls of the body at `index` of `bodies` stand in
@@ -3226,7 +3279,7 @@ impl JitState {
     #[inline(never)]
     pub(crate) fn inlined_at(&self, address: usize) -> Option<InlinedAt> {
         let body = match self.call_return(address) {
-            Some(site) => self.live_body(site.body)?,
+            Some(site) => self.kept_body(site.body)?,
             None => self.installed_body_at(address)?,
         };
         let metadata = body.metadata.as_ref()?;
@@ -3246,7 +3299,7 @@ impl JitState {
         index: u32,
         address: usize,
     ) -> Option<(Rc<OptimizedMetadata>, u32)> {
-        let body = self.live_body(index)?;
+        let body = self.kept_body(index)?;
         let metadata = body.metadata.as_ref()?;
         Some((Rc::clone(metadata), self.offset_in(body, address)?))
     }
@@ -3260,7 +3313,7 @@ impl JitState {
     #[cfg(ns_jit)]
     #[inline(always)]
     pub(crate) fn inlined_in(&self, index: u32, address: usize) -> Option<InlinedAt> {
-        let body = self.live_body(index)?;
+        let body = self.kept_body(index)?;
         let metadata = body.metadata.as_ref()?;
         let scope = metadata.by_address.get(&self.offset_in(body, address)?)?;
         Some(InlinedAt {
@@ -3443,7 +3496,7 @@ impl JitState {
         // A call's return address, which every leaf a callee calls hands
         // over, is found without a search.
         if let Some(site) = self.call_return(address) {
-            let body = self.live_body(site.body)?;
+            let body = self.kept_body(site.body)?;
             return upgraded(body, site.body);
         }
         self.body_at_code_address(address)
@@ -3500,7 +3553,7 @@ impl JitState {
     /// written.
     #[cfg(ns_jit)]
     fn write_budget_word(&mut self, index: u32, address: u64) {
-        let Some(body) = self.live_body(index) else {
+        let Some(body) = self.kept_body(index) else {
             return;
         };
         let Some(word) = body.budget_word else {
@@ -3527,16 +3580,20 @@ impl JitState {
     /// Written when the twin is compiled, when optimized code is installed
     /// beside a body that has one, and after a compaction moved either
     /// copy, between entries or from the twin leaf, before the transfer
-    /// that called it reads its word again.
+    /// that called it reads its word again. Optimized code that was
+    /// unlinked transfers nowhere: the twin goes with the baseline body,
+    /// whose end no longer reaches the words of a copy it does not name.
     pub(super) fn write_transfer_words(&mut self, index: u32) {
         let Some(zone) = self.zone.as_mut() else {
             return;
         };
         let body = &self.bodies[index as usize];
-        let owner = body
-            .baseline
-            .map_or(body, |baseline| &self.bodies[baseline as usize]);
-        let twin = owner.twin.map(|twin| &self.bodies[twin as usize]);
+        let twin = match body.baseline {
+            Some(baseline) if body.is_entrant() => self.bodies[baseline as usize].twin,
+            // An unlinked lean body keeps its twin, which goes with it.
+            _ => body.twin,
+        }
+        .map(|twin| &self.bodies[twin as usize]);
         for transfer in &body.twin_transfers {
             let address = twin.map_or(0, |twin| {
                 let Some(offset) = twin.map.machine_offset(transfer.program_counter) else {
@@ -3582,7 +3639,7 @@ impl JitState {
         if self.named_body(&code) != Some(lean as usize) {
             return Vec::new();
         }
-        let live = |index: &u32| *index != NO_BODY && self.live_body(*index).is_some();
+        let live = |index: &u32| *index != NO_BODY && self.entrant_body(*index).is_some();
         let copies = code.jit.copies.borrow();
         std::iter::once(code.jit.optimized.get())
             .chain(copies.iter().map(|copy| copy.body))
@@ -3632,7 +3689,7 @@ impl JitState {
             };
             let bytes = table.shrink(code_ids, shrink, damped);
             #[cfg(debug_assertions)]
-            for body in self.bodies.iter().filter(|body| !body.free) {
+            for body in self.bodies.iter().filter(|body| body.is_entrant()) {
                 if let Some(dispatching) = body.dispatching {
                     assert!(
                         table.is_committed(dispatching.rows),
@@ -3654,7 +3711,7 @@ impl JitState {
     /// through the zone's one writer, as every data word is written.
     #[cfg(ns_jit)]
     fn write_dispatching_words(&mut self, index: u32, rows: Option<u64>, tail: Option<u64>) {
-        let Some(dispatching) = self.live_body(index).and_then(|body| body.dispatching) else {
+        let Some(dispatching) = self.entrant_body(index).and_then(|body| body.dispatching) else {
             return;
         };
         let start = self.bodies[index as usize].start;
@@ -3692,7 +3749,7 @@ impl JitState {
     /// owns.
     #[cfg(ns_jit)]
     fn point_dispatching_rows(&mut self, index: u32, id: Option<usize>) {
-        let Some(body) = self.live_body(index) else {
+        let Some(body) = self.entrant_body(index) else {
             return;
         };
         if body.dispatching.is_none() {
@@ -3722,7 +3779,7 @@ impl JitState {
     /// block.
     #[cfg(ns_jit)]
     fn write_dispatching_rows(&mut self, lean: u32) {
-        let Some(body) = self.live_body(lean) else {
+        let Some(body) = self.entrant_body(lean) else {
             return;
         };
         let Some(address) = body.dispatching.map(|dispatching| dispatching.rows) else {
@@ -3803,7 +3860,8 @@ impl JitState {
     }
 
     /// The index in `bodies` of the installed body holding the byte before
-    /// `return_address`, unless it is freed.
+    /// `return_address`, unless it is reclaimed: a frame may stand in a body
+    /// that was only unlinked.
     fn installed_index_at(&self, return_address: usize) -> Option<u32> {
         let zone = self.zone.as_ref()?;
         let base = zone.writer.zone().executable_address(CodeOffset(0));
@@ -3814,9 +3872,9 @@ impl JitState {
             return None;
         }
         let holds = |index: usize| {
-            self.bodies
-                .get(index)
-                .is_some_and(|body| body.start <= offset && offset < body.end && !body.free)
+            self.bodies.get(index).is_some_and(|body| {
+                body.start <= offset && offset < body.end && !body.is_reclaimed()
+            })
         };
         let (entry, other) = self.body_lookup.entries_of(offset);
         for each in [entry, other] {
@@ -3843,9 +3901,29 @@ impl JitState {
         Some(index)
     }
 
-    /// The installed body at `index` in `bodies`, unless it is freed.
-    fn live_body(&self, index: u32) -> Option<&InstalledBody> {
-        self.bodies.get(index as usize).filter(|body| !body.free)
+    /// The installed body at `index` in `bodies`, while something may enter
+    /// it: what whoever is about to enter, link or compile beside it asks.
+    fn entrant_body(&self, index: BodyIndex) -> Option<&InstalledBody> {
+        self.bodies
+            .get(index as usize)
+            .filter(|body| body.is_entrant())
+    }
+
+    /// The installed body at `index` in `bodies`, unless it is reclaimed:
+    /// what whoever reads a frame's code asks, since a frame stands in a
+    /// body past its unlinking.
+    fn kept_body(&self, index: BodyIndex) -> Option<&InstalledBody> {
+        self.bodies
+            .get(index as usize)
+            .filter(|body| !body.is_reclaimed())
+    }
+
+    /// The body the call that returns to `return_address` was compiled in,
+    /// which a frame holding that address keeps standing.
+    #[cfg(ns_jit)]
+    pub(crate) fn body_returned_into(&self, return_address: u64) -> Option<BodyIndex> {
+        let site = self.call_return(usize::try_from(return_address).ok()?)?;
+        self.kept_body(site.body).map(|_| site.body)
     }
 
     /// A state with the JIT on and a zone of `bytes`, whatever the
@@ -3917,6 +3995,9 @@ impl JitState {
             held_compiles: 0,
             fruitless_compactions: 0,
             bytes_freed_since_compaction: 0,
+            unlinked: Vec::new(),
+            #[cfg(all(test, ns_jit))]
+            stand_in: Vec::new(),
             zone_damping: crate::heap::limits::ShrinkDamping::default(),
             #[cfg(debug_assertions)]
             entries_in_progress: 0,
@@ -4650,7 +4731,7 @@ fn dispatching_entry(
         .copies
         .borrow()
         .iter()
-        .any(|copy| copy.body != NO_BODY && state.live_body(copy.body).is_some());
+        .any(|copy| copy.body != NO_BODY && state.entrant_body(copy.body).is_some());
     if !has_a_copy {
         return None;
     }
@@ -5159,7 +5240,9 @@ impl JitState {
         let slot = &code.jit;
         let compiled =
             self.enabled && slot.state.get() == COMPILED && slot.zone.get() == self.zone_identity();
-        compiled.then(|| self.live_body(slot.map.get())).flatten()
+        compiled
+            .then(|| self.entrant_body(slot.map.get()))
+            .flatten()
     }
 
     /// The one uncustomized copy of optimized code installed beside the
@@ -5170,7 +5253,7 @@ impl JitState {
         if index == NO_BODY {
             return None;
         }
-        let body = self.live_body(index)?;
+        let body = self.entrant_body(index)?;
         debug_assert_eq!(
             body.tier,
             Tier::Optimized,
@@ -5189,7 +5272,7 @@ impl JitState {
     /// switch checks, not in which polls take frames.
     #[cfg(ns_jit)]
     fn takes_reified_frames(&self, copy: &InstalledBody) -> bool {
-        let twin = copy.optimized_twin.and_then(|twin| self.live_body(twin));
+        let twin = copy.optimized_twin.and_then(|twin| self.entrant_body(twin));
         if twin.is_none() && copy.twin_compile.is_none() {
             return false;
         }
@@ -5209,7 +5292,7 @@ impl JitState {
         if index == NO_BODY {
             return None;
         }
-        let body = self.live_body(index)?;
+        let body = self.entrant_body(index)?;
         debug_assert!(
             body.tier == Tier::Optimized && body.key == Some(key),
             "internal: a copy's row names its key's optimized code"
@@ -5271,7 +5354,7 @@ impl JitState {
         let optimized = [copy, code.jit.optimized.get()]
             .into_iter()
             .filter(|&index| index != NO_BODY)
-            .find_map(|index| self.live_body(index));
+            .find_map(|index| self.entrant_body(index));
         debug_assert!(
             optimized.is_none_or(|body| body.tier == Tier::Optimized),
             "internal: a slot's optimized code is optimized"
@@ -5406,7 +5489,7 @@ impl JitState {
             // Optimized code's own count, halved as its baseline code's
             // is, so that a rare exit of it does not add up to its
             // abandonment over a long run either.
-            if body.tier == Tier::Optimized && !body.free {
+            if body.tier == Tier::Optimized && body.is_entrant() {
                 body.exits.update(|exits| exits / 2);
             }
         }
@@ -6014,7 +6097,7 @@ pub(crate) fn frame_code_listing(
         return None;
     }
     let (body, tier, copy) = if mutator.heap.activation_reified(activation).is_some() {
-        let twin = state.live_body(lean.twin?)?;
+        let twin = state.entrant_body(lean.twin?)?;
         (twin, CodeTier::Twin, baseline::BodyCopy::Twin)
     } else {
         (lean, CodeTier::Baseline, baseline::BodyCopy::Lean)
@@ -6232,6 +6315,7 @@ fn install_body(
     state.bodies.push(InstalledBody {
         code: Rc::downgrade(code),
         method: method.map(Rc::downgrade),
+        kept: None,
         feedback_base,
         reifies: body.reifies,
         twin: None,
@@ -6250,7 +6334,7 @@ fn install_body(
         map: body.map,
         alignment: body.code.alignment.max(BODY_ALIGNMENT),
         usage: Cell::new(zone::INITIAL_USAGE),
-        free: false,
+        state: BodyState::Entrant,
         budget_word,
         tier: if baseline.is_some() {
             Tier::Optimized
@@ -6321,7 +6405,7 @@ fn install_body(
 /// known not to fit the room left is not assembled again.
 #[cfg(ns_jit)]
 fn compile_twin(state: &mut JitState, lean: u32) -> Result<u32, Refusal> {
-    let Some(body) = state.live_body(lean) else {
+    let Some(body) = state.entrant_body(lean) else {
         unreachable!("internal: a twin is compiled for a live lean body");
     };
     debug_assert!(body.lean.is_none(), "internal: a twin has no twin");
@@ -6426,12 +6510,17 @@ fn compile_twin(state: &mut JitState, lean: u32) -> Result<u32, Refusal> {
 
 /// The twin leaf's work (`leaves::twin`): the twin of the lean body the
 /// address inside the code `code_address` lies in compiled, unless it is,
-/// answering whether it is.
+/// answering whether it is. A body that was unlinked gets none, and its
+/// frame leaves for the interpreter: a twin compiled now would be one of
+/// code nothing enters any more.
 #[cfg(ns_jit)]
 pub(crate) fn compile_twin_at(state: &mut JitState, code_address: usize) -> bool {
     let Some(index) = state.installed_index_at(code_address) else {
         unreachable!("internal: a transfer lies in an installed body");
     };
+    if !state.bodies[index as usize].is_entrant() {
+        return false;
+    }
     // Optimized code transfers into its baseline body's twin, whose
     // address its own words hold as the lean body's do.
     // Its words name the twin from the twin's compile on, as the lean
@@ -6465,7 +6554,12 @@ fn point_budget_words(mutator: &mut Mutator<'_>) {
 #[cfg(ns_jit)]
 pub(crate) fn budgets_before_collection(mutator: &Mutator<'_>) -> IdentityMap<usize, i64> {
     let mut budgets = IdentityMap::default();
-    for body in mutator.jit.bodies.iter().filter(|body| !body.free) {
+    for body in mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.is_reclaimed())
+    {
         if let Some(code) = body.code.upgrade()
             && let Some(budget) = mutator.heap.armed_optimization_budget(&code)
         {
@@ -6514,7 +6608,7 @@ pub(crate) fn point_budget_words_after_collection(
 /// whose code died or had its code id freed by the collection: the pass
 /// points such a body's word at the vacant block, or at the block of the
 /// id minted for it afresh, and the collection frees a dead body's
-/// copies (`free_dead_bodies`), so that the old block would keep rows
+/// copies (`unlink_dead_bodies`), so that the old block would keep rows
 /// naming its copies that no word names any more -- rows that only the
 /// next owner's writing would clear. Before the pass mints any id, such
 /// a block is no live body's: the block of an id belongs to the one code
@@ -6525,7 +6619,7 @@ fn vacate_released_dispatching_blocks(mutator: &mut Mutator<'_>) {
     let Some(table) = jit.optimized_copies.as_mut() else {
         return;
     };
-    for body in jit.bodies.iter().filter(|body| !body.free) {
+    for body in jit.bodies.iter().filter(|body| body.is_entrant()) {
         let Some(dispatching) = body.dispatching else {
             continue;
         };
@@ -6562,7 +6656,7 @@ fn point_budget_word(
 ) -> bool {
     let Some(code) = mutator
         .jit
-        .live_body(index)
+        .kept_body(index)
         .and_then(|body| body.code.upgrade())
     else {
         return false;
@@ -6646,7 +6740,7 @@ pub(crate) fn budget_spent(
     };
     let Some(code) = mutator
         .jit
-        .live_body(index)
+        .kept_body(index)
         .and_then(|body| body.code.upgrade())
     else {
         unreachable!("internal: a body running machine code lives");
@@ -6699,7 +6793,7 @@ pub(crate) fn budget_spent(
     let customized = code.kind == crate::bytecode::CodeKind::Method
         && mutator
             .jit
-            .live_body(index)
+            .kept_body(index)
             .is_some_and(|body| body.method.is_some());
     let frame = if customized {
         let Some(frame) = mutator
@@ -6998,7 +7092,7 @@ fn reified_beyond_its_copy<'gc>(
 ) -> bool {
     let reifies = mutator
         .jit
-        .live_body(index)
+        .kept_body(index)
         .is_some_and(|body| body.reifies);
     if !reifies
         || !mutator
@@ -7070,7 +7164,7 @@ fn arm_for_switch_back(
     let body = if heap.activation_reified(physical).is_none() {
         Some(copy)
     } else if let Some(twin) = copy.optimized_twin {
-        mutator.jit.live_body(twin)
+        mutator.jit.entrant_body(twin)
     } else {
         copy.twin_compile.is_some().then_some(copy)
     };
@@ -7154,7 +7248,7 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
             // yet has none to read, and the copy's poll stands for it.
             let body = if reified {
                 match copy.optimized_twin {
-                    Some(twin) => mutator.jit.live_body(twin),
+                    Some(twin) => mutator.jit.entrant_body(twin),
                     None => return copy.twin_compile.is_some(),
                 }
             } else {
@@ -7911,7 +8005,7 @@ fn stands_in_a_copy(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
         .jit
         .bodies
         .iter()
-        .filter(|body| !body.free && body.tier == Tier::Optimized)
+        .filter(|body| body.is_entrant() && body.tier == Tier::Optimized)
         .any(|body| {
             std::ptr::eq(body.code.as_ptr(), Rc::as_ptr(code))
                 || code_id.is_some_and(|code_id| body.dependencies.code_ids.contains(&code_id))
@@ -8615,9 +8709,9 @@ fn install_optimized(
 /// changes before the twin is installed: an install only appends.
 #[cfg(ns_jit)]
 fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
-    let body = mutator.jit.live_body(copy)?;
+    let body = mutator.jit.entrant_body(copy)?;
     if let Some(twin) = body.optimized_twin {
-        return mutator.jit.live_body(twin).map(|_| twin);
+        return mutator.jit.entrant_body(twin).map(|_| twin);
     }
     let twin_compile = body.twin_compile?;
     let code = body.code.upgrade()?;
@@ -9705,7 +9799,7 @@ fn switch_into_optimized(
             break;
         }
         let copy = if reified {
-            copy.and_then(|copy| mutator.jit.live_body(copy.optimized_twin?))
+            copy.and_then(|copy| mutator.jit.entrant_body(copy.optimized_twin?))
         } else {
             copy
         };
@@ -10115,7 +10209,7 @@ fn poll_reentry(
         None => mutator.jit.optimized(&code),
     }?;
     let body = if stopped.twin {
-        mutator.jit.live_body(copy.optimized_twin?)?
+        mutator.jit.entrant_body(copy.optimized_twin?)?
     } else {
         copy
     };
@@ -11384,13 +11478,13 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
 /// (`JitState::note_abandoned_entry`) -- and
 /// every cell that names its machine entry is written afresh from its
 /// entry, which now names the stub that refuses the call. Its machine code
-/// -- baseline and optimized code alike -- is freed at once
-/// (`JitState::free_body`), and its bytes reclaimed by the
-/// next compaction, so that a revived body is compiled anew: abandonment
-/// runs only between entries (`resumption_after_exit`), where no return
-/// address into the zone exists, and a frame an exit left stopped in the
-/// code resumes interpreted (`resumed`), as every frame stopped in freed
-/// code does.
+/// -- baseline and optimized code alike -- is unlinked at once
+/// (`JitState::unlink`) and reclaimed once no frame stands in it
+/// (`Mutator::reclaim_unlinked`), so that a revived body is compiled anew:
+/// abandonment runs only between entries (`resumption_after_exit`), where no
+/// return address into the zone exists, and a frame an exit left stopped in the
+/// code resumes interpreted (`resumed`), as every frame stopped in freed code
+/// does.
 #[cfg(ns_jit)]
 fn abandon(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     if mutator.jit.tracer.traces(TraceCategory::Compile) {
@@ -11401,7 +11495,7 @@ fn abandon(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
             PendingKind::Abandoned { exits },
         ));
     }
-    let entries = mutator.jit.free_entered_code(code, FreeCause::Abandoned);
+    let entries = mutator.jit.unlink_entered_code(code, FreeCause::Abandoned);
     code.jit.abandon(mutator.jit.revival_base);
     mutator.jit.abandoned.push(Rc::downgrade(code));
     mutator.jit.statistics.abandoned_bodies += 1;
@@ -11410,6 +11504,7 @@ fn abandon(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     mutator
         .caches
         .refresh_cells_entering_any(&entries, &mutator.jit);
+    mutator.reclaim_unlinked();
 }
 
 /// Counts an exit that handed `code`'s frame to the interpreter, which
@@ -11548,22 +11643,20 @@ fn count_trap(
 
 /// Retires `code`'s optimized code for `key` (`JitState::optimized_for`),
 /// made not entrant for its traps or abandoned for its exits, as `reason`
-/// says, answering whether it had some: it alone is freed (`JitState::free_optimized`) --
-/// the body's other copies staying -- and the body goes on in its baseline
-/// code, which every cell, dispatching row and machine entry row that
-/// entered the copy is written afresh to enter, as the copy's install
-/// wrote them to enter it. Its version is raised (`JitSlot::raise_version`)
-/// and the body's budget armed at the new version's wait
-/// (`optimization_budget_after`), so that a copy that keeps failing is
-/// compiled again ever more rarely, as Strongtalk backs off a
-/// recompilation, and past `LAST_VERSION` without a trap; one that fails
-/// past it is refused for good, its key never requested again, and the
-/// budget left as it is for the body's other keys -- and re-armed for
-/// them whenever a frame of the refused pair runs it out
-/// (`rearm_for_other_pairs`). Between entries only,
-/// where no return address into the zone exists; a frame an exit left
-/// stopped in the copy goes on in baseline code, as every frame returned
-/// to does.
+/// says, answering whether it had some: it alone is freed
+/// (`JitState::unlink_optimized`) -- the body's other copies staying -- and the
+/// body goes on in its baseline code, which every cell, dispatching row and
+/// machine entry row that entered the copy is written afresh to enter, as the
+/// copy's install wrote them to enter it. Its version is raised
+/// (`JitSlot::raise_version`) and the body's budget armed at the new version's
+/// wait (`optimization_budget_after`), so that a copy that keeps failing is
+/// compiled again ever more rarely, as Strongtalk backs off a recompilation,
+/// and past `LAST_VERSION` without a trap; one that fails past it is refused
+/// for good, its key never requested again, and the budget left as it is for
+/// the body's other keys -- and re-armed for them whenever a frame of the
+/// refused pair runs it out (`rearm_for_other_pairs`). Between entries only,
+/// where no return address into the zone exists; a frame an exit left stopped
+/// in the copy goes on in baseline code, as every frame returned to does.
 #[cfg(ns_jit)]
 fn retire_optimized(
     mutator: &mut Mutator<'_>,
@@ -11572,10 +11665,11 @@ fn retire_optimized(
     reason: RetireReason,
 ) -> bool {
     let mut entries = Vec::new();
-    let Some(copy) = unlink_optimized(mutator, code, key, &mut entries) else {
+    let Some(copy) = unlink_copy(mutator, code, key, &mut entries) else {
         return false;
     };
     refresh_cells_entering(mutator, entries);
+    mutator.reclaim_unlinked();
     let version = code.jit.raise_version(copy);
     match version {
         Some(version) => {
@@ -11597,23 +11691,24 @@ fn retire_optimized(
     true
 }
 
-/// Frees `code`'s optimized code for `key` (`JitState::free_optimized`)
+/// Unlinks `code`'s optimized code for `key` (`JitState::unlink_optimized`)
 /// and writes afresh the machine entry row that named it, answering the
 /// key it was compiled for, `None` for the uncustomized copy, and adding
 /// to `entries` the addresses a cell may name of it -- its start, and the
 /// body's dispatching entry, which a `super` or private lexical cell
 /// names only while the body has a copy -- for the caller to write the
 /// cells naming them afresh, once for every copy it frees
-/// (`refresh_cells_entering`). Its dispatching rows are written afresh by
-/// the free itself. Between entries only.
+/// (`refresh_cells_entering`), and then to reclaim them
+/// (`Mutator::reclaim_unlinked`). Its dispatching rows are written afresh by
+/// the unlinking itself. Between entries only.
 #[cfg(ns_jit)]
-fn unlink_optimized(
+fn unlink_copy(
     mutator: &mut Mutator<'_>,
     code: &Rc<CompiledCode>,
     key: Option<CustomizationKey>,
     entries: &mut Vec<u64>,
 ) -> Option<Option<CustomizationKey>> {
-    let (start, copy) = mutator.jit.free_optimized(code, key)?;
+    let (start, copy) = mutator.jit.unlink_optimized(code, key)?;
     if let Some(zone) = mutator.jit.zone.as_ref() {
         entries.push(zone.writer.zone().executable_address(CodeOffset(start)) as u64);
     }
@@ -11661,7 +11756,7 @@ fn invalidate_copy(
     if !exists {
         return false;
     }
-    let Some(copy) = unlink_optimized(mutator, code, key, entries) else {
+    let Some(copy) = unlink_copy(mutator, code, key, entries) else {
         return false;
     };
     mutator.jit.statistics.invalidated_copies += 1;
@@ -11759,7 +11854,7 @@ fn invalidate_dependent_copies(
 /// Frees what `dependents` names, for `cause`: each copy as an
 /// invalidation does (`invalidate_dependent_copies`), its optimized twin
 /// with it, and then each optimized twin still live alone, its copy
-/// staying (`JitState::free_optimized_twins`); answers what
+/// staying (`JitState::unlink_optimized_twins`); answers what
 /// `invalidate_dependent_copies` answers.
 #[cfg(ns_jit)]
 fn invalidate_dependents(
@@ -11770,7 +11865,7 @@ fn invalidate_dependents(
 ) -> Vec<(Rc<CompiledCode>, i64)> {
     let Dependents { copies, twins } = dependents;
     let armed = invalidate_dependent_copies(mutator, copies, cause, entries);
-    mutator.jit.free_optimized_twins(&twins, cause);
+    mutator.jit.unlink_optimized_twins(&twins, cause);
     #[cfg(debug_assertions)]
     mutator.jit.verify_optimized_twins();
     armed
@@ -11828,6 +11923,7 @@ pub(crate) fn invalidate_applications(mutator: &mut Mutator<'_>, rebuilt: &[Disp
     invalidate_dependents(mutator, dependent, InvalidationCause::Edit, &mut entries);
     rearm_after_dropped_requests(mutator, dropped, None);
     refresh_cells_entering(mutator, entries);
+    mutator.reclaim_unlinked();
 }
 
 /// Drops every pending request whose key `stale` says is stale, for
@@ -11927,6 +12023,7 @@ pub(crate) fn invalidate_all_optimized(mutator: &mut Mutator<'_>, cause: Invalid
         invalidate_copies_of(mutator, &code, &|_| true, true, cause, &mut entries);
     }
     refresh_cells_entering(mutator, entries);
+    mutator.reclaim_unlinked();
 }
 
 /// The invalidate stress mode's round (`NS_NEXT_STRESS_INVALIDATE`), at
@@ -11955,6 +12052,7 @@ pub(crate) fn invalidate_optimized_for_stress(mutator: &mut Mutator<'_>) {
         }
     }
     refresh_cells_entering(mutator, entries);
+    mutator.reclaim_unlinked();
     mutator
         .jit
         .stress_back_offs
@@ -12031,7 +12129,7 @@ impl JitState {
     fn verify_dependents(&self) {
         let mut expected: IdentityMap<DispatchId, Vec<u64>> = IdentityMap::default();
         for body in &self.bodies {
-            if body.free || body.tier != Tier::Optimized {
+            if !body.is_entrant() || body.tier != Tier::Optimized {
                 continue;
             }
             for guard in body.depended_on_guards() {
@@ -12065,7 +12163,7 @@ impl JitState {
     fn copies_depending(&self, depends: impl Fn(&CopyDependencies) -> bool) -> Dependents {
         let mut dependents = Dependents::default();
         for body in &self.bodies {
-            if body.free || body.tier != Tier::Optimized || !depends(&body.dependencies) {
+            if !body.is_entrant() || body.tier != Tier::Optimized || !depends(&body.dependencies) {
                 continue;
             }
             if body.twin_of_copy.is_some() {
@@ -12077,29 +12175,29 @@ impl JitState {
         dependents
     }
 
-    /// Frees the optimized twins installed as `installations` that are
-    /// still live, each alone, for `cause`: what one relied on changed,
-    /// and its copy, which did not rely on it, stays, its link cleared so
-    /// that the next switch of a reified frame compiles a fresh twin
-    /// (`zone::mark_free`). No cell, row or entry names a twin, so nothing
-    /// is written afresh. Between entries only, as every free.
+    /// Unlinks the optimized twins installed as `installations`, ascending,
+    /// that are still entrant, each alone, for `cause`: what one relied on
+    /// changed, and its copy, which did not rely on it, stays, its link cleared
+    /// so that the next switch of a reified frame compiles a fresh twin
+    /// (`JitState::unlink`). No cell, row or entry names a twin, so nothing is
+    /// written afresh. Between entries only, as every free.
     #[cfg(ns_jit)]
-    fn free_optimized_twins(&mut self, installations: &[u64], cause: InvalidationCause) {
+    fn unlink_optimized_twins(&mut self, installations: &[u64], cause: InvalidationCause) {
         if installations.is_empty() {
             return;
         }
         for index in 0..self.bodies.len() {
             let body = &self.bodies[index];
-            if body.free
+            if !body.is_entrant()
                 || body.twin_of_copy.is_none()
-                || !installations.contains(&body.installation)
+                || installations.binary_search(&body.installation).is_err()
             {
                 continue;
             }
             let Ok(number) = u32::try_from(index) else {
                 unreachable!("internal: a body's index fits its slot's map");
             };
-            self.free_one(number, Some(FreeCause::Invalidated(cause)));
+            self.unlink(number, Some(FreeCause::Invalidated(cause)));
             self.statistics.invalidated_twins += 1;
         }
     }
@@ -12109,7 +12207,7 @@ impl JitState {
     fn codes_with_optimized_bodies(&self) -> Vec<Rc<CompiledCode>> {
         let mut codes: Vec<Rc<CompiledCode>> = Vec::new();
         for body in &self.bodies {
-            if body.free || body.tier != Tier::Optimized {
+            if !body.is_entrant() || body.tier != Tier::Optimized {
                 continue;
             }
             if let Some(code) = body.code.upgrade()
@@ -12199,6 +12297,7 @@ pub(crate) fn forget_freed_copies(
         .customized
         .retain(|code| code.upgrade().is_some_and(|code| code.jit.has_copies()));
     refresh_cells_entering(mutator, entries);
+    mutator.reclaim_unlinked();
 }
 
 /// The code ids every live copy of optimized code inlined, and every
@@ -12208,26 +12307,54 @@ pub(crate) fn forget_freed_copies(
 /// may be run by no activation, every call of it inlined, and freeing its
 /// id at every collection would free the copy that names its scopes by
 /// it, throwing the tier's work away. Named, the id cannot go stale while
-/// the copy lives; once the copy is freed -- by its applications, its
+/// the copy lives, or a frame may still stand in it after it was unlinked;
+/// once the copy is reclaimed -- freed by its applications, its
 /// feedback bases or its key -- nothing names the id, and a later
 /// collection frees it.
 #[cfg(ns_jit)]
 pub(crate) fn inlined_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
     let mut code_ids = Vec::new();
     for body in &mutator.jit.bodies {
-        if !body.free && body.tier == Tier::Optimized {
+        if !body.is_reclaimed() && body.tier == Tier::Optimized {
             code_ids.extend_from_slice(&body.dependencies.code_ids);
         }
     }
     code_ids
 }
 
-/// What a live customized copy of optimized code names: its key's
-/// receiver and entered application, and every application it relied on
-/// (`CopyDependencies::applications`), all by their guards.
+/// The code id of every body that was unlinked and not reclaimed yet,
+/// which a full collection names beside the running activations'
+/// (`Mutator::reclaim_ids`): a frame may stand in the code, whose
+/// descriptions name the frame's body by its id, however little else
+/// still names the body. Its code and its method the body holds itself
+/// (`InstalledBody::kept`).
+#[cfg(ns_jit)]
+pub(crate) fn unlinked_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
+    mutator
+        .jit
+        .unlinked
+        .iter()
+        .filter_map(|index| {
+            let (code, _) = mutator.jit.kept_body(*index)?.kept.as_ref()?;
+            mutator.heap.minted_code_id(code)
+        })
+        .collect()
+}
+
+/// Without a JIT no machine code is unlinked.
+#[cfg(not(ns_jit))]
+pub(crate) fn unlinked_code_ids(_mutator: &Mutator<'_>) -> Vec<CodeId> {
+    Vec::new()
+}
+
+/// What a copy of optimized code names, all by their guards: every
+/// application it relied on (`CopyDependencies::applications`), and the
+/// receiver and the entered application of the key it roots them by.
 pub(crate) struct CopiedApplications {
-    pub(crate) receiver: DispatchId,
-    pub(crate) entered: DispatchId,
+    /// The key both of whose applications must live, without the copy, for
+    /// it to root what it relied on; `None` for a copy that was unlinked,
+    /// which roots its applications, its key's among them, whatever lives.
+    pub(crate) rooted_by: Option<CustomizationKey>,
     pub(crate) relied_on: Vec<DispatchId>,
 }
 
@@ -12243,19 +12370,27 @@ pub(crate) struct CopiedApplications {
 /// entered application holds the mixin whose tree holds the copy's own
 /// body, so a copy rooting its own key would keep a dead module alive
 /// until a compaction of the zone freed it. A copy without a key, a
-/// body's one uncustomized copy, roots nothing.
+/// body's one uncustomized copy, roots nothing. An unlinked copy, keyed or
+/// not, roots all it names: a frame may stand in it, and what the copy
+/// speculated on must not be minted again for another application under
+/// that frame; it is reclaimed once none stands there, so it keeps no
+/// dead module alive.
 #[cfg(ns_jit)]
 pub(crate) fn copied_applications(mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
     mutator
         .jit
         .bodies
         .iter()
-        .filter(|body| !body.free && body.tier == Tier::Optimized)
+        .filter(|body| !body.is_reclaimed() && body.tier == Tier::Optimized)
         .filter_map(|body| {
-            let key = body.key?;
+            if !body.is_entrant() {
+                return Some(CopiedApplications {
+                    rooted_by: None,
+                    relied_on: body.depended_on_guards(),
+                });
+            }
             Some(CopiedApplications {
-                receiver: key.receiver,
-                entered: key.entered,
+                rooted_by: Some(body.key?),
                 relied_on: body.dependencies.applications.clone(),
             })
         })
@@ -12275,7 +12410,7 @@ pub(crate) fn copied_applications(_mutator: &Mutator<'_>) -> Vec<CopiedApplicati
 #[cfg(all(ns_jit, debug_assertions))]
 pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
     for body in &mutator.jit.bodies {
-        if body.free || body.tier != Tier::Optimized {
+        if body.is_reclaimed() || body.tier != Tier::Optimized {
             continue;
         }
         let Some(metadata) = &body.metadata else {
@@ -12308,7 +12443,7 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
 /// `slide` moved, or one it holds no range for: the inlined scope's sends
 /// address their cells from that base, and would read and fill another
 /// family's sites, as a body compiled against it would
-/// (`JitState::free_bodies_with_moved_bases`, which frees the copies whose
+/// (`JitState::unlink_bodies_with_moved_bases`, which frees the copies whose
 /// own base moved). Run by a full collection that slid the ranges, after
 /// the caches and the heap took the new bases, between entries.
 #[cfg(ns_jit)]
@@ -12401,13 +12536,13 @@ impl JitState {
         exits >= EXIT_BUDGET
     }
 
-    /// Frees `code`'s optimized code for `key` alone (`optimized_for`), if
+    /// Unlinks `code`'s optimized code for `key` alone (`optimized_for`), if
     /// it has some here, and forgets it in the slot -- the key's row
     /// staying -- answering its start for the cells that named it and the
     /// key it was compiled for, `None` for the uncustomized copy: its
     /// baseline code, its other copies, its twin and their exits stay.
     #[cfg(ns_jit)]
-    fn free_optimized(
+    fn unlink_optimized(
         &mut self,
         code: &CompiledCode,
         key: Option<CustomizationKey>,
@@ -12422,7 +12557,7 @@ impl JitState {
             unreachable!("internal: a live copy has its row");
         };
         // Its `deoptimize` event, the caller's, says why.
-        self.free_one(index, None);
+        self.unlink(index, None);
         match copy {
             Some(copy) => code.jit.set_copy_body(copy, NO_BODY),
             None => code.jit.optimized.set(NO_BODY),
@@ -12430,13 +12565,13 @@ impl JitState {
         Some((start, copy))
     }
 
-    /// Frees `code`'s baseline code and the optimized code beside it -- its
+    /// Unlinks `code`'s baseline code and the optimized code beside it -- its
     /// one copy and every customized one -- for `cause`, if it has machine
-    /// code here (`JitState::free_body`), answering the addresses a cell may name of
+    /// code here (`JitState::unlink`), answering the addresses a cell may name of
     /// them -- each copy's start, sorted -- for the caller to write afresh
     /// once the slot says what it says now.
     #[cfg(ns_jit)]
-    fn free_entered_code(&mut self, code: &CompiledCode, cause: FreeCause) -> Vec<u64> {
+    fn unlink_entered_code(&mut self, code: &CompiledCode, cause: FreeCause) -> Vec<u64> {
         let Some(lean) = self.installed(code).map(|_| code.jit.map.get()) else {
             return Vec::new();
         };
@@ -12448,7 +12583,7 @@ impl JitState {
             .map(|index| self.bodies[index as usize].start)
             .chain(dispatching)
             .collect();
-        self.free_body(code.jit.map.get(), cause);
+        self.unlink(code.jit.map.get(), Some(cause));
         let Some(zone) = self.zone.as_ref() else {
             return Vec::new();
         };
@@ -12472,7 +12607,7 @@ impl JitState {
 fn refuse_for_its_twin(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     let entries = mutator
         .jit
-        .free_entered_code(code, FreeCause::RefusedForItsTwin);
+        .unlink_entered_code(code, FreeCause::RefusedForItsTwin);
     if code.jit.state.get() != REFUSED {
         code.jit.refuse();
         mutator.jit.statistics.refused_bodies += 1;
@@ -12488,6 +12623,7 @@ fn refuse_for_its_twin(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     mutator
         .caches
         .refresh_cells_entering_any(&entries, &mutator.jit);
+    mutator.reclaim_unlinked();
 }
 
 /// Frees what machine code `code` runs in, since a breakpoint patched or
@@ -12508,10 +12644,12 @@ fn refuse_for_its_twin(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// cell that refused its calls then refuses them no more. Only between
 /// entries -- at the run loop's safepoint, between runs, or in the
 /// interpreter's own instruction -- where no return address into the
-/// zone exists, as every free.
+/// zone exists, as every free. The caller, which may patch many bodies at
+/// once, reclaims what was unlinked after the last of them
+/// (`Mutator::reclaim_unlinked`), so that the frames are walked once.
 #[cfg(ns_jit)]
 pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
-    let mut entries = mutator.jit.free_entered_code(code, FreeCause::Breakpoint);
+    let mut entries = mutator.jit.unlink_entered_code(code, FreeCause::Breakpoint);
     let state = code.jit.state.get();
     // A cell names the stub that refuses the call of a body abandoned or
     // exiting at once, which a revival writes afresh everywhere
@@ -13258,8 +13396,14 @@ mod tests {
                 );
             }
             assert_eq!(searches(&state), 4);
-            state.bodies[0].free = true;
-            assert_eq!(state.installed_index_at(inside_first), None, "freed");
+            state.bodies[0].state = crate::jit::BodyState::NotEntrant;
+            assert_eq!(
+                state.installed_index_at(inside_first),
+                Some(0),
+                "a frame may stand in it"
+            );
+            state.bodies[0].state = crate::jit::BodyState::Reclaimed;
+            assert_eq!(state.installed_index_at(inside_first), None, "reclaimed");
         }
 
         /// Offsets that meet in a pair of the body lookup's entries agree on
@@ -13947,8 +14091,8 @@ mod tests {
                 // Freed whenever its baseline body is.
                 mutator
                     .jit
-                    .free_body(lean, crate::trace_events::FreeCause::Abandoned);
-                assert!(mutator.jit.bodies[optimized as usize].free);
+                    .unlink(lean, Some(crate::trace_events::FreeCause::Abandoned));
+                assert!(!mutator.jit.bodies[optimized as usize].is_entrant());
                 code.jit.forget();
                 assert!(mutator.jit.optimized(&code).is_none());
                 assert_eq!(code.jit.optimized.get(), crate::jit::NO_BODY);
@@ -14364,10 +14508,13 @@ mod tests {
                     }
                     assert!(mutator.jit.optimized(&code).is_some(), "not yet");
                     crate::jit::count_exit(mutator, &code, true, None);
-                    assert!(mutator.jit.bodies[optimized as usize].free);
+                    assert!(!mutator.jit.bodies[optimized as usize].is_entrant());
                     assert!(mutator.jit.optimized(&code).is_none());
                     assert_eq!(code.jit.optimized.get(), crate::jit::NO_BODY);
-                    assert!(!mutator.jit.bodies[lean as usize].free, "baseline stays");
+                    assert!(
+                        mutator.jit.bodies[lean as usize].is_entrant(),
+                        "baseline stays"
+                    );
                     assert_eq!(code.jit.exits.get(), 0, "the baseline's exits untouched");
                     assert_eq!(
                         mutator.jit.machine_entry_of(&code, base, None),
@@ -14466,8 +14613,8 @@ mod tests {
                 for _ in 0..crate::jit::EXIT_BUDGET {
                     crate::jit::count_exit(mutator, &code, false, None);
                 }
-                assert!(mutator.jit.bodies[lean as usize].free);
-                assert!(mutator.jit.bodies[optimized as usize].free);
+                assert!(mutator.jit.bodies[lean as usize].is_reclaimed());
+                assert!(!mutator.jit.bodies[optimized as usize].is_entrant());
                 assert!(code.jit.is_abandoned());
                 assert!(mutator.jit.installed(&code).is_none());
                 assert!(mutator.jit.optimized(&code).is_none());
@@ -14747,7 +14894,7 @@ mod tests {
                 assert!(!rows(mutator).is_empty(), "the copies' rows");
                 mutator
                     .jit
-                    .free_body(lean, crate::trace_events::FreeCause::Abandoned);
+                    .unlink(lean, Some(crate::trace_events::FreeCause::Abandoned));
                 assert!(rows(mutator).is_empty(), "vacant once the body is freed");
                 #[cfg(debug_assertions)]
                 mutator.jit.verify_dispatching_rows();

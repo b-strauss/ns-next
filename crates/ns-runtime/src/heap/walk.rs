@@ -29,11 +29,12 @@
 
 use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
-    FrameReference, Heap, NO_FRAME, ObjectReference, Suspension, Value, Word,
+    FrameReference, Heap, NO_FRAME, ObjectReference, Suspension, Value, Word, frame_header,
 };
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
 use crate::interpreter::FeedbackBase;
+use crate::jit::BodyIndex;
 use crate::types::{ActivationKind, NewspeakError};
 use std::rc::Rc;
 
@@ -641,6 +642,35 @@ impl<'gc> Heap<'gc> {
         scope: ScopeCursor<'gc>,
     ) -> impl Iterator<Item = ScopeCursor<'gc>> {
         std::iter::successors(Some(scope), |scope| scope.below(self))
+    }
+
+    /// The installed bodies a frame on the stack stands in, ascending and
+    /// each once: those `returned_into` answers for the return addresses the
+    /// frames keep, each leading into the code of the frame below. One pass
+    /// over the frames, whose caller asks it once for all the bodies it
+    /// means to reclaim. Empty at every safepoint so far, since every exit
+    /// takes the return addresses out of the frames it leaves
+    /// (`r[vm.machine.no-return-address-at-safepoint]`).
+    pub(crate) fn standing_bodies(
+        &self,
+        returned_into: impl Fn(u64) -> Option<BodyIndex>,
+    ) -> Vec<BodyIndex> {
+        let mut standing: Vec<BodyIndex> = self
+            .standing_scopes()
+            .filter_map(|scope| match scope.scope {
+                Scope::Standing(activation) => Some(
+                    self.stack
+                        .header_word(activation.offset, frame_header::RETURN_ADDRESS),
+                ),
+                Scope::Suspended(_) => None,
+            })
+            .map(Word::bits)
+            .filter(|address| *address != frame_header::NO_RETURN_ADDRESS)
+            .filter_map(returned_into)
+            .collect();
+        standing.sort_unstable();
+        standing.dedup();
+        standing
     }
 
     /// Whether `activation`, whose sender is suspended, delivers its value

@@ -429,7 +429,12 @@ pub(super) fn rearm_all(mutator: &mut Mutator<'_>, budget: i64) {
     mutator
         .heap
         .rearm_optimization_budgets(budget, RowWrite(()));
-    for body in mutator.jit.bodies.iter().filter(|body| !body.free) {
+    for body in mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.is_reclaimed())
+    {
         if let Some(code) = body.code.upgrade() {
             code.jit.budget.arming.set(BudgetArming {
                 armed: budget,

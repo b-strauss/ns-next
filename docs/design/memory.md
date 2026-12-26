@@ -3525,8 +3525,10 @@ next reclaims those nothing else holds -- and its compaction, which then
 forwards only the living bodies' rows; the freed rows are emptied, a
 free range is the next body's first fit, and the table's free tail goes
 back to its end. No machine code reads a freed row: a body's code dies
-with the body, and an optimized copy keeps every body it inlined alive
-through the code table (`CopyDependencies`). The rows in use count
+with the body, an optimized copy keeps every body it inlined alive
+through the code table (`CopyDependencies`), and machine code that was
+unlinked holds its own body until it is reclaimed (`InstalledBody::kept`;
+[execution.md](execution.md), "The code zone"). The rows in use count
 against a growth limit like every table beside the space ("The trigger
 and the growth policy"), and the pages above the table's end and a
 headroom go back after a full collection ("Giving committed memory
