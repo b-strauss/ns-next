@@ -1783,8 +1783,8 @@ suspension's copy and a debugger's evaluation take nothing from them,
 so that between a loop's turns, in its condition and in the handlers of
 that signal no earlier evaluation's temporaries are kept. A frame that
 returns keeping its registers, since a block reads one of its locals by
-reference, keeps none of an inlined block's registers in its frame
-object, wherever it returned: every block made inside an inlined block
+reference, keeps none of an inlined block's registers,
+wherever it returned: every block made inside an inlined block
 holds a copy of its temporaries or the evaluation's vector, so nothing
 reads them by reference once the frame returned. Optimized code may hold such a register's last value in its frame
 word at an interrupt point, since its allocation leaves the stretches
@@ -3127,7 +3127,7 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.leaf-contract]
 An instruction is lowered as a leaf only if its step runs no Newspeak
-code, cannot collect, reads no other activation and pushes nothing; a
+code, cannot collect, reads no other activation's frame and pushes nothing; a
 leaf that allocates places as the interpreter's cold path does, its
 scavenge left to the next poll's exit, only the miss, initializer,
 forcing and twin leaves compile and install code, and a leaf answers

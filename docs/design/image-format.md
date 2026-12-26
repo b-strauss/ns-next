@@ -996,8 +996,8 @@ class-carrying kinds — then the body that runs in it, a `FRAME_BODY_*` tag
 index into that body;
 `uncontinuable`; the receiver; the `sender` and the `home`, each a presence
 flag and an object id; the `current_class`, a presence flag and a class tag;
-then a `u32` register count and that many values — every register the frame
-object has, `nil` where its activation copied none. A reference to a frame —
+then a `u32` register count and that many values — every register of the
+frame's body but the header's numbers, `nil` where its activation kept none. A reference to a frame —
 a closure's captured frame, a frame's sender or home — is an object id that
 must name a frame record (`NotAFrameReference`), checked as it is read, since
 every placeholder exists by then; that a closure frame's kind names a closure

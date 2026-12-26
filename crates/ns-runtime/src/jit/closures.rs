@@ -1456,6 +1456,14 @@ fn further_hops(
 /// the stack's origin. A debug build refuses a
 /// dead register's read by an exit before anything is written, so that
 /// the interpreter refuses it as its own read is refused.
+///
+/// That the register lies in the frame's window is checked nowhere here: it
+/// takes the frame's argument and register counts, and no word of that
+/// frame is read (`r[vm.machine.outer-local-at-its-frame]`). An index
+/// outside it is a defect of the compiler. `Heap::standing_slot` asserts
+/// the window in a debug build wherever the interpreter runs the same
+/// access, and the image decoder bounds every index it reads
+/// (`r[bytecode.verify.outer-locals]`).
 #[cfg_attr(
     not(debug_assertions),
     expect(

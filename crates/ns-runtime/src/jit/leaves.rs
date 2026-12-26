@@ -1313,8 +1313,9 @@ fn spent(mutator: &mut Mutator<'_>, arguments: [u64; 3], spend: Spend) -> u64 {
 /// it retains its registers: the frame whose register 0 machine code
 /// holds at `arguments[0]`, returning at `arguments[1]`, the program
 /// counter, of the body `arguments[2]`, an address inside it, names,
-/// divorced as its pop divorces it -- its registers copied into its frame
-/// object, which is remembered when it is old and now holds a young value
+/// divorced as its pop divorces it -- its registers kept in its frame
+/// object's own fields or in an `Array` made here, the object remembered
+/// when it is old and now names a young one
 /// (`Heap::divorce_at_machine_return`). Beside the cut the one leaf that
 /// takes a frame rather than operands: every register is one. It cannot
 /// fail: answers 0.

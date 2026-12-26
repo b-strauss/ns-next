@@ -769,7 +769,9 @@ impl CompiledCode {
             .saturating_sub(usize::from(self.argument_count) + usize::from(HEADER_REGISTERS))
     }
 
-    /// How many registers a frame object of this body holds: its arguments
+    /// How many registers whatever holds an activation of this body's off
+    /// the stack has a place for -- an `Array` of registers, a frame object
+    /// with fields for them, an image's record: its arguments
     /// and its registers above the header, the header's numbers left out
     /// (`Heap::frame_field_of_register`). Its arguments alone for a body
     /// whose registers are its arguments alone.

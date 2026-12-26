@@ -1219,7 +1219,9 @@ pub(crate) struct MachineLayout {
     pub(crate) frame_kind_operand_displacement: i32,
     pub(crate) frame_uncontinuable_displacement: i32,
     pub(crate) frame_married_displacement: i32,
-    /// How many fixed fields a frame object has: its registers follow.
+    /// How many fixed fields a frame object has: all it has, but for one
+    /// made for an activation that keeps its registers, whose registers
+    /// follow.
     pub(crate) frame_fixed_fields: usize,
     /// A closure's fixed fields' displacements from its offset
     /// (`object.rs`'s `closure_field`), as `allocate_closure_from_registers`
@@ -23552,6 +23554,78 @@ mod tests {
         );
     }
 
+    /// The forward rewrites a register that lies off the stack, in the
+    /// `Array` of a returned, of a suspended and of a running activation
+    /// that has it apart, that `Array` young or old; and an old one that now
+    /// names a young object is remembered, so that a scavenge and then a
+    /// full collection keep the new object there.
+    #[cfg(debug_assertions)]
+    // spec: vm.heap.bulk-forward-atomic
+    // spec: vm.activation.registers-apart
+    #[test]
+    fn the_forward_rewrites_a_register_off_the_stack() {
+        let temporary = first_above_header(1);
+        for holder in ["returned", "suspended", "apart"] {
+            for tenured in [false, true] {
+                let context = format!("{holder}, tenured: {tenured}");
+                let mut heap = frame_heap();
+                let class = named_class(&mut heap, "Holding");
+                let replaced = text(&mut heap, "old");
+                let activation = heap
+                    .push_activation(
+                        suspendable_header(class, 1, temporary + 1),
+                        Arguments::Values(&[Value::small_integer(1)].as_slice()),
+                        1,
+                    )
+                    .expect("the stack holds the frame");
+                heap.activation_set_local(activation, temporary, replaced);
+                // Reified before it is marked, so that its return makes an
+                // `Array` too.
+                let frame = heap.reify(activation);
+                let root = heap.stash(Value::object(heap.frame_object(frame)));
+                match holder {
+                    "returned" => {
+                        heap.retain_registers(activation);
+                        heap.pop_activation(activation);
+                    }
+                    "suspended" => {
+                        heap.suspend_activations(StackPosition::OUTERMOST);
+                    }
+                    _ => heap.set_registers_apart(activation, &[temporary]),
+                }
+                if tenured {
+                    scavenge_bare(&mut heap, true, &mut []);
+                }
+                let frame = frame_at_root(&heap, &root);
+                let array = heap.register_array_of(frame).expect("it has an `Array`");
+                assert_eq!(!space::is_young(array), tenured, "{context}");
+
+                let old = heap
+                    .frame_local(frame, temporary)
+                    .as_object()
+                    .expect("the register names the String");
+                let new = text(&mut heap, "new").as_object().expect("a String");
+                assert!(space::is_young(new.offset));
+                assert!(forward(&mut heap, &[old], &[new]).is_ok());
+                assert!(
+                    heap.frame_local(frame, temporary)
+                        .as_object()
+                        .is_some_and(|named| named.same(new)),
+                    "{context}"
+                );
+
+                scavenge_bare(&mut heap, false, &mut []);
+                let frame = frame_at_root(&heap, &root);
+                let read = text_in(&heap, frame, temporary);
+                assert_eq!(read.as_deref(), Some("new"), "{context}, scavenged");
+                heap.collect_for_test(&mut []);
+                let frame = frame_at_root(&heap, &root);
+                let read = text_in(&heap, frame, temporary);
+                assert_eq!(read.as_deref(), Some("new"), "{context}, collected");
+            }
+        }
+    }
+
     #[test]
     fn the_new_object_takes_the_old_ones_identity_hash() {
         let mut heap = Heap::new();
@@ -24404,6 +24478,17 @@ mod tests {
                 .is_some_and(|running| running.same(activation))
         );
         let scope = ScopeCursor::standing(activation);
+        // Field 1 is the second argument's, field 2 the first temporary's.
+        for (register, field) in [(1, 1), (temporary, 2)] {
+            assert_eq!(scope.place(&heap, register), walk::Place::Field(field));
+        }
+        for register in [0, temporary + 1] {
+            let slot = heap.register_slot(activation.offset, register);
+            assert_eq!(
+                scope.place(&heap, register),
+                walk::Place::Tagged(StackPosition::of_words(slot))
+            );
+        }
         for (register, value) in [(0, 1), (1, 2), (temporary, 10), (temporary + 1, 11)] {
             assert_eq!(
                 scope.register(&heap, register).as_small_integer(),

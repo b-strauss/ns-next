@@ -51,19 +51,23 @@ them today, and a suspended activation without its continuation would resume
 without the rest of the class creation, the unwind or the instruction it belongs
 to. The depth limit's reserve (`Mutator.depth_reserve`), a frame held while an
 error near the limit is signalled, would have to travel with the stack as well
-([execution.md](../design/execution.md), "The depth limit"). Every reified frame
-has room for its registers, since a frame object is allocated with its code's
-full register count ([object-model.md](../design/object-model.md), "The object
-layout"). Suspending the whole stack into its frames exists
-(`Heap::suspend_activations`, [execution.md](../design/execution.md),
-"Suspending and resuming"), which is the same operation a debugger performs on
-the frames it touches — and the same operation upstream performs, since Cog
-flushes its stack zone to contexts (`divorceAllFrames`) before taking a snapshot
-— but what a suspended frame cannot hold lives in the heap's side table of
-suspensions, and an image carries nothing of it. An activation's
-`program_counter` being stored only at sends, `MakeClosure`, `NonLocalReturn`
-and as the run loop leaves for a safepoint is *not* an obstacle: a suspension
-happens only at a safepoint, where it is current.
+([execution.md](../design/execution.md), "The depth limit"). A frame object has
+ten fields whatever its code, and a suspended activation's registers lie in an
+`Array` its row of the side table names
+([object-model.md](../design/object-model.md), "The object layout"); a frame's
+record has a word for every register of its body wherever they lie
+(`Heap::frame_record`), and the decoder fills them into fields of the frame
+object itself, where a resume, which reads the row's `Array`, does not look.
+Suspending the whole stack into its frames exists (`Heap::suspend_activations`,
+[execution.md](../design/execution.md), "Suspending and resuming"), which is the
+same operation a debugger performs on the frames it touches — and the same
+operation upstream performs, since Cog flushes its stack zone to contexts
+(`divorceAllFrames`) before taking a snapshot — but what a suspended frame
+cannot hold lives in the heap's side table of suspensions, and an image carries
+nothing of it. An activation's `program_counter` being stored only at sends,
+`MakeClosure`, `NonLocalReturn` and as the run loop leaves for a safepoint is
+*not* an obstacle: a suspension happens only at a safepoint, where it is
+current.
 
 **Every frame an image carries has returned, and the decoder holds it to that**
 (decided with the user on 2026-10-24; [execution.md](../design/execution.md),

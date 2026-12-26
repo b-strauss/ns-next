@@ -85,21 +85,21 @@ installs a saved module's changed declarations through the MirrorBuilder's
 atomic install and sets the breakpoints again on the new bodies;
 edit-and-continue recompiles an edited method and moves its running activations
 onto the new code at a statement boundary, its values moved by name through both
-bodies' variable tables, a running activation divorced into a larger frame
-object through the bulk forward; and `ActivationMirror` in `MirrorsFactory.ns`
-gives a program the access to activations §8.2 asks of mirrors, withholding a
-shipped activation's values ("Hot swap and edit-and-continue", decision 1,
-"Evaluation never reaches the VM mirror"; [issue
-1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), [issue
-9](issues/0009-edit-and-continue-of-running-activations-is-not.md), [issue
-188](issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)). With the
-install, "Create Method" for an uncaught `MessageNotUnderstood` and the forced
-`nil` from `Object>>doesNotUnderstand:` when it is declined ("Exceptions"). Over
-DAP, requests of ns-next's own, and in the plugin a hot-swap action. Hot swap is
-split into three batches, the complete install, hot swap in the debugger and
-developing in an empty world; the first is built (2026-11-27;
-[liveness-and-reflection.md](design/liveness-and-reflection.md), "The complete
-install"), and the second is the item above ([issue
+bodies' variable tables, a running activation's registers taken into an `Array`
+of the new body's size, its frame object staying the same; and
+`ActivationMirror` in `MirrorsFactory.ns` gives a program the access to
+activations §8.2 asks of mirrors, withholding a shipped activation's values
+("Hot swap and edit-and-continue", decision 1, "Evaluation never reaches the VM
+mirror"; [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+[issue 9](issues/0009-edit-and-continue-of-running-activations-is-not.md),
+[issue 188](issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)). With
+the install, "Create Method" for an uncaught `MessageNotUnderstood` and the
+forced `nil` from `Object>>doesNotUnderstand:` when it is declined
+("Exceptions"). Over DAP, requests of ns-next's own, and in the plugin a
+hot-swap action. Hot swap is split into three batches, the complete install, hot
+swap in the debugger and developing in an empty world; the first is built
+(2026-11-27; [liveness-and-reflection.md](design/liveness-and-reflection.md),
+"The complete install"), and the second is the item above ([issue
 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md); the third [issue
 2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)). Stages 1 to
 5 are built (2026-11-11 to 2026-11-17; "The debugging API at the safepoint",

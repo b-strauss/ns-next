@@ -225,7 +225,8 @@ pub(super) struct BodyAssembler {
     pub(super) reifies: bool,
     /// The lean body's transfers into its twin, as `closures::transfer_to_twin` takes them.
     pub(super) twin_transfers: Vec<TwinTransfer>,
-    /// How many registers a frame object of the body holds
+    /// How many register fields a frame object made for an activation of
+    /// the body that keeps its registers has
     /// (`CompiledCode::frame_register_count`).
     pub(super) frame_register_count: usize,
     /// The displacement, from its closure's offset, of the variables frame

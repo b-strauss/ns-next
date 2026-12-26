@@ -2095,7 +2095,8 @@ fn encode_mixin_record<'gc>(
 /// An `OBJECT_FRAME` body (`opcodes::OBJECT_FRAME` gives the layout). The
 /// kind comes first and the register count is written, so that the
 /// decoder's first pass sizes the record from its own bytes. Every register
-/// the frame object has is written, `nil` where nothing was copied into it:
+/// of the frame's body but the header's numbers is written, wherever the
+/// heap has it, `nil` where the activation kept none (`Heap::frame_record`):
 /// a frame record's count is its size, like any other record's.
 fn encode_frame<'gc>(
     writer: &mut Writer,

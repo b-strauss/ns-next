@@ -39,10 +39,12 @@ activation's values ([issue
 
 Edit-and-continue recompiles an edited method and moves its running activations
 onto the new code at a statement boundary, its values moved by name through both
-bodies' variable tables, a running activation divorced into a larger frame
-object through the bulk forward ([debugger.md](../design/debugger.md), "Hot swap
-and edit-and-continue", decision 1, "Evaluation never reaches the VM mirror").
-It needs its questions decided and a plan of its own.
+bodies' variable tables, a running activation taken off the stack into an
+`Array` of the new body's register count, its frame object staying the same
+([object-model.md](../design/object-model.md), "The object layout";
+[debugger.md](../design/debugger.md), "Hot swap and edit-and-continue", decision
+1, "Evaluation never reaches the VM mirror"). It needs its questions decided and
+a plan of its own.
 
 From [debugger.md](../design/debugger.md), "Hot swap and edit-and-continue":
 
@@ -59,25 +61,34 @@ activation shares through the indirection vector keeps the same vector object,
 and one a live closure copied cannot move into a vector; an edit that would need
 either is applied by unwinding the activation and restarting it at its first
 statement, or refused. A running activation is an entry in a stack where an
-entry in the middle cannot grow, so it is divorced into a newly allocated,
-larger frame object, every reference to the old frame rewritten through the bulk
-forward behind `become:` (`Heap::forward_identity`) -- which has no
-`may_be_forwarded` lock of its own and rewrites every object, the stack's words,
-the side tables of suspended activations and continuations -- pending unwinds
-among them -- and the host roots, the agent's `Root`s among them, while
-`world::forward_identity` forwards the step roots, `Mutator.depth_reserve` among
-them; the debugger forwards only handles it holds outside these, and the object
-forwarded to must never have been hashed. Its callers are the mirror leaf and
-the install; the debugger becomes a third (the sentence in
-`Heap::forward_identity`'s doc that names one caller is stale already) -- the
-new frame allocated old and born remembered, and execution continues from the
-new frame as from any suspended one, resumed onto the stack when something
-returns into it ([execution.md](../design/execution.md), "Suspending and
-resuming"; [object-model.md](../design/object-model.md), "The object layout").
-That is the same move as forcing a frame out of optimized code, one level down.
-Activations of the old body's blocks keep running the old block code. Cog forces
-the contexts running a changed method back to bytecode program counters the same
-way (`primitiveVoidVMStateForMethod`, `widowOrForceToBytecodePC`,
+entry in the middle cannot grow, so it is suspended: its registers go into an
+`Array` a row of the side table names, made for the new body's register count,
+its frame object takes the new body's code id and program counter, and execution
+continues from there as from any suspended one, resumed onto the stack when
+something returns into it ([execution.md](../design/execution.md), "Suspending
+and resuming"; [object-model.md](../design/object-model.md), "The object
+layout"). A frame object has ten fields whatever its body, so it stays the same
+object and no reference to it is rewritten. One made for an activation already
+marked to keep its registers has fields for them too, as many as the old body
+has, which cannot take the new body's at its return: they go into an `Array`
+there as well, where `Heap::keep_registers` asserts today that such an object's
+fields are as many as the registers.
+
+The bulk forward behind `become:` (`Heap::forward_identity`) is therefore not
+needed for it. What was found of it, should an activation's object have to be
+replaced after all: it has no `may_be_forwarded` lock of its own and rewrites
+every object, the stack's words, the side tables of suspended activations and
+continuations -- pending unwinds among them -- and the host roots, the agent's
+`Root`s among them, while `world::forward_identity` forwards the step roots,
+`Mutator.depth_reserve` among them; a caller forwards only handles it holds
+outside these, and the object forwarded to must never have been hashed. Its
+callers are the mirror leaf and the install (the sentence in
+`Heap::forward_identity`'s doc that names one caller is stale).
+
+Suspending is the same move as forcing a frame out of optimized code, one level
+down. Activations of the old body's blocks keep running the old block code. Cog
+forces the contexts running a changed method back to bytecode program counters
+the same way (`primitiveVoidVMStateForMethod`, `widowOrForceToBytecodePC`,
 `opensmalltalk-vm/src/spur64.cog/cointerp.c:28733`, `:25937`), and Primordial
 Soup restarts a frame in the method looked up afresh (`restart:withLookup:` and
 `lookupNewMethod:`, `primordialsoup/newspeak/Mirrors.ns:2325-2337`,

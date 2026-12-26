@@ -11067,9 +11067,10 @@ ns_runtime::for_each_lowering! {
     /// activations into their frame objects and resuming only the top
     /// one: a creator below the running block is suspended, its married
     /// word the negative `SmallInteger` of its side-table row, and its
-    /// registers lie in its frame object, where the outer-local templates
-    /// read and write them as the interpreter's `frame_local` does --
-    /// never on the activation stack the word does not name.
+    /// registers lie in the `Array` that row names, where the outer-local
+    /// templates' leaf reads and writes them as the interpreter's
+    /// `frame_local` does -- never on the activation stack, which the word
+    /// does not name.
     // spec: vm.machine.outer-local-at-its-frame
     fn outer_locals_reach_a_suspended_creator(lowering) {
         let run = |jit: bool| {

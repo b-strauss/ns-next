@@ -185,8 +185,9 @@ pub(crate) enum Place {
     /// Nowhere: its value is the object of this number that optimized code
     /// has not made.
     Virtual(u16),
-    /// In the element of this number of the `Array` that has the registers
-    /// of a suspended frame.
+    /// In the element of this number of the `Array` a row of the side table
+    /// names for the activation: every register of a suspended one, and one
+    /// that a running activation has apart.
     Field(usize),
     /// Nowhere: the frame needs it no more.
     Dead,
@@ -518,9 +519,12 @@ impl<'gc> ScopeCursor<'gc> {
             return Place::Dead;
         }
         match self.scope {
-            Scope::Standing(activation) => Place::Tagged(StackPosition::of_words(
-                heap.register_slot(activation.offset, register),
-            )),
+            Scope::Standing(activation) => match heap.apart_place(activation, register) {
+                Some((_, field)) => Place::Field(field),
+                None => Place::Tagged(StackPosition::of_words(
+                    heap.register_slot(activation.offset, register),
+                )),
+            },
             // A register the `Array` has no element for reads as nil
             // (`Heap::frame_local`).
             Scope::Suspended(frame) => heap
