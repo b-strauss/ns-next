@@ -4173,9 +4173,7 @@ mod polls {
     /// once a frame among its scopes is reified, since optimized code keeps
     /// no reified word: the block the copy eliminated is made, in the frame
     /// that left, and every scope goes on in its baseline code, answering
-    /// the interpreter's sum. The switch is off, so that a frame the hook
-    /// reified does not enter its copy's optimized twin, whose polls take
-    /// it back (`a_twin_s_poll_takes_its_reified_frame_back`).
+    /// the interpreter's sum.
     // spec: vm.machine.back-into-optimized-code
     #[test]
     fn a_reified_scope_s_poll_deoptimizes() {
@@ -4188,10 +4186,7 @@ mod polls {
             (AN_ALLOCATING_INLINED_LOOP, 10100),
             2_000,
             Some(reify_the_innermost),
-            (
-                |_| {},
-                |interpreter| interpreter.set_optimized_switch(false),
-            ),
+            (|_| {}, |_| {}),
         );
         assert_eq!(answer, 2_000 * 2_001);
         if a_stress_mode_is_on() {
@@ -4214,15 +4209,14 @@ mod polls {
         let _ = mutator.heap.reify(stopped.physical());
     }
 
-    /// A frame reified at the safepoint of a poll of its lean copy does
-    /// not go back in, the lean copy's code divorcing nothing; it goes on
-    /// in its baseline twin until its next backward jump switches it into
-    /// the copy's optimized twin, whose polls take it back, reified as it
-    /// is, answering the interpreter's sum.
+    /// A frame reified at the safepoint of a poll of a copy that makes no
+    /// block does not go back in, the copy's code ending no frame's object;
+    /// it goes on in its baseline twin, no copy its backward jumps find
+    /// taking it either, answering the interpreter's sum.
     // spec: vm.machine.back-into-optimized-code
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_twin_s_poll_takes_its_reified_frame_back() {
+    fn a_frame_reified_at_a_poll_goes_back_into_no_copy_without_a_block() {
         let Polled {
             answer, statistics, ..
         } = run_polling(2_000, Some(reify_the_physical));
@@ -4231,73 +4225,57 @@ mod polls {
             return;
         }
         assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert!(
-            statistics.optimized_switches_into_twins >= 1,
-            "{statistics:?}"
-        );
-        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
+        assert_eq!(statistics.optimized_switches_reified, 0, "{statistics:?}");
     }
 
-    /// Reifies the frame about to go back into its lean copy, as
-    /// `reify_the_physical` does; for a frame about to go back into its
-    /// copy's optimized twin, frees the twin alone, as a change of what
-    /// only it relied on would, and compiles a fresh one for the copy in
-    /// its place, whose polls are another compile's.
-    fn replace_the_twin(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
-        if !stopped.twin {
-            reify_the_physical(mutator, stopped);
-            return;
-        }
-        let code = mutator.heap.activation_code(stopped.physical);
-        let copy = match stopped.key {
-            Some(key) => code.jit.copy_row(key).map(|row| row.body),
-            None => Some(code.jit.optimized.get()),
-        };
-        let Some(twin) = copy
-            .and_then(|copy| mutator.jit.entrant_body(copy))
-            .and_then(|copy| copy.optimized_twin)
-        else {
-            return;
-        };
-        let installation = mutator.jit.bodies[twin as usize].installation;
-        mutator.jit.unlink_optimized_twins(
-            &[installation],
-            crate::trace_events::InvalidationCause::Edit,
-        );
-        mutator.reclaim_unlinked();
-        let fresh = copy.and_then(|copy| crate::jit::optimized_twin(mutator, copy));
-        assert!(
-            a_stress_mode_is_on() || fresh.is_some(),
-            "a fresh twin is compiled"
-        );
-    }
+    /// `run:` keeps a block it makes before a loop that allocates, so that
+    /// its frame is reified at every poll of the loop's head.
+    const AN_ALLOCATING_LOOP_PAST_A_BLOCK: &str = indoc! {"
+        class Subject = Object new (
+          | kept |
+        ) (
+          public run: count = (
+            |
+              sum ::= 0.
+              step ::= 1.
+              last
+            |
+            kept:: [sum].
+            [step <= count] whileTrue: [
+              last:: {step. step. step. step. step. step. step. step}.
+              sum:: sum + (last at: 8).
+              step:: step + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
 
-    /// A frame that left its copy's optimized twin at a poll goes back
-    /// only into the twin it left: once that twin is freed and a fresh
-    /// one compiled for the copy -- its plan, its polls and their facts
-    /// its own -- the frame does not go back in, found by the twin's
-    /// install, and goes on in baseline code until its next backward jump
-    /// switches it into the fresh twin, whose own facts the switch checks,
-    /// answering the interpreter's sum.
+    /// A reified frame goes back into its copy at the poll it left it at,
+    /// where the copy's code tests for its object.
     // spec: vm.machine.back-into-optimized-code
-    // spec: vm.machine.switch-into-optimized-code
-    // spec: vm.machine.entered-only-at-entries
+    // spec: vm.machine.reify-only-in-twin
     #[test]
-    fn a_frame_goes_back_only_into_the_twin_it_left() {
+    fn a_poll_takes_its_reified_frame_back() {
         let Polled {
-            answer, statistics, ..
-        } = run_polling(2_000, Some(replace_the_twin));
-        assert_eq!(answer, 2_000 * 2_001);
+            answer,
+            statistics,
+            scavenges,
+            ..
+        } = run_polling_with(
+            (AN_ALLOCATING_LOOP_PAST_A_BLOCK, 5050),
+            20_000,
+            None,
+            (|_| {}, |_| {}),
+        );
+        assert_eq!(answer, 10_000 * 20_001);
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.invalidated_twins >= 1, "{statistics:?}");
-        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
-        assert!(
-            statistics.optimized_switches_into_twins >= 2,
-            "{statistics:?}"
-        );
+        assert!(scavenges >= 2, "{scavenges} scavenges");
+        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
+        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
     }
 
     /// Frees every optimized copy there is.
@@ -5613,19 +5591,20 @@ mod polls {
 
     /// The one frame a collection's exit does not arm for, since it waits
     /// at its poll, is armed for once it cannot go back in there, which is
-    /// the run's one arming.
+    /// the run's one arming. Its copy makes a block over it, so that the exit
+    /// leaves it as the copy takes it.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn a_frame_its_poll_does_not_take_back_is_armed_for() {
         let Polled {
             answer, statistics, ..
         } = run_polling_with(
-            (AN_ALLOCATING_INLINED_LOOP, 10100),
+            (AN_ALLOCATING_LOOP_PAST_A_BLOCK, 5050),
             2_000,
             Some(install_the_copy_again_once),
             (|_| {}, spend_a_plain_budget),
         );
-        assert_eq!(answer, 2_000 * 2_001);
+        assert_eq!(answer, 1_000 * 2_001);
         if a_stress_mode_is_on() {
             return;
         }
@@ -6406,9 +6385,9 @@ mod leftover_armings {
     }
 }
 
-/// `run` makes a block every turn, which reifies its frame, through a
-/// loop long enough for hundreds of its budgets to run out once its copy
-/// is installed.
+/// `run` makes a block every turn, which reifies its frame and which its copy
+/// eliminates, through a loop long enough for hundreds of its budgets to run
+/// out once its copy is installed.
 const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
     class Subject = Object new () (
       public run = (
@@ -6427,14 +6406,13 @@ const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
     ) : ()
 "};
 
-/// A reified frame whose copy's optimized twin was refused for good --
-/// the test's refusal standing for a twin the zone could never hold -- is
-/// sent to the interpreter to switch once, compiling the twin it is
-/// refused, and never again: every later run-out of its budget waits the
-/// plain wait in its baseline twin (`jit::reified_beyond_its_copy`).
+/// A reified frame whose copy tests for no frame's object is sent to the
+/// interpreter to switch once at most, and never again: every later run-out of
+/// its budget waits the plain wait in its baseline twin
+/// (`jit::reified_beyond_its_copy`).
 // spec: vm.machine.switch-into-optimized-code
 #[test]
-fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
+fn a_reified_frame_whose_copy_makes_no_block_is_not_sent_again() {
     let module = ns_syntax::parse(A_LOOP_MAKING_A_BLOCK).expect("parse");
     let resolved = crate::resolve(
         module,
@@ -6451,7 +6429,6 @@ fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
     }
     interpreter.set_jit_enabled(true);
     interpreter.set_optimization_budget(5_000);
-    interpreter.enter(|mutator| mutator.jit.refuse_optimized_twins = true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -6479,7 +6456,10 @@ fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
         statistics.optimized_bodies > before.optimized_bodies,
         "the copy is installed: {statistics:?}"
     );
-    assert_eq!(statistics.optimized_twins, before.optimized_twins);
+    assert_eq!(
+        statistics.optimized_switches_reified,
+        before.optimized_switches_reified
+    );
     assert!(exits < 10, "not sent at every run-out: {exits} exits");
 }
 
@@ -6569,467 +6549,49 @@ fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
     }
 }
 
-/// `twice:`'s `+` saw a `Vec` -- `warm` sends it one -- and a `Float`,
-/// which `accumulate:` computes every turn and keeps across a send of a
-/// nested class's accessor, which no copy inlines: the copy's repair keeps
-/// the `Float64` across the send and folds the inlined `+` to its `Float`
-/// arm, dropping `Vec>>+`, while the optimized twin, never repaired, reads
-/// `sum` from its frame word after the send and keeps the type-case
-/// whole, inlining `Vec>>+`. `run` makes a block over `index` before the
-/// loop, which reifies its frame, so that the frame runs in the twin, and
-/// answers the number of turns.
+/// `run` keeps a block that names `count`, made for a `keeper` that is no
+/// Boolean, so that the block reads and writes it by reference, and then
+/// loops.
 #[cfg(debug_assertions)]
-const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
+const A_LOOP_PAST_A_KEPT_BLOCK: &str = indoc! {"
     class Subject = Object new (
-      |
-        kept
-      |
+      | keeper = Keeper new. |
     ) (
-      class Counter = Object new () ()
-
-      class Vec = Object new () (
-        public + other = (
-          | result ::= 40. |
-          ^result + 1.
+      class Keeper = Object new (
+        | kept ::= nil. |
+      ) (
+        public ifTrue: block = (
+          kept:: block.
+          ^nil
         )
       )
-
-      twice: value = (
-        ^value + value.
-      )
-
-      accumulate: start = (
-        |
-          sum ::= start * 1.0.
-          index ::= 1.
-          total ::= 0.0.
-        |
-        kept:: [index].
-        [index <= 100000] whileTrue: [
-          sum:: start * 1.0.
-          Counter.
-          total:: self twice: sum.
-          index:: index + 1.
-        ].
-        ^index - 1.
-      )
-
-      public warm = (
-        ^self twice: Vec new.
-      )
-
       public run = (
-        ^self accumulate: 0.5.
+        |
+          count ::= 1.
+          index ::= 0.
+        |
+        keeper ifTrue: [count:: count + 1].
+        [index < 100000] whileTrue: [index:: index + 1].
+        ^index
       )
     ) : ()
 "};
-
-/// The installed copy of `accumulate:` and its optimized twin, by their
-/// indices in `bodies`, after `run`; `None` where either is missing.
-#[cfg(debug_assertions)]
-fn copy_and_twin(
-    mutator: &Mutator<'_>,
-    accumulate: &crate::bytecode::CompiledCode,
-) -> Option<(u32, u32)> {
-    let rows: Vec<u32> = accumulate
-        .jit
-        .copies
-        .borrow()
-        .iter()
-        .map(|row| row.body)
-        .collect();
-    rows.into_iter().find_map(|copy| {
-        let twin = mutator.jit.entrant_body(copy)?.optimized_twin?;
-        mutator.jit.entrant_body(twin).map(|_| (copy, twin))
-    })
-}
-
-/// The optimized twin of `accumulate:`'s copy relies on what it laid out
-/// and its copy did not: its own dependencies name `Vec>>+`'s code id,
-/// which it inlined in the arm its copy's repair folded away, and `Vec`'s
-/// guard, which that arm tests, neither of which its copy's name, and
-/// the dependency index lists it under that guard as a twin. A full
-/// collection keeps it and the code id, which still names `Vec>>+`. What
-/// a breakpoint's patch of `Vec>>+` frees (`free_for_patch`) is the twin
-/// alone, its copy staying without a twin, and the next run's switch
-/// compiles a fresh one.
-#[cfg(debug_assertions)]
-// spec: vm.machine.stale-copies-freed
-// spec: vm.machine.code-ids-kept-with-code
-// spec: vm.machine.reify-only-in-twin
-#[test]
-fn a_twin_relies_on_the_arm_only_it_inlined() {
-    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES).expect("parse");
-    let resolved = crate::resolve(
-        module,
-        AN_ARM_ONLY_THE_TWIN_INLINES.into(),
-        SourceOrigin::File("test.ns".into()),
-    )
-    .unwrap_or_else(|_| panic!("the module resolves"));
-    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    #[cfg(debug_assertions)]
-    {
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-    }
-    interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimization_budget(5_000);
-    let class = interpreter.load_module(&resolved);
-    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    let send = |interpreter: &mut Interpreter, selector: &str| {
-        expect_ok(
-            interpreter.send(&instance, Symbol::intern(selector), &[]),
-            selector,
-        )
-    };
-    send(&mut interpreter, "warm");
-    let answer = send(&mut interpreter, "run");
-    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
-        crate::ValueKind::SmallInteger(integer) => integer,
-        _ => panic!("run: expected a small integer"),
-    });
-    assert_eq!(answer, 100_000);
-    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
-        name.to_str()
-            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
-            && !value.is_empty()
-            && value != "0"
-    });
-    if a_stress_mode_is_on {
-        return;
-    }
-    let accumulate = interpreter.enter(|mutator| {
-        crate::interpreter::method_code(
-            mutator,
-            &class,
-            MethodSide::Instance,
-            Symbol::intern("accumulate:"),
-        )
-        .expect("the method")
-    });
-    let (installation, vec_plus) = interpreter.enter(|mutator| {
-        let (copy, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
-        let (copy, twin) = (
-            &mutator.jit.bodies[copy as usize],
-            &mutator.jit.bodies[twin as usize],
-        );
-        let only_the_twin: Vec<CodeId> = twin
-            .dependencies
-            .code_ids
-            .iter()
-            .filter(|code_id| !copy.dependencies.code_ids.contains(code_id))
-            .copied()
-            .collect();
-        assert!(
-            copy.dependencies
-                .code_ids
-                .iter()
-                .all(|code_id| twin.dependencies.code_ids.contains(code_id)),
-            "the twin relies on every body its copy does"
-        );
-        // `Vec>>+`, the one body the twin's arm inlined.
-        let [vec_plus] = only_the_twin[..] else {
-            panic!("one body only the twin relies on: {only_the_twin:?}");
-        };
-        let metadata = twin.metadata.as_ref().expect("the twin inlines");
-        let inlined = metadata
-            .scopes
-            .iter()
-            .flatten()
-            .find(|scope| {
-                mutator
-                    .heap
-                    .code(vec_plus)
-                    .is_some_and(|code| std::rc::Rc::ptr_eq(&code, &scope.code))
-            })
-            .expect("the scope of the body only the twin relies on");
-        assert_eq!(
-            inlined.method.as_ref().map(|method| method.selector),
-            Some(Symbol::intern("+"))
-        );
-        let vec_guards: Vec<_> = twin
-            .dependencies
-            .applications
-            .iter()
-            .filter(|guard| !copy.dependencies.applications.contains(guard))
-            .copied()
-            .collect();
-        assert!(!vec_guards.is_empty(), "the twin relies on Vec's guard");
-        let guards: std::collections::HashSet<_, crate::hash::IdentityBuildHasher> =
-            vec_guards.iter().copied().collect();
-        let dependents = mutator.jit.copies_depending_on(&guards);
-        assert!(dependents.copies.is_empty(), "no copy relies on Vec");
-        assert_eq!(dependents.twins, vec![twin.installation]);
-        (twin.installation, std::rc::Rc::clone(&inlined.code))
-    });
-    // A full collection, no activation running `Vec>>+`, keeps the twin
-    // and the code id it names `Vec>>+` by.
-    interpreter.collect_now();
-    interpreter.enter(|mutator| {
-        let (_, twin) = copy_and_twin(mutator, &accumulate).expect("the twin stays");
-        let twin = &mutator.jit.bodies[twin as usize];
-        assert_eq!(twin.installation, installation);
-        assert!(
-            twin.dependencies.code_ids.iter().any(|code_id| mutator
-                .heap
-                .code(*code_id)
-                .is_some_and(|code| std::rc::Rc::ptr_eq(&code, &vec_plus))),
-            "the twin's code id still names `Vec>>+`"
-        );
-    });
-    // A patch of `Vec>>+` frees the twin alone.
-    let before = interpreter.jit_statistics();
-    interpreter.enter(|mutator| {
-        crate::jit::free_for_patch(mutator, &vec_plus);
-        mutator.reclaim_unlinked();
-        let copy = accumulate
-            .jit
-            .copies
-            .borrow()
-            .iter()
-            .map(|row| row.body)
-            .find(|copy| mutator.jit.entrant_body(*copy).is_some())
-            .expect("the copy stays");
-        assert_eq!(mutator.jit.bodies[copy as usize].optimized_twin, None);
-    });
-    let freed = interpreter.jit_statistics();
-    assert_eq!(freed.invalidated_twins - before.invalidated_twins, 1);
-    assert_eq!(freed.invalidated_copies, before.invalidated_copies);
-    // The next run's reified frame switches into a fresh twin.
-    let answer = send(&mut interpreter, "run");
-    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
-        crate::ValueKind::SmallInteger(integer) => integer,
-        _ => panic!("run: expected a small integer"),
-    });
-    assert_eq!(answer, 100_000);
-    let after = interpreter.jit_statistics();
-    assert_eq!(
-        after.optimized_twins - freed.optimized_twins,
-        1,
-        "{after:?}"
-    );
-    assert!(after.optimized_switches_into_twins > freed.optimized_switches_into_twins);
-}
-
-/// `AN_ARM_ONLY_THE_TWIN_INLINES` made with the platform, so that it can
-/// edit `Vec>>+` (`edit`, which makes it answer 42), and with a way into
-/// `accumulate:` that makes no block (`runUnreified`), whose frame runs
-/// the copy, so that the copy is compiled before any twin.
-#[cfg(debug_assertions)]
-const AN_ARM_ONLY_THE_TWIN_INLINES_EDITED: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
-      |
-        ClassMirror = platform mirrors ClassMirror.
-        kept
-      |
-    ) (
-      class Counter = Object new () ()
-
-      public class Vec = Object new () (
-        public + other = (
-          | result ::= 40. |
-          ^result + 1.
-        )
-      )
-
-      twice: value = (
-        ^value + value.
-      )
-
-      accumulate: start reifying: reifying = (
-        |
-          sum ::= start * 1.0.
-          index ::= 1.
-          total ::= 0.0.
-        |
-        reifying ifTrue: [kept:: [index]].
-        [index <= 100000] whileTrue: [
-          sum:: start * 1.0.
-          Counter.
-          total:: self twice: sum.
-          index:: index + 1.
-        ].
-        ^index - 1.
-      )
-
-      public warm = (
-        ^self twice: Vec new.
-      )
-
-      public run = (
-        ^self accumulate: 0.5 reifying: true.
-      )
-
-      public runUnreified = (
-        ^self accumulate: 0.5 reifying: false.
-      )
-
-      public edit = (
-        | builder |
-        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
-        builder instanceSide methods
-          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
-        builder install.
-        ^0.
-      )
-    ) : ()
-"};
-
-/// An optimized twin first compiled after an edit of a method it inlines
-/// inlines the edited method: its tree is taken at its switch, from the
-/// methods as they are then, never from what its copy saw at its own
-/// compile. `accumulate:reifying:`'s copy is compiled, by an unreified
-/// frame, while `twice:`'s `+` has seen a `Vec` -- its plan inlining
-/// `Vec>>+` in the arm its repair folds away --, `Vec>>+` is edited, the
-/// site sees a `Vec` again, and only then does a reified frame switch,
-/// compiling the twin: its `+` scope is the edited body, and its
-/// dependencies name the edited body's code id, not the replaced one's.
-#[cfg(debug_assertions)]
-// spec: vm.machine.reify-only-in-twin
-// spec: vm.machine.stale-copies-freed
-#[test]
-fn a_twin_first_compiled_after_an_edit_inlines_the_edited_method() {
-    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES_EDITED).expect("parse");
-    let resolved = crate::resolve(
-        module,
-        AN_ARM_ONLY_THE_TWIN_INLINES_EDITED.into(),
-        SourceOrigin::File("test.ns".into()),
-    )
-    .unwrap_or_else(|_| panic!("the module resolves"));
-    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
-    interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimization_budget(5_000);
-    let class = interpreter.load_module(&resolved);
-    let platform = interpreter.platform();
-    let instance = expect_ok(
-        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
-        "usingPlatform:",
-    );
-    let send = |interpreter: &mut Interpreter, selector: &str| {
-        expect_ok(
-            interpreter.send(&instance, Symbol::intern(selector), &[]),
-            selector,
-        )
-    };
-    let integer = |interpreter: &mut Interpreter, answer: &Root| {
-        interpreter.enter(|mutator| match mutator.fetch(answer).kind() {
-            crate::ValueKind::SmallInteger(integer) => integer,
-            _ => panic!("expected a small integer"),
-        })
-    };
-    let answer = send(&mut interpreter, "warm");
-    assert_eq!(integer(&mut interpreter, &answer), 41);
-    let answer = send(&mut interpreter, "runUnreified");
-    assert_eq!(integer(&mut interpreter, &answer), 100_000);
-    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
-        name.to_str()
-            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
-            && !value.is_empty()
-            && value != "0"
-    });
-    if a_stress_mode_is_on {
-        return;
-    }
-    let vec_class = send(&mut interpreter, "Vec");
-    let vec_plus = |interpreter: &mut Interpreter| {
-        interpreter.enter(|mutator| {
-            crate::interpreter::method_code(
-                mutator,
-                &vec_class,
-                MethodSide::Instance,
-                Symbol::intern("+"),
-            )
-            .expect("Vec>>+")
-        })
-    };
-    let replaced = vec_plus(&mut interpreter);
-    let accumulate = interpreter.enter(|mutator| {
-        crate::interpreter::method_code(
-            mutator,
-            &class,
-            MethodSide::Instance,
-            Symbol::intern("accumulate:reifying:"),
-        )
-        .expect("the method")
-    });
-    // The copy is compiled, and no twin yet.
-    interpreter.enter(|mutator| {
-        let copies: Vec<u32> = accumulate
-            .jit
-            .copies
-            .borrow()
-            .iter()
-            .map(|row| row.body)
-            .filter(|copy| mutator.jit.entrant_body(*copy).is_some())
-            .collect();
-        assert!(!copies.is_empty(), "the copy is compiled");
-        assert!(
-            copies
-                .iter()
-                .all(|copy| mutator.jit.bodies[*copy as usize].optimized_twin.is_none()),
-            "no twin is compiled before the edit"
-        );
-    });
-    send(&mut interpreter, "edit");
-    let edited = vec_plus(&mut interpreter);
-    assert!(!std::rc::Rc::ptr_eq(&edited, &replaced));
-    let answer = send(&mut interpreter, "warm");
-    assert_eq!(integer(&mut interpreter, &answer), 42);
-    let answer = send(&mut interpreter, "run");
-    assert_eq!(integer(&mut interpreter, &answer), 100_000);
-    interpreter.enter(|mutator| {
-        let (_, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
-        let twin = &mutator.jit.bodies[twin as usize];
-        let metadata = twin.metadata.as_ref().expect("the twin inlines");
-        let plus_scopes: Vec<_> = metadata
-            .scopes
-            .iter()
-            .flatten()
-            .filter(|scope| {
-                scope.method.as_ref().map(|method| method.selector) == Some(Symbol::intern("+"))
-            })
-            .collect();
-        assert!(!plus_scopes.is_empty(), "the twin inlines `Vec>>+`");
-        for scope in plus_scopes {
-            assert!(
-                std::rc::Rc::ptr_eq(&scope.code, &edited),
-                "the twin inlines the edited `Vec>>+`"
-            );
-        }
-        let names = |code: &std::rc::Rc<crate::bytecode::CompiledCode>| {
-            twin.dependencies.code_ids.iter().any(|code_id| {
-                mutator
-                    .heap
-                    .code(*code_id)
-                    .is_some_and(|named| std::rc::Rc::ptr_eq(&named, code))
-            })
-        };
-        assert!(names(&edited), "the twin relies on the edited body");
-        assert!(!names(&replaced), "the twin relies on no replaced body");
-    });
-}
 
 /// Whether a reified frame's copy can ever take it, which decides whether
-/// its run-out is sent to the interpreter to switch, reads the polls of
-/// the code the switch would enter: the optimized twin's once it is
-/// compiled, since its plan is its own. A twin none of whose polls takes
-/// a frame of its own scope leaves the copy unable to take a reified
-/// frame, whatever the copy's own polls take.
+/// its run-out is sent to the interpreter to switch, is what the switch
+/// itself asks of the copy: that its code tests for a frame's object, that it
+/// shares the registers with a marked frame's block, and that a poll of its
+/// own scope takes frames.
 #[cfg(debug_assertions)]
 // spec: vm.machine.switch-into-optimized-code
-// spec: vm.machine.reify-only-in-twin
 #[test]
-fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
-    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES).expect("parse");
+fn a_reified_frame_waits_where_its_copy_takes_none() {
+    use crate::jit::{InstalledBody, JitState};
+
+    let module = ns_syntax::parse(A_LOOP_PAST_A_KEPT_BLOCK).expect("parse");
     let resolved = crate::resolve(
         module,
-        AN_ARM_ONLY_THE_TWIN_INLINES.into(),
+        A_LOOP_PAST_A_KEPT_BLOCK.into(),
         SourceOrigin::File("test.ns".into()),
     )
     .unwrap_or_else(|_| panic!("the module resolves"));
@@ -7042,12 +6604,10 @@ fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
     interpreter.set_optimization_budget(5_000);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    for selector in ["warm", "run"] {
-        expect_ok(
-            interpreter.send(&instance, Symbol::intern(selector), &[]),
-            selector,
-        );
-    }
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
     let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
         name.to_str()
             .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
@@ -7058,40 +6618,35 @@ fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
         return;
     }
     interpreter.enter(|mutator| {
-        let accumulate = crate::interpreter::method_code(
+        let run = crate::interpreter::method_code(
             mutator,
             &class,
             MethodSide::Instance,
-            Symbol::intern("accumulate:"),
+            Symbol::intern("run"),
         )
         .expect("the method");
-        let (copy, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
-        let own_scope_alone = |polls: &[crate::jit::optimizing::emit::PollEntry]| {
-            polls
-                .iter()
-                .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
+        let rows: Vec<u32> = run.jit.copies.borrow().iter().map(|row| row.body).collect();
+        let copy = rows
+            .into_iter()
+            .find(|copy| mutator.jit.entrant_body(*copy).is_some())
+            .expect("a copy");
+        let takes = |body: &InstalledBody| {
+            [false, true].map(|marked| JitState::takes_reified_frames(body, marked))
         };
-        assert!(
-            mutator
-                .jit
-                .takes_reified_frames(&mutator.jit.bodies[copy as usize])
-        );
-        // The twin's polls refuse every frame, as where each holds a block
-        // its compile eliminated; the copy's own still take frames.
-        for poll in &mut mutator.jit.bodies[twin as usize].polls {
+        let copy = &mut mutator.jit.bodies[copy as usize];
+        assert_eq!(takes(copy), [true, true]);
+        copy.takes_kept_blocks = false;
+        assert_eq!(takes(copy), [true, false], "a marked frame's block");
+        copy.takes_kept_blocks = true;
+        copy.reifies = false;
+        assert_eq!(takes(copy), [false, false], "no test for an object");
+        copy.reifies = true;
+        for poll in &mut copy.polls {
             let mut facts = (*poll.facts).clone();
             facts.refused = true;
             poll.facts = std::rc::Rc::new(facts);
         }
-        let copy = &mutator.jit.bodies[copy as usize];
-        assert!(
-            own_scope_alone(&copy.polls),
-            "the copy's own polls take frames"
-        );
-        assert!(
-            !mutator.jit.takes_reified_frames(copy),
-            "the twin's polls decide"
-        );
+        assert_eq!(takes(copy), [false, false], "no poll takes a frame");
     });
 }
 
@@ -7105,23 +6660,22 @@ mod trapped_frames {
     use crate::{JitStatistics, Value};
 
     /// Loops that hand `weight`'s send `odd` from their 31st turn on --
-    /// `own:odd:` to `until`, `blocks:odd:` from a turn its frame has its
-    /// optimized twin at, `scoped:odd:` in the loop of a body its copy
-    /// inlines, of `long` turns once -- and `usual` before, each compiled
-    /// for `usual` alone, so that the first `odd` traps and a second pass
-    /// over the site in the same copy retires it. `late:odd:` makes a block
-    /// at the turn `reifiedAt`. `loop:with:…` runs `call` at its 41st turn
-    /// and allocates past its loop, where a collection throws its frame out
-    /// with nothing of the loop left; `Second`'s `allocate:` is a loop small
-    /// enough to be inlined, which runs its own budget out there. The
-    /// `weight` of `exiting` ends at `doesNotUnderstand:`, an exit each time,
-    /// and a `Leaving`'s last leaves the loop by a non-local return from the
-    /// frame that called it. `driving:`'s copy inlines `held:with:`, which
-    /// has one of its own too, and both inline `spin:at:`. `drivingHeld:`
-    /// has a collection throw the driving frame out and then calls
-    /// `held:with:`, which traps on `ArmingSteps`, has an activation of its
-    /// own body arm its row at turn 5, and spins the budget of `spin:at:`
-    /// out at turn 7.
+    /// `own:odd:` to `until`, `blocks:odd:`, whose copy makes the block it
+    /// keeps, late, `scoped:odd:` in the loop of a body its copy inlines, of
+    /// `long` turns once -- and `usual` before, each compiled for `usual`
+    /// alone, so that the first `odd` traps and a second pass over the site in
+    /// the same copy retires it. `late:odd:` makes a block at the turn
+    /// `reifiedAt`. `loop:with:…` runs `call` at its 41st turn and allocates
+    /// past its loop, where a collection throws its frame out with nothing of
+    /// the loop left; `Second`'s `allocate:` is a loop small enough to be
+    /// inlined, which runs its own budget out there. The `weight` of `exiting`
+    /// ends at `doesNotUnderstand:`, an exit each time, and a `Leaving`'s last
+    /// leaves the loop by a non-local return from the frame that called it.
+    /// `driving:`'s copy inlines `held:with:`, which has one of its own too,
+    /// and both inline `spin:at:`. `drivingHeld:` has a collection throw the
+    /// driving frame out and then calls `held:with:`, which traps on
+    /// `ArmingSteps`, has an activation of its own body arm its row at turn 5,
+    /// and spins the budget of `spin:at:` out at turn 7.
     const LOOPS: &str = indoc! {"
         class Subject = Object new (
           |
@@ -7707,10 +7261,10 @@ mod trapped_frames {
     }
 
     /// A frame reified in the turn it trapped in, on its way to its
-    /// backward jump, has no optimized twin compiled while it is held out.
+    /// backward jump, is held out of its copy as it was.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_trapped_frame_reified_since_has_no_twin_compiled() {
+    fn a_trapped_frame_reified_since_stays_out() {
         let mut subject = Subject::warmed("late:", PLAIN_BUDGET);
         subject.set("reifying");
         let done = subject.run("lateOdd:", 200);
@@ -7718,25 +7272,24 @@ mod trapped_frames {
             return;
         }
         assert_eq!(done.counts(), [1, 0, 0]);
-        assert_eq!(done.after.optimized_twins, done.before.optimized_twins);
+        assert_eq!(
+            done.after.optimized_switches,
+            done.before.optimized_switches
+        );
     }
 
-    /// A reified frame that switched into its copy's optimized twin and
-    /// trapped there is held out of the twin as any other is of its copy.
+    /// A frame reified in its copy, by the block the copy makes, and trapped
+    /// there is held out of it as any other is.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_trap_in_an_optimized_twin_keeps_its_frame_out() {
+    fn a_trap_keeps_a_reified_frame_out() {
         let mut subject = Subject::warmed("blocks:", 20_000);
         subject.run("blocks:", 20_200);
         let done = subject.run("blocksOdd:", 20_200);
         if a_stress_mode_is_on() {
             return;
         }
-        assert_eq!(done.counts(), [1, 0, 1]);
-        assert_eq!(
-            done.after.optimized_switches_into_twins,
-            done.before.optimized_switches_into_twins + 1
-        );
+        assert_eq!(done.counts(), [1, 0, 0]);
     }
 
     /// A caller a trap threw out with the frame that trapped is held out of
@@ -8207,7 +7760,7 @@ fn a_copy_without_a_point_notes_the_block_it_eliminated() {
 /// outlives it, or sends `collected`, at whose return a full collection
 /// finds every frame of the run as an exit left it; or, where it may, ends
 /// by a `return` out of a block a callee evaluates. A block made before the
-/// loop reifies the frame, which then enters the copy's twin.
+/// loop reifies the frame, which its copy takes with its object.
 /// `blockOfClause` and its neighbours answer the block the last body of the
 /// kind made.
 const EVERY_KIND_OF_BODY: &str = indoc! {"
@@ -8358,8 +7911,8 @@ const EVERY_KIND_OF_BODY: &str = indoc! {"
     }
 "};
 
-/// A copy's role, whether it is a twin, and how often its code filled a
-/// header word.
+/// A copy's role, whether its code makes its frame's object, and how often
+/// it filled a header word.
 type FillCount = (String, bool, &'static std::sync::atomic::AtomicU64);
 
 thread_local! {
@@ -8368,14 +7921,15 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The count a copy of `role`, a twin where `twin` says, keeps of the words
-/// it fills. Its code counts by address, so it lives as long as the process.
+/// The count a copy of `role`, whose code makes its frame's object where
+/// `reifies` says, keeps of the words it fills. Its code counts by address, so
+/// it lives as long as the process.
 pub(crate) fn count_of_fills(
     role: crate::jit::baseline::BodyRole,
-    twin: bool,
+    reifies: bool,
 ) -> &'static std::sync::atomic::AtomicU64 {
     let count: &'static std::sync::atomic::AtomicU64 = Box::leak(Box::default());
-    FILLS.with_borrow_mut(|fills| fills.push((format!("{role:?}"), twin, count)));
+    FILLS.with_borrow_mut(|fills| fills.push((format!("{role:?}"), reifies, count)));
     count
 }
 
@@ -8436,12 +7990,12 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
         .take()
         .into_iter()
         .filter(|(_, _, count)| count.load(std::sync::atomic::Ordering::Relaxed) > 0)
-        .map(|(role, twin, _)| (role, twin))
+        .map(|(role, reifies, _)| (role, reifies))
         .collect();
     if a_stress_mode_is_on() {
         return;
     }
-    let copied_as = |role: &str, twin| filled.contains(&(role.to_owned(), twin));
+    let copied_as = |role: &str, reifies| filled.contains(&(role.to_owned(), reifies));
     assert!(
         ["Initializer", "EnteredOnly"]
             .into_iter()

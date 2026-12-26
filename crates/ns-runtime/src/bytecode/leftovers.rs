@@ -1264,6 +1264,38 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
     found
 }
 
+/// The registers of a frame running `code` that any block it makes names by
+/// reference, itself or through a block inside it: in code that goes on past
+/// the block's creation, memory the block may read and write at any
+/// activation. The ranges of every `MakeClosure` are counted at their two
+/// ends, so that finding them costs what `named_by_blocks` does and one walk
+/// over the registers, however many blocks name one.
+#[cfg(ns_jit)]
+pub(crate) fn named_by_any_block(code: &CompiledCode) -> SortedRanges {
+    let named = named_by_blocks(code, &code.instructions());
+    let mut opened_or_closed = vec![0_i64; usize::from(u16::MAX) + 1];
+    let mut end = 0;
+    for range in named.all() {
+        opened_or_closed[usize::from(range.start)] += 1;
+        opened_or_closed[usize::from(range.end)] -= 1;
+        end = end.max(range.end);
+    }
+    let mut ranges = Vec::new();
+    let (mut open, mut start) = (0_i64, None);
+    for register in 0..=end {
+        open += opened_or_closed[usize::from(register)];
+        match start {
+            None if open > 0 => start = Some(register),
+            Some(first) if open == 0 => {
+                ranges.push(first..register);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    SortedRanges::from_ranges(ranges)
+}
+
 /// `ranges`, written out once for all that share them.
 fn kept(ranges: impl IntoIterator<Item = Range<u16>>) -> Rc<[Range<u16>]> {
     let ranges: Rc<[Range<u16>]> = ranges

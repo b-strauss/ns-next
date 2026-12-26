@@ -167,7 +167,6 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         eliminated_blocks: after.eliminated_blocks - before.eliminated_blocks,
         materialized_blocks: after.materialized_blocks - before.materialized_blocks,
         optimized_bodies_resumed: after.optimized_bodies_resumed - before.optimized_bodies_resumed,
-        optimized_twin_requests: after.optimized_twin_requests - before.optimized_twin_requests,
         customized_copies: after.customized_copies - before.customized_copies,
         dispatched_calls: after.dispatched_calls - before.dispatched_calls,
         forced_exits: after.forced_exits - before.forced_exits,
@@ -177,7 +176,6 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
-        invalidated_twins: after.invalidated_twins - before.invalidated_twins,
         budget_exits: after.budget_exits - before.budget_exits,
         recompilees_above: after.recompilees_above - before.recompilees_above,
         poll_reentries: after.poll_reentries - before.poll_reentries,
@@ -186,9 +184,8 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_switches: after.optimized_switches - before.optimized_switches,
         optimized_switches_folding: after.optimized_switches_folding
             - before.optimized_switches_folding,
-        optimized_switches_into_twins: after.optimized_switches_into_twins
-            - before.optimized_switches_into_twins,
-        optimized_twins: after.optimized_twins - before.optimized_twins,
+        optimized_switches_reified: after.optimized_switches_reified
+            - before.optimized_switches_reified,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
         switch_back_armings: after.switch_back_armings - before.switch_back_armings,
@@ -1205,7 +1202,7 @@ ns_runtime::for_each_lowering! {
 /// in its own frame, `through:` in that of `loop:`, which its copy
 /// inlines, and `keeping:` in a frame married by a block it made and
 /// keeps: its first 3,000 turns allocate nothing, which is where its
-/// budget runs out and it switches into its copy's twin.
+/// budget runs out and it switches into its copy.
 #[cfg(debug_assertions)]
 const A_LOOP_OVER_AN_ALLOCATING_LOOP: &str = indoc! {"
     class Subject = Object new (
@@ -1371,16 +1368,16 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same for a reified frame, which switches back into its copy's
-    /// optimized twin.
+    /// The same for a reified frame, which switches back into its copy,
+    /// whose code makes a block over it.
     #[cfg(debug_assertions)]
     // spec: vm.machine.switch-into-optimized-code
-    fn a_reified_caller_goes_back_into_the_twin(lowering) {
+    fn a_reified_caller_goes_back_into_its_copy(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "keeping:", (2_000, 500), 20_000);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
             assert!(
-                statistics.optimized_switches_into_twins >= scavenges - 2,
+                statistics.optimized_switches_reified >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
         }
@@ -1914,11 +1911,26 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `run`, sent once, whose loop makes a block a turn and calls it: its
-/// frame is reified at the first turn, so that no copy can take it in
-/// while it lives.
-const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
-    class Subject = Object new () (
+/// `keeping`, sent once, whose loop makes a block a turn, stores it and calls
+/// it: its frame is reified at the first turn, long before its copy is
+/// compiled, which makes the block over it. `run`'s block goes nowhere, so
+/// that its copy eliminates it and has no use for a frame's object.
+const LOOPS_MAKING_A_BLOCK: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
+      public keeping = (
+        |
+          sum ::= 0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          kept:: [sum:: sum + index].
+          kept value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
       public run = (
         |
           sum ::= 0.
@@ -1937,19 +1949,35 @@ const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A frame reified by the block its loop makes every turn switches,
-    /// once `run`'s copy is installed, into the copy's optimized twin,
-    /// compiled for it -- whose `MakeClosure` makes the closure over the
-    /// frame and whose return divorces it -- and answers the
+    /// once `keeping`'s copy is installed, into the copy, whose `MakeClosure`
+    /// makes the closure over the frame's object, made in the interpreter,
+    /// and whose return ends it, and answers the
     /// interpreter's sum, refused nothing.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.reify-only-in-twin
-    fn a_loop_making_a_block_switches_into_the_optimized_twin(lowering) {
-        let (answers, statistics, _) = run_optimizing(A_LOOP_MAKING_A_BLOCK, lowering, 1);
+    fn a_reified_loop_enters_the_copy_itself(lowering) {
+        let (answers, statistics) = send_optimizing(LOOPS_MAKING_A_BLOCK, lowering, &["keeping"]);
         assert_eq!(answers, vec![100_000 * 100_001 / 2]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_twins, 1, "{statistics:?}");
-            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+            assert!(statistics.budget_exits <= 2, "{statistics:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A frame reified by a block its copy eliminates stays in its body's
+    /// baseline twin, refused the switch once: the copy's returns would not
+    /// end the frame's object, and the frame is not sent to be refused at
+    /// every run-out of its budget.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_reified_loop_whose_copy_makes_no_block_stays_in_baseline_code(lowering) {
+        let (answers, statistics) = send_optimizing(LOOPS_MAKING_A_BLOCK, lowering, &["run"]);
+        assert_eq!(answers, vec![100_000 * 100_001 / 2]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 1, "{statistics:?}");
             assert!(statistics.budget_exits <= 2, "{statistics:?}");
         }
     }
@@ -1958,7 +1986,7 @@ ns_runtime::for_each_lowering! {
 /// `run` makes a block every turn, which reifies its frame, and hands
 /// `check:with:` another, which its copy eliminates and which the copy's
 /// poll at the loop's head holds: no poll of the copy takes a frame, so
-/// that neither the copy nor its optimized twin can ever take `run`'s.
+/// that the copy can never take `run`'s.
 const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
     class Subject = Object new () (
       check: value with: block = (
@@ -2190,7 +2218,7 @@ ns_runtime::for_each_lowering! {
 /// reads through the other: the blocks reach `sum` wherever the frame
 /// keeps it -- its registers by reference, under the reference lowering,
 /// which the frame's divorce keeps for the frame object -- before the
-/// switch into the optimized twin, after it, and after the return.
+/// switch into the copy, after it, and after the return.
 const BLOCKS_OVER_A_SWITCHED_FRAME: &str = indoc! {"
     class Subject = Object new (
       |
@@ -2240,31 +2268,487 @@ fn send_optimizing(
 }
 
 ns_runtime::for_each_lowering! {
-    /// Blocks made before the switch write and read the frame's variables
-    /// after the frame switched into its copy's optimized twin, and after
-    /// its return divorced it, as the interpreter's would.
+    /// Blocks made before the switch write and read the frame's variables after
+    /// the frame switched into its copy, and after its return divorced it, as
+    /// the interpreter's would.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.reify-only-in-twin
-    fn blocks_made_before_the_switch_see_the_twin_s_frame(lowering) {
+    fn blocks_made_before_the_switch_see_the_copy_s_frame(lowering) {
         let (answers, statistics) =
             send_optimizing(BLOCKS_OVER_A_SWITCHED_FRAME, lowering, &["run", "afterwards"]);
         let sum = 100_000 * 100_001 / 2;
         assert_eq!(answers, vec![sum, sum + 1000]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches_reified, 1, "{statistics:?}");
         }
     }
 }
 
-/// `run` loops with a block that returns from it non-locally, made every
-/// turn, which reifies its frame: `check:ifFound:` runs the block at
-/// 99,999, whose `^` returns from `run`'s frame in the optimized twin;
-/// `around` is the home of a block `inner`'s loop runs at 99,999, whose
-/// `^` passes `inner`'s frame in the twin.
-const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
-    class Subject = Object new () (
+/// `add:to:`, called in `run`'s loop, makes two blocks past index 9000, long
+/// after its copy was compiled, and `keep:and:or:` stores both. `add:to:` is
+/// too large to be inlined into `run`'s copy, which would leave the making to
+/// the interpreter. `warmed` makes them once, and `both` runs the last two.
+const TWO_BLOCKS_PAST_THE_COPY: &str = indoc! {"
+    class Subject = Object new (
+      |
+        public first
+        public second
+      |
+    ) (
+      keep: one and: other or: sum = (
+        first:: one.
+        second:: other.
+        ^sum
+      )
+      add: index to: total = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        ^padding + (self
+          keep: (index > 9000 ifTrue: [[total]] ifFalse: [nil])
+          and: (index > 9000 ifTrue: [[index]] ifFalse: [nil])
+          or: total + index)
+      )
+      public warmed = (
+        ^self add: 9001 to: 0
+      )
+      public both = (
+        ^first value + second value
+      )
+      public run = (
+        |
+          total ::= 0.
+          index ::= 1.
+        |
+        [index <= 10000] whileTrue: [
+          total:: self add: index to: total.
+          index:: index + 1.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code makes the frame object its first block names and hands
+    /// the second the same one, without the baseline body's twin: no
+    /// activation of `add:to:` in machine code made a block before its copy
+    /// was compiled, so that one would be compiled now.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.activation.reify-once
+    fn two_blocks_of_an_optimized_method_share_one_home(lowering) {
+        let (mut interpreter, class) = load_spending_with(TWO_BLOCKS_PAST_THE_COPY, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // A first entry, interpreted, so that the copy expects the blocks
+        // though no machine code of the body's has made one.
+        interpreter.set_jit_stress(false);
+        assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 9_001);
+        interpreter.set_jit_stress(true);
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), 50_005_000);
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_some_optimized(&statistics, lowering);
+            assert_eq!(statistics.compiled_twins, 0, "{statistics:?}");
+        }
+        let blocks = ["first", "second"].map(|selector| {
+            expect_ok(
+                interpreter.send(&subject, Symbol::intern(selector), &[]),
+                selector,
+            )
+        });
+        interpreter.enter(|mutator| {
+            let homes = blocks.each_ref().map(|block| {
+                let heap = mutator.heap();
+                let closure = mutator.fetch(block).as_object().expect("a closure");
+                let mut frame = heap.closure_captured_frame(closure).expect("a captured frame");
+                while let Some(home) = heap.frame_home(frame) {
+                    frame = home;
+                }
+                frame
+            });
+            assert!(homes[0].same(homes[1]), "the blocks of one activation name one home");
+        });
+        assert_eq!(send_unary(&mut interpreter, &subject, "both"), 50_005_000);
+    }
+}
+
+/// `find:`, called in `run`'s loop, makes a block that returns from it past
+/// index 9000 and hands it on: `keep:` stores it and runs it while `find:`
+/// runs. Both are too large to be inlined, as a method's block that ends an
+/// inlined scope, or passes one, is returned from by the interpreter.
+/// `afterwards` runs the last one once `find:` has returned, and `warmed` makes
+/// and runs one.
+const A_BLOCK_THAT_RETURNS_FROM_OPTIMIZED_CODE: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
+      keep: block = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        kept:: block.
+        ^block isNil ifTrue: [padding] ifFalse: [block value]
+      )
+      find: index = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        ^(self keep: (index > 9000 ifTrue: [[^index * 2]] ifFalse: [nil])) + index + padding
+      )
+      public warmed = (
+        ^self find: 9001
+      )
+      public run = (
+        |
+          total ::= 0.
+          index ::= 1.
+        |
+        [index <= 10000] whileTrue: [
+          total:: total + (self find: index).
+          index:: index + 1.
+        ].
+        ^total
+      )
+      public afterwards = (
+        ^kept value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The `^` of a block optimized code made returns from the activation
+    /// that made it while it runs, ending the object the block names, so
+    /// that the same block answers `cannotReturn:` once the method is gone.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.cut-pops-as-returns-pop
+    // spec: runtime.unwind
+    fn a_block_returns_from_its_optimized_method_while_it_runs(lowering) {
+        let source = A_BLOCK_THAT_RETURNS_FROM_OPTIMIZED_CODE;
+        let (mut interpreter, class) = load_spending_with(source, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // A first entry, interpreted, so that the copy expects the blocks
+        // though no machine code of the body's has made one.
+        interpreter.set_jit_stress(false);
+        assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 18_002);
+        interpreter.set_jit_stress(true);
+        let before = interpreter.jit_statistics();
+        let twice_past_nine_thousand: i64 = (9_001..=10_000).sum();
+        assert_eq!(
+            send_unary(&mut interpreter, &subject, "run"),
+            10_000 * 10_001 / 2 + twice_past_nine_thousand
+        );
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_some_optimized(&statistics, lowering);
+            assert_eq!(statistics.compiled_twins, 0, "{statistics:?}");
+            assert!(statistics.cuts >= 900, "{statistics:?}");
+        }
+        match interpreter.send(&subject, Symbol::intern("afterwards"), &[]) {
+            Err(HostSignal::Error(error)) => {
+                assert!(error.message.contains("cannotReturn"), "{}", error.message);
+            }
+            Ok(_) => panic!("a block returned from a method that had ended"),
+            Err(HostSignal::Return) => panic!("a non-local return escaped"),
+        }
+    }
+}
+
+/// `keeping`, no Boolean, keeps the closure a conditional on it makes, which
+/// reads and writes its method's variable by reference, and runs it at each
+/// `value`: in the loop of the method, which reads and writes the variable
+/// too, and once the method has returned. What the variable holds differs:
+/// `tagged:` a `SmallInteger`; `raw:` a `Float` the loop computes; `cased:`
+/// what `twice:` sends `+` to, a `Float` until the block writes a `Vec` at
+/// some turns; `checked:` a `Float` until the block writes a
+/// `SmallInteger`. `beside:` computes a `Float` no block names, beside one
+/// a block does.
+const A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeping = Keeping new.
+        vec = Vec new.
+      |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      class Vec = Object new () (
+        public + other = (
+          ^41
+        )
+      )
+      twice: value = (
+        ^value + value
+      )
+      tagged: limit = (
+        |
+          shared ::= 0.
+          sum ::= 0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [index < limit] whileTrue: [
+          shared:: shared + index.
+          keeping value.
+          sum:: sum + shared.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      raw: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.0.
+          shared asInteger
+        ].
+        [index < limit] whileTrue: [
+          shared:: shared + 1.0.
+          keeping value.
+          sum:: sum + shared.
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      cased: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          index \\\\ 7 = 3 ifTrue: [shared:: vec].
+          index
+        ].
+        [index < limit] whileTrue: [
+          shared:: 1.5 * 2.0.
+          keeping value.
+          sum:: sum + (self twice: shared).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      checked: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          index \\\\ 7 = 3 ifTrue: [shared:: index].
+          index
+        ].
+        [index < limit] whileTrue: [
+          shared:: 1.5 * 2.0.
+          keeping value.
+          sum:: sum + (shared * 2.0).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      beside: limit = (
+        |
+          shared ::= 0.
+          alone ::= 0.5.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [index < limit] whileTrue: [
+          alone:: alone + 1.0.
+          keeping value.
+          alone:: alone * 1.0.
+          index:: index + 1.
+        ].
+        ^alone asInteger + shared
+      )
+      public tagged = (
+        ^(self tagged: 20000) + keeping value + keeping value
+      )
+      public raw = (
+        ^(self raw: 20000) + keeping value + keeping value
+      )
+      public cased = (
+        ^(self cased: 20000) + keeping value + keeping value
+      )
+      public checked = (
+        ^(self checked: 20000) + keeping value + keeping value
+      )
+      public beside = (
+        ^(self beside: 20000) + keeping value + keeping value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A kept fallback block and the method whose variable it names see each
+    /// other's writes while the method runs in optimized code, whatever the
+    /// copy would otherwise have kept of the variable across the block's run,
+    /// and the block goes on with the variable once the method has returned.
+    // spec: vm.machine.fallback-closure-as-interpreter
+    // spec: vm.machine.reify-only-in-twin
+    fn a_kept_fallback_block_and_its_method_share_a_variable(lowering) {
+        let source = A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE;
+        for selector in ["tagged", "raw", "cased", "checked", "beside"] {
+            let (mut interpreter, class) = load_with(source, lowering);
+            interpreter.set_jit_enabled(false);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let interpreted = send_unary(&mut interpreter, &subject, selector);
+            let (answers, statistics) = send_optimizing(source, lowering, &[selector, selector]);
+            assert_eq!(answers, [interpreted, interpreted], "{selector}");
+            if pins_the_tiers(lowering) {
+                assert!(
+                    statistics.optimized_switches_reified >= 1,
+                    "{selector}: {statistics:?}"
+                );
+            }
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A frame that made a block naming its registers before its copy was
+    /// compiled, so that it is marked and has its object, goes on in the
+    /// copy from its loop on.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_marked_frame_enters_the_copy_at_its_loop(lowering) {
+        let source = A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE;
+        let (_, statistics) = send_optimizing(source, lowering, &["tagged"]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+        }
+    }
+}
+
+/// `ending:`, called in `run`'s loop, keeps a fallback block that names
+/// `shared`, writes `shared`, and returns by the `^` of a block its copy
+/// inlines, before anything but the copy's own registers has the last value
+/// written; `run` then runs the kept block on what the return left. `ending:`
+/// is too large to be inlined into `run`'s copy.
+const A_RETURN_FROM_AN_INLINED_BLOCK_PAST_A_KEPT_ONE: &str = indoc! {"
+    class Subject = Object new (
+      | keeping = Keeping new. |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      apply: action with: value = (
+        ^action value: value
+      )
+      ending: limit = (
+        |
+          shared ::= 0.
+          index ::= 0.
+          padding ::= 0.
+        |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [true] whileTrue: [
+          index:: index + 1.
+          shared:: shared + index.
+          self apply: [:each | each >= limit ifTrue: [^each]] with: index.
+        ].
+        ^padding
+      )
+      public run = (
+        |
+          sum ::= 0.
+          turn ::= 0.
+        |
+        [turn < 4000] whileTrue: [
+          sum:: sum + (self ending: 10) + keeping value + keeping value.
+          turn:: turn + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The `^` of a block a copy inlined returns from a frame whose
+    /// variables a kept block names with every one of them as the code last
+    /// wrote it, so that the block goes on with those values.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.fallback-closure-as-interpreter
+    fn a_return_from_an_inlined_block_leaves_a_kept_block_its_variable(lowering) {
+        let source = A_RETURN_FROM_AN_INLINED_BLOCK_PAST_A_KEPT_ONE;
+        let (mut interpreter, class) = load_spending_with(source, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // The kept block answers 55 + 3, then 58 + 3, after `ending:` 10.
+        let expected = 4_000 * (10 + 58 + 61);
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_eq!(
+                (statistics.compiled_twins, statistics.materialized_blocks),
+                (0, 0),
+                "the copy makes, runs and returns: {statistics:?}"
+            );
+            assert!(statistics.optimized_exits < 100, "{statistics:?}");
+        }
+    }
+}
+
+/// `run` loops with a block that returns from it non-locally, made every turn,
+/// which reifies its frame: `check:ifFound:`, too large to be inlined, stores
+/// the block and runs it at 99,999, whose `^` returns from `run`'s frame in its
+/// copy; `around` is the home of a block `inner`'s loop runs at 99,999, whose
+/// `^` passes `inner`'s frame in the copy.
+const A_NON_LOCAL_RETURN_THROUGH_A_REIFIED_COPY: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
       check: value ifFound: block = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        kept:: block.
         value = 99999 ifTrue: [block value: value].
+        ^padding
       )
       public run = (
         | index ::= 1. |
@@ -2275,10 +2759,7 @@ const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
         ^0.
       )
       inner: block = (
-        |
-          index ::= 1.
-          kept
-        |
+        | index ::= 1. |
         [index <= 100000] whileTrue: [
           kept:: [index].
           self check: index ifFound: block.
@@ -2294,17 +2775,17 @@ const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A non-local return whose home is a frame in its copy's optimized
-    /// twin returns from it, divorcing it, and one that passes a frame in
-    /// the twin pops it on the way, as the interpreter's unwinder would.
+    /// A non-local return whose home is a reified frame in its copy
+    /// returns from it, divorcing it, and one that passes such a frame
+    /// pops it on the way, as the interpreter's unwinder would.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.cut-pops-as-returns-pop
-    fn a_non_local_return_goes_through_the_twin(lowering) {
+    fn a_non_local_return_goes_through_a_reified_copy(lowering) {
         let (answers, statistics) =
-            send_optimizing(A_NON_LOCAL_RETURN_THROUGH_THE_TWIN, lowering, &["run", "around"]);
+            send_optimizing(A_NON_LOCAL_RETURN_THROUGH_A_REIFIED_COPY, lowering, &["run", "around"]);
         assert_eq!(answers, vec![99_999 * 2, 99_999 * 3]);
         if pins_the_tiers(lowering) {
-            assert!(statistics.optimized_switches_into_twins >= 2, "{statistics:?}");
+            assert!(statistics.optimized_switches_reified >= 2, "{statistics:?}");
         }
     }
 }
@@ -2314,11 +2795,9 @@ ns_runtime::for_each_lowering! {
 /// so that the frame retains its registers, and that runs again once the
 /// frame is gone, on what its divorce copied. `short:then:`'s frame moves
 /// into its body's baseline twin at the closure, `long:then:`'s from its
-/// loop on into its copy's optimized twin; each then returns, or is passed
+/// loop on into its copy; each then returns, or is passed
 /// by the `^` of the block it is handed. `longHome:`'s is itself the home
-/// of such a `^`: a frame in an optimized twin is always the one the run
-/// loop entered machine code at, which a cut ends at and never passes, the
-/// interpreter's unwinder passing `long:then:`'s.
+/// of such a `^`.
 const A_FRAME_THAT_RETAINS_ITS_REGISTERS: &str = indoc! {"
     class Subject = Object new (
       |
@@ -2438,18 +2917,17 @@ const A_FRAME_THAT_RETAINS_ITS_REGISTERS: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A frame that retains its registers is divorced with them copied out
-    /// wherever machine code pops it -- at its return from its body's
-    /// baseline twin and from its copy's optimized twin, where a cut passes
-    /// it in the one and where a cut ends at it in the other -- so that the
-    /// closure that kept it goes on with the variables as the interpreter's
-    /// does. The optimized lowering's half is the one that finds a missing
-    /// divorce: the reference lowering's holds the answers alone, and stayed
-    /// green with each of the divorces left out.
+    /// wherever machine code pops it -- at its return from its body's baseline
+    /// twin and from its copy, where a cut passes it and where a cut ends at it
+    /// -- so that the closure that kept it goes on with the variables as the
+    /// interpreter's does. The optimized lowering's half is the one that finds
+    /// a missing divorce: the reference lowering's holds the answers alone, and
+    /// stayed green with each of the divorces left out.
     // spec: vm.machine.cut-pops-as-returns-pop
     // spec: vm.machine.fallback-closure-as-interpreter
     // spec: vm.machine.reify-only-in-twin
     fn a_frame_that_retains_its_registers_leaves_them_to_its_closure(lowering) {
-        for (selector, in_the_optimized_twin, cut) in [
+        for (selector, in_the_copy, cut) in [
             ("shortReturns", false, false),
             ("shortCuts", false, true),
             ("longReturns", true, false),
@@ -2461,7 +2939,7 @@ ns_runtime::for_each_lowering! {
             interpreter.set_jit_enabled(false);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
             let interpreted = send_unary(&mut interpreter, &subject, selector);
-            let (answers, statistics) = if in_the_optimized_twin {
+            let (answers, statistics) = if in_the_copy {
                 send_optimizing(source, lowering, &[selector])
             } else {
                 let (mut interpreter, class) = load_with(source, lowering);
@@ -2474,10 +2952,10 @@ ns_runtime::for_each_lowering! {
             };
             assert_eq!(answers, [interpreted], "{selector}");
             if pins_the_tiers(lowering) {
-                let twins = statistics.optimized_switches_into_twins;
-                assert_eq!(twins > 0, in_the_optimized_twin, "{selector}: {statistics:?}");
+                let reified = statistics.optimized_switches_reified;
+                assert_eq!(reified > 0, in_the_copy, "{selector}: {statistics:?}");
                 assert_eq!(statistics.cuts > 0, cut, "{selector}: {statistics:?}");
-                if !in_the_optimized_twin {
+                if !in_the_copy {
                     assert_eq!(
                         statistics.exits, statistics.safepoint_exits,
                         "{selector}: {statistics:?}"
@@ -2494,7 +2972,7 @@ ns_runtime::for_each_lowering! {
 /// leaves to the interpreter, the exit materializing the inlined scope's
 /// frame above `run`'s, which goes on in its body's baseline twin until
 /// it switches again.
-const AN_EXIT_FROM_THE_TWIN: &str = indoc! {"
+const AN_EXIT_FROM_A_REIFIED_COPY: &str = indoc! {"
     class Subject = Object new (
       |
         kept
@@ -2521,220 +2999,19 @@ const AN_EXIT_FROM_THE_TWIN: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An exit from an inlined scope of the optimized twin materializes
-    /// the scope's frame above the twin's reified one, which keeps the
+    /// An exit from an inlined scope of a copy whose frame is reified
+    /// materializes the scope's frame above that, which keeps the
     /// program counter its inlined send stored, and the run goes on to the
     /// interpreter's answer.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.exit-writes-every-scope
-    fn an_exit_from_the_twin_materializes(lowering) {
-        let (answers, statistics) = send_optimizing(AN_EXIT_FROM_THE_TWIN, lowering, &["run"]);
+    fn an_exit_from_a_reified_copy_materializes(lowering) {
+        let (answers, statistics) = send_optimizing(AN_EXIT_FROM_A_REIFIED_COPY, lowering, &["run"]);
         assert_eq!(answers, vec![100_000 * 100_001 / 2 + 50_000]);
         if pins_the_tiers(lowering) {
-            // The frame switches into the twin again after the exit.
-            assert!(statistics.optimized_switches_into_twins >= 1, "{statistics:?}");
+            // The frame switches into the copy again after the exit.
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
             assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
-        }
-    }
-}
-
-/// `twice:`'s `+` sees a `Float` at every turn of `accumulate:reifying:`'s
-/// loop but the last, which hands it the `Vec` in `vec`. `runUnreified`
-/// makes no block, so that its frame runs in the copy, which is compiled
-/// mid-loop, before the `+` saw a `Vec`, and no optimized twin is
-/// compiled; `run` makes a block before the loop, which reifies its
-/// frame, so that once the copy is installed the frame switches into the
-/// copy's optimized twin, compiled then from a tree of its own, whose
-/// `+` saw the `Vec` and which inlines `Vec>>+` in a type-case arm its
-/// copy does not have. Each answers 41, and 42 once `edit` gives
-/// `Vec>>+` another body.
-const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
-      |
-        ClassMirror = platform mirrors ClassMirror.
-        vec
-        kept
-      |
-    ) (
-      class Vec = Object new () (
-        public + other = (
-          | result ::= 40. |
-          ^result + 1.
-        )
-      )
-
-      twice: value = (
-        ^value + value.
-      )
-
-      accumulate: start reifying: reifying = (
-        |
-          sum ::= 0.0.
-          index ::= 1.
-          total ::= 0.0.
-        |
-        reifying ifTrue: [kept:: [index]].
-        [index <= 100000] whileTrue: [
-          sum:: start * 1.0.
-          total:: self twice: (index = 100000 ifTrue: [vec] ifFalse: [sum]).
-          index:: index + 1.
-        ].
-        ^total.
-      )
-
-      public run = (
-        vec:: Vec new.
-        ^self accumulate: 0.5 reifying: true.
-      )
-
-      public runUnreified = (
-        vec:: Vec new.
-        ^self accumulate: 0.5 reifying: false.
-      )
-
-      public edit = (
-        | builder |
-        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
-        builder instanceSide methods
-          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
-        builder install.
-        ^0.
-      )
-    ) : ()
-"};
-
-/// A step `twin_steps` takes: a unary send to the subject, or a full
-/// collection between runs.
-enum TwinStep {
-    Send(&'static str),
-    // Only a debug build collects between runs (`collect_now`).
-    #[cfg(debug_assertions)]
-    Collect,
-}
-
-/// `AN_ARM_ONLY_THE_TWIN_INLINES` under `lowering`, as `send_optimizing`
-/// runs its programs, its subject made with the platform, taking `steps`
-/// in order: answers each send's answer, and what the JIT did in each
-/// step. Also whether the copies are pinned and `accumulate:reifying:`
-/// has its one copy after the last step.
-fn twin_steps(lowering: Lowering, steps: &[TwinStep]) -> (Vec<i64>, Vec<JitStatistics>, bool) {
-    let (mut interpreter, class) = load_spending_with(AN_ARM_ONLY_THE_TWIN_INLINES, lowering);
-    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
-    interpreter.set_jit_counting(true);
-    let subject = subject_using_platform(&mut interpreter, &class);
-    let mut answers = Vec::new();
-    let mut statistics = Vec::new();
-    for step in steps {
-        let before = interpreter.jit_statistics();
-        match step {
-            TwinStep::Send(selector) => {
-                answers.push(send_unary(&mut interpreter, &subject, selector));
-            }
-            #[cfg(debug_assertions)]
-            TwinStep::Collect => interpreter.collect_now(),
-        }
-        statistics.push(since(interpreter.jit_statistics(), before));
-    }
-    let copy_stays = interpreter.jit_customized_copies(
-        &class,
-        MethodSide::Instance,
-        Symbol::intern("accumulate:reifying:"),
-    ) == 1;
-    (answers, statistics, copy_stays)
-}
-
-ns_runtime::for_each_lowering! {
-    /// An edit of a method only the optimized twin inlined frees the twin
-    /// alone, its copy staying, and the next switch of a reified frame
-    /// compiles a fresh twin from a tree of its own, which runs the edited
-    /// method: `run` answers 42 after the edit.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.reify-only-in-twin
-    fn an_edit_of_what_only_the_twin_inlined_frees_the_twin_alone(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("run"),
-                TwinStep::Send("edit"),
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 41, 0, 42]);
-        if pins_the_tiers(lowering) {
-            let (first, edited, second) = (&statistics[1], &statistics[2], &statistics[3]);
-            assert_eq!(first.optimized_twins, 1, "{first:?}");
-            assert!(first.optimized_switches_into_twins >= 1, "{first:?}");
-            assert_eq!(edited.invalidated_twins, 1, "{edited:?}");
-            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
-            assert!(copy_stays, "the copy stays");
-            assert_eq!(second.optimized_twins, 1, "{second:?}");
-            assert!(second.optimized_switches_into_twins >= 1, "{second:?}");
-        }
-    }
-}
-
-ns_runtime::for_each_lowering! {
-    /// An edit before the optimized twin's first compile: the twin
-    /// compiled at the first switch after it, the copy kept, the program
-    /// runs the edited method under either lowering, and `run` answers 42.
-    /// The answer alone cannot tell a stale twin from a fresh one -- a
-    /// stale arm's guard names the application the edit rebuilt and
-    /// misses -- so that the twin inlines the edited body, never the
-    /// replaced one, is held by `jit::inlining_tests`'
-    /// `a_twin_first_compiled_after_an_edit_inlines_the_edited_method`.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.reify-only-in-twin
-    fn a_twin_compiled_after_an_edit_runs_the_edited_method(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("edit"),
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 0, 42]);
-        if pins_the_tiers(lowering) {
-            let (unreified, edited, reified) = (&statistics[0], &statistics[1], &statistics[2]);
-            assert_eq!(unreified.optimized_twins, 0, "{unreified:?}");
-            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
-            assert!(copy_stays, "the copy stays");
-            assert_eq!(reified.optimized_twins, 1, "{reified:?}");
-            assert!(reified.optimized_switches_into_twins >= 1, "{reified:?}");
-        }
-    }
-}
-
-ns_runtime::for_each_lowering! {
-    /// A full collection keeps named the code ids the optimized twin
-    /// inlined and its copy did not, `Vec>>+`'s among them, which no
-    /// activation runs -- a debug build's collection checks that every
-    /// live copy's and twin's inlined ids still name their bodies
-    /// (`verify_inlined_code_ids`) -- frees neither, and `run` answers 41
-    /// again after it.
-    #[cfg(debug_assertions)]
-    // spec: vm.machine.code-ids-kept-with-code
-    // spec: vm.heap.id-reclaimed-only-when-unnamed
-    fn a_full_collection_keeps_what_only_the_twin_inlined(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("run"),
-                TwinStep::Collect,
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 41, 41]);
-        if pins_the_tiers(lowering) {
-            let (first, collected) = (&statistics[1], &statistics[2]);
-            assert_eq!(first.optimized_twins, 1, "{first:?}");
-            assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
-            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
-            assert_eq!(collected.freed_bodies, 0, "{collected:?}");
-            assert!(copy_stays, "the copy stays");
         }
     }
 }
@@ -5467,22 +5744,17 @@ ns_runtime::for_each_lowering! {
     /// `add:to:`'s optimized code makes its block, which `evaluate:or:`
     /// keeps and so lets escape -- its send ran before the copy was
     /// compiled, with `nil`, the block a branch made only past index
-    /// 9000 -- as its lean baseline
-    /// code does, by transferring its frame into the body's twin, which
-    /// makes the closure: its first transfer finds no twin and calls the
-    /// twin leaf, which compiles the baseline body's twin -- once, the
-    /// second run's transfers finding it -- and the answer is the
-    /// interpreter's.
+    /// 9000 -- and the answer is the interpreter's. Only a frame that left
+    /// the copy, which had never seen the branch taken, goes on in the
+    /// body's twin, compiled once.
     // spec: vm.machine.reify-only-in-twin
-    fn a_closure_made_in_optimized_code_transfers_into_the_twin(lowering) {
+    fn a_closure_first_made_past_the_copy_s_compile_answers_as_the_interpreter(lowering) {
         let (answers, statistics, last) = run_optimizing(CLOSURE_IN_A_HOT_LOOP, lowering, 2);
         assert_eq!(answers, vec![50_005_000; 2]);
         assert_some_optimized(&statistics, lowering);
-        assert!(statistics.compiled_twins >= 1);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_twin_requests, 1);
-            assert_eq!(last.optimized_twin_requests, 0);
-            assert_eq!(last.compiled_twins, 0, "the twin is compiled once");
+            assert_eq!(statistics.compiled_twins, 1, "{statistics:?}");
+            assert_eq!(last.compiled_twins, 0, "{last:?}");
         }
     }
 }
@@ -10593,7 +10865,14 @@ fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
     let (interpreted, _, _) =
         run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
     assert_eq!(compiled, interpreted);
-    assert!(statistics.materialized_blocks > 0, "{statistics:?}");
+    // The zone stress mode frees a copy no activation runs at every
+    // safepoint, and the frame that asks for the next one has been reified
+    // by then, by a block its baseline code made and the copy eliminates:
+    // such a copy tests for no frame object and lets the frame in nowhere,
+    // so that no exit finds a block to make.
+    if !the_zone_stress_mode_is_on() {
+        assert!(statistics.materialized_blocks > 0, "{statistics:?}");
+    }
 }
 
 /// A recursion whose base case returns from an inlined `ifTrue:`: under
@@ -12948,7 +13227,7 @@ ns_runtime::for_each_lowering! {
 /// eliminate it, which machine code's cut carries out, popping the frame
 /// as its home; and `byReturn` through the `^` of a block the copy
 /// eliminates, which returns from the frame.
-const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
+const SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY: &str = indoc! {"
     class Subject = Object new (
       |
         receiver = Derived new.
@@ -13131,7 +13410,7 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
     ) : ()
 "};
 
-/// `selector` sent to an instance of `SENDS_WITHOUT_A_TEST_IN_THE_TWIN`'s
+/// `selector` sent to an instance of `SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY`'s
 /// class as `send_optimizing` sends it, with the JIT on or off: the
 /// program counter the frame of the method that made the returned block
 /// recorded at its divorce, and what the JIT did.
@@ -13140,7 +13419,8 @@ fn divorced_program_counter(
     selector: &str,
     jit: bool,
 ) -> (usize, JitStatistics) {
-    let (mut interpreter, class) = load_spending_with(SENDS_WITHOUT_A_TEST_IN_THE_TWIN, lowering);
+    let (mut interpreter, class) =
+        load_spending_with(SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY, lowering);
     interpreter.set_jit_enabled(jit);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_counting(true);
@@ -13173,9 +13453,9 @@ fn divorced_program_counter(
 }
 
 ns_runtime::for_each_lowering! {
-    /// The optimized twin stores the program counter of each instruction
-    /// of its own at which the interpreter stores it, whatever step its
-    /// copy lowers the instruction by -- a send inlined without a test (a
+    /// A copy whose frame is reified stores the program counter of each
+    /// instruction of its own at which the interpreter stores it, whatever
+    /// step it lowers the instruction by -- a send inlined without a test (a
     /// `super` send, a private lexical send at depth 0, a `value:` of a
     /// block the copy eliminated, a public send to `self`), a send tested
     /// by a type-case, a getter
@@ -13184,7 +13464,7 @@ ns_runtime::for_each_lowering! {
     /// it is, records the one the interpreter's records.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.activation.divorce-on-pop
-    fn the_twin_stores_the_program_counter_of_every_instruction_the_interpreter_stores_at(lowering) {
+    fn a_reified_copy_stores_the_program_counter_of_every_instruction_the_interpreter_stores_at(lowering) {
         let mut differing = Vec::new();
         for selector in [
             "bySuper",
@@ -13200,8 +13480,8 @@ ns_runtime::for_each_lowering! {
             let (compiled, statistics) = divorced_program_counter(lowering, selector, true);
             if pins_the_tiers(lowering) {
                 assert!(
-                    statistics.optimized_switches_into_twins >= 1,
-                    "`{selector}` switches into the twin: {statistics:?}"
+                    statistics.optimized_switches_reified >= 1,
+                    "`{selector}` switches reified: {statistics:?}"
                 );
                 assert!(
                     selector != "byCut" || statistics.cuts >= 1,
@@ -13220,20 +13500,20 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The `^` of a block the copy eliminated, whose home is the frame in
-    /// the optimized twin, divorces the frame in machine code as the
-    /// twin's own return does -- a debug build refuses a frame machine
+    /// The `^` of a block the copy eliminated, whose home is the copy's
+    /// reified frame, divorces the frame in machine code as the
+    /// copy's own return does -- a debug build refuses a frame machine
     /// code returns from reified -- recording the program counter the
     /// interpreter's unwinder records.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.activation.divorce-on-pop
-    fn a_block_s_return_divorces_its_home_in_the_twin(lowering) {
+    fn a_block_s_return_divorces_its_home_in_a_reified_copy(lowering) {
         let (interpreted, _) = divorced_program_counter(lowering, "byReturn", false);
         let (compiled, statistics) = divorced_program_counter(lowering, "byReturn", true);
         if pins_the_tiers(lowering) {
             assert!(
-                statistics.optimized_switches_into_twins >= 1,
-                "`byReturn` switches into the twin: {statistics:?}"
+                statistics.optimized_switches_reified >= 1,
+                "`byReturn` switches reified: {statistics:?}"
             );
         }
         if !a_stress_mode_polls_out() {

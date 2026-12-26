@@ -131,8 +131,7 @@ pub(crate) enum OwedAfterExit {
 }
 
 /// A frame of optimized code a trap's exit left: the frame, and
-/// the installation of the copy it ran, an optimized twin's its copy's
-/// (`jit::mark_trapped_frames`).
+/// the installation of the copy it ran (`jit::mark_trapped_frames`).
 pub(crate) struct TrappedOut {
     pub(crate) frame: PhysicalFrame,
     pub(crate) installation: u64,
@@ -172,12 +171,7 @@ fn note_thrown_out(
 /// `note_thrown_out` for a trap.
 #[cold]
 fn note_trapped_out(mutator: &mut Mutator<'_>, installed: &Installed, frame: PhysicalFrame) {
-    let body = &mutator.jit.bodies[installed.index as usize];
-    let copy = match body.twin_of_copy {
-        Some(copy) => &mutator.jit.bodies[copy as usize],
-        None => body,
-    };
-    let installation = copy.installation;
+    let installation = mutator.jit.bodies[installed.index as usize].installation;
     mutator.jit.trapped_out.push(TrappedOut {
         frame,
         installation,

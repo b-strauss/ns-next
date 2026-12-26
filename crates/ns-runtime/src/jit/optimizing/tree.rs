@@ -1,13 +1,11 @@
-//! The optimizing compiler's input when it inlines: the snapshot of the
-//! body it compiles and, below it, what the caches recorded at each of its
-//! sends -- the receivers seen, in the cache's order, and the callee each
-//! reached, snapshotted in turn -- and a snapshot of every block literal
-//! of a snapshotted body (`docs/design/execution.md`, "Inlining",
-//! "The snapshot tree and the plan"). Taken at the run loop's safepoint, as
-//! the snapshot is -- or, for an optimized twin, at the backward jump of
-//! the reified frame that switches into it -- right before the compile,
-//! so that the inlining plan and the graph read nothing the interpreter
-//! can change.
+//! The optimizing compiler's input when it inlines: the snapshot of the body it
+//! compiles and, below it, what the caches recorded at each of its sends -- the
+//! receivers seen, in the cache's order, and the callee each reached,
+//! snapshotted in turn -- and a snapshot of every block literal of a
+//! snapshotted body (`docs/design/execution.md`, "Inlining", "The snapshot tree
+//! and the plan"). Taken at the run loop's safepoint, as the snapshot is, right
+//! before the compile, so that the inlining plan and the graph read nothing the
+//! interpreter can change.
 //!
 //! The tree is taken down to whatever the inlining plan under `limits`
 //! could take, and no further: a method callee heavier than the most its
@@ -32,6 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::builtins::primitive::Primitive;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CallSite, CompiledCode, HEADER_REGISTERS, Instruction};
 use crate::heap::{ApplicationIndex, CodeId, Heap};
 use crate::interpreter::inline_cache::{
@@ -41,6 +40,8 @@ use crate::interpreter::resolve::Chain;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, MixinMethod};
 
 use super::plan::{Limits, weight_with};
+#[cfg(any(test, ns_jit))]
+use super::snapshot::SnapshotInstruction;
 use super::snapshot::{Customization, RangesLeft, Snapshot};
 
 /// What a cache entry's guard says of the receivers it was filled for:
@@ -133,8 +134,24 @@ pub(crate) struct SnapshotTree {
     pub(crate) budgets: HashMap<CodeId, f64>,
     pub(crate) root_receiver: Option<ReceiverFacts>,
     pub(crate) root_entered: Option<ReceiverFacts>,
+    /// The registers of the root's frame a block the root makes anywhere
+    /// names by reference (`leftovers::named_by_any_block`): memory such a
+    /// block shares with the copy (`Graph::shared`).
+    pub(crate) root_named: SortedRanges,
     /// What the snapshots left of the ranges the compile may hold.
     pub(crate) left: RangesLeft,
+}
+
+/// The registers a snapshot made without its body's code says a block may
+/// name: every one, where it makes a block that names any.
+#[cfg(test)]
+pub(crate) fn named_of_snapshot(root: &Snapshot) -> SortedRanges {
+    let end = if root.instructions.iter().any(SnapshotInstruction::retains) {
+        u16::try_from(root.register_count()).expect("a hand-made body has few registers")
+    } else {
+        0
+    };
+    SortedRanges::from_ranges(std::iter::once(0..end).collect())
 }
 
 impl SnapshotTree {
@@ -143,6 +160,7 @@ impl SnapshotTree {
     #[cfg(test)]
     pub(crate) fn alone(root: Snapshot) -> SnapshotTree {
         SnapshotTree {
+            root_named: named_of_snapshot(&root),
             root,
             sites: HashMap::new(),
             blocks: HashMap::new(),
@@ -259,6 +277,14 @@ impl SnapshotTree {
     ) -> Option<SnapshotTree> {
         let root = Snapshot::take(code, heap, caches, feedback_base, customization, &mut left)?;
         let root_weight = cached_weight(caches, &root);
+        #[cfg(ns_jit)]
+        let root_named = if root.instructions.iter().any(SnapshotInstruction::retains) {
+            crate::bytecode::leftovers::named_by_any_block(code)
+        } else {
+            SortedRanges::default()
+        };
+        #[cfg(not(ns_jit))]
+        let root_named = SortedRanges::default();
         let root_receiver = customization
             .and_then(|customization| receiver_facts(heap, customization.key.receiver));
         let root_entered =
@@ -276,6 +302,7 @@ impl SnapshotTree {
                 budgets: HashMap::new(),
                 root_receiver,
                 root_entered,
+                root_named,
                 left,
             },
             work: BinaryHeap::new(),

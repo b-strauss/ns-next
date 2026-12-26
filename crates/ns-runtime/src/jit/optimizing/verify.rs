@@ -76,11 +76,15 @@ pub(crate) enum VerifyError {
     /// with the frame register at the scope's register 0, would read
     /// another frame word than the graph bound.
     OutOfScope { block: BlockId },
-    /// A frame node of `block` keeps `register` where it may not: the
-    /// graph is a twin's (`Graph::reifying`), the node may write the
-    /// register's frame word (`represent::keeps`), or the register is
-    /// bound to no `Float64` there.
+    /// A frame node of `block` keeps `register` where it may not: the node, or
+    /// a block that names the register, may write its frame word
+    /// (`represent::keeps`), or the register is bound to no `Float64` there.
     KeptAmiss { register: u16, block: BlockId },
+    /// The graph makes a block of the body's own scope and does not say so,
+    /// or says so and makes none (`Graph::reifying`, `Graph::retaining`):
+    /// its returns would leave an object married to a frame that is gone,
+    /// or test for one no code makes.
+    OwnBlocksAmiss,
     /// At the frame node at `position`, `register` is bound to a
     /// `Float64` its frame word does not hold, and the node does not keep
     /// it: the instruction would read, or leave behind, a word the value
@@ -293,7 +297,7 @@ pub(crate) fn kept_float(
 /// The values each frame node keeps, by block and node: the `Float64`s
 /// bound to the registers of its `kept` (`Node::Frame::kept`), each one
 /// the node keeps by the very rule the representations pass decided it by
-/// (`represent::keeps`), in a graph that is no twin's.
+/// (`represent::keeps`).
 type KeptValues = HashMap<(usize, usize), ValueSet>;
 
 /// The values each frame node keeps, each register of its `kept` bound to
@@ -348,12 +352,11 @@ fn check_kept(
                     let bound = bindings
                         .get(usize::from(*register))
                         .and_then(|binding| binding.value);
-                    let float =
-                        if graph.reifying || !super::represent::keeps(graph, node, *register) {
-                            None
-                        } else {
-                            kept_float(graph, &graph.blocks[index], position, *register, bound)
-                        };
+                    let float = if super::represent::keeps(graph, node, *register) {
+                        kept_float(graph, &graph.blocks[index], position, *register, bound)
+                    } else {
+                        None
+                    };
                     match float {
                         Some(value) => insert(&mut values, value),
                         None if stale => {}

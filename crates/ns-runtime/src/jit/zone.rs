@@ -332,50 +332,40 @@ impl JitState {
             .collect()
     }
 
-    /// Unlinks the body at `body` for `cause`: from now on nothing enters
-    /// it, while whatever a frame standing in it needs stays until it is
-    /// reclaimed (`reclaim`). With it goes what is entered only through it:
-    /// a lean body's twin and the optimized code beside it, a copy's
-    /// optimized twin. Whoever unlinks writes the cells and the machine
-    /// entry row that named it afresh, and then has the bodies no frame
-    /// stands in reclaimed, once for all it unlinked
-    /// (`Mutator::reclaim_unlinked`). A body unlinked already is left as it
-    /// is. Only between entries.
+    /// Unlinks the body at `body` for `cause`: from now on nothing enters it,
+    /// while whatever a frame standing in it needs stays until it is reclaimed
+    /// (`reclaim`). With it goes what is entered only through it: a lean body's
+    /// twin and the optimized code beside it. Whoever unlinks writes the cells
+    /// and the machine entry row that named it afresh, and then has the bodies
+    /// no frame stands in reclaimed, once for all it unlinked
+    /// (`Mutator::reclaim_unlinked`). A body unlinked already is left as it is.
+    /// Only between entries.
     ///
     /// Each body's unlinking is traced as its free, with its `cause` -- but
     /// a retired or invalidated copy's, which has none, since its
-    /// `deoptimize` event says why, and an optimized twin's that goes with
-    /// its copy, whose copy's event names the body and the key. An optimized
-    /// twin unlinked alone (`JitState::unlink_optimized_twins`) is traced
-    /// with its own cause.
+    /// `deoptimize` event says why.
     pub(super) fn unlink(&mut self, body: BodyIndex, cause: Option<FreeCause>) {
         // Read before the body is unlinked, after which its slot names no
         // copy beside it.
         let twin = self.bodies.get(body as usize).and_then(|body| body.twin);
         let optimized = self.optimized_copies_of(body);
         for each in std::iter::once(body).chain(twin).chain(optimized) {
-            if !self.unlink_one(each, cause) {
-                continue;
-            }
-            if let Some(twin) = self.bodies[each as usize].optimized_twin {
-                self.unlink_one(twin, None);
-            }
+            self.unlink_one(each, cause);
         }
     }
 
-    /// Unlinks the body at `index` alone, as `unlink` does each, answering
-    /// whether it was entrant.
-    fn unlink_one(&mut self, index: BodyIndex, cause: Option<FreeCause>) -> bool {
+    /// Unlinks the body at `index` alone, as `unlink` does each.
+    fn unlink_one(&mut self, index: BodyIndex, cause: Option<FreeCause>) {
         #[cfg(debug_assertions)]
         assert_eq!(
             self.entries_in_progress, 0,
             "internal: machine code is freed only between entries"
         );
         let Some(body) = self.bodies.get_mut(index as usize) else {
-            return false;
+            return;
         };
         if !body.is_entrant() {
-            return false;
+            return;
         }
         body.state = BodyState::NotEntrant;
         // Held as the frames that may stand in it need them, though the
@@ -390,7 +380,6 @@ impl JitState {
         {
             let tier = match body.tier {
                 Tier::Baseline => CodeTier::Baseline,
-                Tier::Optimized if body.twin_of_copy.is_some() => CodeTier::OptimizedTwin,
                 Tier::Optimized => CodeTier::Optimized,
             };
             // A body whose code died is named by none: no mixin holds it.
@@ -415,20 +404,9 @@ impl JitState {
                 }
             }
         }
-        #[cfg(ns_jit)]
-        {
-            body.twin_compile = None;
-        }
-        let twin_of_copy = body.twin_of_copy;
-        let transfers_elsewhere = body.baseline.is_some();
         let customized_beside = body.key.and(body.baseline);
         let own_block = body.dispatching.map(|dispatching| dispatching.rows);
         self.statistics.count_freed(body.lean.is_some());
-        // The twin its transfers name goes with its baseline body, which may
-        // be reclaimed while a frame still stands here.
-        if transfers_elsewhere {
-            self.write_transfer_words(index);
-        }
         // A dispatching row naming an unlinked copy would go on entering it.
         #[cfg(ns_jit)]
         if let Some(lean) = customized_beside {
@@ -444,32 +422,13 @@ impl JitState {
         }
         #[cfg(not(ns_jit))]
         let _ = (customized_beside, own_block);
-        // An optimized twin unlinked alone -- for what it relied on, which
-        // its copy may not have -- leaves its copy without one: the next
-        // switch of a reified frame compiles a fresh one. One that goes
-        // with its copy stays linked to it, to be reclaimed with it.
-        if let Some(copy) = twin_of_copy {
-            let copy_body = &mut self.bodies[copy as usize];
-            if copy_body.is_entrant() && copy_body.optimized_twin == Some(index) {
-                copy_body.optimized_twin = None;
-            }
-        }
-        true
     }
 
     /// The body that is reclaimed only with the one at `body`: a lean body
-    /// and its twin, whose code the lean body's transfer words name, and a
-    /// copy and the optimized twin it still names.
+    /// and its twin, whose code the lean body's transfer words name.
     fn reclaimed_with(&self, body: BodyIndex) -> Option<BodyIndex> {
         let installed = &self.bodies[body as usize];
-        let copy = installed
-            .twin_of_copy
-            .filter(|copy| self.bodies[*copy as usize].optimized_twin == Some(body));
-        installed
-            .twin
-            .or(installed.lean)
-            .or(installed.optimized_twin)
-            .or(copy)
+        installed.twin.or(installed.lean)
     }
 
     /// Reclaims the unlinked body at `body`, in which no frame stands, with
@@ -615,17 +574,8 @@ impl JitState {
     /// a twin, whether its lean body is, entrant, and still has it as its
     /// twin; for optimized code, whether its baseline body is, and its
     /// slot names it as the optimized code beside it -- its one copy, or
-    /// the copy its key's row names; for an optimized twin, whether its
-    /// copy is, entrant, and still has it as its twin.
+    /// the copy its key's row names.
     fn still_named(&self, index: usize) -> bool {
-        if let Some(copy) = self.bodies[index].twin_of_copy {
-            let copy_body = &self.bodies[copy as usize];
-            return copy_body.is_entrant()
-                && copy_body
-                    .optimized_twin
-                    .is_some_and(|twin| twin as usize == index)
-                && self.still_named(copy as usize);
-        }
         if let Some(baseline) = self.bodies[index].baseline {
             return self
                 .optimized_copies_of(baseline)
@@ -1146,7 +1096,8 @@ impl JitState {
     /// back, as a twin's lean body is and does, and every transfer word of a
     /// lean body not reclaimed names its `MakeClosure`'s code in the twin, or
     /// is 0 for a body without one; an entrant copy's baseline body is
-    /// entrant, and an unlinked copy's transfer words are 0.
+    /// entrant, and a copy, which makes its blocks itself, has neither a
+    /// twin nor a transfer word.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_pairs(&self) {
         let Some(zone) = self.zone.as_ref() else {
@@ -1165,20 +1116,19 @@ impl JitState {
                 );
                 continue;
             }
-            // Optimized code transfers into its baseline body's twin.
-            let owner = match body.baseline {
-                Some(baseline) if body.is_entrant() => {
-                    let owner = &self.bodies[baseline as usize];
-                    assert!(
-                        owner.is_entrant() && body.twin.is_none(),
-                        "internal: live optimized code's baseline body is freed, or it has a twin"
-                    );
-                    owner
-                }
-                _ => body,
-            };
-            let twin = owner.twin.map(|twin| &self.bodies[twin as usize]);
-            if let Some(twin) = twin.filter(|_| body.baseline.is_none()) {
+            if let Some(baseline) = body.baseline {
+                assert!(
+                    body.twin.is_none() && body.twin_transfers.is_empty(),
+                    "internal: optimized code has a twin or transfers into one"
+                );
+                assert!(
+                    !body.is_entrant() || self.bodies[baseline as usize].is_entrant(),
+                    "internal: live optimized code's baseline body is freed"
+                );
+                continue;
+            }
+            let twin = body.twin.map(|twin| &self.bodies[twin as usize]);
+            if let Some(twin) = twin {
                 assert!(
                     twin.state == body.state
                         && twin.lean.is_some_and(|lean| lean as usize == index),
@@ -1206,41 +1156,6 @@ impl JitState {
                     u64::from_le_bytes(word),
                     expected,
                     "internal: a transfer word does not name its twin's code"
-                );
-            }
-        }
-        self.verify_optimized_twins();
-    }
-
-    /// A debug build's check that the copies and their optimized twins
-    /// are paired: an entrant optimized twin names an entrant copy that
-    /// names it back, and a copy not reclaimed names no twin in another
-    /// state than its own, nor one that names another copy. A twin freed alone
-    /// without its copy's link cleared would never be compiled again, and one
-    /// left live past its copy would be entered by no switch yet keep what it
-    /// inlined named.
-    #[cfg(debug_assertions)]
-    pub(crate) fn verify_optimized_twins(&self) {
-        for (index, body) in self.bodies.iter().enumerate() {
-            if body.is_reclaimed() {
-                continue;
-            }
-            if let Some(copy) = body.twin_of_copy.filter(|_| body.is_entrant()) {
-                let copy = &self.bodies[copy as usize];
-                assert!(
-                    copy.is_entrant()
-                        && copy
-                            .optimized_twin
-                            .is_some_and(|twin| twin as usize == index),
-                    "internal: a live optimized twin names a freed copy, or one that names another twin"
-                );
-            }
-            if let Some(twin) = body.optimized_twin {
-                let twin = &self.bodies[twin as usize];
-                assert!(
-                    twin.state == body.state
-                        && twin.twin_of_copy.is_some_and(|copy| copy as usize == index),
-                    "internal: a live copy names a freed optimized twin, or one of another copy"
                 );
             }
         }
@@ -1495,9 +1410,7 @@ impl JitState {
             // one copy or in its key's row; an unlinked body's names whatever
             // took its place, or nothing.
             let code = body.code.upgrade().filter(|_| body.is_entrant());
-            if body.twin_of_copy.is_some() {
-                // An optimized twin is named by its copy alone.
-            } else if let Some(code) = code.as_ref().filter(|_| body.baseline.is_some()) {
+            if let Some(code) = code.as_ref().filter(|_| body.baseline.is_some()) {
                 let named = match body.key {
                     Some(key) => code.jit.copy_row(key).map(|row| row.body),
                     None => Some(code.jit.optimized.get()),
@@ -1542,8 +1455,7 @@ impl JitState {
         self.returns = returns;
         // The pairs renumbered: a twin survives exactly when its lean body
         // does, since the two are reclaimed together. An unlinked copy may
-        // outlast its baseline body, and an optimized twin unlinked alone
-        // its copy, each then naming none.
+        // outlast its baseline body, then naming none.
         let renumber = |old: Option<u32>| {
             old.and_then(|index| renumbered.get(index as usize).copied().flatten())
                 .map(|(index, _)| index)
@@ -1552,8 +1464,6 @@ impl JitState {
             body.twin = renumber(body.twin);
             body.lean = renumber(body.lean);
             body.baseline = renumber(body.baseline);
-            body.optimized_twin = renumber(body.optimized_twin);
-            body.twin_of_copy = renumber(body.twin_of_copy);
         }
         self.unlinked = std::mem::take(&mut self.unlinked)
             .into_iter()
@@ -1573,15 +1483,10 @@ impl JitState {
         zone.next_offset = plan.new_end();
         self.statistics.zone_compactions += 1;
         self.statistics.moved_bytes += moved_bytes;
-        // The transfer words name the twin's code, which may have moved
-        // apart from the lean body and the optimized code beside it: each
-        // written afresh at its body's new place.
+        // A lean body's transfer words name its twin's code, which may have
+        // moved apart from it: each written afresh at its body's new place.
         for index in 0..self.bodies.len() {
-            let body = &self.bodies[index];
-            let owner = body
-                .baseline
-                .map_or(body, |baseline| &self.bodies[baseline as usize]);
-            if body.lean.is_none() && owner.twin.is_some() {
+            if self.bodies[index].twin.is_some() {
                 let Ok(index) = u32::try_from(index) else {
                     unreachable!("internal: a body's index fits its slot's map");
                 };
@@ -2118,13 +2023,13 @@ mod tests {
         });
     }
 
-    /// A freeing by usage counts every byte it frees: a copy's with its
-    /// optimized twin's, which the copy's free frees, so that the count
+    /// A freeing by usage counts every byte it frees: a lean body's with its
+    /// twin's, which the lean body's free frees, so that the count
     /// is the room past the last body and every freed body's size.
     #[cfg(ns_jit)]
     // spec: vm.machine.reify-only-in-twin
     #[test]
-    fn a_usage_compaction_counts_the_optimized_twin_it_frees() {
+    fn a_usage_compaction_counts_the_twin_it_frees() {
         use crate::jit::tests::machine::{body_with_a_loop, enter_twice};
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
@@ -2140,7 +2045,8 @@ mod tests {
             crate::jit::optimize_requested(mutator);
             let optimized = code.jit.optimized.get();
             assert_ne!(optimized, crate::jit::NO_BODY, "the body is optimized");
-            let twin = crate::jit::optimized_twin(mutator, optimized).expect("its twin compiles");
+            let lean = code.jit.map.get();
+            let twin = crate::jit::compile_twin(&mut mutator.jit, lean).expect("its twin compiles");
             for body in &mutator.jit.bodies {
                 body.usage.set(0);
             }
@@ -2734,7 +2640,7 @@ mod tests {
     /// A block's body outlives the range a decoded closure of it brought
     /// (`InlineCaches::fresh_loose_range`), its method holding it: once
     /// nothing names the range its machine code goes with it, its optimized
-    /// copy and the copy's twin among it, though nothing slides, since the
+    /// copy among it, though nothing slides, since the
     /// next family in the range would share its sites.
     #[cfg(all(ns_jit, debug_assertions))]
     // spec: vm.machine.moved-base-rewrites-code
@@ -2752,8 +2658,8 @@ mod tests {
         free_the_range_of_a_compiled_block(true);
     }
 
-    /// Compiles a block against a range of its own, its optimized copy and
-    /// the copy's twin with it, and collects, which frees the range: with
+    /// Compiles a block against a range of its own, its optimized copy with
+    /// it, and collects, which frees the range: with
     /// `slides`, the ranges of a module loaded since slide down over it.
     #[cfg(all(ns_jit, debug_assertions))]
     fn free_the_range_of_a_compiled_block(slides: bool) {
@@ -2811,9 +2717,7 @@ mod tests {
                 .optimization_requests
                 .push(crate::jit::OptimizationRequest::uncustomized(&block));
             crate::jit::optimize_requested(mutator);
-            let copy = block.jit.optimized.get();
-            crate::jit::optimized_twin(mutator, copy).expect("the copy's twin");
-            assert_eq!(live_bodies_of(mutator, &block), 3);
+            assert_eq!(live_bodies_of(mutator, &block), 2);
         });
         let _subject = slides.then(|| {
             let subject = instance_of(&mut interpreter, AN_INLINED_CALLEE_WITH_A_LITERAL);
@@ -3064,7 +2968,6 @@ mod tests {
                     Some(body)
                 );
             }
-            // An unlinked copy transfers nowhere, whatever twins there are.
             mutator.verify_code_zone_holders();
         };
         interpreter.enter(|mutator| check(mutator));
@@ -3088,15 +2991,15 @@ mod tests {
         run(&mut interpreter);
     }
 
-    /// A twin goes with its lean body and an optimized twin with its copy,
-    /// at the unlinking and at the reclaiming alike: a frame in either body
-    /// of a pair keeps both, and neither pair keeps the other.
+    /// A twin goes with its lean body, at the unlinking and at the
+    /// reclaiming alike: a frame in either keeps both, while the copy beside
+    /// them is kept by its own frames alone and keeps neither.
     #[cfg(ns_jit)]
     // spec: vm.machine.reify-only-in-twin
     #[test]
     fn a_pair_is_unlinked_and_reclaimed_as_one() {
         use crate::jit::tests::machine::{body_with_a_loop, enter_twice};
-        for standing in 0..4 {
+        for standing in 0..3 {
             let mut interpreter =
                 crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
             interpreter.set_jit_enabled(true);
@@ -3112,130 +3015,41 @@ mod tests {
                     .push(crate::jit::OptimizationRequest::uncustomized(&code));
                 crate::jit::optimize_requested(mutator);
                 let copy = code.jit.optimized.get();
-                let copy_s_twin = crate::jit::optimized_twin(mutator, copy).expect("its twin");
-                let bodies = [lean, twin, copy, copy_s_twin];
+                let bodies = [lean, twin, copy];
                 stand_in(mutator, &[bodies[standing]]);
                 crate::jit::abandon(mutator, &code);
                 let kept = if standing < 2 {
-                    [NotEntrant, NotEntrant, Reclaimed, Reclaimed]
+                    [NotEntrant, NotEntrant, Reclaimed]
                 } else {
-                    [Reclaimed, Reclaimed, NotEntrant, NotEntrant]
+                    [Reclaimed, Reclaimed, NotEntrant]
                 };
                 assert_eq!(states(mutator, &bodies), kept, "standing in {standing}");
                 #[cfg(debug_assertions)]
                 mutator.jit.verify_pairs();
-                // The pair kept moves, and the other's rows are gone. Its
+                // What is kept moves, and the others' rows are gone. Its
                 // indices are asked afresh, since a stress mode compiles
                 // other bodies as the interpreter starts.
-                let pair = if standing < 2 {
-                    [lean, twin]
-                } else {
-                    [copy, copy_s_twin]
-                };
-                let installations = pair.map(|body| mutator.jit.bodies[body as usize].installation);
+                let kept: &[BodyIndex] = if standing < 2 { &[lean, twin] } else { &[copy] };
+                let installations: Vec<u64> = kept
+                    .iter()
+                    .map(|body| mutator.jit.bodies[*body as usize].installation)
+                    .collect();
                 mutator.compact_code_zone();
-                let pair = installations.map(|installation| index_of(mutator, installation));
-                assert_eq!(states(mutator, &pair), [NotEntrant, NotEntrant]);
+                let kept: Vec<BodyIndex> = installations
+                    .into_iter()
+                    .map(|installation| index_of(mutator, installation))
+                    .collect();
+                assert_eq!(states(mutator, &kept), vec![NotEntrant; kept.len()]);
                 let mut unlinked = mutator.jit.unlinked.clone();
                 unlinked.sort_unstable();
-                assert_eq!(unlinked, pair);
+                assert_eq!(unlinked, kept);
                 #[cfg(debug_assertions)]
                 mutator.jit.verify_pairs();
                 stand_in(mutator, &[]);
                 mutator.reclaim_unlinked();
-                assert_eq!(states(mutator, &pair), [Reclaimed, Reclaimed]);
+                assert_eq!(states(mutator, &kept), vec![Reclaimed; kept.len()]);
             });
         }
-    }
-
-    /// An unlinked copy transfers nowhere: the twin its `MakeClosure` went
-    /// to goes with its baseline body, while a frame may still stand in the
-    /// copy, so its transfer words are 0; and the twin leaf, which such a
-    /// frame then calls, compiles nothing for it.
-    #[cfg(all(ns_jit, debug_assertions))]
-    // spec: vm.machine.reify-only-in-twin
-    // spec: vm.machine.code-ids-kept-with-code
-    #[test]
-    fn an_unlinked_copy_s_closures_transfer_nowhere() {
-        let mut interpreter = optimizing_interpreter();
-        let subject = instance_of(
-            &mut interpreter,
-            indoc::indoc! {"
-                class Subject = Object new (
-                  |
-                    kept
-                  |
-                ) (
-                  public total = (
-                    |
-                      index ::= 0.
-                    |
-                    [index < 100] whileTrue: [
-                      kept:: [:value | value].
-                      index:: index + 1.
-                    ].
-                    ^index.
-                  )
-                ) : ()
-            "},
-        );
-        for _ in 0..3 {
-            let answer = interpreter.send(&subject, crate::Symbol::intern("total"), &[]);
-            assert!(answer.is_ok());
-        }
-        if a_stress_mode_is_on() {
-            return;
-        }
-        interpreter.enter(|mutator| {
-            let copies: Vec<BodyIndex> = (0..)
-                .zip(&mutator.jit.bodies)
-                .filter(|(_, body)| {
-                    body.is_entrant() && body.baseline.is_some() && !body.twin_transfers.is_empty()
-                })
-                .map(|(index, _)| index)
-                .collect();
-            let [copy] = copies[..] else {
-                panic!("one copy that makes a closure: {copies:?}");
-            };
-            let body = &mutator.jit.bodies[copy as usize];
-            let code = body.code.upgrade().expect("its code");
-            let lean = body.baseline.expect("a copy has a baseline body");
-            let twin = crate::jit::compile_twin(&mut mutator.jit, lean).expect("a twin");
-            let words = |mutator: &crate::interpreter::Mutator<'_>| -> Vec<u64> {
-                let body = &mutator.jit.bodies[copy as usize];
-                let zone = mutator.jit.zone.as_ref().expect("a zone");
-                body.twin_transfers
-                    .iter()
-                    .map(|transfer| {
-                        let start = body.start + transfer.offset;
-                        let bytes = zone.writer.bytes(start..start + 8).expect("committed");
-                        u64::from_le_bytes(bytes[..].try_into().expect("eight bytes"))
-                    })
-                    .collect()
-            };
-            assert!(
-                words(mutator).iter().all(|word| *word != 0),
-                "into the twin"
-            );
-            stand_in(mutator, &[copy]);
-            crate::jit::abandon(mutator, &code);
-            assert_eq!(
-                states(mutator, &[lean, twin, copy]),
-                [Reclaimed, Reclaimed, NotEntrant]
-            );
-            assert!(words(mutator).iter().all(|word| *word == 0), "nowhere");
-
-            let start = mutator.jit.bodies[copy as usize].start;
-            let zone = mutator.jit.zone.as_ref().expect("a zone");
-            let inside = zone
-                .writer
-                .zone()
-                .executable_address(ns_memory::CodeOffset(start))
-                + 1;
-            let installed = mutator.jit.bodies.len();
-            assert!(!crate::jit::compile_twin_at(&mut mutator.jit, inside));
-            assert_eq!(mutator.jit.bodies.len(), installed, "nothing is installed");
-        });
     }
 
     /// A path that unlinks and asks no frame is found at the next entry into

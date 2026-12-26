@@ -130,7 +130,22 @@ pub(crate) const REGISTER_STEPS_LIMIT: u64 = 1 << 23;
 /// which lays one that inlines nothing out as this does.
 #[cfg(test)]
 pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
-    build_flat(&Flat::of_snapshot(snapshot), speculation)
+    let mut flat = Flat::of_snapshot(snapshot);
+    let graph = build_flat(&flat, speculation);
+    let (reifying, retaining) = graph.makes_own_block();
+    if !reifying {
+        return graph;
+    }
+    let named = super::tree::named_of_snapshot(snapshot);
+    flat.reifying = true;
+    flat.shares = retaining && !named.is_empty();
+    let mut graph = build_flat(&flat, speculation);
+    (graph.reifying, graph.retaining) = (true, retaining);
+    if flat.shares {
+        graph.shared = named;
+    }
+    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
+    graph
 }
 
 /// The graph of `tree`'s root with the scopes `plan` inlines
@@ -147,7 +162,7 @@ pub(crate) fn build_inlined(
     plan: &InliningPlan,
     speculation: Speculation,
 ) -> Graph {
-    build_inlined_copy(tree, plan, speculation, false)
+    build_inlined_copy(tree, plan, speculation)
         .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
 }
 
@@ -173,13 +188,17 @@ pub(crate) fn build_represented(
     graph
 }
 
-/// `build_inlined`, or, where `reifying` says, the graph of the copy's
-/// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
-/// reified frame enters the copy's twin"): the body's own returns --
+/// The graph of `plan` over `tree`, whose code makes its own frame's object
+/// where a `MakeClosure` of the body's own scope is one the plan creates and
+/// the code reaches (`docs/design/execution.md`, "Optimized code makes its
+/// own frame's object"; `Graph::reifying`). There the body's own returns --
 /// `Return` and `ImplicitReturn` -- are frame nodes, whose template writes
-/// the frame back first and divorces it, as the interpreter's pop does; a
-/// `^` of a block the copy eliminated whose home is the body's own scope
-/// divorces it as the end that returns (`emit`'s `return_divorced`); a
+/// the frame back first and divorces it if it has an object, as the
+/// interpreter's pop does; a `^` of a block the copy eliminated whose home is
+/// the body's own scope divorces it as the end that returns (`emit`'s
+/// `return_divorced`), or, where blocks share registers with the code
+/// (`Graph::shared`), as a frame node, so that what the code wrote into them
+/// is in the frame's words when the divorce copies them; a
 /// `ReturnSlotIfFilled` is a frame node too, whose template leaves a
 /// filled slot's return from a reified frame to the interpreter
 /// (`BodyAssembler::return_slot_if_filled`); and every instruction of the
@@ -189,7 +208,16 @@ pub(crate) fn build_represented(
 /// `Node::StoreProgramCounter`, as `Flat::stores_program_counter` decides
 /// in one place: a send tested by a type-case, always inlined or entered
 /// without a test, and a `MakeClosure` whose block the copy eliminated --
-/// so that the frame object holds the one the interpreter's would.
+/// so that the frame object holds the one the interpreter's would. A graph
+/// without such a node is built as if no block were ever made: its returns
+/// and its cut-out frame gain nothing.
+///
+/// Whether the code reaches one is predicted from the ways the feedback
+/// leaves (`own_blocks`), which answer no less than the graph builds; where
+/// the graph turns out to reach fewer -- a conditional's third way falls to
+/// a condition known to be a Boolean -- it is built once more without them,
+/// so that a compile builds at most two.
+///
 /// Refused where the graph would have too many registers for its steps, or
 /// the steps' dead registers are more than the snapshots left the compile
 /// (`Flat::of_plan`).
@@ -197,7 +225,6 @@ pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
     speculation: Speculation,
-    reifying: bool,
 ) -> Result<Graph, Refusal> {
     debug_assert!(
         speculation == Speculation::Traps
@@ -208,11 +235,75 @@ pub(crate) fn build_inlined_copy(
         "internal: a copy that speculates nothing is planned with no trap"
     );
     let mut flat = Flat::of_plan(tree, plan, speculation)?;
-    flat.reifying = reifying;
-    let mut graph = build_flat(&flat, speculation);
+    let notes_retained = flat.graph_scopes[0].notes_retained();
+    let mut made = own_blocks(tree, plan, speculation);
+    let (mut graph, retaining) = loop {
+        let (reifying, retaining) = made;
+        flat.reifying = reifying;
+        flat.shares = reifying && (retaining || notes_retained) && !tree.root_named.is_empty();
+        let graph = build_flat(&flat, speculation);
+        let reached = graph.makes_own_block();
+        if reached == made {
+            break (graph, retaining);
+        }
+        assert!(
+            (reifying || !reached.0) && (retaining || !reached.1),
+            "internal: the graph makes a block no way the feedback leaves reaches"
+        );
+        made = reached;
+    };
     graph.float_guard = tree.float_guard();
-    graph.reifying = reifying;
+    graph.reifying = flat.reifying;
+    graph.retaining = retaining;
+    if flat.shares {
+        graph.shared = tree.root_named.clone();
+    }
+    graph.takes_kept_blocks = flat.shares && takes_kept_blocks(&graph);
     Ok(graph)
+}
+
+/// Whether the code of `tree`'s root under `plan` makes a block of the
+/// body's own scope, and whether one that names registers by reference, by
+/// the ways `compiled_ways` leaves it: one walk over the body.
+fn own_blocks(tree: &SnapshotTree, plan: &InliningPlan, speculation: Speculation) -> (bool, bool) {
+    let instructions = &tree.root.instructions;
+    let makes = |instruction: &SnapshotInstruction| {
+        matches!(instruction, SnapshotInstruction::MakeClosure { .. })
+    };
+    if !instructions.iter().any(makes) {
+        return (false, false);
+    }
+    let ways = compiled_ways(&tree.root, false, speculation);
+    let mut made = (false, false);
+    for ((program_counter, instruction), way) in (0_u32..).zip(instructions).zip(ways) {
+        let eliminated = matches!(
+            plan.blocks.get(&(ScopeId::ROOT, program_counter)),
+            Some(BlockPlan::Eliminated(_))
+        );
+        if makes(instruction) && way == CompiledWay::Runs && !eliminated {
+            made = (true, made.1 || instruction.retains());
+        }
+    }
+    made
+}
+
+/// Whether a frame that keeps its registers for a block made outside the
+/// code of `graph` may go on in it, whose shared registers are every one
+/// such a block names. A block the compile eliminated must lie in none of
+/// them, and copy the value of none: the plan held it to the blocks the code
+/// makes alone, so that another could write the register the code takes for
+/// the eliminated block's, or its value's, at any send. One walk over what
+/// the plan says the body's registers hold.
+fn takes_kept_blocks(graph: &Graph) -> bool {
+    let root = graph.scope(ScopeId::ROOT);
+    let held = root
+        .eliminated_before
+        .iter()
+        .flatten()
+        .map(|(register, _)| register);
+    let copied = root.makes.iter().flat_map(|made| &made.copied);
+    held.chain(copied)
+        .all(|register| !graph.shared.contains(*register))
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -490,8 +581,8 @@ enum Outcome {
 /// integer fast path's failure a trap rather than a way to its fallback,
 /// and a conditional's non-Boolean value a trap rather than its third way;
 /// a conditional whose condition is a known Boolean has no third way at
-/// all (`Choice::known_boolean`). A return of a scope whose frame is
-/// reified (`reifies_frame`, an optimized twin's own) -- a `Return`, an
+/// all (`Choice::known_boolean`). A return from a frame the code may have
+/// reified (`returns_reified`, `Flat::returns_by_template`) -- a `Return`, an
 /// `ImplicitReturn` or a `ReturnSlotIfFilled` -- is a frame node, whose
 /// template divorces the frame or leaves the return to the interpreter
 /// (`build_inlined_copy`).
@@ -500,7 +591,7 @@ fn kind_of(
     index: usize,
     choice: Choice,
     own_slot_base: Option<u32>,
-    reifies_frame: bool,
+    returns_reified: bool,
 ) -> Kind {
     if let Guard::Send { site } = choice.guard {
         return Kind::Trap { site };
@@ -509,7 +600,7 @@ fn kind_of(
         SnapshotInstruction::Return { .. }
         | SnapshotInstruction::ImplicitReturn { .. }
         | SnapshotInstruction::ReturnSlotIfFilled { .. }
-            if reifies_frame =>
+            if returns_reified =>
         {
             Kind::Frame
         }
@@ -925,16 +1016,28 @@ struct Flat<'snapshot> {
     arm_applications: Vec<ApplicationIndex>,
     /// The sites laid out as their arms (`Graph::inlined_sites`).
     inlined_sites: u32,
-    /// Whether the graph is an optimized twin's (`build_inlined_copy`).
+    /// Whether the code may reify the body's own frame (`Graph::reifying`).
     reifying: bool,
+    /// Whether blocks share registers with the code (`Graph::shared`).
+    shares: bool,
 }
 
 impl Flat<'_> {
-    /// Whether the steps of `scope` run on a reified frame: the body's own
-    /// scope in an optimized twin, whose returns divorce the frame and
-    /// whose inlined sends store their program counter.
+    /// Whether the steps of `scope` run on a frame the code may have
+    /// reified: the body's own scope, whose inlined sends store their
+    /// program counter then.
     fn reifies_frame_of(&self, scope: ScopeId) -> bool {
         self.reifying && scope == ScopeId::ROOT
+    }
+
+    /// Whether the step of an instruction of `scope`, if it returns, returns
+    /// as a frame node: the body's own from a frame the code may have
+    /// reified, and an inlined block's `^` from it -- the one return an
+    /// inlined scope's instruction is laid out as (`Laying::instruction`) --
+    /// where blocks share registers with the code, whose values the node's
+    /// write-back puts into the frame before the divorce copies them.
+    fn returns_by_template(&self, scope: ScopeId) -> bool {
+        self.reifies_frame_of(scope) || self.shares
     }
 }
 
@@ -976,6 +1079,7 @@ impl<'snapshot> Flat<'snapshot> {
             arm_applications: Vec::new(),
             inlined_sites: 0,
             reifying: false,
+            shares: false,
         }
     }
 
@@ -1179,6 +1283,7 @@ impl<'snapshot> Flat<'snapshot> {
             arm_applications,
             inlined_sites,
             reifying: false,
+            shares: false,
         };
         // Every instruction laid out begins at the step laid out first for
         // it, so that the one decision of the program counter's store
@@ -1315,10 +1420,6 @@ fn graph_scope_of(
         block,
         eliminated_before,
         makes: Vec::new(),
-        makes_retaining_block: snapshot
-            .instructions
-            .iter()
-            .any(SnapshotInstruction::retains),
         #[cfg(ns_jit)]
         evidence: snapshot.evidence.clone(),
         class: None,
@@ -2787,7 +2888,7 @@ impl<'flat> Builder<'flat> {
                 index,
                 self.choices[index],
                 self.flat.scope(step.scope).own_slot_base,
-                self.flat.reifies_frame_of(step.scope),
+                self.flat.returns_by_template(step.scope),
             ),
             Step::TypeCase { .. } => Kind::TypeCase,
             Step::Enter(_) => Kind::Enter,
@@ -3968,7 +4069,7 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
                         index,
                         choice,
                         flat.scope(step.scope).own_slot_base,
-                        flat.reifies_frame_of(step.scope),
+                        flat.returns_by_template(step.scope),
                     ),
                     Kind::Frame
                 )
@@ -4076,7 +4177,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
                 index,
                 choice,
                 flat.scope(step.scope).own_slot_base,
-                flat.reifies_frame_of(step.scope),
+                flat.returns_by_template(step.scope),
             );
             Edges {
                 next: falls_through.then_some(index + 1),

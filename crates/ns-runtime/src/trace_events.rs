@@ -331,24 +331,6 @@ pub enum TraceEventKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
-    /// The optimized twin of the body's copy, which a reified frame
-    /// switches into, was compiled from a tree of its own and installed,
-    /// taking `bytes` of the code zone (`optimized-twin`).
-    OptimizedTwin {
-        key: Option<String>,
-        entered: Option<String>,
-        bytes: usize,
-    },
-    /// The optimized twin of the body's copy was needed by a reified frame
-    /// but its compile was held, for `reason` (`optimized-twin-held`), as
-    /// `TwinHeld` says of the baseline twin: the frame goes on in its
-    /// baseline code. Its first hold since that copy or its optimized twin
-    /// was last installed only, each copy's remembered on its own.
-    OptimizedTwinHeld {
-        key: Option<String>,
-        entered: Option<String>,
-        reason: HoldReason,
-    },
     /// The optimizing compiler refused the body's copy for good
     /// (`refused`).
     OptimizationRefused {
@@ -497,8 +479,6 @@ impl TraceEventKind {
             TraceEventKind::OptimizationDropped { .. } => "dropped",
             TraceEventKind::OptimizationDeferred { .. } => "deferred",
             TraceEventKind::Optimized { .. } => "optimized",
-            TraceEventKind::OptimizedTwin { .. } => "optimized-twin",
-            TraceEventKind::OptimizedTwinHeld { .. } => "optimized-twin-held",
             TraceEventKind::OptimizationRefused { .. } => "refused",
             TraceEventKind::Inlined { .. } => "inlined",
             TraceEventKind::InlineDeclined { .. } => "declined",
@@ -984,8 +964,6 @@ pub enum CodeTier {
     Twin,
     /// An optimized copy.
     Optimized,
-    /// An optimized copy's twin, which runs a reified frame.
-    OptimizedTwin,
 }
 
 impl CodeTier {
@@ -995,15 +973,13 @@ impl CodeTier {
             CodeTier::Baseline => "baseline",
             CodeTier::Twin => "twin",
             CodeTier::Optimized => "optimized",
-            CodeTier::OptimizedTwin => "optimized-twin",
         }
     }
 }
 
 /// Why machine code was freed. A copy freed by its retirement or its
 /// invalidation is the `deoptimize` category's `Retired` or `Invalidated`
-/// event, and no `Freed` one; an optimized twin freed alone, its copy
-/// staying, is a `Freed` one with the invalidation's cause.
+/// event, and no `Freed` one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeCause {
     /// A compaction freed it: little used, or no longer what its body's
@@ -1020,9 +996,6 @@ pub enum FreeCause {
     /// Its body was refused for good once the compiler refused its twin,
     /// since every frame that reifies would exit.
     RefusedForItsTwin,
-    /// It was an optimized twin, and something it relied on that its copy
-    /// did not changed, for the cause given: the line spells the cause.
-    Invalidated(InvalidationCause),
 }
 
 impl FreeCause {
@@ -1034,7 +1007,6 @@ impl FreeCause {
             FreeCause::Breakpoint => "breakpoint",
             FreeCause::Abandoned => "abandoned",
             FreeCause::RefusedForItsTwin => "refused-for-its-twin",
-            FreeCause::Invalidated(cause) => cause.name(),
         }
     }
 }
@@ -1215,14 +1187,6 @@ pub(crate) enum PendingKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
-    OptimizedTwin {
-        key: Option<CustomizationKey>,
-        bytes: usize,
-    },
-    OptimizedTwinHeld {
-        key: Option<CustomizationKey>,
-        reason: HoldReason,
-    },
     OptimizationRefused {
         key: Option<CustomizationKey>,
         reason: CompileRefusal,
@@ -1343,8 +1307,6 @@ impl PendingKind {
             | PendingKind::OptimizationNotDue { key, .. }
             | PendingKind::OptimizationDeferred { key, .. }
             | PendingKind::Optimized { key, .. }
-            | PendingKind::OptimizedTwin { key, .. }
-            | PendingKind::OptimizedTwinHeld { key, .. }
             | PendingKind::OptimizationRefused { key, .. }
             | PendingKind::Inlined { key, .. }
             | PendingKind::InlineDeclined { key, .. }
@@ -1397,11 +1359,10 @@ pub(crate) struct EventTracer {
     /// for (`Interpreter::trace_events_recorded`).
     recorded: u64,
     names: BodyNames,
-    /// Each body whose compile -- or its twin's, or the optimized twin's
-    /// of one of its copies -- was held since that code was last compiled,
-    /// by its address and which code it is, held weakly as the names are:
-    /// so that a body the exhausted zone holds at every entry is traced
-    /// held once, not at each, and one code's hold never stands for
+    /// Each body whose compile -- or its twin's -- was held since that code was
+    /// last compiled, by its address and which code it is, held weakly as the
+    /// names are: so that a body the exhausted zone holds at every entry is
+    /// traced held once, not at each, and one code's hold never stands for
     /// another's.
     held: HashMap<(usize, HeldCode), Weak<CompiledCode>>,
     /// Each body some frame of which was refused the switch into its
@@ -1424,8 +1385,6 @@ pub(crate) enum HeldCode {
     Body,
     /// The body's baseline reifying twin.
     Twin,
-    /// The optimized twin of the body's copy for this key.
-    OptimizedTwin(Option<CustomizationKey>),
 }
 
 /// The loop heads at which a body's frames were refused the switch, each
@@ -1558,31 +1517,6 @@ impl EventTracer {
         self.osr_refusals.remove(&address);
     }
 
-    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
-    /// now that the twin or a new copy for the key was installed, so that
-    /// its next hold is traced: a new copy's twin is not the one whose
-    /// compile was held. No switch into baseline code is the optimized
-    /// twin's, so the refusals of those stay.
-    pub(crate) fn optimized_twin_compiled(
-        &mut self,
-        code: &Rc<CompiledCode>,
-        key: Option<CustomizationKey>,
-    ) {
-        let address = Rc::as_ptr(code) as usize;
-        self.held.remove(&(address, HeldCode::OptimizedTwin(key)));
-    }
-
-    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
-    /// now that a new copy for the key was installed, whose twin is not
-    /// the one whose compile was held (`optimized_twin_compiled`).
-    pub(crate) fn optimized_copy_installed(
-        &mut self,
-        code: &Rc<CompiledCode>,
-        key: Option<CustomizationKey>,
-    ) {
-        self.optimized_twin_compiled(code, key);
-    }
-
     /// Drops the memories of dead bodies once there are twice as many as
     /// lived at the last drop.
     fn prune(&mut self) {
@@ -1603,15 +1537,6 @@ impl EventTracer {
     /// How many events wait for a flush (`Interpreter::trace_queue_length`).
     pub(crate) fn queue_length(&self) -> usize {
         self.pending.len()
-    }
-
-    /// The events waiting for a flush, each with its category, for a test
-    /// that reads what a site recorded without a flush.
-    #[cfg(test)]
-    pub(crate) fn pending_kinds(&self) -> impl Iterator<Item = (TraceCategory, &PendingKind)> {
-        self.pending
-            .iter()
-            .map(|pending| (pending.category, &pending.kind))
     }
 
     /// Whether a sink listens for any category or listing: the test a
@@ -1957,22 +1882,6 @@ fn event_kind(
                 eliminated_blocks,
             }
         }
-        PendingKind::OptimizedTwin { key, bytes } => {
-            let (key, entered) = key_fields(key);
-            TraceEventKind::OptimizedTwin {
-                key,
-                entered,
-                bytes,
-            }
-        }
-        PendingKind::OptimizedTwinHeld { key, reason } => {
-            let (key, entered) = key_fields(key);
-            TraceEventKind::OptimizedTwinHeld {
-                key,
-                entered,
-                reason,
-            }
-        }
         PendingKind::OptimizationRefused { key, reason } => {
             let (key, entered) = key_fields(key);
             TraceEventKind::OptimizationRefused {
@@ -2216,42 +2125,21 @@ mod tests {
         assert!(tracer.first_osr_refusal(&other, 30, OsrRefusal::OtherFeedbackBase));
     }
 
-    /// A body's own hold, its baseline twin's and each copy's optimized
-    /// twin's are remembered apart: none of them stands for another, and
-    /// the optimized twin's install, or a new copy's for its key, forgets
-    /// only its own hold.
+    /// A body's own hold and its twin's are remembered apart: neither stands
+    /// for the other, and a compile forgets only its own.
     #[test]
     fn each_code_of_a_body_is_held_on_its_own() {
         let mut tracer = EventTracer::default();
         let code = body();
-        let copy = HeldCode::OptimizedTwin(None);
         assert!(tracer.first_hold(&code, HeldCode::Twin));
-        assert!(tracer.first_hold(&code, copy), "not the baseline twin's");
-        assert!(tracer.first_hold(&code, HeldCode::Body));
-        assert!(!tracer.first_hold(&code, copy));
-        // The baseline twin compiled leaves the optimized twin's hold.
-        tracer.body_compiled(&code, true);
-        assert!(!tracer.first_hold(&code, copy));
-        assert!(tracer.first_hold(&code, HeldCode::Twin));
-        // The optimized twin installed forgets its hold alone.
-        tracer.optimized_twin_compiled(&code, None);
-        assert!(tracer.first_hold(&code, copy));
-        assert!(!tracer.first_hold(&code, HeldCode::Twin));
+        assert!(tracer.first_hold(&code, HeldCode::Body), "not the twin's");
         assert!(!tracer.first_hold(&code, HeldCode::Body));
-        // A copy retired or freed with its twin never installed, and a new
-        // copy for the key installed: the new copy's twin's first hold is
-        // traced, and another key's stays remembered.
-        let other = HeldCode::OptimizedTwin(Some(CustomizationKey {
-            receiver: crate::mixin::DispatchId::from_counter(
-                crate::mixin::DispatchId::FIRST_MINTED,
-            ),
-            entered: crate::mixin::DispatchId::from_counter(crate::mixin::DispatchId::FIRST_MINTED),
-        }));
-        assert!(tracer.first_hold(&code, other));
-        assert!(!tracer.first_hold(&code, copy));
-        tracer.optimized_copy_installed(&code, None);
-        assert!(tracer.first_hold(&code, copy));
-        assert!(!tracer.first_hold(&code, other));
+        tracer.body_compiled(&code, true);
+        assert!(!tracer.first_hold(&code, HeldCode::Body));
+        assert!(tracer.first_hold(&code, HeldCode::Twin));
+        tracer.body_compiled(&code, false);
+        assert!(!tracer.first_hold(&code, HeldCode::Twin));
+        assert!(tracer.first_hold(&code, HeldCode::Body));
     }
 
     /// The memories of dead bodies are dropped once they pass the

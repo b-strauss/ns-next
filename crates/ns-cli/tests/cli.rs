@@ -468,17 +468,16 @@ fn jit_statistics_print_one_line_to_stderr() {
         shape,
         "jit: # bodies, # twins compiled in # ms; # back-edge switches, \
          # resumptions after a safepoint, # exits; optimizer: # requests, \
-         # bodies optimized (# customized copies, # optimized twins) in # ms, \
+         # bodies optimized (# customized copies) in # ms, \
          # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
          # made not entrant, # refused for good, # internal refusals, \
-         # invalidated copies, # invalidated optimized twins, \
-         # dispatched calls; inlining: # sites inlined, # scopes inlined, \
+         # invalidated copies, # dispatched calls; inlining: # sites inlined, # scopes inlined, \
          # type-case arms, \
          # blocks eliminated, # blocks materialized, \
          # inlined frames materialized, # budget exits \
          (# recompilees above), # poll re-entries, \
          # poll deoptimizations, # polls without an entry, \
-         # optimized switches (# into twins, # folding scopes, # refused), \
+         # optimized switches (# of reified frames, # folding scopes, # refused), \
          # switch-back armings"
     );
 }

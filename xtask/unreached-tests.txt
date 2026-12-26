@@ -973,7 +973,6 @@ ns-cli::bin/ns-next mcp::trace_index::tests::a_slice_parses_at_most_its_lines
 ns-cli::bin/ns-next mcp::trace_index::tests::a_tool_catches_up_while_the_child_writes
 ns-cli::bin/ns-next mcp::trace_index::tests::a_waiter_gets_the_lock_while_the_follower_reads
 ns-cli::bin/ns-next mcp::trace_index::tests::an_event_is_kept_in_thirty_two_bytes
-ns-cli::bin/ns-next mcp::trace_index::tests::an_optimized_twin_is_counted_as_an_install_of_its_own_tier
 ns-cli::bin/ns-next mcp::trace_index::tests::another_version_is_refused
 ns-cli::bin/ns-next mcp::trace_index::tests::every_event_is_indexed
 ns-cli::bin/ns-next mcp::trace_index::tests::tallies_count_installs_and_abandonments
@@ -2829,6 +2828,7 @@ ns-runtime bytecode::compact::tests::every_instruction_round_trips_narrow_and_wi
 ns-runtime bytecode::compact::tests::past_sixteen_bits_the_other_tables_take_the_wide_form
 ns-runtime bytecode::compact::tests::the_family_size_and_outer_reach_read_off_the_encoding_are_the_decoded_ones
 ns-runtime bytecode::compact::tests::the_visit_stops_at_the_first_error_and_answers_it
+ns-runtime bytecode::leftovers::tests::a_block_of_many_names_made_many_times_costs_a_bounded_answer
 ns-runtime bytecode::leftovers::tests::a_block_shared_thirty_times_over_is_read_once
 ns-runtime bytecode::leftovers::tests::a_block_that_reads_by_reference_needs_what_it_names_until_it_is_made
 ns-runtime bytecode::leftovers::tests::a_body_keeps_its_dead_registers_apart_by_what_is_kept
@@ -2839,6 +2839,7 @@ ns-runtime bytecode::leftovers::tests::a_full_room_keeps_no_dead_registers_and_c
 ns-runtime bytecode::leftovers::tests::a_loops_variable_is_needed_all_round_the_loop
 ns-runtime bytecode::leftovers::tests::a_named_register_is_needed_up_to_its_last_read
 ns-runtime bytecode::leftovers::tests::a_setters_value_is_needed_through_the_send_that_answers_nothing_of_it
+ns-runtime bytecode::leftovers::tests::a_variable_is_dead_past_its_last_read_before_sixty_nested_conditionals
 ns-runtime bytecode::leftovers::tests::a_vector_is_needed_as_long_as_one_of_its_variables
 ns-runtime bytecode::leftovers::tests::an_inlined_blocks_temporary_is_dead_past_its_read_and_past_its_stretch
 ns-runtime bytecode::leftovers::tests::an_inlined_temporary_named_by_reference_breaks_an_equation
@@ -2847,6 +2848,7 @@ ns-runtime bytecode::leftovers::tests::an_outer_loops_variable_is_needed_all_rou
 ns-runtime bytecode::leftovers::tests::an_unwind_marker_keeps_what_the_unwinder_reads
 ns-runtime bytecode::leftovers::tests::blocks_past_the_bound_keep_every_named_register
 ns-runtime bytecode::leftovers::tests::many_blocks_cost_an_answer_no_more_than_one
+ns-runtime bytecode::leftovers::tests::nested_blocks_are_read_once_for_what_they_name
 ns-runtime bytecode::leftovers::tests::the_deepest_nesting_stays_within_the_bound
 ns-runtime bytecode::leftovers::tests::the_equations_find_a_register_dropped_across_a_back_edge
 ns-runtime bytecode::leftovers::tests::the_flat_worst_case_stays_within_the_bound
@@ -2907,6 +2909,7 @@ ns-runtime compiler::lower::tests::a_cascade_receiver_a_later_messages_argument_
 ns-runtime compiler::lower::tests::a_cascade_reuses_one_receiver_register_across_every_message
 ns-runtime compiler::lower::tests::a_doubly_nested_block_is_handed_the_variable_by_the_block_between
 ns-runtime compiler::lower::tests::a_dynamic_array_literal_lowers_to_make_array
+ns-runtime compiler::lower::tests::a_fallback_closure_s_body_lowers_its_own_arm_unsplit
 ns-runtime compiler::lower::tests::a_family_numbers_its_sends_densely_across_nested_blocks
 ns-runtime compiler::lower::tests::a_keyword_implicit_send_and_a_super_send_lower_without_a_receiver_register
 ns-runtime compiler::lower::tests::a_literal_returns_a_fresh_scratch_register
@@ -2995,6 +2998,7 @@ ns-runtime compiler::reference::tests::no_register_is_reused_across_statements
 ns-runtime compiler::reference::tests::reading_a_local_copies_it_into_a_fresh_register
 ns-runtime compiler::reference::tests::while_false_leaves_its_loop_on_true
 ns-runtime compiler::reference::tests::while_true_is_a_loop_of_value_sends_whose_blocks_reach_the_method_through_their_frames
+ns-runtime compiler::shared_literals::tests::a_body_printed_prints_a_shared_one_once
 ns-runtime compiler::shared_literals::tests::a_body_too_large_gives_its_call_sites_back
 ns-runtime compiler::shared_literals::tests::many_literals_and_many_variables_compile_in_linear_steps
 ns-runtime compiler::shared_literals::tests::nested_conditionals_compile_one_body_a_literal
@@ -3160,6 +3164,7 @@ ns-runtime::image the_retired_load_builtin_class_tag_is_refused
 ns-runtime heap::literal_rows::tests::a_body_that_died_gives_its_rows_back_emptied
 ns-runtime heap::literal_rows::tests::a_body_without_a_literal_to_make_has_no_range
 ns-runtime heap::literal_rows::tests::rows_past_the_floor_request_a_collection
+ns-runtime heap::tests::a_block_that_retains_after_the_object_was_made_finds_its_registers
 ns-runtime heap::tests::a_body_answers_its_id_from_the_cache_after_the_first_lookup
 ns-runtime heap::tests::a_class_carrying_operand_is_taken_from_the_current_class
 ns-runtime heap::tests::a_cloned_body_starts_with_an_empty_cache
@@ -3179,7 +3184,9 @@ ns-runtime heap::tests::a_fast_closure_is_the_cold_closure
 ns-runtime heap::tests::a_fast_frame_is_the_cold_frame
 ns-runtime heap::tests::a_frame_divorced_after_a_collection_holds_its_registers_only_when_retained
 ns-runtime heap::tests::a_frame_handle_survives_the_space_growing_under_it
+ns-runtime heap::tests::a_frame_object_has_ten_fields_whatever_its_method
 ns-runtime heap::tests::a_frame_of_a_body_whose_arguments_fill_the_ceiling_holds_its_arguments_alone
+ns-runtime heap::tests::a_frame_s_record_is_the_same_wherever_its_registers_are
 ns-runtime heap::tests::a_freed_row_is_never_answered_from_the_cache
 ns-runtime heap::tests::a_married_frame_is_copied_and_its_entry_follows_it
 ns-runtime heap::tests::a_married_frame_reads_and_writes_the_live_registers
@@ -3191,6 +3198,7 @@ ns-runtime heap::tests::a_pop_leaves_the_senders_dead_registers_above_a_shorter_
 ns-runtime heap::tests::a_popped_continuation_frees_its_row
 ns-runtime heap::tests::a_push_takes_its_arguments_from_the_slots_below_or_from_values
 ns-runtime heap::tests::a_push_writes_its_named_temporaries_and_leaves_its_scratch
+ns-runtime heap::tests::a_register_apart_is_found_by_every_walk_of_the_stack
 ns-runtime heap::tests::a_register_base_reads_and_writes_its_activations_registers
 ns-runtime heap::tests::a_register_base_survives_a_deeper_push
 ns-runtime heap::tests::a_reified_frame_leaves_the_header_numbers_out
@@ -3198,13 +3206,16 @@ ns-runtime heap::tests::a_replaced_continuation_keeps_its_row
 ns-runtime heap::tests::a_resumed_activation_returns_to_its_suspended_sender
 ns-runtime heap::tests::a_row_freed_below_the_last_is_minted_first_and_given_back_with_it
 ns-runtime heap::tests::a_survivor_is_still_itself_after_compaction
+ns-runtime heap::tests::a_suspended_activation_resumes_with_its_registers
 ns-runtime heap::tests::a_suspended_frame_survives_a_move_a_scavenge_and_a_collection_with_its_registers
 ns-runtime heap::tests::a_trapped_frame_s_mark_goes_with_its_activation
 ns-runtime heap::tests::a_withheld_arming_hides_no_suspended_sender
 ns-runtime heap::tests::a_withheld_arming_wraps_the_activation_s_own_continuation
 ns-runtime heap::tests::a_young_value_written_into_a_suspended_old_frame_is_remembered
 ns-runtime heap::tests::an_activation_addresses_its_arguments_before_its_temporaries
+ns-runtime heap::tests::an_activation_that_ends_keeps_what_was_apart_and_what_was_not
 ns-runtime heap::tests::an_activation_that_is_never_reified_leaves_nothing_behind
+ns-runtime heap::tests::an_activation_with_a_by_reference_block_keeps_its_registers_after_its_end
 ns-runtime heap::tests::an_exit_writes_no_return_address
 ns-runtime heap::tests::an_overlapped_push_lays_the_callee_on_its_senders_slots
 ns-runtime heap::tests::collecting_reclaims_what_no_root_reaches
@@ -3251,6 +3262,7 @@ ns-runtime heap::tests::suspending_and_resuming_round_trips_every_register_past_
 ns-runtime heap::tests::suspending_from_a_floor_leaves_the_activations_below_it_running
 ns-runtime heap::tests::the_depth_count_is_a_machine_word
 ns-runtime heap::tests::the_divorce_into_a_tenured_frame_keeps_its_young_registers
+ns-runtime heap::tests::the_forward_rewrites_a_register_off_the_stack
 ns-runtime heap::tests::the_ordinary_end_follows_growth
 ns-runtime heap::tests::two_heaps_holding_one_body_each_get_their_own_id
 ns-runtime heap::walk::tests::a_cursor_answers_where_each_register_lies

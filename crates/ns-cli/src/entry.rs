@@ -88,17 +88,16 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     report_line!(
         "jit: {} bodies, {} twins compiled in {:.3} ms; {} back-edge switches, \
          {} resumptions after a safepoint, {} exits; optimizer: {} requests, \
-         {} bodies optimized ({} customized copies, {} optimized twins) in {:.3} ms, \
+         {} bodies optimized ({} customized copies) in {:.3} ms, \
          {} optimized exits ({} forced, {} traps, {} for a full eden), {} abandoned, \
          {} made not entrant, {} refused for good, {} internal refusals, \
-         {} invalidated copies, {} invalidated optimized twins, \
-         {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
+         {} invalidated copies, {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
          {} type-case arms, \
          {} blocks eliminated, {} blocks materialized, \
          {} inlined frames materialized, {} budget exits \
          ({} recompilees above), {} poll re-entries, \
          {} poll deoptimizations, {} polls without an entry, \
-         {} optimized switches ({} into twins, {} folding scopes, {} refused), \
+         {} optimized switches ({} of reified frames, {} folding scopes, {} refused), \
          {} switch-back armings",
         statistics.compiled_bodies,
         statistics.compiled_twins,
@@ -109,7 +108,6 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.optimization_requests,
         statistics.optimized_bodies,
         statistics.customized_copies,
-        statistics.optimized_twins,
         statistics.optimize_nanoseconds as f64 / 1_000_000.0,
         statistics.optimized_exits,
         statistics.forced_exits,
@@ -120,7 +118,6 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.refused_for_good,
         statistics.internal_refusals,
         statistics.invalidated_copies,
-        statistics.invalidated_twins,
         statistics.dispatched_calls,
         statistics.inlined_sites,
         statistics.inlined_scopes,
@@ -134,7 +131,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.poll_deoptimizations,
         statistics.polls_without_an_entry,
         statistics.optimized_switches,
-        statistics.optimized_switches_into_twins,
+        statistics.optimized_switches_reified,
         statistics.optimized_switches_folding,
         statistics.optimized_switch_refusals,
         statistics.switch_back_armings,

@@ -1,12 +1,14 @@
 //! `MakeClosure` in machine code (`docs/design/execution.md`, "Stage 4:
-//! closures, non-local return, allocation and the barrier"): the frame
-//! the closure keeps reified inline, as Cog marries a frame in machine
-//! code, and the closure allocated and filled after it, as
-//! `vm::make_closure_into` makes both -- in a body's twin. A body's lean
-//! code transfers its frame into the twin at the same program counter
-//! (`transfer_to_twin`; "A frame reifies only in its body's twin"), so that a
-//! body whose activations make no closure -- an inlined conditional's
-//! Boolean path -- pays nothing for the frame a closure would reify.
+//! closures, non-local return, allocation and the barrier"): the frame the
+//! closure keeps reified inline, as Cog marries a frame in machine code, and
+//! the closure allocated and filled after it, as `vm::make_closure_into` makes
+//! both -- in a body's twin, and in optimized code that makes a block of its
+//! body's own scope (`docs/design/execution.md`, "Optimized code makes its own
+//! frame's object"). A body's lean baseline code transfers its frame into the
+//! twin at the same program counter (`transfer_to_twin`; "A frame reifies only
+//! in its body's twin"), so that a body whose activations make no closure -- an
+//! inlined conditional's Boolean path -- pays nothing for the frame a closure
+//! would reify.
 //!
 //! The frame object's and the closure's code ids are the heap's, which a
 //! full collection frees once nothing names them and mints again for
@@ -158,7 +160,9 @@ pub(super) struct MadeClosure<'block> {
     pub(super) stands_in: bool,
 }
 
-/// `MakeClosure` in a body's twin (`transfer_to_twin` is the lean body's):
+/// `MakeClosure` in a body's twin and in optimized code, whose frame's
+/// words hold every register it copies or its block names by then
+/// (`transfer_to_twin` is the lean body's):
 /// `vm::make_closure_into`'s work, with no exit. Its
 /// program counter stored, as the interpreter stores it first; the frame
 /// reified unless its reified word names a frame object already: a frame
@@ -256,13 +260,11 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
         program_counter,
         reload,
     );
-    // The twin runs without the raw area, which goes with the transfer: a
-    // value only a raw slot held is in no register the twin reads
-    // (`represent::keeps`; `r[vm.machine.raw-area]`). Its frame ends with the
-    // body's window, where its code has the stack pointer stand.
-    if macro_assembler.frame_layout().extent != u32::from(window_end) {
-        macro_assembler.stand_after(i32::from(window_end));
-    }
+    debug_assert_eq!(
+        macro_assembler.frame_layout().extent,
+        u32::from(window_end),
+        "internal: baseline code's frame ends with its window, as its twin's does"
+    );
     let frame = roles.frame;
     let nil = Heap::machine_layout().nil_word;
     // A debug build, whose lean prologue writes the reified word nil,

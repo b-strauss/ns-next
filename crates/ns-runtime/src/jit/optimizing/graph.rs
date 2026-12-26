@@ -94,10 +94,26 @@ pub(crate) struct Graph {
     /// values to find what the choice already found
     /// (`Graph::holds_float64`).
     pub(crate) float_free: bool,
-    /// Whether the graph is an optimized twin's, whose frame is reified
-    /// and read by its closures from its frame words: a frame node of it
-    /// keeps no register (`Node::Frame::kept`).
+    /// Whether the graph has a frame node of the body's own scope that makes
+    /// a block (`makes_own_block`), so that the frame may have an object
+    /// once it ran: the code tests the frame's reified word at the body's
+    /// returns, and takes in a frame that has its object already
+    /// (`docs/design/execution.md`, "Optimized code makes its own frame's
+    /// object").
     pub(crate) reifying: bool,
+    /// Whether one of those blocks names registers by reference, so that
+    /// the code marks its frame as one that retains them.
+    pub(crate) retaining: bool,
+    /// The registers of the body's own scope that such blocks may read and
+    /// write whenever the frame is not running this code: every register a
+    /// block of the body names, in this code or out of it, since a frame may
+    /// come in with a block it made elsewhere. No value of one is kept past
+    /// a frame node but in its frame word (`represent::keeps`). Empty where
+    /// the code makes no such block and notes none it eliminated.
+    pub(crate) shared: SortedRanges,
+    /// Whether a frame that retains its registers for a block made outside
+    /// this code may go on in it (`build::takes_kept_blocks`).
+    pub(crate) takes_kept_blocks: bool,
     /// Each step's start as the builder recorded it -- the block, the index
     /// of the step's first node and the program counter of its standing point
     /// -- in order, which the representations pass hands to the blocks
@@ -159,10 +175,6 @@ pub(crate) struct GraphScope {
     pub(crate) eliminated_before: Vec<Vec<(u16, EliminatedId)>>,
     /// The eliminated blocks the scope itself makes, whose home it is.
     pub(crate) makes: Vec<MadeBlock>,
-    /// Whether the body makes a block that names registers by reference
-    /// at all, in this code or out of it
-    /// (`SnapshotInstruction::retains`).
-    pub(crate) makes_retaining_block: bool,
     /// What the body's own code says of its frames, by which the replay
     /// checks a compile's descriptions (`Snapshot::evidence`).
     #[cfg(ns_jit)]
@@ -235,7 +247,6 @@ impl GraphScope {
             block: None,
             eliminated_before: Vec::new(),
             makes: Vec::new(),
-            makes_retaining_block: false,
             #[cfg(ns_jit)]
             evidence: None,
             class: None,
@@ -694,9 +705,9 @@ pub(crate) enum Node {
     /// body's own scope at which the interpreter stores it -- a send the
     /// copy inlined, a `MakeClosure` whose block it eliminated -- stored
     /// into the frame's program counter word, as the interpreter stores
-    /// it: only in an
-    /// optimized twin, whose reified frame's divorce, and the exit's walk,
-    /// read it (`build::build_inlined_copy`). Emits no call.
+    /// it: only in code that may reify its frame (`Graph::reifying`), whose
+    /// divorce, and the exit's walk, read it (`build::build_inlined_copy`).
+    /// Emits no call.
     StoreProgramCounter { program_counter: u32 },
     /// The physical registers an inlined callee's frame is laid over, at
     /// its entry, or that it leaves, at its return: their bindings end
@@ -939,7 +950,7 @@ pub(crate) enum End {
         not_boolean: Option<BlockId>,
     },
     /// Returns `value`, read from the physical register `register`: in
-    /// an optimized twin, where the body's own returns are frame nodes,
+    /// code that may reify its frame, where the body's own returns are frame nodes,
     /// the `^` of a block the compile eliminated whose home is the body's
     /// own scope, whose value waits in that frame word across the
     /// frame's divorce (`emit`'s `return_divorced`).
@@ -1465,6 +1476,9 @@ impl Graph {
             representations_chosen: false,
             float_free: false,
             reifying: false,
+            retaining: false,
+            shared: SortedRanges::default(),
+            takes_kept_blocks: false,
             built_step_starts: Vec::new(),
             float_candidates: true,
         };
@@ -1567,15 +1581,33 @@ impl Graph {
 
     /// Whether the run of this code decides whether a frame of `scope`
     /// retains its registers: where the scope notes a block the compile
-    /// eliminated, and in an optimized twin's own scope, whose
-    /// `MakeClosure`s make theirs. In any other scope a `MakeClosure`
-    /// leaves the copy, and the frame that made a block is reified and
-    /// enters a twin; one marked but not reified, whose block another copy
-    /// eliminated, is refused at a loop's head (`jit::switch_refusal`).
+    /// eliminated, and in the body's own scope, where a `MakeClosure` the
+    /// code runs makes one that names registers. In any other scope a
+    /// `MakeClosure` leaves the copy; a frame marked elsewhere is refused at
+    /// a loop's head (`jit::switch_refusal`).
     pub(crate) fn run_decides_retention(&self, scope: ScopeId) -> bool {
-        let owner = self.scope(scope);
-        owner.notes_retained()
-            || (self.reifying && scope == ScopeId::ROOT && owner.makes_retaining_block)
+        self.scope(scope).notes_retained() || (self.retaining && scope == ScopeId::ROOT)
+    }
+
+    /// Whether the graph holds a frame node of the body's own scope that
+    /// makes a block, and whether one of them makes one that names registers
+    /// by reference, where the code reaches it.
+    pub(crate) fn makes_own_block(&self) -> (bool, bool) {
+        let mut made = (false, false);
+        for node in super::liveness::block_order(self)
+            .into_iter()
+            .flat_map(|block| &self.block(block).nodes)
+        {
+            if let Node::Frame {
+                scope: ScopeId::ROOT,
+                instruction: instruction @ SnapshotInstruction::MakeClosure { .. },
+                ..
+            } = node
+            {
+                made = (true, made.1 || instruction.retains());
+            }
+        }
+        made
     }
 
     /// `lost_at` at the top of `block`, at its `stands_at`.

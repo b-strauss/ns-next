@@ -553,7 +553,8 @@ fn scope_number(scope: ScopeId) -> u16 {
 /// registers by reference, where the run of this code decides it
 /// (`Graph::run_decides_retention`): the flags word of its header, whose
 /// bit the scope's code clears before its first point and sets as it makes
-/// one (`Node::NoteRetained`), and a twin's own frame came with.
+/// one (`Node::NoteRetained`, `closures::make_closure`), or that the
+/// body's own frame came in with.
 fn noted_word(graph: &Graph, scope: ScopeId) -> Option<NotedWord> {
     graph.run_decides_retention(scope).then(|| {
         let owner = graph.scope(scope);
@@ -567,9 +568,10 @@ fn noted_word(graph: &Graph, scope: ScopeId) -> Option<NotedWord> {
 }
 
 /// The tagged words of the body's own header that its code reads and no
-/// place of a point names: its current class, and in an optimized twin,
-/// whose frame is reified, the frame object, which its returns divorce. In
-/// any other copy that word holds whatever the stack did.
+/// place of a point names: its current class, and in code that may reify its
+/// frame, whose prologue clears the word, the frame object, which its
+/// returns divorce. In any other copy that word holds whatever the stack
+/// did.
 fn header_words(graph: &Graph) -> Vec<FrameSlot> {
     let root = graph.scope(ScopeId::ROOT);
     let mut words = vec![FrameSlot(root.header_register(HeaderBinding::CurrentClass))];
@@ -585,8 +587,8 @@ fn header_words(graph: &Graph) -> Vec<FrameSlot> {
 /// a pointer and that its description, as a call returns there, does not
 /// list. Two are left out because a frame the run loop pushed keeps them
 /// as its push wrote them, and no collection changes them: a method's
-/// operand, its selector's number, and the `nil` of a lean copy's frame
-/// object.
+/// operand, its selector's number, and the `nil` of the frame object of a
+/// copy that reifies none.
 #[cfg(test)]
 pub(crate) fn unlisted_header_words(
     graph: &Graph,
@@ -872,6 +874,10 @@ fn replay(
         || order.first() != Some(&BlockId(0))
     {
         return Err(VerifyError::Unaligned);
+    }
+    // A graph made by hand knows no scope and reifies nothing.
+    if !graph.scopes.is_empty() && graph.makes_own_block() != (graph.reifying, graph.retaining) {
+        return Err(VerifyError::OwnBlocksAmiss);
     }
     let named_registers = graph
         .scopes
@@ -2508,7 +2514,7 @@ fn note(noted: &mut NotedScopes, node: &Node) {
 
 /// For each block of the graph, the scopes among those it stands in whose
 /// retention word every way into it has written. The body's own is written
-/// from the entry on: by the entry's code, or by the frame a twin was
+/// from the entry on: by the entry's code, or by the frame the code was
 /// entered with.
 fn noted_at_tops(graph: &Graph, order: &[BlockId]) -> Vec<NotedScopes> {
     let mut tops: Vec<Option<NotedScopes>> = vec![None; graph.blocks.len()];
@@ -2741,9 +2747,11 @@ fn description(
                 .makes
                 .iter()
                 .all(|made| evidence[depth].makes(&made.copied, made.retains));
-            let own_twin = graph.reifying && here.scope == ScopeId::ROOT;
-            let run_decides = owner.makes.iter().any(|made| made.retains)
-                || (own_twin && evidence[depth].makes_retaining_block());
+            let makes_own = graph.retaining && here.scope == ScopeId::ROOT;
+            if makes_own && !evidence[depth].makes_retaining_block() {
+                return disagrees;
+            }
+            let run_decides = owner.makes.iter().any(|made| made.retains) || makes_own;
             if !made_as_written || scope.retained.is_some() != run_decides {
                 return disagrees;
             }

@@ -31,7 +31,6 @@ use super::graph::{
     StepStarts, ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
-use super::snapshot::SnapshotInstruction;
 use super::verify::{SegmentDominators, Stage};
 
 /// Chooses every value's representation in `graph`, built and not yet
@@ -43,14 +42,13 @@ use super::verify::{SegmentDominators, Stage};
 /// needs a tagged word. Under `Speculation::None`, for a copy that can
 /// never trap, no loop entry is converted: such a phi stays tagged.
 ///
-/// Where the graph is no twin's (`Graph::reifying`) -- a lean copy's
-/// compile, whose frame no closure reaches -- a `Float64` bound to a register a frame node cannot
-/// write is kept across the node, the reads of the register's frame word
-/// after it replaced by the value (`repair_across_frames`), and the
-/// representations chosen again until nothing changes. Every binding of
-/// a `Float64` the frame must hold as a word -- at a frame node that does
-/// not keep it, or on a way into a merge that does not carry it on -- is
-/// converted where it leaves (`tag_write_backs`).
+/// A `Float64` bound to a register a frame node cannot write -- none a block
+/// the code makes shares with it (`Graph::shared`) -- is kept across the node,
+/// the reads of the register's frame word after it replaced by the value
+/// (`repair_across_frames`), and the representations chosen again until nothing
+/// changes. Every binding of a `Float64` the frame must hold as a word -- at a
+/// frame node that does not keep it, or on a way into a merge that does not
+/// carry it on -- is converted where it leaves (`tag_write_backs`).
 pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
     // A graph the builder made without a node that may define a `Float64`
     // holds none: it is left as built without a walk of its nodes or
@@ -97,7 +95,7 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         }
         // A read replaced by a `Float64` may make a phi one, or a
         // type-case foldable.
-        if graph.reifying || !repair_across_frames(graph, &tops) {
+        if !repair_across_frames(graph, &tops) {
             break;
         }
         verified(graph, Stage::PhisPending, "the repair across frame nodes");
@@ -654,9 +652,9 @@ fn walk_held(
 /// whether nothing its instruction runs can write the register's frame
 /// word -- not the register it writes, none on or past its callee's
 /// argument slots, none the frame needs no more after it, where the
-/// frame may hold what a callee left, and none at a `MakeClosure`, whose
-/// lean copy goes on in the body's twin, which reads every register from
-/// its frame word -- nor reads it unnamed: no header binding of the node's
+/// frame may hold what a callee left, and none a block may name
+/// (`Graph::shared`), which such a block reads and writes in its frame word
+/// wherever it runs -- nor reads it unnamed: no header binding of the node's
 /// inlined scope, its receiver or its current class, which a template
 /// reads from its frame's header without naming it among its operands --
 /// a send to `self`, a lexical, `super` or outer send, an own slot's
@@ -692,9 +690,7 @@ fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &SortedRanges) 
     else {
         return false;
     };
-    if *written == Some(register)
-        || !instruction.falls_through()
-        || matches!(instruction, SnapshotInstruction::MakeClosure { .. })
+    if *written == Some(register) || !instruction.falls_through() || graph.shared.contains(register)
     {
         return false;
     }
@@ -4107,9 +4103,6 @@ mod tests {
                         }
                         changed[0] += 1;
                     }
-                    if graph.reifying {
-                        break;
-                    }
                     let mut expected = graph.clone();
                     let expected_repaired = reference::repair_across_frames(&mut expected);
                     let repaired = super::repair_across_frames(&mut graph, &tops);
@@ -4151,9 +4144,21 @@ mod tests {
     /// and the walks and rounds the repair made, `None` for a graph that
     /// holds no `Float64`.
     fn repair_spent(tree: &SnapshotTree) -> Option<(usize, usize, super::RepairWalks)> {
+        repair_spent_sharing(tree, None)
+    }
+
+    /// `repair_spent` with the registers `shared` says a block shares with
+    /// the code, where it says any, in place of the ones the tree does.
+    fn repair_spent_sharing(
+        tree: &SnapshotTree,
+        shared: Option<crate::bytecode::leftovers::SortedRanges>,
+    ) -> Option<(usize, usize, super::RepairWalks)> {
         let plan = plan(tree, Speculation::Traps);
         let mut graph =
             crate::jit::optimizing::build::build_inlined(tree, &plan, Speculation::Traps);
+        if let Some(shared) = shared {
+            graph.shared = shared;
+        }
         super::represent_floats(&mut graph);
         if !graph.holds_float64() {
             return None;
@@ -4240,14 +4245,14 @@ mod tests {
         assert!(acyclic > 0, "the corpus holds a float graph without a loop");
     }
 
-    /// A `Float64` kept in a register before two nested loops, and a
-    /// closure made in the inner loop, whose frame node keeps no
-    /// `Float64`: the inner loop's back edge brings the register's frame
-    /// word to the inner loop's head in the second round, and the outer
-    /// loop's back edge brings it to the outer loop's head in the third,
-    /// whose body is walked again -- more rounds than a graph of single
-    /// loops takes, and still within the nesting depth plus two. The
-    /// shape a collection at every safepoint first gave the corpus.
+    /// A `Float64` kept in a register before two nested loops, and a closure
+    /// made in the inner loop, whose frame node keeps no register, since a
+    /// block shares each: the inner loop's back edge brings the register's
+    /// frame word to the inner loop's head in the second round, and the outer
+    /// loop's back edge brings it to the outer loop's head in the third, whose
+    /// body is walked again -- more rounds than a graph of single loops takes,
+    /// and still within the nesting depth plus two. The shape a collection at
+    /// every safepoint first gave the corpus.
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn a_frame_node_in_an_inner_loop_reaches_the_outer_loop_s_head_a_round_later() {
@@ -4267,7 +4272,7 @@ mod tests {
                     [row < count] whileTrue: [
                       column:: 0.
                       [column < count] whileTrue: [
-                        self keep: [column].
+                        self keep: [self].
                         column:: column + 1].
                       row:: row + 1].
                     ^sum + 1.0
@@ -4276,7 +4281,11 @@ mod tests {
             "},
             "nest:from:",
         );
-        let (blocks, depth, spent) = repair_spent(&tree).expect("the graph holds a Float64");
+        let registers = u16::try_from(tree.root.register_count()).expect("few registers");
+        let every = std::iter::once(0..registers).collect();
+        let shared = crate::bytecode::leftovers::SortedRanges::from_ranges(every);
+        let (blocks, depth, spent) =
+            repair_spent_sharing(&tree, Some(shared)).expect("the graph holds a Float64");
         assert!(depth >= 2, "the loops nest {depth} deep");
         assert!(
             (3..=depth + 2).contains(&spent.rounds),
@@ -5131,15 +5140,22 @@ mod tests {
         }
     }
 
-    /// A twin's frame is reified and read by its closures from its frame
-    /// words, so the verifier refuses a frame node of a twin's graph that
-    /// keeps a register.
+    /// A register a block shares with the code is read and written in its
+    /// frame word by the block whenever a frame node's callee runs it, so
+    /// the verifier refuses a frame node that keeps one.
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
-    fn the_verifier_refuses_a_kept_register_in_a_twin() {
+    fn the_verifier_refuses_a_kept_register_a_block_shares() {
         let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
-        first_keeping(&graph);
-        graph.reifying = true;
+        let node = first_keeping(&graph);
+        let register = kept_at(&mut graph, node)
+            .iter()
+            .copied()
+            .next()
+            .expect("one");
+        graph.shared = crate::bytecode::leftovers::SortedRanges::from_ranges(
+            std::iter::once(register..register + 1).collect(),
+        );
         assert!(
             matches!(verify(&graph), Err(VerifyError::KeptAmiss { .. })),
             "{:?}",
@@ -5149,11 +5165,11 @@ mod tests {
 
     /// The verifier holds every kept register to the rule the
     /// representations pass kept it by (`keeps`): `x`'s at the making of
-    /// a closure, whose frame goes on in the twin, is refused.
+    /// a closure that names it is refused.
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn the_verifier_refuses_a_register_the_node_cannot_keep() {
-        let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        let mut graph = represented(&tree_of_run(SHARING, "capture:"));
         let (index, _, frame, register) = tagged_before_a_frame(&graph);
         let kept = kept_at(&mut graph, (index, frame));
         *kept = crate::jit::optimizing::graph::KeptRegisters::from_registers(
@@ -5239,7 +5255,7 @@ mod tests {
         use crate::jit::optimizing::liveness::{Positions, block_order, intervals_knowing};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
 
-        let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        let mut graph = represented(&tree_of_run(SHARING, "capture:"));
         let (index, position, _, register) = tagged_before_a_frame(&graph);
         let Node::Copy { source, .. } = graph.blocks[index].nodes[position] else {
             unreachable!("the write-back is a copy")
@@ -5293,29 +5309,45 @@ mod tests {
         )
     "};
 
-    /// A `MakeClosure` keeps no register: its lean copy goes on in the
-    /// twin, which reads every register from its frame word, so the read
-    /// of `x` after it stays.
-    // spec: vm.machine.raw-area
-    #[test]
-    fn a_register_a_block_reaches_keeps_its_frame_read() {
-        let graph = represented(&tree_of_run(ESCAPING, "capture:"));
-        let mut closures = 0;
-        for (_, node) in nodes(&graph) {
-            if let Node::Frame {
-                instruction: SnapshotInstruction::MakeClosure { .. },
-                kept,
-                ..
-            } = node
-            {
-                closures += 1;
-                assert!(kept.is_empty(), "{graph:#?}");
-            }
-        }
-        assert_eq!(closures, 1, "the block escapes, so it is made: {graph:#?}");
-        // `x + 1.0` adds what `x`'s frame word holds after the closure was
-        // made, read there, never the product `start * 2.0` bound before.
-        let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(&graph)
+    /// `ESCAPING` with a block that writes `x` by reference, made for a
+    /// receiver that is no Boolean and stored by it.
+    const SHARING: &str = indoc! {"
+        class Floats = (
+          | keeper = Keeper new. |
+        ) (
+          class Keeper = (
+            | kept |
+          ) (
+            public ifTrue: aBlock = (
+              kept:: aBlock
+            )
+          )
+          public run = (
+            ^self capture: 1.5
+          )
+          public capture: start = (
+            | x |
+            x:: start * 2.0.
+            keeper ifTrue: [x:: x + 1.0].
+            ^x + 1.0
+          )
+        )
+    "};
+
+    /// The closure nodes of `graph`, with whether each keeps a register, and
+    /// whether an operation after `x`'s product reads the product itself.
+    fn closures_and_reuse(graph: &Graph) -> (Vec<bool>, bool) {
+        let closures = nodes(graph)
+            .filter_map(|(_, node)| match node {
+                Node::Frame {
+                    instruction: SnapshotInstruction::MakeClosure { .. },
+                    kept,
+                    ..
+                } => Some(!kept.is_empty()),
+                _ => None,
+            })
+            .collect();
+        let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(graph)
             .filter_map(|(_, node)| match node {
                 Node::FloatOperation { value, .. } => Some((*value, node.uses())),
                 _ => None,
@@ -5323,10 +5355,58 @@ mod tests {
             .collect();
         assert_eq!(operations.len(), 2, "{graph:#?}");
         let (product, _) = operations[0];
-        assert!(
-            operations.iter().all(|(_, uses)| !uses.contains(&product)),
+        let reused = operations.iter().any(|(_, uses)| uses.contains(&product));
+        (closures, reused)
+    }
+
+    /// A register a block names by reference is kept across no frame node:
+    /// `x + 1.0` adds what `x`'s frame word holds after the block was made
+    /// and could run, read there, never the product bound before.
+    // spec: vm.machine.raw-area
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn a_register_a_block_shares_keeps_its_frame_read() {
+        let graph = represented(&tree_of_run(SHARING, "capture:"));
+        assert_eq!(
+            closures_and_reuse(&graph),
+            (vec![false], false),
             "{graph:#?}"
         );
+        assert_eq!(verify(&graph), Ok(()));
+    }
+
+    /// Beside a register a block shares, one no block names stays unboxed
+    /// across the block's making.
+    // spec: vm.machine.raw-area
+    #[test]
+    fn a_register_beside_a_shared_one_is_kept() {
+        let source = SHARING
+            .replace("| x |", "| x y |")
+            .replace("x:: start * 2.0.", "x:: start * 2.0. y:: start * 3.0.")
+            .replace("^x + 1.0", "^x + y");
+        let graph = represented(&tree_of_run(&source, "capture:"));
+        let kept: Vec<usize> = nodes(&graph)
+            .filter_map(|(_, node)| match node {
+                Node::Frame {
+                    instruction: SnapshotInstruction::MakeClosure { .. },
+                    kept,
+                    ..
+                } => Some(kept.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, vec![1], "`y` alone: {graph:#?}");
+        assert_eq!(verify(&graph), Ok(()));
+    }
+
+    /// A register no block names stays unboxed across the making of one, as
+    /// in a method that makes none.
+    // spec: vm.machine.raw-area
+    #[test]
+    fn a_register_no_block_names_is_kept_where_a_block_is_made() {
+        let graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        assert!(graph.shared.is_empty());
+        assert_eq!(closures_and_reuse(&graph), (vec![true], true), "{graph:#?}");
         assert_eq!(verify(&graph), Ok(()));
     }
 }

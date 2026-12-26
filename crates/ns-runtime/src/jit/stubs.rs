@@ -2026,29 +2026,22 @@ mod tests {
     /// A lean body's transfer into its twin (`closures::transfer_to_twin`,
     /// emitted as a release build does) writes a called frame's flags word
     /// and leaves the one the run loop's push wrote, whichever entry began
-    /// the stretch and wherever its frame lies, and gives back its raw area
-    /// first: machine code's stack pointer stands where the twin, which knows
-    /// of no such area, has the frame end.
+    /// the stretch and wherever its frame lies, machine code's stack pointer
+    /// standing where the frame ends, as the twin has it.
     // spec: vm.machine.reify-only-in-twin
-    // spec: vm.machine.raw-area
     #[test]
-    fn a_transfer_gives_back_the_raw_area_and_writes_every_called_frame_s_flags() {
+    fn a_transfer_writes_every_called_frame_s_flags() {
         use crate::bytecode::{CodeKind, CompiledCode, Instruction};
-        use crate::jit::baseline::{BodyAssembler, BodyCopy, BodyRole};
+        use crate::jit::baseline::{BodyAssembler, BodyRole};
         use crate::jit::optimizing::snapshot::BodyFacts;
 
         const PUSHED: u64 = 0x5A;
-        const RAW_WORDS: u16 = 2;
         const NO_ARGUMENTS: u16 = 0;
         let roles = Roles::of_abi(Abi::host());
         // The frame of a body without arguments and registers of its own is
-        // its header, past which the raw area lies.
+        // its header.
         let header = u32::from(crate::bytecode::HEADER_REGISTERS);
-        let layout = FrameLayout {
-            extent: header + u32::from(RAW_WORDS),
-            raw_start: header,
-            raw_words: RAW_WORDS,
-        };
+        let layout = FrameLayout::of_registers(header);
         let mut machine = Machine::new();
         machine.lay_frames(NO_ARGUMENTS, layout.extent);
         // Answers how far past the frame register its stack pointer stands,
@@ -2089,7 +2082,6 @@ mod tests {
                 crate::interpreter::FeedbackBase::NOT_ASSIGNED,
                 BodyRole::Method,
                 false,
-                BodyCopy::Lean,
             )
             .unwrap_or_else(|_| panic!("the body is small"));
             body.macro_assembler.set_frame_layout(layout);

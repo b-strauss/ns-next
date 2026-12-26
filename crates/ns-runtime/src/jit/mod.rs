@@ -484,9 +484,6 @@ pub struct JitStatistics {
     /// Frames returned to (`resumed`) of a body with optimized code, which
     /// go on in its baseline code: one of `resumed_entries`.
     pub optimized_bodies_resumed: u64,
-    /// The twin leaf's calls from optimized code's `MakeClosure`, whose
-    /// transfer found its baseline body's twin not compiled yet.
-    pub optimized_twin_requests: u64,
     /// Exits of optimized code the deopt stress mode forced at an
     /// interrupt point, and the invalidate stress mode at the last point
     /// of its countdown: of `optimized_exits`.
@@ -520,10 +517,6 @@ pub struct JitStatistics {
     /// rounds free (`invalidate_optimized_for_stress`). Neither a trap nor
     /// an exit: no version is raised for them.
     pub invalidated_copies: u64,
-    /// Optimized twins freed alone, their copies staying, since something
-    /// a twin relied on and its copy did not changed
-    /// (`JitState::unlink_optimized_twins`).
-    pub invalidated_twins: u64,
     /// Exits at a budget's run-out (`stubs::ExitKind::BudgetSpent`), for
     /// the walk that finds the recompilee (`find_recompilee`): of `exits`,
     /// counted against no exit budget.
@@ -558,12 +551,10 @@ pub struct JitStatistics {
     /// Of `optimized_switches`, those that entered a caller's copy,
     /// folding the activations of the bodies it inlined into its frame.
     pub optimized_switches_folding: u64,
-    /// Of `optimized_switches`, those of a reified frame, which entered
-    /// its copy's optimized twin (`optimized_twin`).
-    pub optimized_switches_into_twins: u64,
-    /// Optimized twins compiled: one per copy a reified frame switched
-    /// into.
-    pub optimized_twins: u64,
+    /// Of `optimized_switches`, those of a frame that had its object
+    /// already, into a copy that tests for one
+    /// (`optimizing::graph::Graph::reifying`).
+    pub optimized_switches_reified: u64,
     /// Frames at a backward jump that did not enter an optimized copy
     /// they had, for a fact the frames did not hold: each goes on in
     /// baseline code, and tries again once its body's budget has run out
@@ -1703,11 +1694,18 @@ struct InstalledBody {
     /// instruction and nothing from the list it checks.
     #[cfg(all(ns_jit, debug_assertions))]
     operation_starts: Vec<u32>,
-    /// Whether the body is a twin, which reifies its frame and keeps the
-    /// words its transfer and its templates wrote
-    /// (`baseline::BodyCopy::Twin`, `MachineFrame::reifies`): whether a
-    /// frame reifies is decided by the code it runs.
+    /// Whether the code may reify its frame and keeps the words its
+    /// prologue, its transfer and its templates wrote
+    /// (`MachineFrame::reifies`): a body's twin (`baseline::BodyCopy::Twin`),
+    /// and optimized code that makes a block over its frame
+    /// (`optimizing::graph::Graph::reifying`). Whether a frame reifies is
+    /// decided by the code it runs.
     reifies: bool,
+    /// Whether optimized code takes in a frame that keeps its registers
+    /// for a block made outside it
+    /// (`optimizing::graph::Graph::takes_kept_blocks`).
+    #[cfg(ns_jit)]
+    takes_kept_blocks: bool,
     /// A lean body's twin, by its index in `bodies`, once a transfer or a
     /// resumption compiled it (`compile_twin`); `None` for a twin.
     twin: Option<u32>,
@@ -1715,34 +1713,14 @@ struct InstalledBody {
     /// body. A twin is freed with its lean body, moves on its own and
     /// is named by no cell and no machine entry row.
     lean: Option<u32>,
-    /// A copy's optimized twin, by its index in `bodies`, once a switch of
-    /// a reified frame compiled it (`optimized_twin`) and until it is
-    /// unlinked, with the copy or alone (`JitState::unlink`); `None` for every
-    /// other code.
-    optimized_twin: Option<u32>,
-    /// An optimized twin's copy, by its index in `bodies`; `None` for
-    /// every other code. An optimized twin is freed with its copy, and
-    /// alone whenever what it relied on changes (`CopyDependencies`),
-    /// moves on its own, and is named by no cell, no dispatching row and
-    /// no machine entry row: only the switch of a reified frame and a
-    /// poll's re-entry enter it.
-    twin_of_copy: Option<u32>,
-    /// What a copy keeps to compile its optimized twin under -- the role
-    /// and the speculation it was compiled under and its customization --
-    /// from a tree taken afresh at the twin's first switch: `None` for
-    /// every other code, and once the copy's twin was refused for good or
-    /// the copy freed.
-    #[cfg(ns_jit)]
-    twin_compile: Option<TwinCompile>,
     /// A lean body's transfers (`closures::transfer_to_twin`), each the program
     /// counter of a `MakeClosure` and the offset from the body's start of
     /// the data word holding the twin's address of it: 0 while the body
     /// has no twin.
     twin_transfers: Vec<TwinTransferWord>,
-    /// The bytes a compile of the twin needed -- a lean body's twin, or a
-    /// copy's optimized twin -- its alignment's slack included, when it
-    /// last found no room; 0 if none did, as `JitSlot::needed` is the
-    /// lean body's.
+    /// The bytes a compile of a lean body's twin needed, its alignment's slack
+    /// included, when it last found no room; 0 if none did, as
+    /// `JitSlot::needed` is the lean body's.
     twin_needed: u32,
     /// The settings the body was compiled under.
     settings: CompileSettings,
@@ -1935,6 +1913,13 @@ impl InstalledBody {
         self.end - self.start
     }
 
+    /// Whether the optimized code may go on in a frame that has its object
+    /// already, one that keeps its registers for a block if `marked`.
+    #[cfg(ns_jit)]
+    fn takes_reified(&self, marked: bool) -> bool {
+        self.reifies && (self.takes_kept_blocks || !marked)
+    }
+
     /// The instances guards of the applications an optimized copy depends
     /// on, each once: its recorded dependencies' and its key's two, under
     /// which the dependency index lists it (`JitState::dependents`);
@@ -1962,38 +1947,22 @@ impl InstalledBody {
 }
 
 /// An installed copy of optimized code as the dependency index lists it
-/// (`JitState::dependents`): its body and key, which an invalidation
-/// frees it by, and whether it is an optimized twin, which an
-/// invalidation frees alone, its copy staying. Listed by which of the
-/// state's installs it was, which tells it from a copy installed for the
-/// same body and key after it was freed, and by which it leaves the lists
-/// without a walk of them, however many copies an application has.
+/// (`JitState::dependents`): its body and key, which an invalidation frees it
+/// by. Listed by which of the state's installs it was, which tells it from a
+/// copy installed for the same body and key after it was freed, and by which it
+/// leaves the lists without a walk of them, however many copies an application
+/// has.
 #[cfg(ns_jit)]
 #[derive(Clone)]
 struct CopyHandle {
     code: Weak<CompiledCode>,
     key: Option<CustomizationKey>,
-    twin: bool,
 }
 
 /// What an invalidation frees of what relied on a change: the body and
-/// key of every copy, which takes its optimized twin with it, and the
-/// installation of every optimized twin whose copy did not rely on it
-/// and stays (`invalidate_dependents`).
+/// key of every copy.
 #[cfg(ns_jit)]
-#[derive(Default)]
-pub(crate) struct Dependents {
-    pub(crate) copies: Vec<(Rc<CompiledCode>, Option<CustomizationKey>)>,
-    pub(crate) twins: Vec<u64>,
-}
-
-#[cfg(all(test, ns_jit))]
-impl Dependents {
-    /// Whether nothing relied on the change.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.copies.is_empty() && self.twins.is_empty()
-    }
-}
+pub(crate) type Dependents = Vec<(Rc<CompiledCode>, Option<CustomizationKey>)>;
 
 /// The JIT's state in one interpreter, held by its `Mutator` beside the
 /// inline caches, since the run loop reaches only the mutator: the code
@@ -2125,11 +2094,6 @@ pub(crate) struct JitState {
     /// (`MacroAssembler::set_unlisted_words`).
     #[cfg(all(test, ns_jit))]
     pub(crate) fill_unlisted_words: bool,
-    /// Whether every optimized twin compiled from now on is refused, as
-    /// a compile the zone could never hold is, so that a test reaches a
-    /// copy whose twin was refused for good (`optimized_twin`).
-    #[cfg(all(test, ns_jit))]
-    pub(crate) refuse_optimized_twins: bool,
     /// Whether every optimizing compile of a copy from now on fails a
     /// check of its own, guarded as a build without debug assertions
     /// guards it, so that a test of any build reaches the refusal an
@@ -2641,8 +2605,6 @@ impl JitState {
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
             fill_unlisted_words: false,
-            #[cfg(all(test, ns_jit))]
-            refuse_optimized_twins: false,
             #[cfg(all(test, ns_jit))]
             fail_optimizing_compiles: false,
             #[cfg(all(test, ns_jit))]
@@ -3604,28 +3566,20 @@ impl JitState {
         }
     }
 
-    /// Writes the transfer words of the body at `index` in `bodies` -- a
-    /// lean body or optimized code, whose transfers go into its baseline
-    /// body's twin -- through the zone's one writer: each the address of
+    /// Writes the transfer words of the lean body at `index` in `bodies`
+    /// through the zone's one writer: each the address of
     /// its `MakeClosure`'s code in the twin, or 0 while the body has none,
     /// so that the next transfer compiles it (`closures::transfer_to_twin`).
-    /// Written when the twin is compiled, when optimized code is installed
-    /// beside a body that has one, and after a compaction moved either
+    /// Written when the twin is compiled and after a compaction moved either
     /// copy, between entries or from the twin leaf, before the transfer
-    /// that called it reads its word again. Optimized code that was
-    /// unlinked transfers nowhere: the twin goes with the baseline body,
-    /// whose end no longer reaches the words of a copy it does not name.
+    /// that called it reads its word again. An unlinked lean body keeps its
+    /// twin, which goes with it.
     pub(super) fn write_transfer_words(&mut self, index: u32) {
         let Some(zone) = self.zone.as_mut() else {
             return;
         };
         let body = &self.bodies[index as usize];
-        let twin = match body.baseline {
-            Some(baseline) if body.is_entrant() => self.bodies[baseline as usize].twin,
-            // An unlinked lean body keeps its twin, which goes with it.
-            _ => body.twin,
-        }
-        .map(|twin| &self.bodies[twin as usize]);
+        let twin = body.twin.map(|twin| &self.bodies[twin as usize]);
         for transfer in &body.twin_transfers {
             let address = twin.map_or(0, |twin| {
                 let Some(offset) = twin.map.machine_offset(transfer.program_counter) else {
@@ -3645,15 +3599,6 @@ impl JitState {
             {
                 unreachable!("internal: an installed body's words lie in the committed zone");
             }
-        }
-    }
-
-    /// Writes the transfer words of the lean body at `lean` and of the
-    /// optimized code beside it, if it has some (`write_transfer_words`).
-    pub(super) fn write_pair_transfer_words(&mut self, lean: u32) {
-        self.write_transfer_words(lean);
-        for optimized in self.optimized_copies_of(lean) {
-            self.write_transfer_words(optimized);
         }
     }
 
@@ -4012,8 +3957,6 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             fill_unlisted_words: false,
             #[cfg(all(test, ns_jit))]
-            refuse_optimized_twins: false,
-            #[cfg(all(test, ns_jit))]
             fail_optimizing_compiles: false,
             #[cfg(all(test, ns_jit))]
             recorder: None,
@@ -4114,8 +4057,7 @@ pub(crate) struct Installed {
     pub(crate) code: Rc<CompiledCode>,
     pub(crate) method: Option<Rc<MixinMethod>>,
     pub(crate) feedback_base: FeedbackBase,
-    /// Whether the body is a twin, which reifies its frame
-    /// (`InstalledBody::reifies`).
+    /// Whether the code may reify its frame (`InstalledBody::reifies`).
     pub(crate) reifies: bool,
     /// Whether the code is the body's optimized code (`Tier::Optimized`).
     pub(crate) optimized: bool,
@@ -4256,10 +4198,9 @@ pub(crate) struct CopyDependencies {
 }
 
 impl CopyDependencies {
-    /// The dependencies of a copy or an optimized twin that relied on
-    /// `relied_on`, its applications' guards read from `heap` where the
-    /// tree its plan was made from was taken: a copy's install's
-    /// safepoint, a twin's switch.
+    /// The dependencies of a copy that relied on `relied_on`, its
+    /// applications' guards read from `heap` at the safepoint the tree its
+    /// plan was made from was taken at.
     #[cfg(ns_jit)]
     fn of_relied_on(heap: &Heap<'_>, relied_on: &optimizing::emit::ReliedOn) -> CopyDependencies {
         let mut applications: Vec<DispatchId> = relied_on.guards.clone();
@@ -5288,25 +5229,18 @@ impl JitState {
         Some(body)
     }
 
-    /// Whether `copy` can take a reified frame of its own body at a
-    /// loop's head: through an optimized twin it has or can compile, one
-    /// of whose polls takes a frame of its own scope alone. The polls are
-    /// the twin's where it has one, which the switch enters and checks
-    /// the facts of, and its own until then, which a twin planned over
-    /// the same feedback lays out alike but where the copy's repair keeps
-    /// a `Float64` across a frame node -- a difference in the facts the
-    /// switch checks, not in which polls take frames.
+    /// Whether `copy` can take a reified frame of its own body at a loop's
+    /// head, one that keeps its registers for a block if `marked`: its code
+    /// tests for the frame's object, it shares the registers such a block
+    /// names, and one of its polls takes a frame of its own scope alone.
     #[cfg(ns_jit)]
-    fn takes_reified_frames(&self, copy: &InstalledBody) -> bool {
-        let twin = copy.optimized_twin.and_then(|twin| self.entrant_body(twin));
-        if twin.is_none() && copy.twin_compile.is_none() {
-            return false;
-        }
+    fn takes_reified_frames(copy: &InstalledBody, marked: bool) -> bool {
         // A chain of one scope is the copy's own frame's alone.
-        twin.unwrap_or(copy)
-            .polls
-            .iter()
-            .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
+        copy.takes_reified(marked)
+            && copy
+                .polls
+                .iter()
+                .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
     }
 
     /// The customized copy of `code`'s optimized code installed for
@@ -5747,31 +5681,6 @@ fn hold_compile_of(state: &mut JitState, code: &Rc<CompiledCode>, trigger: Optio
         state
             .tracer
             .record(Pending::about(TraceCategory::Compile, code, kind));
-    }
-}
-
-/// Holds the compile of the optimized twin of `code`'s copy for `key`, as
-/// `hold_compile_of` holds a baseline compile, its first hold since that
-/// copy or its twin was last installed traced under `optimize`: the twin is the copy's,
-/// so its hold is neither the baseline twin's nor another copy's.
-#[cfg(ns_jit)]
-fn hold_optimized_twin_compile(
-    state: &mut JitState,
-    code: &Rc<CompiledCode>,
-    key: Option<CustomizationKey>,
-) {
-    state.hold_compile();
-    if state.tracer.traces(TraceCategory::Optimize)
-        && state.tracer.first_hold(code, HeldCode::OptimizedTwin(key))
-    {
-        state.tracer.record(Pending::about(
-            TraceCategory::Optimize,
-            code,
-            PendingKind::OptimizedTwinHeld {
-                key,
-                reason: HoldReason::ZoneFull,
-            },
-        ));
     }
 }
 
@@ -6364,10 +6273,10 @@ fn install_body(
         reifies: body.reifies,
         twin: None,
         lean: None,
-        optimized_twin: None,
-        twin_of_copy: None,
         #[cfg(ns_jit)]
-        twin_compile: None,
+        takes_kept_blocks: optimized
+            .as_ref()
+            .is_some_and(|optimized| optimized.takes_kept_blocks),
         twin_transfers,
         twin_needed: 0,
         settings,
@@ -6528,7 +6437,7 @@ fn compile_twin(state: &mut JitState, lean: u32) -> Result<u32, Refusal> {
     let lean_body = &mut state.bodies[lean as usize];
     lean_body.twin = Some(index);
     lean_body.twin_needed = 0;
-    state.write_pair_transfer_words(lean);
+    state.write_transfer_words(lean);
     state.statistics.compiled_twins += 1;
     if state.tracer.traces(TraceCategory::Compile) {
         let twin = &state.bodies[index as usize];
@@ -6565,15 +6474,7 @@ pub(crate) fn compile_twin_at(state: &mut JitState, code_address: usize) -> bool
     if !state.bodies[index as usize].is_entrant() {
         return false;
     }
-    // Optimized code transfers into its baseline body's twin, whose
-    // address its own words hold as the lean body's do.
-    // Its words name the twin from the twin's compile on, as the lean
-    // body's do (`write_pair_transfer_words`).
-    let optimized = state.bodies[index as usize].baseline;
-    if optimized.is_some() {
-        state.statistics.optimized_twin_requests += 1;
-    }
-    compile_twin(state, optimized.unwrap_or(index)).is_ok()
+    compile_twin(state, index).is_ok()
 }
 
 /// Points the budget word of every body installed since the last trigger
@@ -6736,19 +6637,17 @@ fn point_budget_word(
 /// cleared since, and the word is pointed at the body's row, armed
 /// afresh; the sink an id past the table spends from is parked again.
 ///
-/// A method's body is optimized per key (`CustomizationKey`), its budget
-/// still one per body: the run-out of a frame of a key that has a refused
-/// row, or of a body refused, asks for nothing (`optimization_due`) --
-/// read off the header its call wrote for the spending frame, at
-/// `frame_address` -- so that a run-out a request would not follow walks
-/// nothing either. The run-out of a frame of a pair whose copy is
-/// installed asks for the switch into it, at a backward jump (`spend`),
-/// the switch enabled -- a reified frame's into the copy's optimized
-/// twin (`docs/design/execution.md`, "On-stack replacement into optimized
-/// code", "A reified frame enters the copy's twin"). Any other such
-/// run-out -- at the body's entry, or with the switch off -- asks for
-/// nothing, its budget armed at the plain wait, as before a copy could
-/// be switched into.
+/// A method's body is optimized per key (`CustomizationKey`), its budget still
+/// one per body: the run-out of a frame of a key that has a refused row, or of
+/// a body refused, asks for nothing (`optimization_due`) -- read off the header
+/// its call wrote for the spending frame, at `frame_address` -- so that a
+/// run-out a request would not follow walks nothing either. The run-out of a
+/// frame of a pair whose copy is installed asks for the switch into it, at a
+/// backward jump (`spend`), the switch enabled -- a reified frame's where the
+/// copy can take it (`docs/design/execution.md`, "On-stack replacement into
+/// optimized code"). Any other such run-out -- at the body's entry, or with the
+/// switch off -- asks for nothing, its budget armed at the plain wait, as
+/// before a copy could be switched into.
 ///
 /// The run-out of a row a collection's exit armed (`arm_for_switch_back`)
 /// says nothing of how often the body ran. At a backward jump it leaves
@@ -7118,14 +7017,15 @@ fn mark_trapped_frames(mutator: &mut Mutator<'_>) {
 /// Whether the frame at `frame_address`, of the receiver and current
 /// class `frame` names, running the body at `index` in `bodies` of
 /// `code`, is reified and its own copy can never take it: a reified frame
-/// switches only into its own copy's optimized twin (`twin_wanted`), so
-/// none takes it where the copy has neither a twin nor what to compile
-/// one under -- its twin refused for good -- or no poll of its
-/// own scope's that takes frames at all, every one holding a block the
-/// compile eliminated. Such a frame is not sent to the interpreter to be
-/// refused at every run-out, but waits the plain wait in its baseline
-/// code. Only a twin's code runs a reified frame, and only its frame's
-/// reified word is read (`Heap::machine_frame_reified`).
+/// switches only into its own copy, so none takes it where the copy's code
+/// does not test for a frame's object, where the frame keeps its registers
+/// for a block the copy does not share them with, or where every poll of
+/// the copy's own scope holds a block the compile eliminated
+/// (`JitState::takes_reified_frames`). Such a frame is not sent to the
+/// interpreter to be refused at every run-out, but waits the plain wait in
+/// its baseline code. Only a twin's code runs a reified frame here, and only
+/// the header words it writes are read (`Heap::machine_frame_reified`,
+/// `Heap::machine_frame_retains_registers`).
 #[cfg(ns_jit)]
 fn reified_beyond_its_copy<'gc>(
     mutator: &Mutator<'gc>,
@@ -7152,7 +7052,10 @@ fn reified_beyond_its_copy<'gc>(
         Some(key) => mutator.jit.copy_of(code, key),
         None => mutator.jit.optimized(code),
     };
-    copy.is_some_and(|copy| !mutator.jit.takes_reified_frames(copy))
+    let marked = mutator
+        .heap
+        .machine_frame_retains_registers(frame_address, code.argument_count);
+    copy.is_some_and(|copy| !JitState::takes_reified_frames(copy, marked))
 }
 
 /// Arms `code`'s budget for the next try of a frame of it to switch into
@@ -7189,9 +7092,8 @@ fn rearm_without_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// code, whose next backward jump then leaves for the switch back into
 /// the copy, where the body's own wait would keep it out for a whole
 /// budget -- though nothing the copy speculated on failed. A body without
-/// such a poll is left alone: no switch could answer its run-out. For a
-/// reified frame the polls are the copy's optimized twin's, or the copy's
-/// while a twin can still be compiled, as `switch_candidate` reads them.
+/// such a poll is left alone, as is every body of a reified frame the copy
+/// cannot take: no switch could answer its run-out.
 #[cfg(ns_jit)]
 fn arm_for_switch_back(
     mutator: &mut Mutator<'_>,
@@ -7205,22 +7107,17 @@ fn arm_for_switch_back(
     let Some((_, copy)) = copy_of_activation(&mutator.jit, heap, physical) else {
         return;
     };
-    let body = if heap.activation_reified(physical).is_none() {
-        Some(copy)
-    } else if let Some(twin) = copy.optimized_twin {
-        mutator.jit.entrant_body(twin)
-    } else {
-        copy.twin_compile.is_some().then_some(copy)
-    };
-    let Some(body) = body else {
+    if heap.activation_reified(physical).is_some()
+        && !copy.takes_reified(heap.retains_registers(physical))
+    {
         return;
-    };
+    }
     let looping: Vec<&Rc<CompiledCode>> = scopes
         .iter()
         .enumerate()
         .filter(|(inlined, code)| {
             heap.minted_code_id(code)
-                .is_some_and(|code_id| standing_polls(body, code_id, inlined + 1).next().is_some())
+                .is_some_and(|code_id| standing_polls(copy, code_id, inlined + 1).next().is_some())
         })
         .map(|(_, code)| code)
         .collect();
@@ -7253,20 +7150,18 @@ fn arm_the_stopped_frame(mutator: &mut Mutator<'_>, physical: ActivationReferenc
 }
 
 /// Whether a frame of `innermost`'s, or a caller's within
-/// `SWITCH_SEARCH_LENGTH` and above the run's base, has an optimized copy
-/// with a poll at the loop head `target` of `innermost`'s body that
-/// stands for the frames between them and takes frames at all -- holding
-/// no eliminated block -- none of the frames between reified, which
-/// optimized code keeps no reified word for, and the copy's own reified
-/// only where the copy's optimized twin can take it, compiled or not
-/// yet: what a run-out at that head asks for before an optimization, the
-/// switch at the interpreter's next backward jump
-/// (`switch_into_optimized`), which checks the poll's facts. A poll whose
-/// facts the frames between fail for good (`refusal_lasts`) -- another
-/// receiver class, another scope chain -- stands for none of them, so
-/// that a frame no copy can ever take is never sent there, but asks for
-/// the walk as a frame below no copy does; every refusal left to the
-/// switch can change while the frames live -- a value, the room.
+/// `SWITCH_SEARCH_LENGTH` and above the run's base, has an optimized copy with
+/// a poll at the loop head `target` of `innermost`'s body that stands for the
+/// frames between them and takes frames at all -- holding no eliminated block
+/// -- none of the frames between reified, which optimized code keeps no reified
+/// word for, and the copy's own reified only where the copy's code tests for
+/// its object: what a run-out at that head asks for before an optimization, the
+/// switch at the interpreter's next backward jump (`switch_into_optimized`),
+/// which checks the poll's facts. A poll whose facts the frames between fail
+/// for good (`refusal_lasts`) -- another receiver class, another scope chain --
+/// stands for none of them, so that a frame no copy can ever take is never sent
+/// there, but asks for the walk as a frame below no copy does; every refusal
+/// left to the switch can change while the frames live -- a value, the room.
 #[cfg(ns_jit)]
 fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, target: u32) -> bool {
     if !mutator.jit.switch_enabled {
@@ -7282,23 +7177,7 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         }
         let reified = heap.activation_reified(activation).is_some();
         let stands = copy_of_activation(&mutator.jit, heap, activation).is_some_and(|(_, copy)| {
-            if !has_standing_poll(copy, code_id, target, chain.len())
-                || held_out_of(heap, activation, copy)
-            {
-                return false;
-            }
-            // A reified frame takes the copy's twin, whose own polls and
-            // facts decide, since its plan is its own; one not compiled
-            // yet has none to read, and the copy's poll stands for it.
-            let body = if reified {
-                match copy.optimized_twin {
-                    Some(twin) => mutator.jit.entrant_body(twin),
-                    None => return copy.twin_compile.is_some(),
-                }
-            } else {
-                Some(copy)
-            };
-            body.is_some_and(|body| may_take(mutator, body, code_id, target, &chain))
+            !held_out_of(heap, activation, copy) && may_take(mutator, copy, code_id, target, &chain)
         });
         if stands {
             return true;
@@ -7315,11 +7194,10 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
     }
 }
 
-/// Whether `body`, a copy or its optimized twin, has a poll at the loop
-/// head `target` of the body `code_id` names, standing for `chain` -- the
-/// frame at the backward jump first, the copy's frame last -- whose facts
-/// the frames hold, or fail only for a reason that can change while they
-/// live (`refusal_lasts`).
+/// Whether `body`, a copy, has a poll at the loop head `target` of the body
+/// `code_id` names, standing for `chain` -- the frame at the backward jump
+/// first, the copy's frame last -- whose facts the frames hold, or fail only
+/// for a reason that can change while they live (`refusal_lasts`).
 #[cfg(ns_jit)]
 fn may_take(
     mutator: &Mutator<'_>,
@@ -8253,7 +8131,6 @@ fn optimize(
             (lean, feedback_base, settings, key),
             optimized,
             (metadata, dependencies),
-            None,
         )
     });
     let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -8322,13 +8199,6 @@ fn optimize(
         }
     };
     mutator.jit.bodies[lean as usize].optimized_needed = 0;
-    // Nothing of the tree is kept: the twin takes one of its own when it
-    // is compiled (`optimized_twin`).
-    mutator.jit.bodies[index as usize].twin_compile = Some(TwinCompile {
-        role,
-        speculation,
-        customization,
-    });
     match key {
         // An installed copy counts its traps from none, whether its
         // predecessor was retired or freed with its baseline code.
@@ -8341,10 +8211,6 @@ fn optimize(
             mutator.jit.statistics.customized_copies += 1;
             mutator.jit.write_dispatching_rows(lean);
         }
-    }
-    // The new copy's optimized twin is not the one a hold was traced for.
-    if mutator.jit.tracer.is_on() {
-        mutator.jit.tracer.optimized_copy_installed(code, key);
     }
     let statistics = &mut mutator.jit.statistics;
     statistics.optimized_bodies += 1;
@@ -8384,8 +8250,6 @@ fn optimize(
     {
         mutator.jit.tracer.record_listing(code, listing);
     }
-    // Its transfers go into the twin, which the baseline body may have.
-    mutator.jit.write_transfer_words(index);
     // Every cell that called the baseline code is written afresh from its
     // entry, which names the optimized code now; and the row the closure
     // stubs enter a block through, once one was written.
@@ -8406,13 +8270,13 @@ fn optimize(
 }
 
 /// The listing of the copy for `key` installed at `index`, captured as
-/// `captured`, with the tree of the scopes its plan, `decisions`, laid
-/// out: each inlined scope's body found in the heap, which registered it
-/// when the tree was taken -- at this safepoint, or at a twin's switch --
-/// so that the listing holds it whatever becomes of its code id before
-/// the flush names it; `None` for a copy one of whose scopes' bodies the
-/// heap no longer names, which no compile right after its tree meets:
-/// `optimized_metadata` refuses such a copy, and a debug build says so.
+/// `captured`, with the tree of the scopes its plan, `decisions`, laid out:
+/// each inlined scope's body found in the heap, which registered it when the
+/// tree was taken, at this safepoint, so that the listing holds it whatever
+/// becomes of its code id before the flush names it; `None` for a copy one of
+/// whose scopes' bodies the heap no longer names, which no compile right after
+/// its tree meets: `optimized_metadata` refuses such a copy, and a debug build
+/// says so.
 #[cfg(ns_jit)]
 fn optimized_listing(
     mutator: &Mutator<'_>,
@@ -8630,10 +8494,7 @@ fn trace_inlining(
 /// call returns are recorded as the baseline's are, so that a leaf and
 /// the exit's walk find the send each of its calls returns to; its
 /// program-counter map has no instruction's start, since no frame goes
-/// on mid-body in optimized code. `twin_of_copy` names the copy whose
-/// optimized twin `optimized` is, which keeps what the twin needs when
-/// the zone has no room for it (`InstalledBody::twin_needed`), as the
-/// lean body keeps what a copy needs.
+/// on mid-body in optimized code.
 #[cfg(ns_jit)]
 fn install_optimized(
     state: &mut JitState,
@@ -8647,7 +8508,6 @@ fn install_optimized(
     ),
     optimized: optimizing::emit::OptimizedBody,
     (metadata, dependencies): (Rc<OptimizedMetadata>, CopyDependencies),
-    twin_of_copy: Option<u32>,
 ) -> Result<(u32, Option<PendingCode>), Refusal> {
     let optimizing::emit::OptimizedBody {
         code: assembled,
@@ -8655,7 +8515,8 @@ fn install_optimized(
         words,
         site_places,
         instructions_end,
-        twin_transfers,
+        reifies,
+        takes_kept_blocks,
         push_entry,
         deepest_chain,
         layout,
@@ -8680,22 +8541,21 @@ fn install_optimized(
         // so it does not exit at once either (or the JIT stress mode
         // installs every body), and it exits where the baseline does.
         exits_at_once: false,
-        reifies: false,
+        reifies,
         words,
         site_places,
         instructions_end,
-        twin_transfers,
+        // It makes its blocks over the frame itself.
+        twin_transfers: Vec::new(),
         budget_word: None,
         dispatching: None,
         annotations,
         positions,
     };
     let needed = needed_bytes(&body);
-    let tier = match twin_of_copy {
-        Some(_) => CodeTier::OptimizedTwin,
-        None => CodeTier::Optimized,
-    };
-    let captured = settings.annotate.then(|| captured_code(&body, tier));
+    let captured = settings
+        .annotate
+        .then(|| captured_code(&body, CodeTier::Optimized));
     let index = install_body(
         state,
         code,
@@ -8710,6 +8570,7 @@ fn install_optimized(
             layout,
             dependencies,
             polls,
+            takes_kept_blocks,
         }),
     )
     .inspect_err(|refusal| {
@@ -8717,217 +8578,13 @@ fn install_optimized(
         // the zone stays exhausted, as for a baseline compile.
         if *refusal == Refusal::ZoneFull {
             state.wanted_bytes = state.wanted_bytes.max(needed);
-            match twin_of_copy {
-                Some(copy) => state.bodies[copy as usize].twin_needed = needed,
-                None => state.bodies[lean as usize].optimized_needed = needed,
-            }
+            state.bodies[lean as usize].optimized_needed = needed;
         }
     })?;
     state.bodies[index as usize].push_entry = push_entry;
     state.bodies[index as usize].key = key;
-    // Before it is listed, so that the dependency index says it is a twin.
-    state.bodies[index as usize].twin_of_copy = twin_of_copy;
     state.list_dependents(index);
     Ok((index, captured))
-}
-
-/// The optimized twin of the copy at `copy` in `bodies`, compiled now if
-/// it has none (`optimizing::compile_twin`), by its index: an optimizing
-/// compile of its own, from a tree of the copy's body taken now with the
-/// copy's feedback base and customization and planned afresh, under the
-/// role and the speculation the copy was compiled under
-/// (`InstalledBody::twin_compile`), with the body's own scope running on
-/// its reified frame (`docs/design/execution.md`, "A reified frame
-/// enters the copy's twin"). Its plan, its polls and what it relies on
-/// may differ from the copy's -- a twin is never repaired across frame
-/// nodes, and the feedback may have grown since the copy's compile --
-/// so it records its own dependencies, which free it alone when they
-/// change, and each switch checks the facts of the code it enters.
-/// Installed beside the copy, linked to it and freed with it; no cell,
-/// dispatching row or machine entry row names it. `None` where the copy
-/// is gone, its twin was refused, or the zone has no room, for which a
-/// compaction is asked of the next safepoint, requested, and the twin's
-/// need kept on the copy (`InstalledBody::twin_needed`), so that while
-/// the zone stays exhausted a twin known not to fit is held, as any
-/// compile that finds no room is. Called only by the switch of a reified
-/// frame, in the interpreter's backward jump, where nothing runs beside
-/// the compile, so that the tree it takes there reads nothing that
-/// changes before the twin is installed: an install only appends.
-#[cfg(ns_jit)]
-fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
-    let body = mutator.jit.entrant_body(copy)?;
-    if let Some(twin) = body.optimized_twin {
-        return mutator.jit.entrant_body(twin).map(|_| twin);
-    }
-    let twin_compile = body.twin_compile?;
-    let code = body.code.upgrade()?;
-    let method = match &body.method {
-        Some(method) => Some(method.upgrade()?),
-        None => None,
-    };
-    let (lean, feedback_base, mut settings, key, needed) = (
-        body.baseline?,
-        body.feedback_base,
-        body.settings,
-        body.key,
-        body.twin_needed,
-    );
-    // Listed if machine code is printed now, whatever it was when the copy
-    // was compiled, as a baseline twin is (`compile_twin`).
-    settings.annotate = mutator.jit.tracer.prints_code();
-    // While the zone is exhausted, a twin known not to fit the room left
-    // is not compiled and emitted in vain at every switch: the compile is
-    // held, as any other is.
-    if !mutator.jit.may_compile_needing(needed) {
-        hold_optimized_twin_compile(&mut mutator.jit, &code, key);
-        if mutator.jit.compaction_requested {
-            mutator.heap.request_safepoint();
-        }
-        return None;
-    }
-    let mut macro_assembler = macro_assembler::MacroAssembler::new(macro_assembler::Abi::host());
-    macro_assembler.set_count_back_edges(settings.counting);
-    macro_assembler.set_annotating(settings.annotate);
-    let countdown = mutator.jit.deopt_stress || mutator.jit.invalidate_stress;
-    macro_assembler.set_deoptimize_by_countdown(countdown);
-    macro_assembler.set_count_down_at_entry(countdown);
-    #[cfg(test)]
-    macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
-    #[cfg(test)]
-    macro_assembler.set_unlisted_words(mutator.jit.fill_unlisted_words.then(Default::default));
-    let started = std::time::Instant::now();
-    let tree = optimizing::tree::SnapshotTree::take(
-        &code,
-        &mut mutator.heap,
-        &mutator.caches,
-        feedback_base,
-        twin_compile.customization,
-        &optimizing::plan::Limits::STANDARD,
-    );
-    // As the copy's compile is guarded (`optimize`).
-    let heap = &mutator.heap;
-    let (compiled, decisions) = optimizing::internal_failures::refusing(false, || {
-        let Some(tree) = &tree else {
-            return (Err(Refusal::TooManyDeadRegisters), None);
-        };
-        let (compiled, decisions) = optimizing::compile_twin(
-            tree,
-            macro_assembler,
-            twin_compile.role,
-            settings.futures_exit,
-            twin_compile.speculation,
-        );
-        let described = compiled.and_then(|mut optimized| {
-            let metadata = optimized_metadata(heap, &mut optimized)?;
-            Ok((optimized, metadata))
-        });
-        (described, decisions)
-    })
-    .unwrap_or_else(|refusal| (Err(refusal), None));
-    #[cfg(test)]
-    let compiled = if mutator.jit.refuse_optimized_twins {
-        Err(Refusal::TooLarge)
-    } else {
-        compiled
-    };
-    let installation = compiled.and_then(|(optimized, metadata)| {
-        // Its own, as a copy's are: its plan may inline what the copy's
-        // does not.
-        let dependencies = CopyDependencies::of_relied_on(&mutator.heap, &optimized.relied_on);
-        install_optimized(
-            &mut mutator.jit,
-            &code,
-            method.as_ref(),
-            (lean, feedback_base, settings, key),
-            optimized,
-            (metadata, dependencies),
-            Some(copy),
-        )
-    });
-    let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    let statistics = &mut mutator.jit.statistics;
-    statistics.optimize_nanoseconds = statistics.optimize_nanoseconds.saturating_add(elapsed);
-    match installation {
-        Ok((twin, captured)) => {
-            let state = &mut mutator.jit;
-            state.bodies[twin as usize].reifies = true;
-            let copy_body = &mut state.bodies[copy as usize];
-            copy_body.optimized_twin = Some(twin);
-            copy_body.twin_needed = 0;
-            state.statistics.optimized_twins += 1;
-            if state.tracer.is_on() {
-                state.tracer.optimized_twin_compiled(&code, key);
-            }
-            // Traced and listed as the copy is, its code beside its scopes.
-            if mutator.jit.tracer.traces(TraceCategory::Optimize) {
-                let installed = &mutator.jit.bodies[twin as usize];
-                let bytes = (installed.end - installed.start) as usize;
-                mutator.jit.tracer.record(Pending::about(
-                    TraceCategory::Optimize,
-                    &code,
-                    PendingKind::OptimizedTwin { key, bytes },
-                ));
-            }
-            if let Some(captured) = captured
-                && let Some(listing) =
-                    optimized_listing(mutator, twin, captured, key, decisions.as_ref())
-            {
-                mutator.jit.tracer.record_listing(&code, listing);
-            }
-            Some(twin)
-        }
-        // The compaction is asked of the next safepoint, which is asked
-        // for: the reified frame may be a caller's, whose own code polls
-        // no sooner than any other's.
-        Err(Refusal::ZoneFull) => {
-            if mutator.jit.zone_exhausted {
-                hold_optimized_twin_compile(&mut mutator.jit, &code, key);
-            } else {
-                mutator.jit.compaction_requested = true;
-                mutator.jit.zone_exhausted = true;
-            }
-            if mutator.jit.compaction_requested {
-                mutator.heap.request_safepoint();
-            }
-            None
-        }
-        Err(refusal) => {
-            mutator.jit.bodies[copy as usize].twin_compile = None;
-            // An internal failure is reported as a copy's is: every one of
-            // them the trace shows, however rare a twin's compile is.
-            if let Refusal::Internal(_) = refusal {
-                mutator.jit.statistics.internal_refusals += 1;
-                if mutator.jit.tracer.traces(TraceCategory::Optimize) {
-                    mutator.jit.tracer.record(Pending::about(
-                        TraceCategory::Optimize,
-                        &code,
-                        PendingKind::OptimizationRefused {
-                            key,
-                            reason: CompileRefusal::from_refusal(refusal),
-                        },
-                    ));
-                }
-            }
-            None
-        }
-    }
-}
-
-/// What a copy keeps to compile its optimized twin under
-/// (`InstalledBody::twin_compile`): the role and the speculation of the
-/// copy's version, and the customization its tree was taken for, which
-/// hold while the copy lives -- an edit that changes the entered
-/// application's layout frees the copy, and a bulk forward every copy --
-/// so that the twin, compiled from a tree of its own, speculates as its
-/// copy does and reads its own slots at the copy's offsets. No snapshot
-/// and no plan: a twin compiled from the copy's would rely on what the
-/// copy saw, which an edit since may have made stale.
-#[cfg(ns_jit)]
-#[derive(Clone, Copy)]
-struct TwinCompile {
-    role: baseline::BodyRole,
-    speculation: optimizing::Speculation,
-    customization: Option<optimizing::snapshot::Customization>,
 }
 
 /// What an install of optimized code takes beside its code: the lean
@@ -8941,6 +8598,7 @@ struct OptimizedInstall {
     layout: FrameLayout,
     dependencies: CopyDependencies,
     polls: Vec<optimizing::emit::PollEntry>,
+    takes_kept_blocks: bool,
 }
 
 /// What a copy of `optimized` keeps of its interrupt points
@@ -9094,9 +8752,6 @@ pub(crate) struct StoppedAtPoll {
     /// installed for the same body and key since this one was freed is
     /// not.
     installation: u64,
-    /// Whether the code the frame left is the copy's optimized twin, its
-    /// physical frame reified, which goes back into the twin.
-    twin: bool,
     /// The blocks the light exit left unmade, which the frame makes when
     /// it does not go back in.
     #[cfg(ns_jit)]
@@ -9616,14 +9271,14 @@ const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
 
 /// A switch into optimized code `switch_into_optimized` found the facts
 /// for: the copy's frame, where it enters the copy -- the poll's entry --
-/// how many activations above it the copy inlined, and whether the code
-/// entered is the copy's optimized twin, the frame being reified.
+/// how many activations above it the copy inlined, and whether the frame
+/// had its object already.
 #[cfg(ns_jit)]
 struct OptimizedSwitch {
     physical: ActivationReference,
     entry: EntryAndEnd,
     inlined: u16,
-    twin: bool,
+    reified: bool,
 }
 
 /// The installed copy of `activation`'s body for its key -- or the
@@ -9643,17 +9298,9 @@ fn copy_of_activation<'state>(
     Some((index, body))
 }
 
-/// Whether `body`, a copy, has a poll at the loop head `target` of the
-/// body `code_id` names that stands for a chain of `length` frames and
-/// takes frames at all -- holding no eliminated block.
-#[cfg(ns_jit)]
-fn has_standing_poll(body: &InstalledBody, code_id: CodeId, target: u32, length: usize) -> bool {
-    standing_polls(body, code_id, length).any(|head| head == target)
-}
-
-/// The loop heads of the body `code_id` names at which `body`, a copy or
-/// its optimized twin, has a poll that stands for a chain of `length`
-/// frames and takes frames at all.
+/// The loop heads of the body `code_id` names at which `body`, a copy, has
+/// a poll that stands for a chain of `length` frames and takes frames at
+/// all, holding no eliminated block.
 #[cfg(ns_jit)]
 fn standing_polls(
     body: &InstalledBody,
@@ -9665,42 +9312,6 @@ fn standing_polls(
         (!poll.facts.refused && poll.facts.scopes.len() == length && scope.code_id == code_id)
             .then_some(scope.program_counter)
     })
-}
-
-/// The copy, by its index in `bodies`, whose optimized twin the switch of
-/// `innermost` at the backward jump to `target` would enter but which has
-/// none yet: the copy of the first reified frame up the stack from
-/// `innermost` -- within `SWITCH_SEARCH_LENGTH` and above `floor` --
-/// with a poll at that head standing for the frames between. A reified
-/// frame takes only the twin, and ends the search, since every longer
-/// chain holds it among the scopes inlined, which optimized code keeps no
-/// reified word for. A frame held out of the copy (`held_out_of`) would
-/// not enter the twin, so none is compiled for it.
-#[cfg(ns_jit)]
-fn twin_wanted(
-    mutator: &Mutator<'_>,
-    innermost: ActivationReference,
-    target: u32,
-    floor: StackPosition,
-) -> Option<u32> {
-    let heap = &mutator.heap;
-    let code_id = heap.activation_code_id(innermost);
-    let scopes = heap.standing_scopes_from(ScopeCursor::standing(innermost));
-    for (length, scope) in (1..=SWITCH_SEARCH_LENGTH + 1).zip(scopes) {
-        let activation = scope.standing_activation();
-        if !heap.lies_above(activation, floor) {
-            return None;
-        }
-        if heap.activation_reified(activation).is_some() {
-            let (index, copy) = copy_of_activation(&mutator.jit, heap, activation)?;
-            return (copy.optimized_twin.is_none()
-                && copy.twin_compile.is_some()
-                && !held_out_of(heap, activation, copy)
-                && has_standing_poll(copy, code_id, target, length))
-            .then_some(index);
-        }
-    }
-    None
 }
 
 /// The switch of `innermost`, interpreted at the backward jump to
@@ -9722,9 +9333,6 @@ fn switched_into_optimized(
 ) -> Option<Resumption> {
     if !mutator.jit.switch_enabled {
         return None;
-    }
-    if let Some(copy) = twin_wanted(mutator, innermost, target, floor) {
-        optimized_twin(mutator, copy);
     }
     let switch = match switch_into_optimized(mutator, innermost, target, floor) {
         Ok(switch) => switch,
@@ -9755,7 +9363,7 @@ fn switched_into_optimized(
         physical,
         entry,
         inlined,
-        twin,
+        reified,
     } = switch;
     if mutator.jit.tracer.traces(TraceCategory::Osr) {
         let code = mutator.heap.activation_code(innermost);
@@ -9781,8 +9389,8 @@ fn switched_into_optimized(
     if inlined > 0 {
         statistics.optimized_switches_folding += 1;
     }
-    if twin {
-        statistics.optimized_switches_into_twins += 1;
+    if reified {
+        statistics.optimized_switches_reified += 1;
     }
     let register_base = mutator.heap.activation_register_base(physical);
     // `at_back_edge` and `switch_refusal` found both stacks' room, and the
@@ -9801,8 +9409,8 @@ fn switched_into_optimized(
 /// below `floor`, the outermost whose facts hold preferred, since its
 /// copy takes the most of the stack in -- whose scopes the frames between
 /// stand for, every fact of the poll's (`metadata::EntryFacts`) checked
-/// against them (`switch_refusal`). A reified frame enters its copy's
-/// optimized twin, which `twin_wanted` had compiled, and is the last
+/// against them (`switch_refusal`). A reified frame enters its own copy
+/// alone, where that tests for the frame's object, and is the last
 /// frame searched: a longer chain would hold it among the inlined
 /// scopes. The poll's entry restores what the
 /// code reads on from the very words checked, so that the code past it
@@ -9833,24 +9441,6 @@ fn switch_into_optimized(
         let copy = copy_of_activation(&mutator.jit, heap, physical)
             .map(|(_, copy)| copy)
             .filter(|copy| !held_out_of(heap, physical, copy));
-        // A reified frame's copy without a twin -- refused, or no room for
-        // it -- refuses the frame as it refused every reified frame
-        // before twins.
-        if reified
-            && let Some(copy) = copy
-            && copy.optimized_twin.is_none()
-            && has_standing_poll(copy, code_id, target, chain.len())
-        {
-            if refusal.is_none() {
-                refusal = Some(OptimizedSwitchRefusal::FrameReified);
-            }
-            break;
-        }
-        let copy = if reified {
-            copy.and_then(|copy| mutator.jit.entrant_body(copy.optimized_twin?))
-        } else {
-            copy
-        };
         if let Some(body) = copy {
             // A poll's head is an instruction of the looping scope's own,
             // its first included -- which neither lowering makes a loop's
@@ -9883,7 +9473,7 @@ fn switch_into_optimized(
                         entry: (CodeOffset(body.start + entry), end),
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
-                        twin: reified,
+                        reified,
                     });
                 }
                 None if refusal.is_none() => {
@@ -9907,18 +9497,19 @@ fn switch_into_optimized(
     found.ok_or(refusal)
 }
 
-/// The first fact of `poll`'s, of the copy `body`, that `chain` -- the
-/// frame at the backward jump to the poll's loop head first, the copy's
-/// frame last -- does not hold, or `None` where it holds every one: each
-/// activation the scope the poll stops in, at its instruction, its
-/// registers where the copy lays the scope, its feedback base the one its
-/// body was compiled against and, but for the copy's own, delivering to
-/// the next as an inlined scope's return does; marked to retain its
-/// registers only where the scope's code decides the mark; its receiver's
-/// and its entered application and its current class those the copy was
-/// compiled for; every word of a value the copy took to be of a kind, a `Float`
-/// it decodes, a constant or another word's, so; and the room the copy's
-/// frame needs.
+/// The first fact of `poll`'s, of the copy `body`, that `chain` -- the frame at
+/// the backward jump to the poll's loop head first, the copy's frame last --
+/// does not hold, or `None` where it holds every one: each activation the scope
+/// the poll stops in, at its instruction, its registers where the copy lays the
+/// scope, its feedback base the one its body was compiled against and, but for
+/// the copy's own, delivering to the next as an inlined scope's return does;
+/// none reified but the copy's own frame, and that only where the copy's code
+/// tests for its object; marked to retain its registers only where the scope's
+/// code decides the mark, and, holding a block that reads them, only where the
+/// copy shares them with it; its receiver's and its entered application and its
+/// current class those the copy was compiled for; every word of a value the
+/// copy took to be of a kind, a `Float` it decodes, a constant or another
+/// word's, so; and the room the copy's frame needs.
 #[cfg(ns_jit)]
 fn switch_refusal<'gc>(
     mutator: &Mutator<'gc>,
@@ -9943,11 +9534,12 @@ fn switch_refusal<'gc>(
         unreachable!("internal: the search is bounded");
     };
     // An inlined scope's frame is never reified in optimized code, and the
-    // copy's own only in its optimized twin.
+    // copy's own only where its returns divorce it.
+    let reified = heap.activation_reified(physical).is_some();
     if inner
         .iter()
         .any(|activation| heap.activation_reified(*activation).is_some())
-        || heap.activation_reified(physical).is_some() != body.twin_of_copy.is_some()
+        || (reified && !body.reifies)
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
@@ -9956,13 +9548,15 @@ fn switch_refusal<'gc>(
     // frame made one, and only there does an inlined scope's header, written
     // afresh at every exit, keep the mark: for a frame marked
     // before it came, any other scope's would leave out registers the block
-    // still reads. The copy's own frame comes marked and not reified where
-    // another copy eliminated the block; a reified one enters the twin,
-    // which decides the mark wherever its body makes such a block.
+    // still reads. The copy's own frame comes marked and not reified
+    // where another copy eliminated the block; one that is reified may hold
+    // a block no code of the copy's made, which reads and writes the
+    // registers it names while the copy runs.
     if chain
         .iter()
         .zip(&facts.scopes)
         .any(|(activation, scope)| heap.retains_registers(*activation) && !scope.decides_retention)
+        || (reified && heap.retains_registers(physical) && !body.takes_kept_blocks)
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
     }
@@ -10122,17 +9716,10 @@ fn stop_at_poll(
     let Ok(address) = usize::try_from(block.get(stubs::BlockWord::ExitCodeAddress.index())) else {
         unreachable!("internal: machine code's addresses fit the pointer width");
     };
-    let Some((key, installation, twin, point, start, poll)) =
-        mutator.jit.poll_at(address).map(|(body, poll)| {
-            (
-                body.key,
-                body.installation,
-                body.twin_of_copy.is_some(),
-                poll.point,
-                body.start,
-                poll,
-            )
-        })
+    let Some((key, installation, point, start, poll)) = mutator
+        .jit
+        .poll_at(address)
+        .map(|(body, poll)| (body.key, body.installation, poll.point, body.start, poll))
     else {
         debug_assert!(
             blocks.is_empty(),
@@ -10149,7 +9736,6 @@ fn stop_at_poll(
         point: point as usize,
         scopes: u16::try_from(scopes).expect("internal: a chain is bounded by the plan's limits"),
         installation,
-        twin,
         blocks,
         #[cfg(test)]
         exit_start: start,
@@ -10188,7 +9774,7 @@ fn frame_objects(
 /// once the safepoint its exit stopped at is served: sent back into that
 /// code at that poll unless the safepoint made that impossible -- the
 /// copy freed or replaced, a frame among its inlined scopes reified, or
-/// the copy's own frame where it left the lean copy, the stack
+/// the copy's own frame where its code does not test for that, the stack
 /// rebuilt, the room the copy's scopes need gone (`poll_reentry`) -- with
 /// the inlined scopes above the physical frame taken out of the stack's
 /// bookkeeping exactly as their pushes would never have counted them
@@ -10245,17 +9831,14 @@ pub(crate) fn resumed_at_poll(
     unreachable!("internal: no frame stops in optimized code without a JIT")
 }
 
-/// Where the frame `stopped` names goes back into its copy's code: the
-/// poll's entry in the copy as it lies now -- or in its optimized twin,
-/// for a frame that left the twin -- a compaction having moved it or not;
-/// `None` when the frame cannot -- the stack no longer the one the exit
-/// left, a frame among its inlined scopes reified, which optimized code
-/// keeps no reified word for, or the copy's own frame where it left the
-/// lean copy, whose code divorces nothing, the copy freed or another
-/// installed in its
-/// place, or the room gone that the copy's scopes
-/// need within the depth limit and the stack's end, or that an entry needs
-/// of either stack.
+/// Where the frame `stopped` names goes back into its copy's code: the poll's
+/// entry in the copy as it lies now, a compaction having moved it or not;
+/// `None` when the frame cannot -- the stack no longer the one the exit left, a
+/// frame among its inlined scopes reified, which optimized code keeps no
+/// reified word for, or the copy's own frame where its code divorces nothing,
+/// the copy freed or another installed in its place, or the room gone that the
+/// copy's scopes need within the depth limit and the stack's end, or that an
+/// entry needs of either stack.
 #[cfg(ns_jit)]
 fn poll_reentry(
     mutator: &Mutator<'_>,
@@ -10263,21 +9846,20 @@ fn poll_reentry(
 ) -> Option<(EntryAndEnd, optimizing::emit::PollEntry, u32)> {
     let heap = &mutator.heap;
     let inlined = stopped.scopes.checked_sub(1)?;
-    if !heap.inlined_scopes_stand(stopped.physical, inlined, stopped.twin)
+    // Whatever the copy lets its own frame be; asked again below.
+    if !heap.inlined_scopes_stand(stopped.physical, inlined, true)
         || heap.activation_code_id(stopped.physical) != stopped.code_id
     {
         return None;
     }
     let code = heap.activation_code(stopped.physical);
-    let copy = match stopped.key {
+    let body = match stopped.key {
         Some(key) => mutator.jit.copy_of(&code, key),
         None => mutator.jit.optimized(&code),
     }?;
-    let body = if stopped.twin {
-        mutator.jit.entrant_body(copy.optimized_twin?)?
-    } else {
-        copy
-    };
+    if !body.reifies && heap.activation_reified(stopped.physical).is_some() {
+        return None;
+    }
     let poll = body
         .polls
         .iter()
@@ -11925,26 +11507,6 @@ fn invalidate_dependent_copies(
     armed
 }
 
-/// Frees what `dependents` names, for `cause`: each copy as an
-/// invalidation does (`invalidate_dependent_copies`), its optimized twin
-/// with it, and then each optimized twin still live alone, its copy
-/// staying (`JitState::unlink_optimized_twins`); answers what
-/// `invalidate_dependent_copies` answers.
-#[cfg(ns_jit)]
-fn invalidate_dependents(
-    mutator: &mut Mutator<'_>,
-    dependents: Dependents,
-    cause: InvalidationCause,
-    entries: &mut Vec<u64>,
-) -> Vec<(Rc<CompiledCode>, i64)> {
-    let Dependents { copies, twins } = dependents;
-    let armed = invalidate_dependent_copies(mutator, copies, cause, entries);
-    mutator.jit.unlink_optimized_twins(&twins, cause);
-    #[cfg(debug_assertions)]
-    mutator.jit.verify_optimized_twins();
-    armed
-}
-
 /// Records in `carried`, what a full collection carries of each body's
 /// budget to the id it has after it (`budgets_before_collection`), the
 /// arming each body of `armed` was given in the collection, or the
@@ -11994,7 +11556,7 @@ pub(crate) fn invalidate_applications(mutator: &mut Mutator<'_>, rebuilt: &[Disp
     // what its lookup found, its layout or its outer structure may have
     // changed.
     let dependent = mutator.jit.copies_depending_on(&rebuilt);
-    invalidate_dependents(mutator, dependent, InvalidationCause::Edit, &mut entries);
+    invalidate_dependent_copies(mutator, dependent, InvalidationCause::Edit, &mut entries);
     rearm_after_dropped_requests(mutator, dropped, None);
     refresh_cells_entering(mutator, entries);
     mutator.reclaim_unlinked();
@@ -12155,7 +11717,6 @@ impl JitState {
         let handle = CopyHandle {
             code: body.code.clone(),
             key: body.key,
-            twin: body.twin_of_copy.is_some(),
         };
         let installation = body.installation;
         for guard in body.depended_on_guards() {
@@ -12168,8 +11729,7 @@ impl JitState {
 
     /// The body and key of every installed optimized copy that depends on
     /// an application of `guards` -- by its recorded dependencies or its
-    /// key -- and the installation of every optimized twin that does, each
-    /// once, in the order they were installed, read from the dependency
+    /// key -- each once, in the order they were installed, read from the dependency
     /// index (`dependents`).
     #[cfg(ns_jit)]
     pub(crate) fn copies_depending_on(
@@ -12182,15 +11742,10 @@ impl JitState {
             .filter_map(|guard| self.dependents.get(guard))
             .flatten()
             .collect();
-        let mut dependents = Dependents::default();
-        for (installation, handle) in handles {
-            if handle.twin {
-                dependents.twins.push(*installation);
-            } else if let Some(code) = handle.code.upgrade() {
-                dependents.copies.push((code, handle.key));
-            }
-        }
-        dependents
+        handles
+            .into_values()
+            .filter_map(|handle| Some((handle.code.upgrade()?, handle.key)))
+            .collect()
     }
 
     /// A debug build's check that the dependency index lists exactly the
@@ -12227,51 +11782,18 @@ impl JitState {
         }
     }
 
-    /// The body and key of every installed optimized copy, and the
-    /// installation of every optimized twin, whose dependencies `depends`
-    /// answers true for: the scan for what the dependency index does not
-    /// list, the inlined code ids.
+    /// The body and key of every installed optimized copy whose dependencies
+    /// `depends` answers true for: the scan for what the dependency index does
+    /// not list, the inlined code ids.
     #[cfg(ns_jit)]
     fn copies_depending(&self, depends: impl Fn(&CopyDependencies) -> bool) -> Dependents {
-        let mut dependents = Dependents::default();
-        for body in &self.bodies {
-            if !body.is_entrant() || body.tier != Tier::Optimized || !depends(&body.dependencies) {
-                continue;
-            }
-            if body.twin_of_copy.is_some() {
-                dependents.twins.push(body.installation);
-            } else if let Some(code) = body.code.upgrade() {
-                dependents.copies.push((code, body.key));
-            }
-        }
-        dependents
-    }
-
-    /// Unlinks the optimized twins installed as `installations`, ascending,
-    /// that are still entrant, each alone, for `cause`: what one relied on
-    /// changed, and its copy, which did not rely on it, stays, its link cleared
-    /// so that the next switch of a reified frame compiles a fresh twin
-    /// (`JitState::unlink`). No cell, row or entry names a twin, so nothing is
-    /// written afresh. Between entries only, as every free.
-    #[cfg(ns_jit)]
-    fn unlink_optimized_twins(&mut self, installations: &[u64], cause: InvalidationCause) {
-        if installations.is_empty() {
-            return;
-        }
-        for index in 0..self.bodies.len() {
-            let body = &self.bodies[index];
-            if !body.is_entrant()
-                || body.twin_of_copy.is_none()
-                || installations.binary_search(&body.installation).is_err()
-            {
-                continue;
-            }
-            let Ok(number) = u32::try_from(index) else {
-                unreachable!("internal: a body's index fits its slot's map");
-            };
-            self.unlink(number, Some(FreeCause::Invalidated(cause)));
-            self.statistics.invalidated_twins += 1;
-        }
+        self.bodies
+            .iter()
+            .filter(|body| {
+                body.is_entrant() && body.tier == Tier::Optimized && depends(&body.dependencies)
+            })
+            .filter_map(|body| Some((body.code.upgrade()?, body.key)))
+            .collect()
     }
 
     /// Every live body with optimized code installed, each once, in the
@@ -12360,7 +11882,7 @@ pub(crate) fn forget_freed_copies(
     // another application, which would run the inlined callee of the dead
     // one: its copy goes too, its key's row staying.
     let dependent = mutator.jit.copies_depending_on(&freed.guards);
-    let armed = invalidate_dependents(
+    let armed = invalidate_dependent_copies(
         mutator,
         dependent,
         InvalidationCause::ReclaimedId,
@@ -12375,8 +11897,7 @@ pub(crate) fn forget_freed_copies(
     mutator.reclaim_unlinked();
 }
 
-/// The code ids every live copy of optimized code inlined, and every
-/// live optimized twin, whose plan is its own
+/// The code ids every live copy of optimized code inlined
 /// (`CopyDependencies::code_ids`), which a full collection names beside
 /// the running activations' (`Mutator::reclaim_ids`): an inlined method
 /// may be run by no activation, every call of it inlined, and freeing its
@@ -12491,7 +12012,6 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
         let Some(metadata) = &body.metadata else {
             continue;
         };
-        // An optimized twin's are its own, since its plan is.
         let dependencies = &body.dependencies;
         assert!(
             dependencies
@@ -12707,7 +12227,7 @@ pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>)
         let dependent = mutator
             .jit
             .copies_depending(|dependencies| dependencies.code_ids.contains(&code_id));
-        invalidate_dependents(
+        invalidate_dependent_copies(
             mutator,
             dependent,
             InvalidationCause::Breakpoint,
@@ -14236,119 +13756,6 @@ mod tests {
             });
         }
 
-        /// A copy's optimized twin the exhausted zone holds is traced under
-        /// `optimize` as the optimized twin's hold, once while it stays
-        /// held, whatever hold of the body's baseline twin came first.
-        #[test]
-        fn an_optimized_twins_hold_is_traced_as_its_own() {
-            struct Silent;
-            impl crate::trace_events::TraceSink for Silent {
-                fn event(&mut self, _: &crate::trace_events::TraceEvent) {}
-            }
-            let mut interpreter = pinning_the_budget();
-            interpreter.enter(|mutator| {
-                let hot = body_with_a_loop();
-                enter_twice(&mut mutator.jit, &hot);
-                crate::jit::after_compile_trigger(mutator);
-                mutator
-                    .jit
-                    .optimization_requests
-                    .push(crate::jit::OptimizationRequest::uncustomized(&hot));
-                crate::jit::optimize_requested(mutator);
-                let copy = hot.jit.optimized.get();
-                assert_ne!(copy, crate::jit::NO_BODY, "the body is optimized");
-                mutator.jit.tracer.install(
-                    crate::trace_events::TraceSettings {
-                        categories: crate::trace_events::TraceCategories::default()
-                            .with(crate::trace_events::TraceCategory::Compile)
-                            .with(crate::trace_events::TraceCategory::Optimize),
-                        filter: crate::trace_events::TraceFilter::everything(),
-                        printing: crate::trace_events::Printing::default(),
-                        print_filter: crate::trace_events::TraceFilter::everything(),
-                        describe_bodies: false,
-                    },
-                    Box::new(Silent),
-                );
-                // The baseline twin's hold first, which once took the
-                // optimized twin's place in the hold memory.
-                crate::jit::hold_compile_of(&mut mutator.jit, &hot, None);
-                let zone = mutator.jit.zone.as_mut().expect("a zone");
-                zone.limit = zone.next_offset;
-                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
-                for _ in 0..3 {
-                    assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
-                }
-                let kinds: Vec<_> = mutator.jit.tracer.pending_kinds().collect();
-                let twin_holds = kinds
-                    .iter()
-                    .filter(|(category, kind)| {
-                        *category == crate::trace_events::TraceCategory::Compile
-                            && matches!(kind, crate::trace_events::PendingKind::TwinHeld { .. })
-                    })
-                    .count();
-                let optimized_twin_holds = kinds
-                    .iter()
-                    .filter(|(category, kind)| {
-                        *category == crate::trace_events::TraceCategory::Optimize
-                            && matches!(
-                                kind,
-                                crate::trace_events::PendingKind::OptimizedTwinHeld {
-                                    key: None,
-                                    reason: crate::trace_events::HoldReason::ZoneFull,
-                                }
-                            )
-                    })
-                    .count();
-                assert_eq!(twin_holds, 1, "the baseline twin's hold alone");
-                assert_eq!(optimized_twin_holds, 1, "traced once while held");
-            });
-        }
-
-        /// No room for a copy's optimized twin is the twin's own need,
-        /// kept on the copy and never taken for what the body's copies
-        /// need, and the compaction it asks for is asked of a safepoint
-        /// it requests; while the zone stays exhausted the twin is held,
-        /// not compiled again, and with the room it needed it is compiled.
-        #[test]
-        fn a_full_zone_at_the_optimized_twins_install_keeps_its_own_need() {
-            let mut interpreter = pinning_the_budget();
-            interpreter.enter(|mutator| {
-                let hot = body_with_a_loop();
-                enter_twice(&mut mutator.jit, &hot);
-                crate::jit::after_compile_trigger(mutator);
-                mutator
-                    .jit
-                    .optimization_requests
-                    .push(crate::jit::OptimizationRequest::uncustomized(&hot));
-                crate::jit::optimize_requested(mutator);
-                let (lean, copy) = (hot.jit.map.get(), hot.jit.optimized.get());
-                assert_ne!(copy, crate::jit::NO_BODY, "the body is optimized");
-                let zone = mutator.jit.zone.as_mut().expect("a zone");
-                zone.limit = zone.next_offset;
-                mutator.heap.clear_safepoint_request();
-                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
-                let needed = mutator.jit.bodies[copy as usize].twin_needed;
-                assert!(needed > 0, "the twin's need is kept on its copy");
-                assert_eq!(
-                    mutator.jit.bodies[lean as usize].optimized_needed, 0,
-                    "what the copies need is left alone"
-                );
-                assert!(mutator.jit.compaction_requested());
-                assert!(
-                    mutator.heap.safepoint_requested(),
-                    "a safepoint is asked for"
-                );
-                let held = mutator.jit.held_compiles;
-                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
-                assert_eq!(mutator.jit.held_compiles, held + 1, "held");
-                assert_eq!(mutator.jit.statistics.optimized_twins, 0);
-                let zone = mutator.jit.zone.as_mut().expect("a zone");
-                zone.limit = zone.next_offset + needed;
-                assert!(crate::jit::optimized_twin(mutator, copy).is_some());
-                assert_eq!(mutator.jit.bodies[copy as usize].twin_needed, 0);
-            });
-        }
-
         /// A body whose optimized code the zone could not hold even empty
         /// is refused for good: once the refusal is recorded, a budget
         /// armed afresh -- as a recompile of its baseline code arms one --
@@ -15008,7 +14415,6 @@ mod tests {
                 let named = mutator.jit.copies_depending_on(&guards);
                 assert!(
                     named
-                        .copies
                         .iter()
                         .any(|(named, named_key)| Rc::ptr_eq(named, &code)
                             && *named_key == Some(key)),

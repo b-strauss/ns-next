@@ -527,8 +527,8 @@ fn every_call_poll_trap_and_exit_of_every_golden_body_has_a_description() {
 /// still needs there where it made no block naming its registers by
 /// reference -- before its instruction runs, or while its callee does --
 /// and no other, the temporaries of an inlined block whose stretch has
-/// ended left out as the collector's pre-pass drops them. Its lean copy,
-/// which makes no block, lists no more; its twin, whose run decides, lists
+/// ended left out as the collector's pre-pass drops them. A copy that makes
+/// no such block lists no more; one that does, whose run decides, lists
 /// beside them exactly those the other answer keeps too.
 // spec: vm.activation.dead-registers-nilled
 // spec: runtime.memory.variable-lifetime
@@ -555,14 +555,10 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             let register_count =
                 u16::try_from(snapshot.register_count()).expect("a register count");
             let tree = SnapshotTree::alone(snapshot);
-            let mut copies: Vec<(bool, OptimizedBody)> = SPECULATIONS
+            let copies: Vec<OptimizedBody> = SPECULATIONS
                 .into_iter()
                 .filter_map(|speculation| compiled(&tree, Abi::host(), speculation))
-                .map(|optimized| (false, optimized))
                 .collect();
-            if makes_by_reference {
-                copies.push((true, twin_of(&tree)));
-            }
             let header = code.argument_count..code.argument_count + HEADER_REGISTERS;
             let kept = |program_counter: u32, asked: Asked| -> Vec<u16> {
                 let answers = code
@@ -585,14 +581,14 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
             let numbers = |registers: &[(u16, DescribedPlace)]| -> Vec<u16> {
                 registers.iter().map(|(register, _)| *register).collect()
             };
-            let mut held = |point: &Point, twin: bool, asked: &dyn Fn(bool) -> Asked| {
+            let mut held = |point: &Point, decides: bool, asked: &dyn Fn(bool) -> Asked| {
                 let [scope] = &point.scopes[..] else {
                     panic!("a body alone is one scope");
                 };
                 assert!(point.objects.is_empty());
                 let without = kept(scope.program_counter, asked(false));
                 assert_eq!(numbers(&scope.registers), without);
-                assert_eq!(scope.retained.is_some(), twin && makes_by_reference);
+                assert_eq!(scope.retained.is_some(), decides);
                 if let Some(retained) = &scope.retained {
                     let mut only = kept(scope.program_counter, asked(true));
                     only.retain(|register| !without.contains(register));
@@ -601,19 +597,26 @@ fn a_description_lists_the_registers_the_rule_keeps_and_no_other() {
                 }
                 without.len()
             };
-            for (twin, optimized) in &copies {
+            for optimized in &copies {
+                // Every point of the copy says the same: whether its run
+                // decides which registers a block keeps.
+                let decides = optimized.sites.first().is_some_and(|(offset, _)| {
+                    let point = optimized.descriptions.point(*offset);
+                    point.expect("described").scopes[0].retained.is_some()
+                });
+                assert!(!decides || (optimized.reifies && makes_by_reference));
                 for (offset, _) in &optimized.sites {
                     let descriptions = &optimized.descriptions;
                     let point = descriptions.point(*offset).expect("described");
                     let before = |retaining| Asked::Before { retaining };
                     match descriptions.refused(*offset) {
                         None => {
-                            held(&point, *twin, &before);
+                            held(&point, decides, &before);
                         }
                         Some(refused) => {
-                            let before = held(&refused, *twin, &before);
+                            let before = held(&refused, decides, &before);
                             let within =
-                                held(&point, *twin, &|retaining| Asked::InSend { retaining });
+                                held(&point, decides, &|retaining| Asked::InSend { retaining });
                             fewer_in_a_call += usize::from(within < before);
                         }
                     }
@@ -794,12 +797,11 @@ struct Replayed {
 type Written = (Point, Option<Point>, Vec<FrameSlot>);
 
 impl Replayed {
-    fn of_tree(tree: &SnapshotTree, twin: bool) -> Replayed {
+    fn of_tree(tree: &SnapshotTree) -> Replayed {
         let speculation = Speculation::Traps;
         let plan = crate::jit::optimizing::plan::plan(tree, speculation);
-        let mut graph =
-            crate::jit::optimizing::build::build_inlined_copy(tree, &plan, speculation, twin)
-                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        let mut graph = crate::jit::optimizing::build::build_inlined_copy(tree, &plan, speculation)
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         crate::jit::optimizing::represent::choose_representations(&mut graph, speculation);
         assert!(graph.scopes.iter().all(|scope| scope.evidence.is_some()));
         let lives = intervals_knowing(&graph, &block_order(&graph));
@@ -807,7 +809,7 @@ impl Replayed {
         let right = metadata(&graph, &allocation);
         let argument_count = tree.root.facts.argument_count;
         let mut header = vec![FrameSlot(Heap::current_class_register(argument_count))];
-        if twin {
+        if graph.reifying {
             let reified = Heap::machine_divorce(argument_count).reified_register;
             header.push(FrameSlot(reified));
         }
@@ -919,7 +921,7 @@ fn the_replay_refuses_a_description_that_is_not_the_frame_s() {
             })
             .expect("a body that sends"),
     );
-    let replayed = Replayed::of_tree(&sends, false);
+    let replayed = Replayed::of_tree(&sends);
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let class = replayed.header[0];
     let everywhere = replayed.numbers().len();
@@ -949,22 +951,21 @@ fn the_replay_refuses_a_description_that_is_not_the_frame_s() {
             delivered.result = ResultKind::None;
         }
     });
-    // A twin's frame object, and a block's closure.
-    let twin = Replayed::of_tree(
-        &SnapshotTree::alone(crate::jit::optimizing::tree_of_run(COUNTS, "run").root),
-        true,
-    );
-    assert_eq!(twin.verified(0, &|_| {}), Ok(()));
-    let count = twin.refuses("a map without the frame object", &|(_, _, header)| {
+    // A frame's object, of a copy that makes a block, and a block's closure.
+    let reifying = Replayed::of_tree(&SnapshotTree::alone(
+        crate::jit::optimizing::tree_of_run(COUNTS, "run").root,
+    ));
+    assert_eq!(reifying.verified(0, &|_| {}), Ok(()));
+    let count = reifying.refuses("a map without the frame object", &|(_, _, header)| {
         header.truncate(1);
     });
-    assert_eq!(count, twin.numbers().len());
+    assert_eq!(count, reifying.numbers().len());
     let block = crate::jit::optimizing::tree_of_run(COUNTS, "run")
         .blocks
         .into_values()
         .next()
         .expect("a block");
-    let block = Replayed::of_tree(&SnapshotTree::alone(block), false);
+    let block = Replayed::of_tree(&SnapshotTree::alone(block));
     assert_eq!(block.verified(0, &|_| {}), Ok(()));
     let count = block.refuses("a block without its closure", &|(again, _, _)| {
         again.scopes[0].runs = None;
@@ -988,7 +989,7 @@ fn move_register(from: &mut Vec<(u16, DescribedPlace)>, into: &mut Vec<(u16, Des
 // spec: runtime.memory.variable-lifetime
 #[test]
 fn the_replay_refuses_a_description_of_scopes_that_are_not_the_frame_s() {
-    let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(COUNTS, "run"), false);
+    let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(COUNTS, "run"));
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let refuses = |what, change: &dyn Fn(&mut Written)| replayed.refuses(what, change);
     refuses("a block's scope without its closure", &|(again, _, _)| {
@@ -1053,7 +1054,7 @@ fn the_replay_refuses_a_description_of_scopes_that_are_not_the_frame_s() {
             scope.retained = None;
         }
     });
-    let captures = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(CAPTURES, "run"), false);
+    let captures = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(CAPTURES, "run"));
     assert_eq!(captures.verified(0, &|_| {}), Ok(()));
     captures.refuses("another value copied", &|(again, _, _)| {
         let own = again.scopes[again.scopes.len() - 1].receiver;
@@ -1103,8 +1104,7 @@ fn the_replay_refuses_a_word_no_way_there_wrote() {
           )
         )
     "};
-    let mut replayed =
-        Replayed::of_tree(&crate::jit::optimizing::tree_of_run(NESTED, "run"), false);
+    let mut replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(NESTED, "run"));
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let mut cleared = 0;
     for node in replayed
@@ -1145,7 +1145,7 @@ fn the_replay_refuses_a_value_described_as_an_eliminated_block() {
           )
         )
     "};
-    let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(BESIDE, "run"), false);
+    let replayed = Replayed::of_tree(&crate::jit::optimizing::tree_of_run(BESIDE, "run"));
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let mut named = BTreeSet::new();
     for scope in replayed.right.points.iter().flat_map(|point| &point.scopes) {
@@ -1203,7 +1203,7 @@ fn the_replay_refuses_a_description_of_floats_that_are_not_the_frame_s() {
         )
     "};
     let tree = crate::jit::optimizing::tree_of_run(FLOATS, "run");
-    let replayed = Replayed::of_tree(&tree, false);
+    let replayed = Replayed::of_tree(&tree);
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let each = |point: &mut Point, change: &dyn Fn(&mut DescribedPlace)| {
         for scope in &mut point.scopes {
@@ -1261,7 +1261,7 @@ fn the_replay_refuses_a_register_that_is_not_the_value_s() {
         )
     "};
     let tree = crate::jit::optimizing::tree_of_run(COUNTS_AND_SUMS, "run");
-    let replayed = Replayed::of_tree(&tree, false);
+    let replayed = Replayed::of_tree(&tree);
     assert_eq!(replayed.verified(0, &|_| {}), Ok(()));
     let each = |point: &mut Point, change: &dyn Fn(u16, &mut DescribedPlace)| {
         for (register, place) in &mut point.scopes[0].registers {
@@ -1439,12 +1439,13 @@ fn a_block_that_returns_non_locally_after_a_send_lists_its_closure() {
     }
 }
 
-/// `tree`'s twin, with an exit at every point.
-fn twin_of(tree: &SnapshotTree) -> OptimizedBody {
+/// `tree`'s copy, which makes a block over its frame, with an exit at every
+/// point.
+fn reifying_copy_of(tree: &SnapshotTree) -> OptimizedBody {
     let mut macro_assembler = MacroAssembler::new(Abi::host());
     macro_assembler.set_deoptimize_by_countdown(true);
     macro_assembler.set_count_down_at_entry(true);
-    crate::jit::optimizing::compile_twin(
+    let copy = crate::jit::optimizing::compile_tree_explained(
         tree,
         macro_assembler,
         role_of(&tree.root),
@@ -1452,7 +1453,9 @@ fn twin_of(tree: &SnapshotTree) -> OptimizedBody {
         Speculation::Traps,
     )
     .0
-    .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+    .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+    assert!(copy.reifies, "it makes a block");
+    copy
 }
 
 /// `count` is read by nothing past the block that assigns it but by that
@@ -1484,20 +1487,23 @@ const COUNTS: &str = indoc! {"
     )
 "};
 
-/// An optimized twin reads its frame object at its return, after whatever
-/// it called: the reified word is traced in it, and in no other copy, whose
-/// word holds what the stack held.
+/// A copy that makes a block over its frame reads the frame's object at its
+/// return, after whatever it called: the reified word is traced in it, and
+/// in no other copy, whose word holds what the stack held.
 // spec: vm.activation.divorce-on-pop
 #[test]
-fn a_twin_lists_its_frame_object_and_a_lean_copy_does_not() {
+fn a_copy_that_makes_a_block_lists_its_frame_object_and_no_other_does() {
     let tree = SnapshotTree::alone(crate::jit::optimizing::tree_of_run(COUNTS, "run").root);
     let reified = FrameSlot(Heap::machine_divorce(0).reified_register);
-    let twin = twin_of(&tree);
-    assert!(!calls_of(&twin).is_empty());
-    for (offset, _) in &twin.sites {
-        assert!(always_tagged(&twin.descriptions, *offset).contains(&reified));
+    let reifying = reifying_copy_of(&tree);
+    assert!(!calls_of(&reifying).is_empty());
+    for (offset, _) in &reifying.sites {
+        assert!(always_tagged(&reifying.descriptions, *offset).contains(&reified));
     }
+    // Inlined, the send that takes the block eliminates it.
+    let tree = crate::jit::optimizing::tree_of_run(COUNTS, "run");
     let lean = compiled(&tree, Abi::host(), Speculation::Traps).expect("compiles");
+    assert!(!lean.reifies);
     for (offset, _) in &lean.sites {
         assert!(!always_tagged(&lean.descriptions, *offset).contains(&reified));
     }
@@ -1508,12 +1514,13 @@ const fn local(number: u16) -> u16 {
     HEADER_REGISTERS + number
 }
 
-/// A twin's run decides whether its frame made the block that names `count`
-/// by reference, so its points say both: the register is kept only where
-/// the flags word says a block was made, before the block is made and after.
+/// The run of a copy that makes a block over its frame decides whether its
+/// frame made the block that names `count` by reference, so its points say
+/// both: the register is kept only where the flags word says a block was made,
+/// before the block is made and after.
 // spec: runtime.memory.variable-lifetime
 #[test]
-fn a_twin_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
+fn a_copy_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
     let tree = SnapshotTree::alone(crate::jit::optimizing::tree_of_run(COUNTS, "run").root);
     let made_at = tree
         .root
@@ -1521,7 +1528,7 @@ fn a_twin_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
         .iter()
         .position(|instruction| instruction.retains())
         .expect("a block by reference");
-    let twin = twin_of(&tree);
+    let reifying = reifying_copy_of(&tree);
     let divorce = Heap::machine_divorce(0);
     let noted = NotedWord {
         slot: FrameSlot(divorce.flags_register),
@@ -1529,8 +1536,8 @@ fn a_twin_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
     };
     let count = (local(0), DescribedPlace::Tagged(FrameSlot(local(0))));
     let mut after = 0;
-    for (offset, _) in &twin.sites {
-        let point = twin.descriptions.point(*offset).expect("described");
+    for (offset, _) in &reifying.sites {
+        let point = reifying.descriptions.point(*offset).expect("described");
         let [scope] = &point.scopes[..] else {
             panic!("one scope");
         };
@@ -1539,9 +1546,9 @@ fn a_twin_keeps_a_block_s_register_only_where_its_frame_made_the_block() {
         if scope.program_counter as usize > made_at {
             assert!(!scope.registers.contains(&count), "{scope:?}");
             assert!(retained.registers.contains(&count), "{scope:?}");
-            assert!(!always_tagged(&twin.descriptions, *offset).contains(&FrameSlot(local(0))));
+            assert!(!always_tagged(&reifying.descriptions, *offset).contains(&FrameSlot(local(0))));
             assert!(
-                conditionally_tagged(&twin.descriptions, *offset)
+                conditionally_tagged(&reifying.descriptions, *offset)
                     .iter()
                     .any(|(said, words)| *said == noted && words.contains(&FrameSlot(local(0))))
             );
@@ -1589,11 +1596,11 @@ fn a_scope_that_notes_a_block_lists_what_only_the_block_keeps_apart() {
 }
 
 /// A conditional whose receiver is a Boolean makes none of the blocks its
-/// text writes, so a lean copy, which makes none either, keeps the local
-/// they assign no longer than its last read.
+/// text writes: a copy whose code could make one keeps the local it names
+/// past its last read only where the frame's run made it.
 // spec: runtime.memory.variable-lifetime
 #[test]
-fn a_lean_copy_lists_no_register_a_conditional_s_block_would_keep() {
+fn a_copy_lists_apart_the_register_a_conditional_s_block_would_keep() {
     const CHOOSES: &str = indoc! {"
         class Chooses = () (
           public nothing = (
@@ -1623,7 +1630,11 @@ fn a_lean_copy_lists_no_register_a_conditional_s_block_would_keep() {
         .max_by_key(|point| point.scopes[0].program_counter)
         .expect("the body sends");
     assert_eq!(last.scopes[0].registers, Vec::new());
-    assert_eq!(last.scopes[0].retained, None);
+    let retained = last.scopes[0].retained.as_ref().expect("the run decides");
+    assert_eq!(
+        retained.registers,
+        vec![(local(0), DescribedPlace::Tagged(FrameSlot(local(0))))]
+    );
 }
 
 /// Records of one hash that differ each keep a place of their own, whatever

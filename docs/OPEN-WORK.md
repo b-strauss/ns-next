@@ -202,7 +202,8 @@ sixth stage, on-stack replacement into optimized code, is built ahead of its
 turn (2026-12-05 and 2026-12-06; "On-stack replacement into optimized code"): a
 frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
-frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
+frame where the copy makes its frame's object ("Optimized code makes its own
+frame's object"). Its
 fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
 float register between interrupt points and in the frame's raw area across them,
 tagged only where a use needs its word, its tagged word kept as its shadow;
@@ -243,9 +244,9 @@ rest in machine code: eden's bump and the write barrier inline, the own slots,
 instantiation and the initializers as compiled calls, `MakeClosure` and a
 closure's activation as a compiled call through the closure stubs, the outer
 locals, the futures and their forcing by `resolve`, and the cut of a non-local
-return; every body compiles lean, its frame reified only in a twin compiled on
-demand. And it made everything that grows reclaimable: the code zone is
-compacted and frees the code of dead bodies, the exit budget decays and an
+return; every body compiles lean, its baseline frame reified only in a twin
+compiled on demand. And it made everything that grows reclaimable: the code zone
+is compacted and frees the code of dead bodies, the exit budget decays and an
 abandoned body is revived, a program-made symbol takes no number and dies with
 its object, every table beside the object space has a growth limit, the site
 ranges slide at a full collection, and committed memory is given back by a band

@@ -26,8 +26,6 @@ pub(crate) mod verify;
 
 #[cfg(ns_jit)]
 use crate::jit::FrameLayout;
-#[cfg(ns_jit)]
-use crate::jit::baseline::BodyCopy;
 
 /// How far a compile speculates (`docs/design/execution.md`, "Speculation",
 /// "Guards and traps", "Versions and the refusal for good").
@@ -102,42 +100,9 @@ pub(crate) fn compile_tree(
     compile_planned(
         tree,
         macro_assembler,
-        (role, futures_exit, speculation, BodyCopy::Lean),
+        (role, futures_exit, speculation),
         &mut decisions,
     )
-}
-
-/// The optimized twin of a copy compiled from `tree`, a tree of the
-/// copy's body taken for the twin, under the copy's `role`,
-/// `futures_exit` and `speculation` (`compile_tree_explained`): an
-/// optimizing compile of its own, planned afresh, whose body's own
-/// returns are frame nodes, whose template divorces a reified frame, and
-/// whose own `MakeClosure`s make the closure over the frame, as the
-/// baseline's twin does, and which keeps no `Float64` across a frame node
-/// (`docs/design/execution.md`, "On-stack replacement into optimized
-/// code", "A reified frame enters the copy's twin"). Its scopes, arms,
-/// polls and what it relies on are its own, which may differ from the
-/// copy's. Answers beside its outcome its plan's decisions, which the JIT
-/// lists the twin's code by.
-#[cfg(ns_jit)]
-pub(crate) fn compile_twin(
-    tree: &tree::SnapshotTree,
-    macro_assembler: crate::jit::macro_assembler::MacroAssembler,
-    role: crate::jit::baseline::BodyRole,
-    futures_exit: bool,
-    speculation: Speculation,
-) -> (
-    Result<emit::OptimizedBody, crate::jit::Refusal>,
-    Option<PlanDecisions>,
-) {
-    let mut decisions = None;
-    let compiled = compile_planned(
-        tree,
-        macro_assembler,
-        (role, futures_exit, speculation, BodyCopy::Twin),
-        &mut decisions,
-    );
-    (compiled, decisions)
 }
 
 /// `compile_tree`, answering beside its outcome the inlining plan's
@@ -160,7 +125,7 @@ pub(crate) fn compile_tree_explained(
     let compiled = compile_planned(
         tree,
         macro_assembler,
-        (role, futures_exit, speculation, BodyCopy::Lean),
+        (role, futures_exit, speculation),
         &mut decisions,
     );
     (compiled, decisions)
@@ -293,12 +258,7 @@ fn planned_arms(
 fn compile_planned(
     tree: &tree::SnapshotTree,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
-    (role, futures_exit, speculation, copy): (
-        crate::jit::baseline::BodyRole,
-        bool,
-        Speculation,
-        BodyCopy,
-    ),
+    (role, futures_exit, speculation): (crate::jit::baseline::BodyRole, bool, Speculation),
     decisions: &mut Option<PlanDecisions>,
 ) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
     use crate::jit::Refusal;
@@ -312,16 +272,13 @@ fn compile_planned(
         snapshot.feedback_base,
         role,
         futures_exit,
-        copy,
     )?;
     let mut plan = plan::plan(tree, speculation);
     let declined = std::mem::take(&mut plan.declined);
     let plan = &plan;
     body.deepest_chain = plan.deepest_chain;
-    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin)?;
-    // A twin's frame is reified, and a closure it makes reads every
-    // register of it from its frame word, so it keeps no `Float64` across
-    // a frame node (`Graph::reifying`, `represent::repair_across_frames`).
+    let mut graph = build::build_inlined_copy(tree, plan, speculation)?;
+    body.reifies = graph.reifying;
     represent::choose_representations(&mut graph, speculation);
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
@@ -383,7 +340,7 @@ fn compile_planned(
                 scope_role,
                 depth,
             );
-            facts.reifies = index == 0 && copy == BodyCopy::Twin;
+            facts.reifies = index == 0 && graph.reifying;
             emit::EmittedScope {
                 snapshot: scope_snapshot,
                 facts,
@@ -401,7 +358,6 @@ fn compile_planned(
     let words = body.macro_assembler.body_words_label();
     let word_bytes =
         u32::try_from(body.macro_assembler.body_word_count() * 8).map_err(|_| Refusal::ZoneFull)?;
-    let twin_transfers = std::mem::take(&mut body.twin_transfers);
     #[cfg(test)]
     let small_integer_tag_tests = body.macro_assembler.small_integer_tag_tests();
     let crate::jit::macro_assembler::Finished {
@@ -477,7 +433,8 @@ fn compile_planned(
         words,
         site_places,
         instructions_end,
-        twin_transfers,
+        reifies: graph.reifying,
+        takes_kept_blocks: graph.takes_kept_blocks,
         metadata,
         descriptions,
         sites,
@@ -937,6 +894,7 @@ pub(crate) fn test_tree(
     callees: Vec<snapshot::Snapshot>,
 ) -> tree::SnapshotTree {
     tree::SnapshotTree {
+        root_named: tree::named_of_snapshot(&root),
         root,
         sites: sites
             .into_iter()
@@ -1574,40 +1532,6 @@ mod tests {
         }
     }
 
-    /// Two blocks, each passed to `apply:`, which only sends it `value:`:
-    /// the plan inlines `apply:` at both sends and eliminates both blocks.
-    const TWO_ELIMINATED_BLOCKS: &str = indoc! {"
-        class TwoBlocks = () (
-          public apply: aBlock = (
-            ^aBlock value: 3
-          )
-          public run = (
-            ^(self apply: [:each | each + 1]) + (self apply: [:each | each * 2])
-          )
-        )
-    "};
-
-    /// Two `Float` accumulators of a loop that sends nothing, kept
-    /// unboxed: the poll at the loop's head holds both, in the copy and in
-    /// its twin alike.
-    const FLOAT_LOOP: &str = indoc! {"
-        class FloatLoop = () (
-          public run = (
-            |
-              sum ::= 0.0.
-              other ::= 1.5.
-              index ::= 1.
-            |
-            [index <= 100] whileTrue: [
-              sum:: sum + (other * 2.0).
-              other:: other + 0.25.
-              index:: index + 1.
-            ].
-            ^sum
-          )
-        )
-    "};
-
     /// A `Float64` that only registers two activations keep for a block of
     /// their own each hold is in no word a frame going back in may take it
     /// from: one of the activations may have dropped its word at the poll's
@@ -1621,9 +1545,8 @@ mod tests {
 
         let tree = super::tree_of_run(A_FLOAT_TWO_SCOPES_HOLD, "run:");
         let plan = super::plan::plan(&tree, super::Speculation::Traps);
-        let mut graph =
-            super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps, false)
-                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        let mut graph = super::build::build_inlined_copy(&tree, &plan, super::Speculation::Traps)
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
         super::represent::choose_representations(&mut graph, super::Speculation::Traps);
         let (allocation, metadata) =
             super::metadata::allocate_and_describe(&graph, &Roles::of_abi(Abi::host()));
@@ -1636,7 +1559,7 @@ mod tests {
         assert!(entries.iter().all(|entered| !entered), "{entries:?}");
     }
 
-    /// Every byte of a copy or an optimized twin that depends on the feedback
+    /// Every byte of a copy that depends on the feedback
     /// base of its body or of a body it inlines lies in a place it lists: one
     /// compiled over a tree of one set of bases and rewritten to another set
     /// is the one compiled there, under every convention.
@@ -1711,44 +1634,34 @@ mod tests {
         for tree in &trees {
             let (first, abi) = settings.next().expect("a cycle");
             let (there, here) = (at_bases(tree, first), at_bases(tree, first + SLID_BY));
-            for twin in [false, true] {
-                let compiled = |tree: &super::tree::SnapshotTree| {
-                    let compile = if twin {
-                        super::compile_twin
-                    } else {
-                        super::compile_tree_explained
-                    };
-                    let (body, _) = compile(
-                        tree,
-                        MacroAssembler::new(abi),
-                        role_of(&tree.root),
-                        false,
-                        super::Speculation::Traps,
-                    );
-                    body.unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
-                };
-                let (mut body, expected) = (compiled(&here), compiled(&there));
-                assert_eq!(body.site_places, expected.site_places);
-                site_places::rewrite(
-                    abi,
-                    &mut body.code.bytes,
-                    &body.site_places,
-                    |site| site - SLID_BY,
-                    there.root.feedback_base,
+            let compiled = |tree: &super::tree::SnapshotTree| {
+                let (body, _) = super::compile_tree_explained(
+                    tree,
+                    MacroAssembler::new(abi),
+                    role_of(&tree.root),
+                    false,
+                    super::Speculation::Traps,
                 );
-                assert!(
-                    body.code.bytes == expected.code.bytes,
-                    "{abi:?}, twin: {twin}"
-                );
-                let count = |kind| {
-                    let places = body.site_places.iter();
-                    places.filter(|place| place.kind == kind).count()
-                };
-                if body.scopes.iter().skip(1).any(Option::is_some) {
-                    inlined_cells += count(SitePlaceKind::Cell);
-                }
-                closures += count(SitePlaceKind::ClosureBase);
+                body.unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+            };
+            let (mut body, expected) = (compiled(&here), compiled(&there));
+            assert_eq!(body.site_places, expected.site_places);
+            site_places::rewrite(
+                abi,
+                &mut body.code.bytes,
+                &body.site_places,
+                |site| site - SLID_BY,
+                there.root.feedback_base,
+            );
+            assert!(body.code.bytes == expected.code.bytes, "{abi:?}");
+            let count = |kind| {
+                let places = body.site_places.iter();
+                places.filter(|place| place.kind == kind).count()
+            };
+            if body.scopes.iter().skip(1).any(Option::is_some) {
+                inlined_cells += count(SitePlaceKind::Cell);
             }
+            closures += count(SitePlaceKind::ClosureBase);
         }
         assert!(
             inlined_cells > 0 && closures > 0,
@@ -1808,241 +1721,4 @@ mod tests {
           )
         )
     "};
-
-    /// A twin is an optimizing compile of its own: compiled from a tree of
-    /// its own -- here the copy's, so that the feedback is the same -- it
-    /// plans as the copy plans, and lays out every scope, arm and
-    /// eliminated block the copy lays out, and more wherever the copy's
-    /// repair keeps a `Float64` across a frame node and folds a
-    /// type-case on it to its `Float` arm, which the twin, never
-    /// repaired, keeps whole. What each relies on is read off what each
-    /// laid out, so a scope only the twin inlined is among the twin's
-    /// dependencies and not among the copy's. At each poll a frame
-    /// entering the twin must hold a `Float` in no word the copy's does
-    /// not ask one in, and in the same words wherever the copy keeps no
-    /// `Float64` across a frame node; each switch checks the facts of the
-    /// code it enters (`switch_refusal`), so the two may differ.
-    // spec: vm.machine.reify-only-in-twin
-    // spec: vm.machine.switch-into-optimized-code
-    // spec: vm.machine.stale-copies-freed
-    #[test]
-    fn a_twin_plans_on_its_own_and_relies_on_what_it_laid_out() {
-        use crate::jit::macro_assembler::{Abi, MacroAssembler};
-
-        let mut trees = super::inlining_corpus();
-        trees.push(super::tree_of_run(TWO_ELIMINATED_BLOCKS, "run"));
-        trees.push(super::tree_of_run(FLOAT_LOOP, "run"));
-        trees.push(super::tree_of_run(FLOAT_ACROSS_A_SEND, "scaled:"));
-        trees.push(super::tree_of_run(
-            AN_ARM_ONLY_THE_TWIN_INLINES,
-            "accumulate:",
-        ));
-        let (mut eliminated, mut float_facts, mut repaired, mut only_the_twin) =
-            (0_usize, 0_usize, 0_usize, 0_usize);
-        for tree in trees {
-            let role = role_of(&tree.root);
-            let (copy, copy_decisions) = super::compile_tree_explained(
-                &tree,
-                MacroAssembler::new(Abi::host()),
-                role,
-                false,
-                super::Speculation::Traps,
-            );
-            let copy = copy.unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
-            let copy_decisions = copy_decisions.expect("a compile decides");
-            let (twin, twin_decisions) = super::compile_twin(
-                &tree,
-                MacroAssembler::new(Abi::host()),
-                role,
-                false,
-                super::Speculation::Traps,
-            );
-            let twin = twin.unwrap_or_else(|refusal| panic!("twin refused: {refusal:?}"));
-            let twin_decisions = twin_decisions.expect("a twin's compile decides");
-            eliminated += copy.eliminated.len();
-
-            // The same plan, whatever each laid out of it.
-            assert_eq!(twin_decisions.declined, copy_decisions.declined);
-            assert!(
-                copy_decisions
-                    .inlined
-                    .iter()
-                    .all(|inlined| twin_decisions.inlined.contains(inlined)),
-                "the copy inlines nothing the twin does not"
-            );
-            assert_eq!(twin.eliminated, copy.eliminated);
-            // What each relies on is what each laid out: every scope and
-            // every eliminated block named among its own bodies.
-            for body in [&copy, &twin] {
-                let laid_out = body
-                    .scopes
-                    .iter()
-                    .skip(1)
-                    .flatten()
-                    .map(|scope| scope.code_id)
-                    .chain(body.eliminated.iter().map(|block| block.code_id));
-                for code_id in laid_out {
-                    assert!(
-                        body.relied_on.bodies.contains(&code_id),
-                        "a laid-out body is relied on"
-                    );
-                }
-            }
-            for code_id in &copy.relied_on.bodies {
-                assert!(
-                    twin.relied_on.bodies.contains(code_id),
-                    "the twin relies on every body the copy does"
-                );
-            }
-            if twin.relied_on.bodies.len() > copy.relied_on.bodies.len() {
-                only_the_twin += 1;
-            }
-
-            // The twin, never repaired, asks a frame for a `Float` only in
-            // a word the copy asks one in at a poll standing where the
-            // copy's does; where the copy's repair kept no `Float64`
-            // across a frame node, in every such word.
-            let stands = |body: &super::emit::OptimizedBody| -> Vec<Vec<(u32, u32)>> {
-                body.polls
-                    .iter()
-                    .map(|poll| {
-                        body.metadata.points[poll.point as usize]
-                            .scopes
-                            .iter()
-                            .map(|scope| (scope.scope.0, scope.program_counter))
-                            .collect()
-                    })
-                    .collect()
-            };
-            let (twin_stands, copy_stands) = (stands(&twin), stands(&copy));
-            let (twin_floats, copy_floats) = (poll_floats(&twin), poll_floats(&copy));
-            let keeps_none = keeps_none_across_frames(&tree);
-            if keeps_none {
-                assert_eq!(twin_stands, copy_stands);
-                assert_eq!(twin_floats, copy_floats);
-                assert_eq!(twin.relied_on, copy.relied_on);
-            } else {
-                for (twin_words, twin_stand) in twin_floats.iter().zip(&twin_stands) {
-                    if let Some(copy_words) = copy_stands
-                        .iter()
-                        .position(|stand| stand == twin_stand)
-                        .map(|position| &copy_floats[position])
-                    {
-                        assert!(
-                            twin_words.iter().all(|word| copy_words.contains(word)),
-                            "{twin_floats:?} against {copy_floats:?}"
-                        );
-                    }
-                }
-                if twin_floats != copy_floats {
-                    repaired += 1;
-                }
-            }
-            float_facts += twin_floats.iter().map(Vec::len).sum::<usize>();
-        }
-        assert!(eliminated >= 2, "{eliminated} eliminated blocks laid out");
-        assert!(
-            float_facts >= 2,
-            "{float_facts} words of a twin's poll hold a Float"
-        );
-        assert!(
-            repaired > 0,
-            "a copy's repair asks a poll for a Float its twin does not"
-        );
-        assert!(
-            only_the_twin > 0,
-            "a twin relies on a body its copy folded away"
-        );
-    }
-
-    /// `twice:`'s `+` saw a `Vec` and a `Float`, and `accumulate:` sends
-    /// it a `Float` its loop computes and keeps across a send of a nested
-    /// class's accessor, which no copy inlines: the copy's repair keeps
-    /// the `Float64` across the send and folds the inlined `+` to its
-    /// `Float` arm, dropping `Vec>>+`; the twin reads it from its frame
-    /// word after the send and keeps the type-case whole, inlining
-    /// `Vec>>+`, which only it relies on.
-    const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
-        class Poly = () (
-          class Counter = () ()
-          class Vec = () (
-            public + other = (
-              | result ::= 40. |
-              ^result + 1
-            )
-          )
-          twice: value = (
-            ^value + value
-          )
-          public run = (
-            self twice: Vec new.
-            ^self accumulate: 0.5
-          )
-          public accumulate: start = (
-            | sum ::= start * 1.0. index ::= 1. total ::= 0.0. |
-            [index <= 100] whileTrue: [
-              sum:: sum * 1.0.
-              Counter.
-              total:: self twice: sum.
-              index:: index + 1].
-            ^total
-          )
-        )
-    "};
-
-    /// A `Float` a loop computes from its parameter and keeps across a
-    /// send of a nested class's accessor, which no copy inlines: the copy
-    /// keeps it unboxed across the send, and its poll at the loop's head
-    /// asks a frame for a `Float` in its word; the twin, whose reified
-    /// frame a block may write through, reads it from its frame word
-    /// after the send, its loop's phi tagged, and asks for none. Both
-    /// test the parameter alike, so that both rely on the same.
-    const FLOAT_ACROSS_A_SEND: &str = indoc! {"
-        class FloatAcrossASend = () (
-          class Counter = () ()
-          public run = (
-            ^self scaled: 0.5
-          )
-          public scaled: scale = (
-            | sum ::= 0.0. index ::= 1. |
-            [index <= 100] whileTrue: [
-              sum:: scale * 2.0.
-              Counter.
-              index:: index + 1].
-            ^sum
-          )
-        )
-    "};
-
-    /// Each poll of `body`'s, the words a frame entering it must hold a
-    /// `Float` in.
-    fn poll_floats(body: &super::emit::OptimizedBody) -> Vec<Vec<u16>> {
-        body.polls
-            .iter()
-            .map(|poll| {
-                poll.facts
-                    .words
-                    .iter()
-                    .filter(|fact| fact.holds == super::metadata::Holds::Float)
-                    .map(|fact| fact.register.register)
-                    .collect()
-            })
-            .collect()
-    }
-
-    /// Whether the copy of `tree` keeps no `Float64` across a frame node:
-    /// no frame node of its represented graph keeps one.
-    fn keeps_none_across_frames(tree: &super::tree::SnapshotTree) -> bool {
-        let plan = super::plan::plan(tree, super::Speculation::Traps);
-        let mut graph =
-            super::build::build_inlined_copy(tree, &plan, super::Speculation::Traps, false)
-                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
-        super::represent::choose_representations(&mut graph, super::Speculation::Traps);
-        graph.blocks.iter().all(|block| {
-            block.nodes.iter().all(|node| match node {
-                super::graph::Node::Frame { kept, .. } => kept.is_empty(),
-                _ => true,
-            })
-        })
-    }
 }

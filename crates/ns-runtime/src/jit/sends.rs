@@ -70,9 +70,11 @@ const _: () = assert!(
 /// safepoint (`Mutator::push_on_slots`); then the count, and the words of the
 /// frame the push writes but the header: the named locals nil, the guard and
 /// the entered level of code that addresses its own slots (`own_slot_words`) --
-/// but no reified word, program counter or flags word of a method's or a
-/// factory's frame, which a lean frame never needs and its transfer into the
-/// twin writes (`closures::transfer_to_twin`) -- and in a debug build the dead
+/// but, in code that never reifies its frame, no reified word, program
+/// counter or flags word of a method's or a factory's frame, which a lean
+/// frame never needs and its transfer into the twin writes
+/// (`closures::transfer_to_twin`); optimized code that makes a block over its
+/// frame writes them (`reifying_frame_words`) -- and in a debug build the dead
 /// register's word in the scratch registers and the flags word with the push's
 /// generation, the rest of the header the exit's walk's (`jit::materialize`) --
 /// but for an initializer's kind, which its code does not say: the prologue
@@ -209,6 +211,9 @@ pub(super) fn prologue(
     }
     #[cfg(debug_assertions)]
     debug_frame_words(body, facts);
+    if body.reifies {
+        reifying_frame_words(body, facts);
+    }
     // Last, over the flags word a debug build's generation was just
     // written into, and over the dead register's word in a scratch register
     // a copied value goes into.
@@ -246,6 +251,35 @@ pub(super) fn prologue(
             .expect("internal: the verified bit is a small constant");
         assembler.test_immediate(kind, verified);
         assembler.jump_if(Condition::NotEqual, past_checks);
+    }
+}
+
+/// The words of its header that code which may reify its frame reads and an
+/// exit keeps (`Heap::write_machine_frame`), as the push writes them: no
+/// frame object, the program counter 0, and in a release build the flags
+/// word of a method's or a factory's frame, a counted activation that
+/// retains no registers -- a debug build has written it with the push's
+/// generation, and a block's and an initializer's are written after this.
+fn reifying_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
+    let macro_assembler = &mut body.macro_assembler;
+    let roles = macro_assembler.roles();
+    let divorce = Heap::machine_divorce(facts.argument_count);
+    let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
+    let assembler = macro_assembler.assembler();
+    assembler.store_immediate32(frame_slot(roles.frame, divorce.reified_register), nil);
+    assembler.store_immediate32(
+        frame_slot(roles.frame, divorce.program_counter_register),
+        Heap::machine_program_counter_word(0),
+    );
+    #[cfg(not(debug_assertions))]
+    if matches!(body.role, BodyRole::Method | BodyRole::Factory) {
+        let flags = roles.idiom_scratch;
+        assembler.move_immediate(flags, Heap::machine_flags_word(facts.argument_count));
+        assembler.store(
+            Width::Word64,
+            frame_slot(roles.frame, divorce.flags_register),
+            flags,
+        );
     }
 }
 
@@ -561,10 +595,11 @@ pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
 /// A frame pushed by compiled code since the last exit delivers its value,
 /// so the return tests no continuation. A frame running a body's lean
 /// code is never reified -- its `MakeClosure` transfers it into the twin
-/// first, and a frame the interpreter reified goes on in machine code only
-/// in the twin (`jit::resumed`) -- so only the twin tests the reified
-/// word, and divorces a reified frame first, as the pop does
-/// (`divorce_if_reified`).
+/// first, and a frame the interpreter reified goes on in baseline code only
+/// in the twin (`jit::resumed`) -- nor is one running optimized code that
+/// makes no block over it; so only the twin, and optimized code that makes
+/// one, tests the reified word, and divorces a reified frame first, as the
+/// pop does (`divorce_if_reified`).
 pub(super) fn return_from(body: &mut BodyAssembler, operand: Operand) -> Lowering {
     if body.reifies {
         divorce_if_reified(body);
@@ -599,8 +634,8 @@ pub(super) fn exit_if_reified(
 
 /// The divorce `return_from` makes before it loads its value, for a
 /// return of optimized code that holds its value elsewhere first: an
-/// optimized twin's return to its own scope from an inlined block's `^`
-/// (`optimizing::emit`). Nothing for code that does not reify its frame.
+/// inlined block's `^` from the body's own frame (`optimizing::emit`).
+/// Nothing for code that does not reify its frame.
 pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
     if body.reifies {
         divorce_if_reified(body);
@@ -611,8 +646,7 @@ pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
 /// (`Roles::leaf_result`): the count taken back, a block's frame register
 /// moved back and `ret` to the address the frame keeps -- also
 /// `ReturnSlotIfFilled`'s return of a filled lazy slot (`jit::baseline`).
-/// Optimized code, which never reifies its frame, returns a value it holds
-/// in a machine register through it.
+/// Optimized code returns a value it holds in a machine register through it.
 pub(super) fn return_loaded(body: &mut BodyAssembler) {
     let argument_count = body.argument_count;
     let block = body.role == BodyRole::Block;
@@ -760,7 +794,7 @@ fn divorce_if_reified(body: &mut BodyAssembler) {
     );
 }
 
-/// For a body's twin, the program counter of the
+/// For code that may reify its frame, the program counter of the
 /// instruction being lowered stored into the frame's header, as the
 /// interpreter stores it at the send that instruction is (`vm::send`,
 /// `vm::send_mirror`) and at a `MakeClosure` (`vm::make_closure_into`),

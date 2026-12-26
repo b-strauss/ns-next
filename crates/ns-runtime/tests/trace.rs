@@ -330,6 +330,24 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
         },
     );
     let run = about(&events, "Test>>run");
+    // The pause stress mode reads the stack at its stops, which gives the
+    // frame its object, and this copy, which makes no block of the frame's,
+    // tests for none.
+    if std::env::var_os("NS_NEXT_STRESS_PAUSE")
+        .is_some_and(|value| !value.is_empty() && value != "0")
+    {
+        assert!(
+            run.iter().any(|event| matches!(
+                event.kind,
+                TraceEventKind::OsrOptimizedRefused {
+                    reason: OptimizedSwitchRefusal::FrameReified,
+                    ..
+                }
+            )),
+            "the frame a stop reified is refused"
+        );
+        return;
+    }
     assert!(
         run.iter().any(|event| matches!(
             event.kind,
@@ -446,7 +464,7 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
 /// `ifTrue:` it has seen, and so eliminate the block. Its last send runs a
 /// frame of that copy which leaves it at a branch that never ran, below
 /// which `away` brings five more classes of keeper, so that the copy is
-/// retired and the next one sends `ifTrue:`, making the block in its twin.
+/// retired and the next one sends `ifTrue:`, making the block itself.
 /// `object` is read by nothing but the block, whose frame keeps it to its
 /// end: the frame asks a weak array before it returns.
 const A_BLOCK_OF_A_RETIRED_COPY: &str = indoc! {"
@@ -533,14 +551,14 @@ const A_BLOCK_OF_A_REIFIED_FRAME: &str = indoc! {"
 "};
 
 /// The reasons the frames of `body`, a method of `source`'s, were refused
-/// an optimized copy for while `run` ran, and how many reified frames of
-/// any body entered an optimized twin.
+/// an optimized copy for while `run` ran, how often one entered a copy, and
+/// how many reified frames of any body entered theirs.
 fn optimized_switches_of(
     body: &str,
     source: &str,
     factory: Factory,
-) -> (Vec<OptimizedSwitchRefusal>, u64) {
-    let mut into_twins = 0;
+) -> (Vec<OptimizedSwitchRefusal>, usize, u64) {
+    let mut reified = 0;
     let events = traced_made_by(
         source,
         factory,
@@ -558,7 +576,7 @@ fn optimized_switches_of(
             interpreter.set_stress_suspend(false);
         },
         |interpreter| {
-            into_twins = interpreter.jit_statistics().optimized_switches_into_twins;
+            reified = interpreter.jit_statistics().optimized_switches_reified;
             false
         },
     );
@@ -569,19 +587,22 @@ fn optimized_switches_of(
             _ => None,
         })
         .collect();
-    (refused, into_twins)
+    let entered = about(&events, body)
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::OsrOptimizedEntered { .. }))
+        .count();
+    (refused, entered, reified)
 }
 
 /// A frame that made a block naming its registers by reference in a copy
-/// that eliminated it, and so is marked but not reified, is refused a copy
-/// whose code notes no such block: that copy's descriptions name none of
-/// the registers the block keeps. The variable the block reads stays with
-/// the frame to its end.
+/// that eliminated it, and so is marked but not reified, enters the next
+/// copy, whose own `MakeClosure` decides the mark, and is refused by none
+/// for it. The variable the block reads stays with the frame to its end.
 // spec: vm.machine.switch-into-optimized-code
 // spec: runtime.memory.variable-lifetime
 #[test]
-fn a_marked_frame_enters_no_copy_that_notes_no_block() {
-    let (refused, _) = optimized_switches_of(
+fn a_marked_frame_enters_the_copy_that_makes_its_blocks() {
+    let (refused, entered, _) = optimized_switches_of(
         "Test>>keep:turns:in:whileAway:",
         A_BLOCK_OF_A_RETIRED_COPY,
         Factory::UsingPlatform,
@@ -589,22 +610,20 @@ fn a_marked_frame_enters_no_copy_that_notes_no_block() {
     if a_stress_mode_changes_the_switch() {
         return;
     }
-    assert!(!refused.is_empty(), "the marked frame is refused");
     assert!(
-        refused
-            .iter()
-            .all(|reason| *reason == OptimizedSwitchRefusal::RegistersRetained),
-        "for its mark alone: {refused:?}"
+        !refused.contains(&OptimizedSwitchRefusal::RegistersRetained),
+        "for its mark: {refused:?}"
     );
+    assert!(entered >= 1, "the marked frame switches into the new copy");
 }
 
 /// A frame that made the block in the interpreter is reified, and enters
-/// its copy's optimized twin marked as it is: the twin's own
-/// `MakeClosure`s decide the mark, though it eliminates no block.
+/// its copy marked as it is: the copy's own `MakeClosure` decides the mark
+/// and shares with the block the registers it names.
 // spec: vm.machine.switch-into-optimized-code
 #[test]
-fn a_marked_reified_frame_enters_its_copys_twin() {
-    let (refused, into_twins) = optimized_switches_of(
+fn a_marked_reified_frame_enters_its_copy() {
+    let (refused, _, reified) = optimized_switches_of(
         "Test>>keep:turns:",
         A_BLOCK_OF_A_REIFIED_FRAME,
         Factory::Plain,
@@ -613,7 +632,7 @@ fn a_marked_reified_frame_enters_its_copys_twin() {
         return;
     }
     assert_eq!(refused, []);
-    assert!(into_twins >= 1, "the reified frame enters the twin");
+    assert!(reified >= 1, "the reified frame enters the copy");
 }
 
 /// Whether a stress mode changes which copy a frame at a backward jump
@@ -2312,86 +2331,6 @@ fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
         )),
         "{events:?}"
     );
-}
-
-/// `run` makes a block every turn of its loop, which reifies its frame,
-/// so that the frame switches into its copy's optimized twin; the
-/// statement no turn reaches is where a breakpoint frees the copy.
-const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
-    class Test = Object new () (
-      public run = (
-        |
-          sum ::= 0.
-          index ::= 0.
-          block
-        |
-        sum < 0 ifTrue: [
-          ^0].
-        [index < 1000000] whileTrue: [
-          block:: [sum:: sum + index].
-          block value.
-          index:: index + 1.
-        ].
-        ^sum.
-      )
-    )
-"};
-
-/// A copy freed with its optimized twin is traced freed once: the twin,
-/// which goes with its copy, has no line of its own.
-// spec: vm.machine.reify-only-in-twin
-#[test]
-fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
-    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
-    let mut twins = 0;
-    let events = traced_made_by(
-        HOT_LOOP_MAKING_BLOCKS,
-        Factory::Plain,
-        &[TraceCategory::CodeZone],
-        TraceFilter::everything(),
-        |interpreter| {
-            hot_loop_stress_off(interpreter);
-            #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
-            // Before the run: attaching frees every copy there is.
-            remote.replace(Some(interpreter.attach_debugger()));
-        },
-        |interpreter| {
-            twins = interpreter.jit_statistics().optimized_twins;
-            let offset = HOT_LOOP_MAKING_BLOCKS
-                .find("^0].")
-                .expect("the statement no turn reaches");
-            let remote = remote.borrow();
-            let attached = remote.as_ref().expect("attached before the run");
-            attached.send(Command::SetBreakpoints {
-                module: ModuleName::named("Test"),
-                breakpoints: vec![LineBreakpoint::at_offset(
-                    u32::try_from(offset).expect("a small source"),
-                )],
-            });
-            true
-        },
-    );
-    drop(remote);
-    if twins == 0 && a_stress_mode_changes_the_switch() {
-        return;
-    }
-    assert!(twins >= 1, "the frame switched into a twin");
-    let freed = about(&events, "Test>>run")
-        .into_iter()
-        .filter(|event| {
-            matches!(
-                &event.kind,
-                TraceEventKind::Freed {
-                    key: Some(key),
-                    tier: CodeTier::Optimized,
-                    cause: FreeCause::Breakpoint,
-                    ..
-                } if key == "Test"
-            )
-        })
-        .count();
-    assert_eq!(freed, 1, "{events:?}");
 }
 
 /// `maker:` makes four closures, each its frame's, once it is told to:

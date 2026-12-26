@@ -221,7 +221,9 @@ pub(super) struct BodyAssembler {
     pub(super) window_end: u16,
     /// What the body runs as when a compiled call enters it.
     pub(super) role: BodyRole,
-    /// Whether the body is a twin, which reifies its frame (`BodyCopy::Twin`).
+    /// Whether the code may reify its frame: a body's twin
+    /// (`BodyCopy::Twin`), and optimized code that makes a block over it
+    /// (`graph::Graph::reifying`).
     pub(super) reifies: bool,
     /// The lean body's transfers into its twin, as `closures::transfer_to_twin` takes them.
     pub(super) twin_transfers: Vec<TwinTransfer>,
@@ -294,11 +296,12 @@ pub(crate) struct ScopeFacts {
     pub(super) frame_register_count: usize,
     pub(super) instruction_count: u32,
     pub(super) inlined_depth: u16,
-    /// Whether the scope's frame is reified while it runs: the body's own
-    /// scope in an optimized twin (`BodyCopy::Twin`), whose templates
-    /// store their program counter, divorce at their return and make a
-    /// closure over the frame, as the baseline twin's do. An inlined
-    /// scope's never is: the exit lays its frame, unreified.
+    /// Whether the scope's frame may be reified while it runs: the body's
+    /// own scope in optimized code that makes a block over it
+    /// (`graph::Graph::reifying`), whose templates store their program
+    /// counter, divorce a reified frame at their return and make a closure
+    /// over the frame, as the baseline twin's do. An inlined scope's never
+    /// is: the exit lays its frame, unreified.
     pub(super) reifies: bool,
     /// `BodyAssembler::variables_frame`.
     pub(super) variables_frame: Option<i32>,
@@ -383,10 +386,9 @@ fn back_jump_distance(program_counter: u32, target: u32) -> u32 {
 impl BodyAssembler {
     /// The assembler of optimized code for a body of `facts` that runs as
     /// `role`, its sends' cells found from `feedback_base`
-    /// (`optimizing::emit`): the lean copy's, which never reifies its
-    /// frame, or, for `BodyCopy::Twin`, the optimized twin's, whose own
-    /// scope runs on a reified frame (`ScopeFacts::reifies`); neither
-    /// spends a budget or takes a backward jump of its own. A body past
+    /// (`optimizing::emit`), which spends no budget and takes no backward
+    /// jump of its own. Whether it may reify its frame its graph says,
+    /// before anything is emitted (`BodyAssembler::reifies`). A body past
     /// the program counters a map holds is refused as the baseline refuses
     /// it. `MakeFuture` lowers as `futures_exit` says, the setting the
     /// body's baseline code was compiled under.
@@ -396,7 +398,6 @@ impl BodyAssembler {
         feedback_base: FeedbackBase,
         role: BodyRole,
         futures_exit: bool,
-        copy: BodyCopy,
     ) -> Result<BodyAssembler, Refusal> {
         let count =
             u16::try_from(facts.instruction_count).map_err(|_| Refusal::TooManyInstructions)?;
@@ -416,7 +417,7 @@ impl BodyAssembler {
             family_size: facts.family_size,
             window_end: facts.window_end(),
             role,
-            reifies: copy == BodyCopy::Twin,
+            reifies: false,
             twin_transfers: Vec::new(),
             frame_register_count: facts.frame_register_count,
             variables_frame: facts.variables_frame(),
@@ -1154,12 +1155,11 @@ impl BodyAssembler {
     /// `own_index` of the receiver read as `Return` returns a value once the
     /// slot is filled, anything but `nil`
     /// (`interpreter::locals::filled_own_slot`), and goes on to compute it
-    /// otherwise. Code that reifies its frame --
-    /// a twin's -- leaves a filled slot's return from a reified frame to
-    /// the interpreter, whose pop divorces it, having stored nothing: a
-    /// getter's first instruction runs on a reified frame only once a
-    /// stop reified it there, so that every return machine code makes
-    /// leaves its frame unreified, whatever frame it is
+    /// otherwise. Code that may reify its frame leaves a filled slot's return
+    /// from a reified frame to the interpreter, whose pop divorces it, having
+    /// stored nothing: a getter's first instruction runs on a reified frame
+    /// only once a stop reified it there, so that every return machine code
+    /// makes leaves its frame unreified, whatever frame it is
     /// (`r[vm.machine.reify-only-in-twin]`).
     fn return_slot_if_filled(&mut self, operands: Operands<'_>, own_index: u32) -> Lowering {
         let [receiver] = operands.read();
@@ -1560,7 +1560,6 @@ pub(super) fn compile_displaced(
         feedback_base,
         role,
         false,
-        BodyCopy::Lean,
     )?;
     body.optimized = shift > 0;
     let extent = u32::from(shift) + u32::from(body.window_end);
@@ -1999,8 +1998,9 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             },
             *depth,
         ),
-        // A closure, its frame reified inline (`closures::make_closure`),
-        // in the twin; the lean body transfers the frame there
+        // A closure, its frame reified inline (`closures::make_closure`), in
+        // the twin -- and in optimized code, which hands the block's facts over
+        // itself (`optimizing::emit`); the lean body transfers the frame there
         // (`closures::transfer_to_twin`).
         Instruction::MakeClosure {
             destination,

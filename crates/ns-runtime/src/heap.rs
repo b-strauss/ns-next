@@ -13079,8 +13079,8 @@ impl<'gc> Heap<'gc> {
     /// wrote (`MachineKind`); its operand is the selector or the current
     /// class. Code that addresses its own slots keeps the guard and the
     /// entered level its prologue wrote and its own-slot instructions
-    /// recorded since; any other records none, as the push does. A body's
-    /// twin, which reifies its frame (`MachineFrame::reifies`), keeps the reified
+    /// recorded since; any other records none, as the push does. Code that
+    /// may reify its frame (`MachineFrame::reifies`) keeps the reified
     /// word, the counted bit, `retains_registers` and the program counter
     /// it wrote; any other is written unreified,
     /// counted and without retained registers, as the push writes a method's
@@ -13631,8 +13631,7 @@ impl<'gc> Heap<'gc> {
     /// `physical`, the innermost first, each the callee of the next, the
     /// last `physical`'s, and none of them reified, since optimized code
     /// keeps no reified word for an inlined scope -- nor `physical`, but
-    /// where `physical_reified` says its code is an optimized twin, whose
-    /// own scope runs on a reified frame. Reads offsets only, so that a
+    /// where `physical_reified` says it may be. Reads offsets only, so that a
     /// rebuilt stack answers `false` rather than a stale handle's check.
     #[cfg(ns_jit)]
     pub(crate) fn inlined_scopes_stand(
@@ -13955,14 +13954,14 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether the frame machine code runs whose register 0 lies at
-    /// `frame_address`, a body taking `argument_count` arguments, is
-    /// reified: its header's `frame_header::REIFIED` word names a frame
-    /// object. Only for a frame running code that reifies its frame -- a
-    /// twin's -- which writes the word at its push or transfer: lean
-    /// code's frame is never reified, and a release build's lean push
-    /// leaves the word unwritten. The budget leaf reads it for a frame no
-    /// optimized copy may take (`jit::budget_spent`). `false` for an
-    /// address outside the stack's committed words.
+    /// `frame_address`, a body taking `argument_count` arguments, is reified:
+    /// its header's `frame_header::REIFIED` word names a frame object. Only for
+    /// a frame running code that may reify its frame -- the budget leaf's is a
+    /// twin's -- which writes the word at its push or transfer: lean code's
+    /// frame is never reified, and a release build's lean push leaves the word
+    /// unwritten. The budget leaf reads it for a frame no optimized copy may
+    /// take (`jit::budget_spent`). `false` for an address outside the stack's
+    /// committed words.
     #[cfg(ns_jit)]
     pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
         let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
@@ -13970,6 +13969,18 @@ impl<'gc> Heap<'gc> {
         };
         self.machine_frame_word(frame_address, argument_count + reified)
             .is_some_and(|word| word.object_offset().is_some())
+    }
+
+    /// Whether that frame, of code that may reify it too, keeps its registers
+    /// for a block that names them, as its flags word says.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_frame_retains_registers(
+        &self,
+        frame_address: u64,
+        argument_count: u16,
+    ) -> bool {
+        self.machine_frame_word(frame_address, argument_count + Self::flags_register())
+            .is_some_and(|word| FrameFlags::of_word(word).retains_registers)
     }
 
     /// The word of `register` of the frame whose register 0 lies at

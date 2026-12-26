@@ -300,7 +300,7 @@ pub(crate) enum SnapshotInstruction {
         copied: Vec<u16>,
         /// Whether the block reads its creator's registers by reference
         /// (`CompiledCode::retains_for`), so that the frame it reifies
-        /// retains them past its return: what an optimized twin's
+        /// retains them past its return: what optimized code's
         /// `MakeClosure` decides by (`closures::make_closure`).
         retains: bool,
         /// Whether the block's body is a fallback closure's

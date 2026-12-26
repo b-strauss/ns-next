@@ -59,7 +59,7 @@ use super::snapshot::{Snapshot, SnapshotInstruction};
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::FrameLayout;
-use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
+use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
 use crate::jit::macro_assembler::{KnownSmallIntegers, Site};
@@ -85,9 +85,12 @@ pub(crate) struct OptimizedBody {
     /// The offset past the code's last instruction
     /// (`macro_assembler::Finished::instructions_end`).
     pub(crate) instructions_end: u32,
-    /// The transfers into the baseline twin, one per `MakeClosure` of the
-    /// body's own scope (`closures::transfer_to_twin`).
-    pub(crate) twin_transfers: Vec<TwinTransfer>,
+    /// Whether the code may make its own frame's object
+    /// (`graph::Graph::reifying`), and whether a frame that keeps its
+    /// registers for a block made outside the code may go on in it
+    /// (`graph::Graph::takes_kept_blocks`).
+    pub(crate) reifies: bool,
+    pub(crate) takes_kept_blocks: bool,
     /// The interrupt points: the install keeps them for code with one the
     /// exit's walk writes more than the frame's header at
     /// (`InterruptPoint::needs_a_walk`, `jit::materialize`).
@@ -321,8 +324,9 @@ pub(in crate::jit) fn emit(
     // as the interpreter left it.
     let push_entry = body.macro_assembler.assembler().label();
     body.macro_assembler.assembler().bind(push_entry);
-    // A lean copy's prologue writes no flags word in a build without debug
-    // assertions; a twin's frame came with its own.
+    // The prologue of a copy that reifies nothing writes no flags word in a
+    // build without debug assertions; that of one that may reify its frame
+    // writes it, retaining none, as the push does.
     if graph.scope(ScopeId::ROOT).notes_retained() && !body.reifies {
         emitter.note_retained(body, ScopeId::ROOT, false);
     }
@@ -1747,7 +1751,7 @@ impl Emitter<'_> {
     fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
         debug_assert!(
             body.reifies,
-            "internal: only an optimized twin's own scope stores its program counter"
+            "internal: only code that may reify its frame stores its program counter"
         );
         let register = Heap::machine_divorce(body.argument_count).program_counter_register;
         let word = Heap::machine_program_counter_word(program_counter);
@@ -1755,13 +1759,16 @@ impl Emitter<'_> {
             .store_physical_immediate(register, word);
     }
 
-    /// `value` into the value register for an optimized twin's
-    /// `End::Return`, its frame divorced first as the interpreter's pop
-    /// divorces it (`sends::divorce_at_return`). The twin's own `Return`s
-    /// are frame nodes, whose template divorces (`build::build_inlined_copy`),
-    /// so an `End::Return` there is the `^` of a block the compile
-    /// eliminated whose home is the body's own scope: it returns from the
-    /// reified frame as surely as the frame's own return. The divorce may
+    /// `value` into the value register for the `End::Return` of code that may
+    /// reify its frame, a reified one divorced first as the interpreter's
+    /// pop divorces it (`sends::divorce_at_return`). The body's own
+    /// `Return`s are frame nodes there, whose template divorces
+    /// (`build::build_inlined_copy`), so an `End::Return` is the `^` of a
+    /// block the compile eliminated whose home is the body's own scope: it
+    /// returns from the frame as surely as the frame's own return. Where
+    /// blocks share registers with the code it is a frame node too
+    /// (`return_from_block`), so that the frame retains none here that a
+    /// block names and the code still holds elsewhere. The divorce may
     /// call a leaf, which keeps no allocatable register, so the value
     /// waits in the frame word it was read from, `register`, the block's
     /// own, which the interpreter's frame of the block, pushed where the
@@ -1781,6 +1788,28 @@ impl Emitter<'_> {
         let leaf_result = body.macro_assembler.roles().leaf_result;
         body.macro_assembler
             .load_physical_register(leaf_result, register);
+    }
+
+    /// The `^` at `register` of an inlined block whose home is the body's own
+    /// scope, as the frame node it is where blocks share registers with the
+    /// code (`build::build_inlined_copy`): with every register such a block
+    /// names in its frame word, the frame is divorced and the value taken
+    /// from the word the node's write-back left it in, which the divorce
+    /// reads at most. The frame register stands at the inlined scope's
+    /// register 0, from where it moves back.
+    fn return_from_block(body: &mut BodyAssembler, own: &ScopeFacts, register: u16) -> Lowering {
+        Self::shift_to(body, 0);
+        body.enter_scope(own);
+        // The leaf ends the frame: nothing goes on in it or reads its
+        // registers through the address.
+        body.macro_assembler.set_site(Site::Unrecorded);
+        sends::divorce_at_return(body);
+        body.macro_assembler.set_site(Site::Undescribed);
+        let leaf_result = body.macro_assembler.roles().leaf_result;
+        body.macro_assembler
+            .load_physical_register(leaf_result, register);
+        sends::return_loaded(body);
+        Lowering::Transfer
     }
 
     /// A frame node: the write-back the allocation owes the frame there,
@@ -1885,37 +1914,40 @@ impl Emitter<'_> {
             body.set_start(target, label);
         }
         // The one instruction whose snapshot form lacks what its arm reads,
-        // the block's code: the lean copy never reifies its frame, so its
-        // arm transfers into the baseline twin, as a lean body's does --
-        // the body's own frame's twin, which no inlined scope has: in one
-        // the interpreter makes the closure, once the exit has
-        // materialized the scopes. The optimized twin's own frame is
-        // reified, so its arm makes the closure over it, as the baseline
-        // twin's does. A transfer writes nothing of the frame but its
-        // header, so where a block the compile eliminated is live, whose
-        // registers hold `nil` for it, the exit makes it instead, and so it
-        // does where the header may note that the frame retains its
-        // registers.
-        let eliminated = self.metadata.points[point_index].holds_eliminated_blocks()
-            || self.graph.scope(ScopeId::ROOT).notes_retained();
+        // the block's code. In the body's own scope the block is made over
+        // the frame, whose object it names, which its first block makes and
+        // every later one shares (`closures::make_closure`): every register
+        // it copies or names is in its frame word, since the plan lets no
+        // block it eliminates lie in one of them. In an inlined scope,
+        // which has no frame of its own to reify, the interpreter makes it,
+        // once the exit has materialized the scopes.
         let lowering = match instruction {
-            SnapshotInstruction::MakeClosure { .. } if inlined || eliminated => Lowering::Exit,
+            SnapshotInstruction::MakeClosure { .. } if inlined => Lowering::Exit,
             SnapshotInstruction::MakeClosure {
                 destination,
                 copied,
                 retains,
                 stands_in,
                 ..
-            } if body.reifies => closures::make_closure(
-                body,
-                *destination,
-                closures::MadeClosure {
-                    retains: *retains,
-                    copied,
-                    stands_in: *stands_in,
-                },
-            ),
-            SnapshotInstruction::MakeClosure { .. } => closures::transfer_to_twin(body),
+            } => {
+                debug_assert!(
+                    body.reifies,
+                    "internal: code that makes a block over its frame tests for its object"
+                );
+                closures::make_closure(
+                    body,
+                    *destination,
+                    closures::MadeClosure {
+                        retains: *retains,
+                        copied,
+                        stands_in: *stands_in,
+                    },
+                )
+            }
+            // An inlined block's `^` from the body's own frame.
+            SnapshotInstruction::NonLocalReturn { register } if inlined => {
+                Self::return_from_block(body, &own, offset + register)
+            }
             other => lower(
                 &other
                     .unsnapshot()
@@ -2964,8 +2996,8 @@ mod tests {
                 }
                 assert!(optimized.push_entry < length);
                 assert!(
-                    optimized.twin_transfers.len() <= closures,
-                    "a transfer per closure at most, an unreachable one making none"
+                    !optimized.reifies || closures > 0,
+                    "only a copy that makes a closure may reify its frame"
                 );
                 assert!(optimized.metadata.points.iter().all(|point| {
                     (point.scopes[0].program_counter as usize) < snapshot.instructions.len()
