@@ -218,7 +218,7 @@ const BUDGETS: &[Budget] = &[
         functions: 1,
     },
     // The plain leaves machine code calls while the profile is off, the
-    // twenty-two wrappers of `jit::leaves::table` held together. Each is the
+    // twenty-three wrappers of `jit::leaves::table` held together. Each is the
     // one caller of what it runs, which the compiler therefore keeps
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
@@ -245,7 +245,7 @@ const BUDGETS: &[Budget] = &[
             "execute_method_for_machine_code",
             "trace_events",
         ],
-        functions: 22,
+        functions: 23,
     },
 ];
 

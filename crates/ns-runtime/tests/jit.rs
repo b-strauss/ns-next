@@ -2189,7 +2189,7 @@ ns_runtime::for_each_lowering! {
 /// `afterwards`, sent after `run` returned, adds through the one and
 /// reads through the other: the blocks reach `sum` wherever the frame
 /// keeps it -- its registers by reference, under the reference lowering,
-/// which the frame's divorce copies into the frame object -- before the
+/// which the frame's divorce keeps for the frame object -- before the
 /// switch into the optimized twin, after it, and after the return.
 const BLOCKS_OVER_A_SWITCHED_FRAME: &str = indoc! {"
     class Subject = Object new (

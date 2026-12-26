@@ -2054,15 +2054,16 @@ fn claim_merging(claimed: &mut Vec<Range<usize>>, window: Range<usize>) {
 
 /// Copies the registers of the frame whose arguments start at stack word
 /// `start` and whose header is at `offset` -- its window, or the part of
-/// it below `end` -- into `fields`, a frame object's register fields
+/// it below `end` -- into `fields`, the elements of an `Array` of registers
+/// or a frame object's own register fields
 /// (`Heap::frame_field_of_register`): the arguments, then the registers
 /// above the header, the header itself left out; every field past `end`
 /// nil, and every field of a register of `dead` -- ranges of register
 /// numbers, which the frame needs no more -- `Word::DEAD_REGISTER`, since
 /// such a register may hold a word a callee or a popped frame left, naming
-/// an object since moved or reclaimed, and a frame object is traced as it
-/// lies. Answers whether a copied word names a
-/// young object, which an old frame object must then be remembered for.
+/// an object since moved or reclaimed, and `fields` are traced as they
+/// lie. Answers whether a copied word names a
+/// young object, which an old holder must then be remembered for.
 fn copy_registers_out(
     stack_words: StackWords<'_>,
     start: usize,
@@ -2424,15 +2425,110 @@ impl ActivationStack {
     }
 }
 
+/// What a frame object's married word says: where the activation's registers
+/// are, and so what state it is in (`frame_field::MARRIED`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Married {
+    /// On the activation stack, register 0 at the position `start` and
+    /// register `n` `n` positions on. `distance` is how far `start` lies past the
+    /// physical frame's own register 0: 0 for the frame's own body.
+    Standing { start: u32, distance: u32 },
+    /// In the `Array` of this row of the side table (`StoredRegisters`).
+    Row(usize),
+    /// In this `Array`: the activation has returned.
+    Kept(NonZeroU64),
+    /// In the object's own register fields, if it has any: the activation
+    /// has returned, or an image's record filled the object.
+    InObject,
+}
+
+impl Married {
+    fn of_word(word: Word) -> Married {
+        if let Some(registers) = word.object_offset() {
+            return Married::Kept(registers);
+        }
+        if word.is_non_negative_small_integer() {
+            let number = frames::number_of(word);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the position is the low half of the number, the distance the high one"
+            )]
+            return Married::Standing {
+                start: number as u32,
+                distance: (number >> 32) as u32,
+            };
+        }
+        if word.is_small_integer() {
+            let row = -1 - (word.bits().cast_signed() >> frames::SMALL_INTEGER_TAG_BITS);
+            let Ok(row) = usize::try_from(row) else {
+                unreachable!("internal: a negative married word names a row (`row_word`)");
+            };
+            return Married::Row(row);
+        }
+        Married::InObject
+    }
+}
+
+/// The married word of the frame object of an activation whose own body's
+/// register 0 lies at `start` on the activation stack.
+fn standing_word(start: u32) -> Word {
+    frames::number_word(u64::from(start))
+}
+
+/// Where a register of a frame object is read and written, once its married
+/// word and the row it may name are followed (`Heap::register_place`).
+enum RegisterPlace {
+    /// On the activation stack, at this position.
+    Stack(usize),
+    /// In this field of this object, which has the registers from its field
+    /// `first` on, laid out as `Heap::frame_field_of_register` says.
+    Field { holder: NonZeroU64, field: usize },
+}
+
+/// A row of the heap's side table: an activation that has not returned and
+/// whose registers do not lie at the positions its frame object could name.
+/// Each variant holds the `Array` that has them, which nothing else names
+/// (`Heap::allocate_register_array`).
+enum StoredRegisters<'gc> {
+    /// The activation is off the stack, all its registers in the `Array`.
+    Suspended(Suspension<'gc>),
+    /// The activation runs, and the registers its blocks name lie in the
+    /// `Array`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only a frame of optimized code that stands through a collection keeps its \
+                      registers apart, and none does yet; every reader takes the row already"
+        )
+    )]
+    Apart(ApartRegisters<'gc>),
+}
+
+/// The registers of a running activation that lie apart from its positions
+/// on the stack, so that every access by reference goes to the `Array`.
+struct ApartRegisters<'gc> {
+    /// The activation's frame object.
+    frame: FrameReference<'gc>,
+    /// The registers, laid out as a frame object's register fields are,
+    /// `Word::DEAD_REGISTER` for each that is not kept apart.
+    registers: ObjectReference<'gc>,
+    /// The married word the frame object has while its registers lie on
+    /// the stack, a `Married::Standing`.
+    married: Word,
+}
+
 /// What a suspended activation's frame cannot hold (`Heap::suspend_activations`):
-/// the rest of its stack frame's header, kept until the frame is resumed. The frame
-/// holds its registers, program counter and sender, and names its row by
+/// its registers and the rest of its stack frame's header, kept until the frame is
+/// resumed. The frame holds its program counter and sender, and names its row by
 /// its married word; a frame object grows by nothing for being suspended.
 struct Suspension<'gc> {
     /// The suspended frame. The side table is a root: a suspended frame is
     /// part of a run that has not finished, whether or not anything else
     /// still reaches it.
     frame: FrameReference<'gc>,
+    /// Its registers, laid out as a frame object's register fields are.
+    registers: ObjectReference<'gc>,
     /// The continuation the frame's `CONTINUATION` word named, taken out of
     /// `Heap::continuations`; never a `Continuation::ReturnToSuspended`,
     /// whose sender the frame's `SENDER` holds instead.
@@ -2449,18 +2545,99 @@ struct Suspension<'gc> {
     trapped_in: Option<TrappedIn>,
 }
 
-/// The heap's side table of suspended activations, a row per frame,
+/// The heap's side table of activations whose registers are stored off the
+/// stack (`StoredRegisters`), suspended ones above all, a row per frame,
 /// minted smallest free row first as the heap's other tables are.
 #[derive(Default)]
 struct Suspensions<'gc> {
-    rows: Vec<Option<Suspension<'gc>>>,
+    rows: Vec<Option<StoredRegisters<'gc>>>,
     free: ids::FreeIndices,
+}
+
+impl<'gc> Suspensions<'gc> {
+    /// Whether no row is in use: a freed last row is taken off, so that
+    /// this is one load.
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Puts `stored` into a row and answers the row.
+    fn insert(&mut self, stored: StoredRegisters<'gc>) -> usize {
+        let row = match self.free.take_smallest() {
+            Some(free) => free as usize,
+            None => {
+                self.rows.push(None);
+                self.rows.len() - 1
+            }
+        };
+        self.rows[row] = Some(stored);
+        row
+    }
+
+    /// What `row` holds. A married word names a row in use for as long as
+    /// it names one at all: only the runtime writes one, with the row.
+    fn row(&self, row: usize) -> &StoredRegisters<'gc> {
+        match self.rows.get(row) {
+            Some(Some(stored)) => stored,
+            _ => unreachable!("internal: a frame object names a row in use"),
+        }
+    }
+
+    /// Takes what `row` holds out and frees the row.
+    fn take(&mut self, row: usize) -> StoredRegisters<'gc> {
+        let Some(stored) = self.rows.get_mut(row).and_then(Option::take) else {
+            unreachable!("internal: a frame object names a row in use");
+        };
+        self.free.free(u32::try_from(row).expect(
+            "internal: a row is one per frame object, far fewer than u32::MAX in the object space",
+        ));
+        ids::truncate_trailing(&mut self.rows, &mut self.free);
+        stored
+    }
+
+    /// The suspended activations, in row order.
+    fn suspended(&self) -> impl Iterator<Item = &Suspension<'gc>> {
+        self.rows
+            .iter()
+            .flatten()
+            .filter_map(|stored| match stored {
+                StoredRegisters::Suspended(suspension) => Some(suspension),
+                StoredRegisters::Apart(_) => None,
+            })
+    }
+}
+
+impl<'gc> StoredRegisters<'gc> {
+    /// The `Array` that holds the registers.
+    fn registers(&self) -> ObjectReference<'gc> {
+        match self {
+            StoredRegisters::Suspended(suspension) => suspension.registers,
+            StoredRegisters::Apart(apart) => apart.registers,
+        }
+    }
+}
+
+impl crate::trace::Trace for StoredRegisters<'_> {
+    fn trace<T: crate::trace::Tracer>(&mut self, tracer: &mut T) {
+        match self {
+            StoredRegisters::Suspended(suspension) => suspension.trace(tracer),
+            StoredRegisters::Apart(ApartRegisters {
+                frame,
+                registers,
+                married: _, // not a handle
+            }) => {
+                tracer.frame(frame);
+                tracer.object(registers);
+            }
+        }
+    }
 }
 
 impl crate::trace::Trace for Suspension<'_> {
     fn trace<T: crate::trace::Tracer>(&mut self, tracer: &mut T) {
         let Suspension {
             frame,
+            registers,
             then,
             counted: _,           // not a handle
             entered_level: _,     // not a handle
@@ -2468,6 +2645,7 @@ impl crate::trace::Trace for Suspension<'_> {
             trapped_in: _,        // not a handle
         } = self;
         tracer.frame(frame);
+        tracer.object(registers);
         then.trace(tracer);
     }
 }
@@ -2475,8 +2653,8 @@ impl crate::trace::Trace for Suspension<'_> {
 impl crate::trace::Trace for Suspensions<'_> {
     fn trace<T: crate::trace::Tracer>(&mut self, tracer: &mut T) {
         let Suspensions { rows, free: _ } = self;
-        for suspension in rows.iter_mut().flatten() {
-            suspension.trace(tracer);
+        for stored in rows.iter_mut().flatten() {
+            stored.trace(tracer);
         }
     }
 }
@@ -3342,9 +3520,9 @@ fn assert_no_poison(words: &[u64]) {
     );
 }
 
-/// The married word of a frame suspended into side-table row `row`:
-/// `-(row + 1)`, so that no row reads as a stack frame's offset.
-fn suspended_word(row: usize) -> Word {
+/// The married word of a frame whose registers side-table row `row` has:
+/// `-(row + 1)`, so that no row reads as a position on the stack.
+fn row_word(row: usize) -> Word {
     // A row per suspended frame object, each of several words in a space
     // far smaller than 2^61 bytes, so no row index reaches the limit.
     let row = i64::try_from(row)
@@ -3729,6 +3907,38 @@ impl<'gc> Heap<'gc> {
     ) -> ObjectReference<'gc> {
         self.allocate_object(class, Format::IndexablePointers, 0, false, length)
             .0
+    }
+
+    /// An `Array` of `count` elements, every one nil, for the registers of an
+    /// activation that lie off the stack, and where its elements lie in the
+    /// space's words. Its header marks it (`Header::holds_registers`):
+    /// only a row of the side table or a returned activation's frame object
+    /// ever names it, `each_object` hands it to nobody and
+    /// `Mutator::is_withheld` withholds it, so that no program reaches it.
+    /// Collects nothing, as no allocation does, and so may be made where
+    /// handles are held; memory running out aborts, as for every other
+    /// allocation (`out_of_memory`).
+    fn allocate_register_array(&mut self, count: usize) -> (ObjectReference<'gc>, Range<usize>) {
+        let array_class = Word::from_bits(
+            self.machine_words
+                .get(MachineWord::BuiltinClassWord(BuiltinClass::Array)),
+        );
+        // A bare heap, which only tests have, knows no `Array` class.
+        let class = array_class
+            .object_offset()
+            .map(|class| self.object_handle(class))
+            .or(self.activation_class)
+            .expect("internal: the bootstrap records the builtin classes before anything runs");
+        let (registers, elements) =
+            self.allocate_object(class, Format::IndexablePointers, 0, false, count);
+        let header = self.header(registers).with_registers_held();
+        self.set_header(registers, header);
+        (registers, elements)
+    }
+
+    /// Whether `object` is an `Array` `allocate_register_array` made.
+    pub(crate) fn holds_registers(&self, object: ObjectReference<'gc>) -> bool {
+        self.header(object).holds_registers()
     }
 
     /// An `Array`-shaped object of `class` holding the registers
@@ -9144,7 +9354,9 @@ impl<'gc> Heap<'gc> {
     /// stop (`debugger/memory.rs`). An object nothing reaches any more is
     /// handed over as well, since only a collection tells the two apart
     /// and a stop runs none; a forwarder and a gap are no objects and are
-    /// skipped, as `classes_and_instances_over` skips them.
+    /// skipped, as `classes_and_instances_over` skips them. So is an `Array`
+    /// that holds an activation's registers, which is a part of the frame
+    /// object that names it and no object of the program's.
     pub(crate) fn each_object(&self, mut visit: impl FnMut(ObjectReference<'gc>)) {
         let words = self.space.words();
         for range in self.space.occupied() {
@@ -9152,8 +9364,10 @@ impl<'gc> Heap<'gc> {
             while position < range.end / 8 {
                 let (header, next) = object_at(words, position);
                 position = next;
-                let format = Header(words[header]).format();
-                if matches!(format, Format::Free | Format::Forwarded) {
+                let found = Header(words[header]);
+                if matches!(found.format(), Format::Free | Format::Forwarded)
+                    || found.holds_registers()
+                {
                     continue;
                 }
                 visit(self.object_handle(offset_of_header(header)));
@@ -9183,9 +9397,11 @@ impl<'gc> Heap<'gc> {
     /// instance names its class, which the memory view lists as its
     /// instances, not its referrers -- and an `Ephemeron`'s key, which
     /// keeps nothing alive; an `Ephemeron`'s other fields count, as they
-    /// do while its key lives. A married frame's registers are its
-    /// activation's, which the ranges leave out; its caller reads them
-    /// where they live (`debugger/memory.rs`).
+    /// do while its key lives. The registers of an activation on the stack
+    /// are left out; the caller reads them where they lie
+    /// (`debugger/memory.rs`). Those an `Array` holds for a frame object
+    /// count as the frame object's own words, since the `Array` is an object
+    /// to nobody.
     pub(crate) fn refers_to(
         &self,
         holder: ObjectReference<'gc>,
@@ -9198,12 +9414,23 @@ impl<'gc> Heap<'gc> {
         let block = block_range(words, index);
         let format = Header(words[index]).format();
         let key = block.start + FIELDS;
+        let names_target = |position: usize| {
+            Word::from_bits(words[position]).object_offset() == Some(target.offset)
+        };
         let ranges = object::strong_pointer_ranges(format, &words[block.clone()], |_| true);
-        ranges
+        let named = ranges
             .skip(1)
             .flat_map(|range| range.start + block.start..range.end + block.start)
             .filter(|position| format != Format::Ephemeron || *position != key)
-            .any(|position| Word::from_bits(words[position]).object_offset() == Some(target.offset))
+            .any(names_target);
+        named
+            || format == Format::Frame
+                && self
+                    .register_array_of(self.frame_handle(holder.offset))
+                    .is_some_and(|registers| {
+                        let elements = block_range(words, header_index(registers));
+                        (elements.start + FIELDS..elements.end).any(names_target)
+                    })
     }
 
     /// Stamps each of `objects` with the id its class now answers. The
@@ -9228,7 +9455,7 @@ impl<'gc> Heap<'gc> {
     // registers are not: while it is married they live on the activation stack,
     // so the accessors that read or write the frame's own copy assert it is
     // dead. `frame_local`/`frame_set_local` (with the activation stack, below)
-    // follow the marriage instead.
+    // follow the marriage instead (`register_place`).
     //
     // Only the accessors a caller actually needs are public here; a frame's
     // argument count and program counter are read through
@@ -9240,7 +9467,8 @@ impl<'gc> Heap<'gc> {
     // anything by those fields -- whether a frame is live is
     // `frame_activation`, never `frame_is_uncontinuable`.
 
-    /// `frame`'s words: its fixed fields, then its registers. The one lender
+    /// `frame`'s words: its fixed fields, then its register fields if it has
+    /// any. The one lender
     /// of a frame object's payload, private to the heap, so that every
     /// public accessor copies out (`docs/design/memory.md`, "The seam").
     fn frame_words(&self, frame: FrameReference<'gc>) -> &[u64] {
@@ -9278,13 +9506,115 @@ impl<'gc> Heap<'gc> {
             .and_then(|object| self.object_frame(object))
     }
 
-    /// The stack offset of the frame `words`' frame object is married to, or
-    /// `None` while its activation is suspended into it and once it has
-    /// returned.
-    fn married_offset(&self, words: &[u64]) -> Option<u32> {
-        self.load(Word::from_bits(words[frame_field::MARRIED]))
-            .as_small_integer()
-            .and_then(|offset| u32::try_from(offset).ok())
+    /// What `frame`'s married word says.
+    #[inline]
+    fn married(&self, frame: FrameReference<'gc>) -> Married {
+        Married::of_word(Word::from_bits(
+            self.frame_words(frame)[frame_field::MARRIED],
+        ))
+    }
+
+    /// The stack offset of the frame `frame` is married to, or `None` while
+    /// its activation is suspended and once it has returned. An activation
+    /// whose registers lie apart runs as any other.
+    fn married_offset(&self, frame: FrameReference<'gc>) -> Option<u32> {
+        let married = match self.married(frame) {
+            Married::Row(row) => match self.suspensions.row(row) {
+                StoredRegisters::Apart(apart) => Married::of_word(apart.married),
+                StoredRegisters::Suspended(_) => return None,
+            },
+            married => married,
+        };
+        let Married::Standing { start, distance } = married else {
+            return None;
+        };
+        debug_assert_eq!(
+            distance, 0,
+            "internal: only the physical frame's own body has a frame object while it runs"
+        );
+        // The header follows the arguments, which the frame object's body
+        // counts (`reify`).
+        Some(start + frames::stack_offset(self.frame_argument_count(frame)))
+    }
+
+    /// Where register `index` of `frame` is read and written: the one
+    /// decision of it in Rust, which `jit::closures::outer_local` makes in
+    /// machine code. `None` for a register the frame has none of: a number
+    /// the header takes, or any of an activation that returned without
+    /// keeping its registers. A register of an activation that runs with
+    /// its registers apart lies on the stack where its `Array` has the dead
+    /// word for it.
+    fn register_place(&self, frame: FrameReference<'gc>, index: u16) -> Option<RegisterPlace> {
+        let (holder, first, standing) = match self.married(frame) {
+            Married::Standing { start, .. } => {
+                let slot = self.standing_slot(frame, start, index);
+                return Some(RegisterPlace::Stack(slot));
+            }
+            Married::Row(row) => match self.suspensions.row(row) {
+                StoredRegisters::Suspended(suspension) => (suspension.registers.offset, 0, None),
+                StoredRegisters::Apart(apart) => (apart.registers.offset, 0, Some(apart.married)),
+            },
+            Married::Kept(holder) => (holder, 0, None),
+            Married::InObject => (frame.offset, frame_field::COUNT, None),
+        };
+        let field = first + self.register_field(frame, index)?;
+        let word = *self.fields(self.object_handle(holder)).get(field)?;
+        if let Some(standing) = standing
+            && Word::from_bits(word).is_dead_register()
+            && let Married::Standing { start, .. } = Married::of_word(standing)
+        {
+            let slot = self.standing_slot(frame, start, index);
+            return Some(RegisterPlace::Stack(slot));
+        }
+        Some(RegisterPlace::Field { holder, field })
+    }
+
+    /// The word at `place` (`register_place`), nil for no place.
+    fn word_at(&self, place: Option<&RegisterPlace>) -> Word {
+        match place {
+            Some(RegisterPlace::Stack(slot)) => Word::from_bits(self.stack.frames.word(*slot)),
+            Some(RegisterPlace::Field { holder, field }) => {
+                Word::from_bits(self.fields(self.object_handle(*holder))[*field])
+            }
+            None => Word::NIL,
+        }
+    }
+
+    /// The `Array` that holds `frame`'s registers, where one does.
+    fn register_array_of(&self, frame: FrameReference<'gc>) -> Option<NonZeroU64> {
+        match self.married(frame) {
+            Married::Row(row) => Some(self.suspensions.row(row).registers().offset),
+            Married::Kept(registers) => Some(registers),
+            Married::Standing { .. } | Married::InObject => None,
+        }
+    }
+
+    /// The registers `frame` has off the stack, as the words they are kept
+    /// in; empty for a returned activation that kept none.
+    fn stored_registers(&self, frame: FrameReference<'gc>) -> &[u64] {
+        match self.register_array_of(frame) {
+            Some(registers) => self.fields(self.object_handle(registers)),
+            None => &self.frame_words(frame)[frame_field::COUNT..],
+        }
+    }
+
+    /// The position of register `index` of `frame`, whose own register 0
+    /// lies at `start` on the activation stack: `register_slot`, without
+    /// reading the frame's header, which a debug build checks it against.
+    fn standing_slot(&self, frame: FrameReference<'gc>, start: u32, index: u16) -> usize {
+        let slot = start as usize + usize::from(index);
+        #[cfg(debug_assertions)]
+        {
+            let offset = start + frames::stack_offset(self.frame_argument_count(frame));
+            assert_eq!(
+                slot,
+                self.register_slot(offset, index),
+                "internal: register 0 lies where the frame's object says"
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = frame;
+        slot
     }
 
     /// Whether `frame` is a closure activation's.
@@ -9349,19 +9679,12 @@ impl<'gc> Heap<'gc> {
     }
 
     /// How many of `frame`'s registers are arguments: its code's argument
-    /// count, never more than it has registers. A top-level frame takes none.
-    /// Read on every register access to a frame whose activation is not on
-    /// the stack, so it reads the code's row in place rather than taking the
-    /// code out.
+    /// count. A top-level frame takes none. It bounds no access: an object
+    /// or an `Array` with fewer fields has none for the register
+    /// (`register_place`). Read on every register access to a frame whose
+    /// activation is not on the stack, so it reads the code's row in place
+    /// rather than taking the code out.
     fn frame_argument_count(&self, frame: FrameReference<'gc>) -> usize {
-        let registers = self.frame_words(frame).len() - frame_field::COUNT;
-        self.frame_code_argument_count(frame).min(registers)
-    }
-
-    /// The argument count of the body `frame`'s code id names, 0 when it
-    /// names none: `frame_argument_count` before it is bounded by the
-    /// frame's registers.
-    fn frame_code_argument_count(&self, frame: FrameReference<'gc>) -> usize {
         self.frame_code_id_field(frame)
             .and_then(|id| self.tables.codes.get(id.index())?.as_ref())
             .map_or(0, |entry| usize::from(entry.code.argument_count))
@@ -9370,8 +9693,7 @@ impl<'gc> Heap<'gc> {
     /// What an outer-local site records of the frame object the word
     /// `frame_bits` names (`jit::closures::refill_outer_site`): its code
     /// id field's word, and the argument count of the body that word
-    /// names (`frame_code_argument_count`), which machine code bounds by
-    /// the frame's registers itself, as `frame_argument_count` does. A
+    /// names (`frame_argument_count`). A
     /// code id names one body until a full collection frees it, which
     /// moves the code table's epoch the site records beside the two.
     #[cfg(ns_jit)]
@@ -9385,7 +9707,7 @@ impl<'gc> Heap<'gc> {
         };
         (
             self.frame_words(frame)[frame_field::CODE_ID],
-            self.frame_code_argument_count(frame) as u64,
+            self.frame_argument_count(frame) as u64,
         )
     }
 
@@ -9520,20 +9842,23 @@ impl<'gc> Heap<'gc> {
 
     /// `program_counter`, how many of a frame's registers are arguments and
     /// how many registers it holds -- its arguments and its registers above
-    /// the header (`frame_field_of_register`) -- read together.
+    /// the header (`frame_field_of_register`) -- read together; no registers
+    /// for an activation that returned without keeping any.
     /// `image::decode::verify_graph` checks them against the shape of the
     /// compiled body it reconciles every decoded frame against
-    /// (`CompiledCode::frame_register_count`).
+    /// (`CompiledCode::frame_register_count`), whose registers are the
+    /// object's own fields, as many as the record said.
     pub fn frame_register_shape(&self, frame: FrameReference<'gc>) -> (usize, usize, usize) {
         debug_assert!(
             self.frame_activation(frame).is_none(),
             "a married frame's program counter and registers live on the activation stack; \
              read or write them only once its activation has returned"
         );
+        let registers = self.stored_registers(frame).len();
         (
             self.frame_count_field(frame, frame_field::PROGRAM_COUNTER),
-            self.frame_argument_count(frame),
-            self.frame_words(frame).len() - frame_field::COUNT,
+            self.frame_argument_count(frame).min(registers),
+            registers,
         )
     }
 
@@ -9541,8 +9866,10 @@ impl<'gc> Heap<'gc> {
     /// code's argument count. `image::encode::encode_frame` writes a whole
     /// frame record and `GraphTable::visit_frame` walks a whole frame's
     /// references; both need every field. A register the divorce dropped is
-    /// nil, since nothing reads it and no record has a word for it. Not for
-    /// a hot path: it copies every register out.
+    /// nil, since nothing reads it and no record has a word for it, and so is
+    /// every register of an activation that returned without keeping any:
+    /// a record has a word for each register of its body, wherever the heap
+    /// had them. Not for a hot path: it copies every register out.
     ///
     /// Only for a dead frame, which is also the encoder's precondition: it
     /// only ever runs between sends, when nothing is live, and
@@ -9553,7 +9880,8 @@ impl<'gc> Heap<'gc> {
             "a married frame's program counter and registers live on the activation stack; \
              read or write them only once its activation has returned"
         );
-        let mut arguments: Vec<Value<'gc>> = self.frame_words(frame)[frame_field::COUNT..]
+        let mut arguments: Vec<Value<'gc>> = self
+            .stored_registers(frame)
             .iter()
             .map(|bits| Word::from_bits(*bits))
             .map(|word| {
@@ -9564,7 +9892,14 @@ impl<'gc> Heap<'gc> {
                 })
             })
             .collect();
-        let temporaries = arguments.split_off(self.frame_argument_count(frame));
+        if arguments.is_empty() {
+            let registers = self
+                .frame_code(frame)
+                .map_or(0, |code| code.frame_register_count());
+            arguments.resize(registers, Value::nil());
+        }
+        let temporaries =
+            arguments.split_off(self.frame_argument_count(frame).min(arguments.len()));
         FrameRecord {
             receiver: self.frame_receiver(frame),
             arguments,
@@ -10142,6 +10477,9 @@ impl<'gc> Heap<'gc> {
         index: u16,
     ) -> Option<Value<'gc>> {
         self.check_activation(activation);
+        if let Some(value) = self.apart_local(activation, index) {
+            return Some(value);
+        }
         let slot = self.register_slot(activation.offset, index);
         let word = Word::from_bits(self.stack.frames.word(slot));
         (!word.is_dead_register()).then(|| self.load(word))
@@ -10154,17 +10492,64 @@ impl<'gc> Heap<'gc> {
     /// which says nothing of what it held: `frame_registers_kept` is asked
     /// first.
     pub(crate) fn frame_held(&self, frame: FrameReference<'gc>, index: u16) -> Option<Value<'gc>> {
-        let words = self.frame_words(frame);
-        let word = match self.married_offset(words) {
-            Some(offset) => self.stack.frames.word(self.register_slot(offset, index)),
-            None => self
-                .dead_frame_field(frame, index)
-                .and_then(|field| words.get(frame_field::COUNT + field))
-                .copied()
-                .unwrap_or(Word::NIL.bits()),
-        };
-        let word = Word::from_bits(word);
+        let word = self.word_at(self.register_place(frame, index).as_ref());
         (!word.is_dead_register()).then(|| self.load(word))
+    }
+
+    /// Where `activation`, which runs, has the register `index` apart from
+    /// its positions on the stack (`StoredRegisters::Apart`): the object and
+    /// the field of it. `None` for every register that lies on the stack,
+    /// which is found by one load while nothing is suspended or apart.
+    fn apart_place(
+        &self,
+        activation: ActivationReference,
+        index: u16,
+    ) -> Option<(NonZeroU64, usize)> {
+        if self.suspensions.is_empty() {
+            return None;
+        }
+        let frame = self.activation_reified(activation)?;
+        match self.register_place(frame, index)? {
+            RegisterPlace::Field { holder, field } => Some((holder, field)),
+            RegisterPlace::Stack(_) => None,
+        }
+    }
+
+    /// The value of register `index` of `activation` where the activation
+    /// has it apart from the stack; `None` where it lies on the stack.
+    pub(crate) fn apart_local(
+        &self,
+        activation: ActivationReference,
+        index: u16,
+    ) -> Option<Value<'gc>> {
+        let (holder, field) = self.apart_place(activation, index)?;
+        let word = self.fields(self.object_handle(holder))[field];
+        Some(self.load(Word::from_bits(word)))
+    }
+
+    /// Stores `value` in register `index` of `activation` where the
+    /// activation has it apart from the stack, and answers whether it does.
+    pub(crate) fn set_apart_local(
+        &mut self,
+        activation: ActivationReference,
+        index: u16,
+        value: Value<'gc>,
+    ) -> bool {
+        let Some((holder, field)) = self.apart_place(activation, index) else {
+            return false;
+        };
+        let word = self.store(value);
+        self.write_register_field(holder, field, word);
+        true
+    }
+
+    /// Stores `word` in the register field `field` of the object `holder`
+    /// (`RegisterPlace::Field`), an `Array` or a frame object that may be
+    /// old, through the write barrier.
+    fn write_register_field(&mut self, holder: NonZeroU64, field: usize, word: Word) {
+        let object = self.object_handle(holder);
+        self.fields_mut(object)[field] = word.bits();
+        self.write_barrier(holder, word);
     }
 
     /// What the bodies keep of their registers' answers, for an optimizing
@@ -10254,9 +10639,9 @@ impl<'gc> Heap<'gc> {
     /// sender, as a returned Smalltalk context has none. Answers the
     /// activation's continuation, which the run loop applies to its value.
     ///
-    /// The registers are copied into the frame only when the activation was
-    /// marked (`retain_registers`): something still reaches them by
-    /// reference. Otherwise the frame's own stay nil -- a
+    /// The registers are kept only when the activation was marked
+    /// (`retain_registers`): something still reaches them by
+    /// reference. Otherwise the frame object names none -- a
     /// variable nothing captured is unreachable once its activation
     /// returns, and a captured one the closure carries itself
     /// (`docs/design/execution.md`, "The closure keeps its defining
@@ -10408,9 +10793,9 @@ impl<'gc> Heap<'gc> {
     /// The divorce of the frame object at `frame` from the popped frame at
     /// stack offset `offset`, whose flags are `flags` and whose last stored
     /// program counter is the word `program_counter`. A frame that keeps
-    /// its registers has them copied out of line (`copy_retained_registers`);
-    /// one that keeps none leaves the object's fields as they were made,
-    /// `nil`. Inline into both of its callers, the pop above all: outlined
+    /// its registers has them copied out of line (`keep_registers`), which
+    /// alone may allocate; one that keeps none ends here. Inline into both
+    /// of its callers, the pop above all: outlined
     /// once machine code's return became its second caller, it cost every
     /// pop of a reified frame a call and its spills.
     #[inline(always)]
@@ -10421,8 +10806,15 @@ impl<'gc> Heap<'gc> {
         flags: FrameFlags,
         program_counter: u64,
     ) {
-        let holds_young = flags.retains_registers
-            && self.copy_retained_registers(frame, offset, flags.argument_count);
+        let kept = if flags.retains_registers {
+            self.keep_registers(frame, offset, flags.argument_count)
+        } else {
+            debug_assert!(
+                !matches!(self.married(self.frame_handle(frame)), Married::Row(_)),
+                "internal: an activation whose registers lie apart keeps them past its return"
+            );
+            Word::NIL
+        };
         let space_words = self.space.words_mut();
         let range = block_range(space_words, header_index(frame));
         let words = &mut space_words[range][FIELDS..];
@@ -10431,25 +10823,24 @@ impl<'gc> Heap<'gc> {
         words[frame_field::UNCONTINUABLE] = Value::boolean(true).word().bits();
         // Machine code's inline divorce writes nil here, for a frame that
         // does not keep its registers only (`jit::sends`).
-        words[frame_field::MARRIED] = if flags.retains_registers {
-            Value::boolean(true).word().bits()
-        } else {
-            Word::NIL.bits()
-        };
-        // The divorce copied registers into an object the stack's roots
-        // no longer cover: an old frame that now holds a young value is
-        // remembered like any other old holder.
-        let remember = holds_young && !space::is_young(frame);
-        if remember {
-            self.remember(frame);
-        }
+        // `keep_registers` made the store's barrier decision.
+        words[frame_field::MARRIED] = kept.bits();
     }
 
-    /// The divorce's copy of the registers the popped frame at stack offset
-    /// `offset`, of `argument_count` arguments, keeps in its object at
-    /// `frame`: those its blocks name by reference (`Asked::Returned`),
-    /// which is all anything still reads of it, and `Word::DEAD_REGISTER`
-    /// for every other. Answers whether a copied word names a young object.
+    /// Keeps the registers of the popped frame at stack offset `offset`, of
+    /// `argument_count` arguments, for its object at `frame`: those its
+    /// blocks name by reference (`Asked::Returned`), which is all anything
+    /// still reads of it, and `Word::DEAD_REGISTER` for every other. Answers
+    /// the married word that says where: `true` for the object's own
+    /// register fields, which it has when the activation was marked before
+    /// the object was made (`reify`), and otherwise an `Array` made here,
+    /// or the one an activation whose registers lie apart has already.
+    /// Remembers an old `frame` that names a young object by it: the
+    /// stack's roots cover the registers no longer.
+    ///
+    /// The `Array` is made without a collection, and memory running out
+    /// aborts (`allocate_register_array`), so that a pop never fails. The
+    /// copy takes time in the frame's window, which the push wrote.
     ///
     /// Out of line, so that the lookup of those registers and what it keeps
     /// borrowed take no room in the frame and the code of the pop, which
@@ -10457,14 +10848,33 @@ impl<'gc> Heap<'gc> {
     /// block assigns one of its variables comes here at each return
     /// (`docs/design/execution.md`, "Keeping the hot path in registers").
     #[inline(never)]
-    fn copy_retained_registers(
-        &mut self,
-        frame: NonZeroU64,
-        offset: usize,
-        argument_count: u16,
-    ) -> bool {
+    fn keep_registers(&mut self, frame: NonZeroU64, offset: usize, argument_count: u16) -> Word {
+        let frame_reference = self.frame_handle(frame);
+        if let Married::Row(row) = self.married(frame_reference) {
+            let StoredRegisters::Apart(apart) = self.suspensions.take(row) else {
+                unreachable!("internal: a suspended activation is on no stack to be popped from");
+            };
+            let kept = Word::with_object_offset(apart.registers.offset);
+            self.write_barrier(frame, kept);
+            return kept;
+        }
         let start = offset - usize::from(argument_count);
         let end = self.stack.window_end(frames::stack_offset(offset));
+        let count =
+            usize::from(argument_count) + self.stack.register_count(frames::stack_offset(offset));
+        let own_fields = self.frame_words(frame_reference).len() - frame_field::COUNT;
+        debug_assert!(
+            own_fields == 0 || own_fields == count,
+            "internal: a frame object has a field for every register or for none"
+        );
+        let (kept, fields) = if own_fields == count {
+            let object = block_range(self.space.words(), header_index(frame));
+            let fields = object.start + FIELDS + frame_field::COUNT..object.end;
+            (Value::boolean(true).word(), fields)
+        } else {
+            let (registers, elements) = self.allocate_register_array(count);
+            (Word::with_object_offset(registers.offset), elements)
+        };
         let Heap {
             space,
             stack,
@@ -10486,7 +10896,7 @@ impl<'gc> Heap<'gc> {
         // are not asked, since the program counter a return leaves in
         // the header may be the last send's.
         let kept_every_variable;
-        let needed_no_more;
+        let mut needed_no_more = None;
         let dead = if stack.keeps_every_variable || stack.evaluation_runs {
             let scratch = entry.code.local_count..u16::MAX;
             let inlined = entry.code.inlined_lifetimes.iter();
@@ -10495,30 +10905,42 @@ impl<'gc> Heap<'gc> {
                 .collect::<Vec<_>>();
             kept_every_variable.as_slice()
         } else {
-            needed_no_more = tables
-                .kept_sets
-                .registers_at(&entry.code, 0, Asked::Returned);
-            &needed_no_more
+            &**needed_no_more.insert(
+                tables
+                    .kept_sets
+                    .registers_at(&entry.code, 0, Asked::Returned),
+            )
         };
-        let stack_words = stack.frames.words();
-        let space_words = space.words_mut();
-        let range = block_range(space_words, header_index(frame));
-        copy_registers_out(
-            stack_words,
+        let holds_young = copy_registers_out(
+            stack.frames.words(),
             start,
             offset,
             end,
             dead.iter().cloned(),
-            &mut space_words[range][FIELDS + frame_field::COUNT..],
-        )
+            &mut space.words_mut()[fields],
+        );
+        drop(needed_no_more);
+        // An `Array` just made needs no barrier for its elements: it is
+        // young, or it was born remembered. The object that names it, or
+        // that holds the registers itself, may be old.
+        let names_young = kept.object_offset().map_or(holds_young, space::is_young);
+        if names_young && !space::is_young(frame) {
+            self.remember(frame);
+        }
+        kept
     }
 
     /// The frame object for a live activation, created married to it on the
-    /// first call and answered again on every later one. It has a field for
-    /// every register of the activation's window but the header's words
+    /// first call and answered again on every later one. It has the ten
+    /// fields of `frame_field` and nothing else, whatever the method, but
+    /// for an activation marked already as one that keeps its registers
+    /// past its return (`retain_registers`): its object has a field for
+    /// every register of its window but the header's words
     /// (`frame_field_of_register`), every one nil while the activation
-    /// runs, since the live registers are the stack's: so no frame object
-    /// ever grows, and the divorce copies the registers in place.
+    /// runs, since the live registers are the stack's, so that the divorce
+    /// copies them in place and allocates nothing. No frame object ever
+    /// grows: an activation marked after its object was made keeps its
+    /// registers in an `Array` (`keep_registers`).
     pub fn reify(&mut self, activation: ActivationReference) -> FrameReference<'gc> {
         self.check_activation(activation);
         let offset = activation.offset;
@@ -10532,10 +10954,14 @@ impl<'gc> Heap<'gc> {
         let (receiver, current_class) = self.activation_receiver_and_current_class(activation);
         let program_counter = self.activation_program_counter(activation);
         let code = self.activation_code_id(activation);
+        let flags = self.stack.flags(offset);
         // Every register the frame's code can name: its arguments and the
         // registers above the header.
-        let register_count = usize::from(self.stack.flags(offset).argument_count)
-            + self.stack.register_count(offset);
+        let register_count = if flags.retains_registers {
+            usize::from(flags.argument_count) + self.stack.register_count(offset)
+        } else {
+            0
+        };
         let kind = self.activation_kind(activation);
         let home = match kind {
             ActivationKind::Closure(closure) => self.closure_home(closure),
@@ -10562,14 +10988,16 @@ impl<'gc> Heap<'gc> {
             &[],
             register_count,
         );
-        self.frame_words_mut(handle)[frame_field::MARRIED] =
-            frames::number_word(u64::from(offset)).bits();
-        // A returned or suspended frame finds where its registers above the
-        // header begin from its code's argument count (`frame_argument_count`),
-        // so it must be the count the activation was handed.
+        let start = frames::stack_offset(self.stack.frame_start(offset));
+        self.frame_words_mut(handle)[frame_field::MARRIED] = standing_word(start).bits();
+        // The object names its activation by its register 0, and a returned
+        // or suspended one's registers above the header are found the same
+        // way: the header's place among them is its code's argument count
+        // (`frame_argument_count`), so it must be the count the activation
+        // was handed.
         debug_assert_eq!(
             self.frame_argument_count(handle),
-            usize::from(self.stack.flags(offset).argument_count),
+            usize::from(flags.argument_count),
             "internal: an activation is handed as many arguments as its code takes"
         );
         self.stack.set_header_word(
@@ -10600,10 +11028,11 @@ impl<'gc> Heap<'gc> {
 
     // ---------- Suspended activations ----------
     //
-    // A suspended activation lives in its frame object alone: its registers,
-    // program counter and sender in the frame's words, the rest of its
-    // stack frame's header in a row of the side table, which the frame's
-    // married word names (`frame_field::MARRIED`). `resume_activation`
+    // A suspended activation lives off the stack: its program counter and
+    // sender in its frame object, its registers in an `Array` of their own,
+    // which a row of the side table names beside the rest of its stack
+    // frame's header, and which the frame's married word names
+    // (`frame_field::MARRIED`). `resume_activation`
     // pushes one back onto the stack, married to its frame again
     // (`docs/design/execution.md`, "Activations").
 
@@ -10612,7 +11041,10 @@ impl<'gc> Heap<'gc> {
     /// activation is at or above `floor`. Each frame names the frame of the
     /// activation it returns to as its sender: the one below it when that
     /// one is suspended too, the sender a resumed activation was to return
-    /// to, or none when it returns below `floor`.
+    /// to, or none when it returns below `floor`. Each activation's registers
+    /// go into an `Array` made here, without a collection
+    /// (`allocate_register_array`), so that the whole takes time and memory in
+    /// the windows of the activations suspended.
     #[cfg_attr(
         not(any(test, debug_assertions)),
         expect(
@@ -10642,7 +11074,9 @@ impl<'gc> Heap<'gc> {
             .iter()
             .map(|offset| {
                 let activation = self.activation_handle(*offset);
-                self.reify(activation)
+                let frame = self.reify(activation);
+                self.rejoin_registers(frame);
+                frame
             })
             .collect();
         let lowest = suspended.len() - 1;
@@ -10679,22 +11113,21 @@ impl<'gc> Heap<'gc> {
                 }
                 then => (then, frames.get(position + 1).copied()),
             };
-            let row = match self.suspensions.free.take_smallest() {
-                Some(free) => free as usize,
-                None => {
-                    self.suspensions.rows.push(None);
-                    self.suspensions.rows.len() - 1
-                }
-            };
             let entered_level = self.stack.header_word(offset, frame_header::ENTERED_LEVEL);
-            self.suspensions.rows[row] = Some(Suspension {
-                frame,
-                then,
-                counted: flags.counted,
-                entered_level: ApplicationIndex::from_raw(frames::number_as_u32(entered_level)),
-                retains_registers: flags.retains_registers,
-                trapped_in: self.stack.trapped_in(offset),
-            });
+            let (registers, elements) = self.allocate_register_array(
+                usize::from(flags.argument_count) + self.stack.register_count(offset),
+            );
+            let row = self
+                .suspensions
+                .insert(StoredRegisters::Suspended(Suspension {
+                    frame,
+                    registers,
+                    then,
+                    counted: flags.counted,
+                    entered_level: ApplicationIndex::from_raw(frames::number_as_u32(entered_level)),
+                    retains_registers: flags.retains_registers,
+                    trapped_in: self.stack.trapped_in(offset),
+                }));
             let sender = match sender {
                 Some(sender) => self.store(Value::object(self.frame_object(sender))),
                 None => Word::NIL,
@@ -10724,7 +11157,7 @@ impl<'gc> Heap<'gc> {
             // The registers the frame needs no more, as the pre-pass
             // decides them (`trace_stack`): a variable past its last read
             // and what a callee or a popped frame left there, which the
-            // frame object, traced as it lies, must not keep. An argument
+            // `Array`, traced as it lies, must not keep. An argument
             // the frame needs no more its sender copies for itself.
             let dead = tables.kept_sets.registers_at(
                 &entry.code,
@@ -10732,27 +11165,23 @@ impl<'gc> Heap<'gc> {
                 asked,
             );
             let space_words = space.words_mut();
-            let range = block_range(space_words, header_index(frame.offset));
-            let words = &mut space_words[range][FIELDS..];
-            let holds_young = copy_registers_out(
+            // An `Array` just made needs no barrier: it is young, or it was
+            // born remembered.
+            copy_registers_out(
                 stack_words,
                 start,
                 header,
                 end,
                 dead.iter().cloned(),
-                &mut words[frame_field::COUNT..],
+                &mut space_words[elements],
             );
             drop(dead);
+            let range = block_range(space_words, header_index(frame.offset));
+            let words = &mut space_words[range][FIELDS..];
             words[frame_field::PROGRAM_COUNTER] = program_counter;
             words[frame_field::SENDER] = sender.bits();
-            words[frame_field::MARRIED] = suspended_word(row).bits();
-            // The registers and the sender now live in an object the
-            // stack's roots no longer cover: an old frame that holds a
-            // young value is remembered like any other old holder.
-            let sender_is_young = sender.object_offset().is_some_and(space::is_young);
-            if !space::is_young(frame.offset) && (holds_young || sender_is_young) {
-                self.remember(frame.offset);
-            }
+            words[frame_field::MARRIED] = row_word(row).bits();
+            self.write_barrier(frame.offset, sender);
             self.stack
                 .take_off_words(offset, usize::from(flags.argument_count), caller_word);
             self.stack.innermost = caller.unwrap_or(NO_FRAME);
@@ -10763,7 +11192,7 @@ impl<'gc> Heap<'gc> {
 
     /// Resumes the suspended activation of `frame`, which must be
     /// suspended (`frame_is_suspended`): pushes it back onto the stack
-    /// with the registers and program counter its frame holds and the rest
+    /// with the program counter its frame holds and the registers and the rest
     /// of its header its row kept, marries the frame to it again and
     /// answers it. `feedback_base` is its feedback base, derived again by
     /// the caller. It starts with no recorded guard, so its first own-slot
@@ -10782,17 +11211,13 @@ impl<'gc> Heap<'gc> {
         let row = self
             .suspension_row(frame)
             .expect("internal: only a suspended frame is resumed");
-        let suspension = self.suspensions.rows[row]
-            .take()
-            .expect("internal: a suspended frame names a live row");
+        let StoredRegisters::Suspended(suspension) = self.suspensions.take(row) else {
+            unreachable!("internal: `suspension_row` answers a suspended activation's row");
+        };
         debug_assert!(
             suspension.frame.same(frame),
             "internal: a suspended frame's row names that frame"
         );
-        self.suspensions.free.free(u32::try_from(row).expect(
-            "internal: a suspension row is one per suspended frame object, far fewer than u32::MAX in the object space",
-        ));
-        ids::truncate_trailing(&mut self.suspensions.rows, &mut self.suspensions.free);
         let receiver = self.store(self.frame_receiver(frame));
         let current_class = self
             .frame_current_class(frame)
@@ -10818,11 +11243,11 @@ impl<'gc> Heap<'gc> {
             None => suspension.then,
         };
         let continuation = self.continuations.store(then);
-        // The frame was reified from the activation's window, so it has a
-        // field for each of its arguments and each register above the
-        // header (`reify`).
-        let fields = self.frame_words(frame).len() - frame_field::COUNT;
-        let register_count = fields - argument_count;
+        // The `Array` was made for the activation's window, so it has an
+        // element for each of its arguments and each register above the
+        // header (`suspend_activations`).
+        let elements = self.fields(suspension.registers).len();
+        let register_count = elements - argument_count;
         let words = argument_count + frame_header::COUNT + register_count;
         let start = self.stack.frames.top();
         let offset = frames::stack_offset(start + argument_count);
@@ -10851,12 +11276,10 @@ impl<'gc> Heap<'gc> {
             entered_level: frames::number_word(suspension.entered_level.index() as u64),
             register_count: frames::number_word(register_count as u64),
         };
-        // The frame's own registers go back to nil, as every married
-        // frame's are: the live ones are the stack's again.
+        // The live registers are the stack's again, and nothing names the
+        // `Array` any more.
         let Heap { space, stack, .. } = self;
         let space_words = space.words_mut();
-        let range = block_range(space_words, header_index(frame.offset));
-        let words_of_frame = &mut space_words[range][FIELDS..];
         let (_, _, stack_frame) = stack
             .frames
             .push(words)
@@ -10864,19 +11287,21 @@ impl<'gc> Heap<'gc> {
         let (arguments, rest) = stack_frame.split_at(argument_count);
         let (fixed, registers) = rest.split_at(frame_header::COUNT);
         header_words.write(fixed.into_header());
-        let own_registers = &mut words_of_frame[frame_field::COUNT..];
-        let (own_arguments, own_above) = own_registers.split_at(argument_count);
-        // By register: the frame object's fields ascend, the stack's words
+        let stored = block_range(space_words, header_index(suspension.registers.offset));
+        let (stored_arguments, stored_above) =
+            space_words[stored][FIELDS..].split_at(argument_count);
+        // By register: the `Array`'s elements ascend, the stack's words
         // descend.
-        for (register, word) in arguments.iter_mut().zip(own_arguments) {
+        for (register, word) in arguments.iter_mut().zip(stored_arguments) {
             *register = *word;
         }
-        for (register, word) in registers.iter_mut().zip(own_above) {
+        for (register, word) in registers.iter_mut().zip(stored_above) {
             *register = *word;
         }
-        own_registers.fill(Word::NIL.bits());
+        let range = block_range(space_words, header_index(frame.offset));
+        let words_of_frame = &mut space_words[range][FIELDS..];
         words_of_frame[frame_field::SENDER] = Word::NIL.bits();
-        words_of_frame[frame_field::MARRIED] = frames::number_word(u64::from(offset)).bits();
+        words_of_frame[frame_field::MARRIED] = standing_word(frames::stack_offset(start)).bits();
         self.stack.innermost = offset;
         self.stack.live += 1;
         #[cfg(debug_assertions)]
@@ -10887,13 +11312,79 @@ impl<'gc> Heap<'gc> {
         self.activation_handle(offset)
     }
 
+    /// Writes the registers `frame`'s running activation has apart back into
+    /// its frame on the stack, frees the row and marries the object to the
+    /// frame's positions again; nothing for an activation whose registers
+    /// lie there. Takes time in the registers its body numbers.
+    fn rejoin_registers(&mut self, frame: FrameReference<'gc>) {
+        let Married::Row(row) = self.married(frame) else {
+            return;
+        };
+        let StoredRegisters::Apart(apart) = self.suspensions.take(row) else {
+            unreachable!("internal: an activation on the stack is not suspended");
+        };
+        let Married::Standing { start, .. } = Married::of_word(apart.married) else {
+            unreachable!("internal: registers lie apart from positions on the stack");
+        };
+        let argument_count = self.frame_argument_count(frame);
+        let words: Vec<u64> = self.fields(apart.registers).to_vec();
+        for (field, word) in words.into_iter().enumerate() {
+            if !Word::from_bits(word).is_dead_register() {
+                let register = if field < argument_count {
+                    field
+                } else {
+                    field + frame_header::COUNT
+                };
+                self.stack.frames.set_word(start as usize + register, word);
+            }
+        }
+        self.frame_words_mut(frame)[frame_field::MARRIED] = apart.married.bits();
+    }
+
+    /// Has `activation` keep the registers `kept` names apart from its
+    /// positions on the stack, as a frame of optimized code that stands
+    /// through a collection will: a frame object married to it, an `Array`
+    /// with the registers and a row for the two. What the registers' own
+    /// words held is dead from here on, so that a reader that misses the
+    /// `Array` fails.
+    #[cfg(test)]
+    pub(crate) fn set_registers_apart(&mut self, activation: ActivationReference, kept: &[u16]) {
+        self.retain_registers(activation);
+        let frame = self.reify(activation);
+        let count = usize::from(self.stack.flags(activation.offset).argument_count)
+            + self.stack.register_count(activation.offset);
+        let (registers, elements) = self.allocate_register_array(count);
+        self.space.words_mut()[elements.clone()].fill(Word::DEAD_REGISTER.bits());
+        for register in kept {
+            let slot = self.register_slot(activation.offset, *register);
+            let field = self
+                .register_field(frame, *register)
+                .expect("a register an instruction names");
+            self.space.words_mut()[elements.start + field] = self.stack.frames.word(slot);
+            self.stack.frames.set_word(slot, Word::DEAD_REGISTER.bits());
+        }
+        let married = Word::from_bits(self.frame_words(frame)[frame_field::MARRIED]);
+        let row = self
+            .suspensions
+            .insert(StoredRegisters::Apart(ApartRegisters {
+                frame,
+                registers,
+                married,
+            }));
+        self.frame_words_mut(frame)[frame_field::MARRIED] = row_word(row).bits();
+    }
+
     /// The side-table row `frame` names while it is suspended; `None` for a
-    /// married or a returned frame.
+    /// running or a returned one.
     fn suspension_row(&self, frame: FrameReference<'gc>) -> Option<usize> {
-        self.frame_field(frame, frame_field::MARRIED)
-            .as_small_integer()
-            .filter(|state| *state < 0)
-            .and_then(|state| usize::try_from(-(state + 1)).ok())
+        match self.married(frame) {
+            Married::Row(row)
+                if matches!(self.suspensions.row(row), StoredRegisters::Suspended(_)) =>
+            {
+                Some(row)
+            }
+            _ => None,
+        }
     }
 
     /// Whether `frame`'s activation is suspended into it.
@@ -10904,17 +11395,16 @@ impl<'gc> Heap<'gc> {
     /// Whether `frame`'s registers can be read: married to a running
     /// activation, suspended, or divorced with its registers kept -- what a
     /// block reaching them by reference needs (`retain_registers`). A
-    /// frame divorced without them has nil where they were, which names
+    /// frame divorced without them reads as nil, which names
     /// no value it held, so the debugger shows such a variable as not
     /// available rather than as nil. A frame an image decoded records
     /// neither, and answers `false`.
     pub(crate) fn frame_registers_kept(&self, frame: FrameReference<'gc>) -> bool {
-        let married = self.frame_field(frame, frame_field::MARRIED);
-        married.as_small_integer().is_some() || married.as_boolean() == Some(true)
+        !self.frame_field(frame, frame_field::MARRIED).is_nil()
     }
 
     /// Whether `frame`'s activation has not returned yet: it is married to
-    /// a stack frame or suspended into the frame.
+    /// a stack frame, its registers apart or not, or suspended.
     pub fn frame_is_running(&self, frame: FrameReference<'gc>) -> bool {
         self.frame_field(frame, frame_field::MARRIED)
             .as_small_integer()
@@ -10929,11 +11419,10 @@ impl<'gc> Heap<'gc> {
         frame: FrameReference<'gc>,
     ) -> Option<&Continuation<'gc>> {
         let row = self.suspension_row(frame)?;
-        self.suspensions
-            .rows
-            .get(row)?
-            .as_ref()
-            .map(|suspension| &suspension.then)
+        match self.suspensions.row(row) {
+            StoredRegisters::Suspended(suspension) => Some(&suspension.then),
+            StoredRegisters::Apart(_) => None,
+        }
     }
 
     /// The suspended frame `activation` returns to, when its sender is
@@ -11014,7 +11503,7 @@ impl<'gc> Heap<'gc> {
 
     /// How many activations are suspended; zero outside a run.
     pub fn suspension_count(&self) -> usize {
-        self.suspensions.rows.iter().flatten().count()
+        self.suspensions.suspended().count()
     }
 
     /// The frame `activation` was reified into, if a block has captured it.
@@ -11713,7 +12202,8 @@ impl<'gc> Heap<'gc> {
         if let Some(activation) = self.frame_activation(frame) {
             self.retain_registers(activation);
         } else if let Some(row) = self.suspension_row(frame)
-            && let Some(Some(suspension)) = self.suspensions.rows.get_mut(row)
+            && let Some(Some(StoredRegisters::Suspended(suspension))) =
+                self.suspensions.rows.get_mut(row)
         {
             suspension.retains_registers = true;
         }
@@ -11879,13 +12369,14 @@ impl<'gc> Heap<'gc> {
         )
     }
 
-    /// The field of a frame object of a body taking `argument_count`
-    /// arguments that holds `register`, counted from the frame's first
-    /// register field: an argument is its own field, a register above the
+    /// The field that holds `register` of a body taking `argument_count`
+    /// arguments, counted from the first register field of a frame object
+    /// that has them or from the first element of an `Array` of registers:
+    /// an argument is its own field, a register above the
     /// header `HEADER_REGISTERS` fields lower, and a number the header's
-    /// words take, which no instruction names, has none. A frame object
+    /// words take, which no instruction names, has none. Either
     /// holds the registers a stack frame does, without the header between
-    /// them, so its fields are its arguments and then its registers above
+    /// them, so its fields are the arguments and then the registers above
     /// the header (`docs/design/object-model.md`, "The object layout").
     #[inline]
     pub fn frame_field_of_register(argument_count: u16, register: u16) -> Option<usize> {
@@ -11900,8 +12391,9 @@ impl<'gc> Heap<'gc> {
     }
 
     /// A register of a reified frame: the live stack slot while its
-    /// activation runs, the frame's own copy while it is suspended and
-    /// after it has returned. This is
+    /// activation runs, and the word of the `Array` or of the frame object
+    /// that has it while it is suspended, while it runs with the register
+    /// apart and after it has returned (`register_place`). This is
     /// the path a block takes to its method's variables, and the only
     /// register access that branches.
     ///
@@ -11915,19 +12407,12 @@ impl<'gc> Heap<'gc> {
     /// or a compiler defect, and answering `Nil` rather than panicking is
     /// what keeps the first from aborting the process.
     pub fn frame_local(&self, frame: FrameReference<'gc>, index: u16) -> Value<'gc> {
-        let words = self.frame_words(frame);
-        let word = match self.married_offset(words) {
-            Some(offset) => {
-                let bits = self.stack.frames.word(self.register_slot(offset, index));
-                #[cfg(debug_assertions)]
-                assert_live_register(offset, index, bits);
-                Word::from_bits(bits)
-            }
-            None => self
-                .dead_frame_field(frame, index)
-                .and_then(|field| words.get(frame_field::COUNT + field))
-                .map_or(Word::NIL, |bits| Word::from_bits(*bits)),
-        };
+        let place = self.register_place(frame, index);
+        let word = self.word_at(place.as_ref());
+        #[cfg(debug_assertions)]
+        if let Some(RegisterPlace::Stack(slot)) = place {
+            assert_live_register(frames::stack_offset(slot), index, word.bits());
+        }
         debug_assert!(
             !word.is_dead_register(),
             "internal: r{index} is read of a frame object that dropped it"
@@ -11935,38 +12420,24 @@ impl<'gc> Heap<'gc> {
         self.load(word)
     }
 
-    /// The field of `frame`, whose activation is not on the stack, that
-    /// holds register `index`, counted from its first register field.
-    fn dead_frame_field(&self, frame: FrameReference<'gc>, index: u16) -> Option<usize> {
+    /// Where among the registers `frame` has off the stack register `index`
+    /// is, counted from the first (`frame_field_of_register`).
+    fn register_field(&self, frame: FrameReference<'gc>, index: u16) -> Option<usize> {
         let argument_count = u16::try_from(self.frame_argument_count(frame))
-            .expect("internal: a frame's argument count is at most its code's, a u16");
+            .expect("internal: a frame's argument count is its code's, a u16");
         Self::frame_field_of_register(argument_count, index)
     }
 
     /// `frame_local`'s twin, and silently a no-op for an index a dead
     /// frame's register file does not have, for the reason given there.
     pub fn frame_set_local(&mut self, frame: FrameReference<'gc>, index: u16, value: Value<'gc>) {
-        // Copied out first, so neither arm below holds a borrow of the
-        // space while it writes.
-        let live = self.married_offset(self.frame_words(frame));
         let word = self.store(value);
-        match live {
-            Some(offset) => {
-                let slot = self.register_slot(offset, index);
-                self.stack.frames.set_word(slot, word.bits());
+        match self.register_place(frame, index) {
+            Some(RegisterPlace::Stack(slot)) => self.stack.frames.set_word(slot, word.bits()),
+            Some(RegisterPlace::Field { holder, field }) => {
+                self.write_register_field(holder, field, word);
             }
-            None => {
-                let Some(field) = self.dead_frame_field(frame, index) else {
-                    return;
-                };
-                if let Some(slot) = self
-                    .frame_words_mut(frame)
-                    .get_mut(frame_field::COUNT + field)
-                {
-                    *slot = word.bits();
-                    self.write_barrier(frame.offset, word);
-                }
-            }
+            None => {}
         }
     }
 
@@ -11977,7 +12448,7 @@ impl<'gc> Heap<'gc> {
     /// whether its target is the top; whether a frame's activation is
     /// running at all is `frame_is_running`.
     pub fn frame_activation(&self, frame: FrameReference<'gc>) -> Option<ActivationReference> {
-        self.married_offset(self.frame_words(frame))
+        self.married_offset(frame)
             .map(|offset| self.activation_handle(offset))
     }
 
@@ -12510,22 +12981,6 @@ impl<'gc> Heap<'gc> {
         small_count(frames::CALL_SHIFT_BITS.trailing_zeros() + frames::SMALL_INTEGER_TAG_BITS)
     }
 
-    /// How far a frame's flags word is shifted to bring its argument count
-    /// down to bit 0, and the mask that leaves it alone there, as
-    /// `FrameFlags::of_word` reads it: what an outer-local template reads of a
-    /// married frame to find its register 0 below its header, as
-    /// `register_slot` does.
-    #[cfg(ns_jit)]
-    pub(crate) fn machine_argument_count_field() -> (u8, i32) {
-        let Ok(mask) = i32::try_from(frames::ARGUMENT_COUNT_MASK) else {
-            unreachable!("internal: an argument count fits 16 bits");
-        };
-        (
-            small_count(frames::ARGUMENT_COUNT_SHIFT + frames::SMALL_INTEGER_TAG_BITS),
-            mask,
-        )
-    }
-
     /// The bits of a flags word that hold the shift its call made.
     #[cfg(ns_jit)]
     fn machine_call_shift_mask() -> u64 {
@@ -12541,8 +12996,8 @@ impl<'gc> Heap<'gc> {
     }
 
     /// The register count's number among a frame's header words, which a
-    /// debug build's prologue writes and its outer-local template reads to
-    /// check a married frame's window as `register_slot` checks it.
+    /// debug build's prologue writes for `register_slot`, which checks a
+    /// frame's window by it.
     #[cfg(all(ns_jit, debug_assertions))]
     pub(crate) fn register_count_register() -> u16 {
         let Ok(register) = u16::try_from(frame_header::REGISTER_COUNT) else {
@@ -14839,8 +15294,8 @@ impl<'gc> Heap<'gc> {
         slide: Option<&SiteSlide>,
     ) {
         // A married frame's registers are its stack frame's, traced
-        // with the stack; its married field is a stack offset, and no stack
-        // frame moves. Walks the objects where they lie now, after the move.
+        // with the stack; its married field is a position on it, and no
+        // stack frame moves. Walks the objects where they lie now, after the move.
         let ranges = self.space.occupied();
         let words = self.space.words_mut();
         let mut holders = Vec::new();
@@ -18184,12 +18639,12 @@ mod tests {
         expected[field(argument_base)] = small(7);
         expected[field(argument_base + 1)] = small(8);
         assert_eq!(
-            own_registers(&heap, sender_frame),
+            words_off_the_stack(&heap, sender_frame),
             expected,
             "the sender keeps its registers below the callee's header, the rest nil"
         );
         assert_eq!(
-            own_registers(&heap, callee_frame),
+            words_off_the_stack(&heap, callee_frame),
             [small(7), small(8), small(42)],
             "the callee holds its arguments, the slots' values, and its register above the header"
         );
@@ -18628,7 +19083,10 @@ mod tests {
         let floor = heap.position_of(activation);
         let suspended = heap.suspend_activations(floor);
         assert!(suspended.is_some_and(|suspended| suspended.same(frame)));
-        assert_eq!(own_registers(&heap, frame), one_two_ten_eleven_twelve());
+        assert_eq!(
+            words_off_the_stack(&heap, frame),
+            one_two_ten_eleven_twelve()
+        );
         // The words above the top keep what the frame left, this one too.
         let resumed = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
         assert_eq!(return_word(&heap, resumed), frame_header::NO_RETURN_ADDRESS);
@@ -20638,11 +21096,12 @@ mod tests {
         let activation = heap
             .push_activation(header(), Arguments::NONE, LARGE_OBJECT_BYTES / 8)
             .expect("the stack holds the frame");
+        // Marked first, so that the object has a field for each register.
+        heap.retain_registers(activation);
         let frame = heap.reify(activation);
         let frame_object = heap.frame_object(frame);
         assert!(!space::is_young(frame_object.offset));
         forget(&mut heap, frame_object);
-        heap.retain_registers(activation);
         heap.activation_set_local(activation, first_above_header(0), Value::object(young));
         assert!(
             !heap.header(frame_object).remembered(),
@@ -23431,9 +23890,15 @@ mod tests {
         }
     }
 
-    /// A frame object's own register words, read past the marriage.
-    fn own_registers<'gc>(heap: &Heap<'gc>, frame: FrameReference<'gc>) -> Vec<u64> {
-        heap.frame_words(frame)[frame_field::COUNT..].to_vec()
+    /// The register words `frame` has off the stack, whichever object holds
+    /// them.
+    fn words_off_the_stack<'gc>(heap: &Heap<'gc>, frame: FrameReference<'gc>) -> Vec<u64> {
+        heap.stored_registers(frame).to_vec()
+    }
+
+    /// How many fields the frame object itself has.
+    fn field_count<'gc>(heap: &Heap<'gc>, frame: FrameReference<'gc>) -> usize {
+        heap.frame_words(frame).len()
     }
 
     /// The activation of a body with two arguments, 1 and 2, and three
@@ -23489,18 +23954,16 @@ mod tests {
         assert_eq!(Heap::frame_field_of_register(u16::MAX - 5, u16::MAX), None);
     }
 
-    /// A frame object holds a field for each argument and each register
-    /// above the header, none for the header's numbers: a body with two
-    /// arguments and three temporaries has five, and its first temporary,
-    /// register `2 + HEADER_REGISTERS`, is its third field once the
-    /// activation returned.
+    /// What an activation keeps past its return has a word for each argument
+    /// and each register above the header, none for the header's numbers: of a
+    /// body with two arguments and three temporaries it is five, and its
+    /// first temporary, register `2 + HEADER_REGISTERS`, is the third.
     // spec: vm.activation.frame-object-full-register-file
     #[test]
     fn a_reified_frame_leaves_the_header_numbers_out() {
         let mut heap = frame_heap();
         let class = named_class(&mut heap, "Windowed");
         let (activation, frame) = two_arguments_three_temporaries(&mut heap, class);
-        assert_eq!(own_registers(&heap, frame).len(), 5);
         let first_temporary = 2 + crate::bytecode::HEADER_REGISTERS;
         assert_eq!(
             heap.frame_local(frame, first_temporary).as_small_integer(),
@@ -23509,7 +23972,10 @@ mod tests {
         );
         heap.retain_registers(activation);
         heap.pop_activation(activation);
-        assert_eq!(own_registers(&heap, frame), one_two_ten_eleven_twelve());
+        assert_eq!(
+            words_off_the_stack(&heap, frame),
+            one_two_ten_eleven_twelve()
+        );
         assert_eq!(heap.frame_register_shape(frame), (0, 2, 5));
         assert_eq!(heap.frame_local(frame, 0).as_small_integer(), Some(1));
         assert_eq!(heap.frame_local(frame, 1).as_small_integer(), Some(2));
@@ -23524,7 +23990,10 @@ mod tests {
         assert!(heap.frame_local(frame, 2).is_nil());
         heap.frame_set_local(frame, 2, Value::small_integer(99));
         heap.frame_set_local(frame, first_temporary - 1, Value::small_integer(99));
-        assert_eq!(own_registers(&heap, frame), one_two_ten_eleven_twelve());
+        assert_eq!(
+            words_off_the_stack(&heap, frame),
+            one_two_ten_eleven_twelve()
+        );
         heap.frame_set_local(frame, first_temporary + 2, Value::small_integer(13));
         assert_eq!(
             heap.frame_local(frame, first_temporary + 2)
@@ -23561,7 +24030,7 @@ mod tests {
         );
     }
 
-    /// Suspended, the same activation's frame holds its five registers
+    /// Suspended, the same activation has its five registers in an `Array`
     /// without the header's numbers, and resuming it gives every register
     /// back where its code numbers it.
     // spec: vm.activation.suspension-copies-registers
@@ -23574,7 +24043,10 @@ mod tests {
         let floor = heap.position_of(activation);
         let suspended = heap.suspend_activations(floor);
         assert!(suspended.is_some_and(|suspended| suspended.same(frame)));
-        assert_eq!(own_registers(&heap, frame), one_two_ten_eleven_twelve());
+        assert_eq!(
+            words_off_the_stack(&heap, frame),
+            one_two_ten_eleven_twelve()
+        );
         let first_temporary = first_above_header(2);
         assert_eq!(
             heap.frame_local(frame, first_temporary + 1)
@@ -23605,6 +24077,638 @@ mod tests {
         assert_eq!(heap.stack.register_count(resumed.offset), 3);
         heap.pop_activation(resumed);
         assert_eq!(heap.activation_depth(), 0);
+    }
+
+    /// A frame object has the ten fixed fields and no more, however many
+    /// arguments and registers its method has.
+    // spec: vm.activation.frame-object-full-register-file
+    #[test]
+    fn a_frame_object_has_ten_fields_whatever_its_method() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Shaped");
+        for (argument_count, above) in [(0, 1), (2, 3), (1, 300), (40, 2)] {
+            let arguments = vec![Value::small_integer(7); usize::from(argument_count)];
+            let activation = heap
+                .push_activation(
+                    suspendable_header(
+                        class,
+                        argument_count,
+                        first_above_header(argument_count) + above,
+                    ),
+                    Arguments::Values(&arguments.as_slice()),
+                    usize::from(above),
+                )
+                .expect("the stack holds the frame");
+            let frame = heap.reify(activation);
+            assert_eq!(field_count(&heap, frame), 10, "running");
+            heap.suspend_activations(StackPosition::OUTERMOST);
+            assert_eq!(field_count(&heap, frame), 10, "suspended");
+            let resumed = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+            heap.pop_activation(resumed);
+            assert_eq!(field_count(&heap, frame), 10, "ended");
+            assert!(
+                heap.register_array_of(frame).is_none(),
+                "an activation nothing marked keeps no register"
+            );
+        }
+    }
+
+    /// A String holding `characters`, young.
+    fn text<'gc>(heap: &mut Heap<'gc>, characters: &str) -> Value<'gc> {
+        let class = named_class(heap, "Text");
+        Value::object(heap.allocate_string(class, crate::CodePoints::from(characters)))
+    }
+
+    /// The text of the String in register `register` of `frame`.
+    #[cfg(debug_assertions)]
+    fn text_in<'gc>(heap: &Heap<'gc>, frame: FrameReference<'gc>, register: u16) -> Option<String> {
+        text_of(heap, heap.frame_local(frame, register))
+    }
+
+    /// Every register of a suspended activation comes back at its number,
+    /// objects among them, though the program reaches the frame object alone
+    /// while the collector moves everything: the row of the side table is
+    /// what keeps the `Array` that has them.
+    #[cfg(debug_assertions)]
+    // spec: vm.activation.suspension-copies-registers
+    // spec: vm.heap.roots-complete
+    #[test]
+    fn a_suspended_activation_resumes_with_its_registers() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Suspended");
+        let temporary = first_above_header(1);
+        let argument = text(&mut heap, "argument");
+        let kept = text(&mut heap, "temporary");
+        let activation = heap
+            .push_activation(
+                suspendable_header(class, 1, temporary + 2),
+                Arguments::Values(&[argument].as_slice()),
+                2,
+            )
+            .expect("the stack holds the frame");
+        heap.activation_set_local(activation, temporary, kept);
+        heap.activation_set_local(activation, temporary + 1, Value::small_integer(3));
+        let frame = heap
+            .suspend_activations(StackPosition::OUTERMOST)
+            .expect("a top frame");
+        let root = heap.stash(Value::object(heap.frame_object(frame)));
+
+        scavenge_bare(&mut heap, false, &mut []);
+        heap.collect_for_test(&mut []);
+        move_bare_heap(&mut heap);
+
+        let frame = frame_at_root(&heap, &root);
+        assert_eq!(text_in(&heap, frame, 0).as_deref(), Some("argument"));
+        // A young object stored into the `Array`, which is old by now.
+        let written = text(&mut heap, "written");
+        heap.frame_set_local(frame, temporary, written);
+        scavenge_bare(&mut heap, false, &mut []);
+
+        let frame = frame_at_root(&heap, &root);
+        let resumed = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+        let texts =
+            [0, temporary].map(|register| text_of(&heap, heap.activation_local(resumed, register)));
+        assert_eq!(
+            texts.each_ref().map(Option::as_deref),
+            [Some("argument"), Some("written")]
+        );
+        assert_eq!(
+            heap.activation_local(resumed, temporary + 1)
+                .as_small_integer(),
+            Some(3)
+        );
+        assert_eq!(heap.stack.register_count(resumed.offset), 2);
+        heap.pop_activation(resumed);
+    }
+
+    /// An activation marked before its object was made keeps its registers
+    /// in the object, whose fields the return fills without allocating.
+    #[cfg(debug_assertions)]
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.activation.frame-object-full-register-file
+    #[test]
+    fn an_activation_with_a_by_reference_block_keeps_its_registers_after_its_end() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Kept");
+        let temporary = first_above_header(1);
+        let argument = text(&mut heap, "argument");
+        let kept = text(&mut heap, "temporary");
+        let activation = heap
+            .push_activation(
+                suspendable_header(class, 1, temporary + 1),
+                Arguments::Values(&[argument].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        heap.retain_registers(activation);
+        let frame = heap.reify(activation);
+        heap.activation_set_local(activation, temporary, kept);
+        let objects = heap.object_count;
+        heap.pop_activation(activation);
+        assert_eq!(heap.object_count, objects, "the return made no object");
+        assert!(heap.register_array_of(frame).is_none());
+        let root = heap.stash(Value::object(heap.frame_object(frame)));
+
+        scavenge_bare(&mut heap, false, &mut []);
+        heap.collect_for_test(&mut []);
+
+        let frame = frame_at_root(&heap, &root);
+        assert!(heap.frame_registers_kept(frame));
+        assert_eq!(text_in(&heap, frame, 0).as_deref(), Some("argument"));
+        assert_eq!(
+            text_in(&heap, frame, temporary).as_deref(),
+            Some("temporary")
+        );
+    }
+
+    /// An activation marked after its object was made keeps its registers
+    /// in an `Array` its return makes, which the object names: read, and
+    /// written, across collections, the object old by its return and the
+    /// `Array` young, and later the `Array` old and what is stored young.
+    #[cfg(debug_assertions)]
+    // spec: vm.activation.divorce-on-pop
+    // spec: vm.heap.barrier
+    #[test]
+    fn a_block_that_retains_after_the_object_was_made_finds_its_registers() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Kept");
+        let temporary = first_above_header(1);
+        let argument = text(&mut heap, "argument");
+        let activation = heap
+            .push_activation(
+                suspendable_header(class, 1, temporary + 1),
+                Arguments::Values(&[argument].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        let frame = heap.reify(activation);
+        let root = heap.stash(Value::object(heap.frame_object(frame)));
+        heap.collect_for_test(&mut []);
+        assert!(!space::is_young(frame_at_root(&heap, &root).offset));
+
+        heap.retain_registers(activation);
+        let kept = text(&mut heap, "temporary");
+        heap.activation_set_local(activation, temporary, kept);
+        heap.pop_activation(activation);
+        let frame = frame_at_root(&heap, &root);
+        assert_eq!(field_count(&heap, frame), 10);
+        assert!(heap.register_array_of(frame).is_some_and(space::is_young));
+
+        scavenge_bare(&mut heap, false, &mut []);
+        let frame = frame_at_root(&heap, &root);
+        assert!(heap.frame_registers_kept(frame) && !heap.frame_is_running(frame));
+        assert_eq!(text_in(&heap, frame, 0).as_deref(), Some("argument"));
+        assert_eq!(
+            text_in(&heap, frame, temporary).as_deref(),
+            Some("temporary")
+        );
+
+        heap.collect_for_test(&mut []);
+        let frame = frame_at_root(&heap, &root);
+        let written = text(&mut heap, "written");
+        heap.frame_set_local(frame, temporary, written);
+        scavenge_bare(&mut heap, false, &mut []);
+        move_bare_heap(&mut heap);
+        let frame = frame_at_root(&heap, &root);
+        assert_eq!(text_in(&heap, frame, 0).as_deref(), Some("argument"));
+        assert_eq!(text_in(&heap, frame, temporary).as_deref(), Some("written"));
+    }
+
+    /// The record of a frame object an image would write is the same
+    /// wherever its registers are, and one that kept none has a nil for
+    /// each register its body has.
+    // spec: image.graph.record
+    #[test]
+    fn a_frame_s_record_is_the_same_wherever_its_registers_are() {
+        let mut heap = frame_heap();
+        let record = |heap: &mut Heap<'_>, before: bool, after: bool| {
+            let class = named_class(heap, "Recorded");
+            let activation = heap
+                .push_activation(
+                    suspendable_header(class, 2, first_above_header(2) + 1),
+                    Arguments::Values(
+                        &[Value::small_integer(1), Value::small_integer(2)].as_slice(),
+                    ),
+                    1,
+                )
+                .expect("the stack holds the frame");
+            if before {
+                heap.retain_registers(activation);
+            }
+            let frame = heap.reify(activation);
+            if after {
+                heap.retain_registers(activation);
+            }
+            heap.activation_set_local(activation, first_above_header(2), Value::small_integer(3));
+            heap.pop_activation(activation);
+            let array = heap.register_array_of(frame).is_some();
+            let record = heap.frame_record(frame);
+            let numbers = |values: &[Value<'_>]| {
+                values
+                    .iter()
+                    .map(|value| value.as_small_integer())
+                    .collect::<Vec<_>>()
+            };
+            (
+                array,
+                numbers(&record.arguments),
+                numbers(&record.temporaries),
+            )
+        };
+        let kept = (vec![Some(1), Some(2)], vec![Some(3)]);
+        let in_object = record(&mut heap, true, false);
+        assert_eq!(in_object, (false, kept.0.clone(), kept.1.clone()));
+        let in_array = record(&mut heap, false, true);
+        assert_eq!(in_array, (true, kept.0, kept.1));
+        let kept_none = record(&mut heap, false, false);
+        assert_eq!(kept_none, (false, vec![None, None], vec![None]));
+    }
+
+    /// The `Array` that has an activation's registers is an object to
+    /// nobody: no walk of the space hands it out, what it names counts as
+    /// named by the frame object, and it is withheld and refused for a
+    /// forward, should anything come to hold it.
+    // spec: vm.activation.register-array-unreachable
+    #[test]
+    fn the_array_of_an_activation_s_registers_is_an_object_to_nobody() {
+        let mut interpreter = crate::Interpreter::bootstrap();
+        interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(BuiltinClass::Object);
+            for state in ["ended", "suspended", "apart"] {
+                let kept = text(&mut mutator.heap, "kept");
+                let heap = &mut mutator.heap;
+                let activation = heap
+                    .push_activation(
+                        suspendable_header(class, 1, first_above_header(1)),
+                        Arguments::Values(&[kept].as_slice()),
+                        0,
+                    )
+                    .expect("the stack holds the frame");
+                let frame = heap.reify(activation);
+                match state {
+                    "ended" => {
+                        heap.retain_registers(activation);
+                        heap.pop_activation(activation);
+                    }
+                    "suspended" => {
+                        let floor = heap.position_of(activation);
+                        heap.suspend_activations(floor);
+                    }
+                    _ => heap.set_registers_apart(activation, &[0]),
+                }
+                let registers = heap
+                    .register_array_of(frame)
+                    .map(|offset| heap.object_handle(offset))
+                    .expect("an `Array` has the registers");
+                assert!(heap.holds_registers(registers), "{state}");
+                let mut met = Vec::new();
+                heap.each_object(|object| met.push(object));
+                assert!(met.iter().any(|object| object.offset == frame.offset));
+                assert!(!met.iter().any(|object| object.same(registers)), "{state}");
+                let kept = kept.as_object().expect("a String");
+                assert!(heap.refers_to(heap.frame_object(frame), kept), "{state}");
+                let array_class = mutator.builtin_class(BuiltinClass::Array);
+                let ordinary = mutator.heap.allocate_nil_array(array_class, 1);
+                assert!(!mutator.heap.holds_registers(ordinary));
+                assert!(!mutator.is_withheld(Value::object(ordinary)));
+                assert!(mutator.is_withheld(Value::object(registers)), "{state}");
+                assert!(!crate::builtins::reflection::may_be_forwarded(
+                    mutator, registers
+                ));
+                match state {
+                    "suspended" => {
+                        let resumed = mutator
+                            .heap
+                            .resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+                        mutator.heap.pop_activation(resumed);
+                    }
+                    "apart" => {
+                        mutator.heap.pop_activation(activation);
+                    }
+                    _ => {}
+                }
+            }
+            assert!(mutator.heap.suspensions.is_empty(), "every row is freed");
+        });
+    }
+
+    /// Reads and writes of a running activation through a cursor over its
+    /// scope find a register that lies apart, and one that does not on the
+    /// stack; and the activation counts as running, not as suspended.
+    // spec: vm.activation.registers-apart
+    #[test]
+    fn a_register_apart_is_found_by_every_walk_of_the_stack() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Apart");
+        let (activation, frame) = two_arguments_three_temporaries(&mut heap, class);
+        let temporary = first_above_header(2);
+        heap.set_registers_apart(activation, &[1, temporary]);
+        assert!(heap.frame_is_running(frame) && !heap.frame_is_suspended(frame));
+        assert_eq!(heap.suspension_count(), 0);
+        assert!(
+            heap.frame_activation(frame)
+                .is_some_and(|running| running.same(activation))
+        );
+        let scope = ScopeCursor::standing(activation);
+        for (register, value) in [(0, 1), (1, 2), (temporary, 10), (temporary + 1, 11)] {
+            assert_eq!(
+                scope.register(&heap, register).as_small_integer(),
+                Some(value)
+            );
+            assert_eq!(
+                scope
+                    .held(&heap, register)
+                    .and_then(Value::as_small_integer),
+                Some(value)
+            );
+            assert_eq!(
+                heap.frame_held(frame, register)
+                    .and_then(Value::as_small_integer),
+                Some(value)
+            );
+            scope.set_register(&mut heap, register, Value::small_integer(value + 100));
+            assert_eq!(
+                heap.frame_local(frame, register).as_small_integer(),
+                Some(value + 100)
+            );
+        }
+        heap.suspend_activations(StackPosition::OUTERMOST);
+        assert_eq!(heap.suspension_count(), 1);
+        let resumed = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+        for (register, value) in [(0, 101), (1, 102), (temporary, 110), (temporary + 1, 111)] {
+            assert_eq!(
+                heap.activation_local(resumed, register).as_small_integer(),
+                Some(value)
+            );
+        }
+        heap.pop_activation(resumed);
+        assert!(heap.suspensions.is_empty());
+    }
+
+    /// Where the home of a block's outer access is, or goes next.
+    #[cfg(debug_assertions)]
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum HomeState {
+        Running,
+        Suspended,
+        Resumed,
+        Apart,
+        Ended,
+    }
+
+    /// A block taking `argument_count` arguments and running
+    /// `instructions`, over the home `frame`, as a host root.
+    #[cfg(debug_assertions)]
+    fn block_over<'gc>(
+        mutator: &mut crate::interpreter::Mutator<'gc>,
+        frame: FrameReference<'gc>,
+        argument_count: u16,
+        instructions: Vec<crate::bytecode::Instruction>,
+    ) -> Root {
+        let code = std::rc::Rc::new(crate::bytecode::CompiledCode::new(
+            crate::bytecode::CodeKind::Block,
+            instructions,
+            argument_count,
+            first_above_header(argument_count) + 1,
+            0,
+            Vec::new(),
+            ns_syntax::Span::new(0, 0),
+        ));
+        let class = mutator.builtin_class(BuiltinClass::Closure);
+        let closure = mutator.heap.allocate_closure(
+            class,
+            NewClosure {
+                code,
+                captured_frame: frame,
+                copied: Vec::new(),
+                feedback_base: FeedbackBase::NOT_ASSIGNED,
+            },
+        );
+        mutator.stash(Value::object(closure))
+    }
+
+    /// What the block at `closure` answers of `arguments`: its one outer
+    /// access run in machine code or as the interpreter runs it.
+    #[cfg(debug_assertions)]
+    fn outer_access<'gc>(
+        mutator: &mut crate::interpreter::Mutator<'gc>,
+        closure: &Root,
+        arguments: &[Value<'gc>],
+        machine: bool,
+    ) -> Value<'gc> {
+        use crate::bytecode::Instruction;
+        let closure = mutator.fetch(closure).as_object().expect("a closure");
+        let code = mutator.heap.closure_code(closure).expect("its body");
+        let class = mutator.builtin_class(BuiltinClass::Object);
+        let activation = mutator
+            .heap
+            .push_activation(
+                ActivationHeader {
+                    current_class: Some(class),
+                    kind: ActivationKind::Closure(closure),
+                    code: std::rc::Rc::clone(&code),
+                    ..header()
+                },
+                Arguments::Values(&arguments),
+                code.registers_above_header(),
+            )
+            .expect("the stack holds the frame");
+        #[cfg(ns_jit)]
+        if machine {
+            for _ in 0..2 {
+                crate::jit::note_entry(
+                    &mut mutator.jit,
+                    &code,
+                    FeedbackBase::NOT_ASSIGNED,
+                    None,
+                    None,
+                    crate::trace_events::CompileTrigger::Entry,
+                );
+            }
+            let register_base = mutator.heap.activation_register_base(activation);
+            let crate::jit::Resumption::Returned { value } =
+                crate::jit::entered(mutator, activation, &code, register_base)
+            else {
+                panic!("the block runs to its return in machine code");
+            };
+            let value = mutator.heap.machine_value(value);
+            mutator.heap.pop_returned();
+            return value;
+        }
+        #[cfg(not(ns_jit))]
+        assert!(!machine, "there is no machine code");
+        let answer = match code.instruction(0) {
+            Instruction::LoadOuterLocal { depth, index, .. } => {
+                crate::interpreter::locals::read_outer_local(
+                    &mutator.heap,
+                    activation,
+                    depth,
+                    index,
+                )
+            }
+            Instruction::StoreOuterLocal { depth, index, .. } => {
+                let value = arguments[0];
+                crate::interpreter::locals::write_outer_local(
+                    &mut mutator.heap,
+                    activation,
+                    depth,
+                    index,
+                    value,
+                );
+                value
+            }
+            _ => unreachable!("the block accesses its home's register first"),
+        };
+        mutator.heap.pop_activation(activation);
+        answer
+    }
+
+    /// A block reads and writes a register of its home in every place the
+    /// home can have it: on the stack while it runs, in the `Array` of the
+    /// home's row while it is suspended or has the register apart, on the
+    /// stack again once it was resumed, and once it returned in its frame
+    /// object, in an `Array` the return made, or in the one it had apart.
+    /// What is stored is young, the home's objects old, and a scavenge
+    /// comes between a store and the read of it.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.outer-local-at-its-frame
+    // spec: vm.activation.registers-apart
+    // spec: vm.activation.divorce-on-pop
+    #[test]
+    fn an_outer_access_finds_a_register_in_all_its_places() {
+        use HomeState::*;
+        let paths: [(bool, &[HomeState]); 4] = [
+            (true, &[Running, Suspended, Resumed, Ended]),
+            (false, &[Running, Suspended, Resumed, Ended]),
+            (false, &[Apart, Suspended, Resumed, Ended]),
+            (false, &[Apart, Ended]),
+        ];
+        for machine in [false, true] {
+            if machine && cfg!(not(ns_jit)) {
+                continue;
+            }
+            for (marked_first, path) in paths {
+                outer_accesses_along(machine, marked_first, path);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn outer_accesses_along(machine: bool, marked_first: bool, path: &[HomeState]) {
+        use crate::bytecode::Instruction;
+        let mut interpreter = crate::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_jit_enabled(machine);
+        let temporary = first_above_header(1);
+        let accessed = [0, temporary];
+        let (mut home, readers, writers) = interpreter.enter(|mutator| {
+            let class = mutator.builtin_class(BuiltinClass::Object);
+            let home = mutator
+                .heap
+                .push_activation(
+                    suspendable_header(class, 1, temporary + 1),
+                    Arguments::Values(&[Value::small_integer(0)].as_slice()),
+                    1,
+                )
+                .expect("the stack holds the frame");
+            if marked_first {
+                mutator.heap.retain_registers(home);
+            }
+            let frame = mutator.heap.reify(home);
+            mutator.heap.retain_registers(home);
+            let readers = accessed.map(|index| {
+                let read = Instruction::LoadOuterLocal {
+                    destination: first_above_header(0),
+                    depth: 1,
+                    index,
+                };
+                let register = first_above_header(0);
+                let answer = Instruction::ImplicitReturn { register };
+                block_over(mutator, frame, 0, vec![read, answer])
+            });
+            let writers = accessed.map(|index| {
+                let write = Instruction::StoreOuterLocal {
+                    source: 0,
+                    depth: 1,
+                    index,
+                };
+                let answer = Instruction::ImplicitReturn { register: 0 };
+                block_over(mutator, frame, 1, vec![write, answer])
+            });
+            (home, readers, writers)
+        });
+        let home_frame = |mutator: &crate::interpreter::Mutator<'_>| {
+            let closure = mutator.fetch(&readers[0]).as_object().expect("a closure");
+            // The offset alone leaves: the handle is made afresh.
+            mutator
+                .heap
+                .closure_captured_frame(closure)
+                .expect("the home")
+                .offset
+        };
+        let mut written = 0;
+        for state in path {
+            interpreter.enter(|mutator| {
+                let offset = home_frame(mutator);
+                let frame = mutator.heap.frame_handle(offset);
+                let heap = &mut mutator.heap;
+                match state {
+                    HomeState::Running => {}
+                    HomeState::Suspended => {
+                        heap.suspend_activations(StackPosition::OUTERMOST);
+                    }
+                    HomeState::Resumed => {
+                        home = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+                    }
+                    HomeState::Apart => heap.set_registers_apart(home, &accessed),
+                    HomeState::Ended => {
+                        heap.pop_activation(home);
+                    }
+                }
+                let in_array = matches!(state, HomeState::Suspended | HomeState::Apart)
+                    || *state == HomeState::Ended && !marked_first;
+                assert_eq!(heap.register_array_of(frame).is_some(), in_array);
+            });
+            for (position, writer) in writers.iter().enumerate() {
+                let context = format!("{path:?} at {state:?}, register {position}, {machine}");
+                // Everything old and nothing remembered, then a young store.
+                interpreter.collect_now();
+                written += 1;
+                interpreter.enter(|mutator| {
+                    let class = mutator.builtin_class(BuiltinClass::Array);
+                    let young = mutator
+                        .heap
+                        .allocate_array(class, &[Value::small_integer(written)]);
+                    let young = Value::object(young);
+                    let answer = outer_access(mutator, writer, &[young], machine);
+                    assert!(answer.as_object().is_some_and(|answer| {
+                        young.as_object().is_some_and(|young| young.same(answer))
+                    }));
+                });
+                interpreter.scavenge_now();
+                for (other, reader) in readers.iter().enumerate() {
+                    // The registers were written in order, every state.
+                    let expected = match other.cmp(&position) {
+                        std::cmp::Ordering::Less => Some(written - 1),
+                        std::cmp::Ordering::Equal => Some(written),
+                        std::cmp::Ordering::Greater => None,
+                    };
+                    interpreter.enter(|mutator| {
+                        let read = outer_access(mutator, reader, &[], machine);
+                        if let Some(expected) = expected {
+                            let element = read
+                                .as_object()
+                                .and_then(|array| mutator.heap.array_element(array, 0))
+                                .and_then(Value::as_small_integer);
+                            assert_eq!(element, Some(expected), "{context}");
+                        }
+                    });
+                }
+            }
+        }
+        interpreter.enter(|mutator| {
+            assert_eq!(mutator.heap.activation_depth(), 0);
+            assert!(mutator.heap.suspensions.is_empty(), "every row is freed");
+        });
     }
 
     // spec: vm.activation.marriage
@@ -23684,9 +24788,8 @@ mod tests {
         assert!(heap.frame_is_running(top_frame));
         assert!(heap.frame_sender(top_frame).is_none());
         assert!(
-            own_registers(&heap, top_frame)
-                .iter()
-                .all(|bits| *bits == Word::NIL.bits())
+            heap.register_array_of(top_frame).is_none(),
+            "nothing names the `Array` its registers were in"
         );
         assert!(heap.frame_is_suspended(bottom_frame));
 
@@ -24401,8 +25504,10 @@ mod tests {
         // Only the side table holds the frame now.
         heap.collect_for_test(&mut []);
 
-        let frame = heap.suspensions.rows[0]
-            .as_ref()
+        let frame = heap
+            .suspensions
+            .suspended()
+            .next()
             .expect("the row of the suspended frame")
             .frame;
         let resumed = heap.resume_activation(frame, FeedbackBase::NOT_ASSIGNED);

@@ -62,9 +62,12 @@ the stack's outermost end, which a later push
 reuses once it is popped. A **frame object** is an object of the object
 space that stands for an activation: made on demand (*reified*) when a
 closure, a frame reference or the debugger needs one, **married** to its
-activation while that runs, **divorced** -- given its registers -- when
-the activation is popped, and **suspended** when the activation is
-copied into it and taken off the stack to be resumed later. A
+activation while that runs, **divorced** -- given what of its registers is
+kept -- when the activation is popped, and **suspended** when the
+activation is taken off the stack to be resumed later. The registers of an
+activation that lie off the stack are in a **register array**, an object of
+the format of an `Array` that no program reaches, or, of an activation known
+to keep them when its frame object was made, in that object's own fields. A
 **continuation** is what a step the run loop scheduled carries on with
 when the activation below it is next resumed. The **depth reserve** is
 the room past the depth limit kept for the handler that runs when the
@@ -75,7 +78,8 @@ and the locals its body declares lie below the body's local count, the
 **scratch registers** above it, and its **program counter** names the
 instruction it stands at. A **side table** lies beside the activation
 stack and holds rows its frames name: the continuations' rows, the
-suspension table of suspended activations, and the rows that hold what a
+suspension table of suspended activations and of running ones whose
+registers lie apart, and the rows that hold what a
 frame's header does not. The **leftover analysis** computes, for each
 program counter of a body, the registers the frame has not written since
 its push, which may hold a word a callee or a popped frame left: those
@@ -286,7 +290,7 @@ Every place outside the object space that holds a handle or a stored
 word is enumerated to the collector and rewritten by every move: the
 bootstrap roots, the depth reserve's frame, every tagged word of the
 activation stack below its top, the side tables of continuations and of
-suspended activations, the host's root table, the frame class, the
+activations with registers off the stack, the host's root table, the frame class, the
 remembered set (for a scavenge), the literal table's rows (for a
 scavenge, the rows naming a young object, recorded as each is filled) and
 the weak tables (forwarded, not marked); marking,
@@ -426,11 +430,13 @@ Protects: [`runtime.slot.write`](runtime.md#r-runtime.slot.write),
 [`semantics.object`](language/semantics.md#r-semantics.object)
 
 r[vm.heap.frame-copies-remembered]
-A divorce or a suspension that copies registers into an old frame
-object, and a write into a divorced or suspended frame's register,
-remember the frame when a copied or written word names a young object; a
-married frame's registers lie on the activation stack, a root, and take
-no barrier.
+A divorce that copies registers into an old frame object, or makes it name
+a young register array, remembers the frame object when a word it wrote
+names a young object, and a suspension does for the sender it writes; a
+write into a register that lies off the stack remembers the object that has
+the register, a frame object or a register array, by the same rule. A
+register array just made needs no barrier: it is young, or it was born
+remembered. A register on the activation stack, a root, takes none either.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -1231,13 +1237,21 @@ Protects:
 [`runtime.unwind`](runtime.md#r-runtime.unwind)
 
 r[vm.activation.marriage]
-A frame object is in exactly one of three states, told by one word:
-married (it names its stack frame's offset), suspended (it names its row
-of the suspension table and holds every register) or returned. While
-married its own registers stay nil and are skipped by the trace, every
-read or write of a register through it reaches the stack slot, the stack
-frame's word naming it is traced and forwarded, and only the heap reads
-or writes the marriage.
+One word of a frame object says where its activation's registers are, and
+with that what state it is in: a small integer of 0 or more while the
+activation runs and they lie on the stack, whose low 32 bits are the
+position of register 0, register *n* lying *n* words below it, and whose
+bits above them are that position's distance from the physical frame's own
+register 0, 0 for the frame's own body; a negative one naming a row of the
+suspension table, while the activation is suspended or runs with registers
+apart; and once it has returned a register array, true where the object's
+own fields have the registers, or nil where none was kept. No word of the
+stack frame is read to find a register. Every read or write of a register
+through the frame object reaches the one place that has it; fields of its
+own stay nil while the activation has not returned and are skipped by the
+trace; the stack frame's word naming the object is traced and forwarded;
+and only the heap, and machine code's own reading of the same word, reads or
+writes the marriage.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -1253,7 +1267,10 @@ the activation's last stored program counter, becomes uncontinuable,
 loses its sender, and keeps, only when the frame asked to retain its
 registers, those the blocks of its body name by reference, every other
 register dropped; while a debugger keeps every variable it keeps all below
-the body's named locals but an inlined block's; a
+the body's named locals but an inlined block's. They are kept in the frame
+object's own fields where it was made with them, and otherwise in a register
+array made at the pop, or in the one that had them apart, whose row is freed.
+Making one collects nothing. A
 divorced frame is married to nothing afterwards.
 
 Protects:
@@ -1282,11 +1299,14 @@ Protects:
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
 
 r[vm.activation.frame-object-full-register-file]
-Every activation is pushed with its body's whole register file, and a
-frame object is allocated at its reification with a field for every
-register its body numbers but the header's; neither ever grows or
-shrinks, so a closure that reads its frame by reference never reads past
-it.
+Every activation is pushed with its body's whole register file, and what
+holds registers off the stack -- a register array, or a frame object made
+for an activation already asked to keep them, or filled from an image's
+record -- has a place for every register its body numbers but the header's.
+Every other frame object has ten fields, whatever its body. None of them
+ever grows or shrinks, so a closure that reads its frame by reference never
+reads past what the frame has; a register of an activation that kept none
+reads as nil and is not written.
 
 Protects:
 [`image.verify.frames`](image-format.md#r-image.verify.frames),
@@ -1295,12 +1315,15 @@ Protects:
 [`bytecode.instruction.store-outer-local`](bytecode.md#r-bytecode.instruction.store-outer-local)
 
 r[vm.activation.suspension-copies-registers]
-Suspending reifies every frame at or above the floor and, from the top
-down, copies every register into its frame -- a sender's only below the
-header of the callee on its slots, none the frame needs no more, as the
-collector's pre-pass decides it -- writes its program counter and sender and
-moves the rest of its header into a side-table row; a frame object holds
-a frame's registers without the header's numbers, so no frame object or
+Suspending reifies every frame at or above the floor, writes the registers
+one of them has apart back into the frame, and, from the top
+down, copies every register into a register array -- a sender's only below
+the header of the callee on its slots, none the frame needs no more, as the
+collector's pre-pass decides it -- writes its program counter and sender into
+its frame object and
+moves the rest of its header into a side-table row, which names the array; a
+register array holds
+a frame's registers without the header's numbers, so neither it nor an
 image record holds a stale header word; resuming copies them back and
 frees the row.
 
@@ -1308,6 +1331,33 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
 [`image.verify.frames`](image-format.md#r-image.verify.frames)
+
+r[vm.activation.registers-apart]
+An activation may run while registers its blocks name by reference lie
+apart from their positions on the stack, in a register array a row of the
+suspension table names, together with the word the frame object has when they
+do not. Such an activation runs as any other: its frame object answers it as
+running, and no suspension counts it. The array has the dead word for every
+register that is not apart, which lies on the stack; what the stack holds
+for one that is apart, nothing reads. Every reader and writer of an
+activation's registers from outside its own code -- an outer access in
+either tier, a walk of the stack, the debugger -- asks the array first.
+
+Protects:
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
+[`bytecode.instruction.load-outer-local`](bytecode.md#r-bytecode.instruction.load-outer-local),
+[`bytecode.instruction.store-outer-local`](bytecode.md#r-bytecode.instruction.store-outer-local)
+
+r[vm.activation.register-array-unreachable]
+A register array is named by a row of the suspension table or by the frame
+object of a returned activation, and by nothing else. Its header marks it, a
+walk of the object space hands it to nobody, so that no count, no list of
+instances and no install meets it, what it names counts as named by the
+frame object it belongs to, and it is withheld from every mirror and refused
+as either side of a forward.
+
+Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
+[`runtime.forward-identity`](runtime.md#r-runtime.forward-identity)
 
 r[vm.activation.resume-derives-state]
 A resumed activation's feedback base is decided again by the push's rule
@@ -2682,7 +2732,7 @@ code runs it:
 Where such a block reads its home's registers by reference, the home's
 frame is marked to retain them from there on, a block nobody made
 included, and as machine code pops a reified frame so marked, its divorce
-hands them to the frame object.
+keeps them for the frame object.
 
 Protects:
 [`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions),
@@ -3092,8 +3142,10 @@ were placed in its argument slots, and, for a lexical or a
 found from -- the header of the frame whose code it is, or the receiver of
 a scope optimized code inlined. The one leaf that takes a frame is the
 divorce of a reified frame that retains its registers, at its return: it
-copies them into the frame object. No other leaf has a handle of the
-running frame, so that none can reify one.
+keeps them for the frame object. No other leaf has a handle of the
+running frame, so that none can reify one. The one that reads or writes a
+register of an activation that has it off the stack is handed that
+activation's frame object, and reads no frame.
 
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -3184,8 +3236,7 @@ frame word that holds it after. A debug build asserts that in the allocation and
 its replay (`metadata::verify_allocation`), which also refuses a tagging whose
 source does not hold the shadow or that keeps its word nowhere, a mark over a
 shadow, and an exit that would box a value a register described by its frame
-word holds the shadow of; and a debug build's divorce refuses to copy a mark
-into a frame object.
+word holds the shadow of; and a debug build's divorce refuses to keep a mark.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
@@ -3500,10 +3551,13 @@ Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 
 r[vm.machine.outer-local-at-its-frame]
 Machine code reads and writes an outer local where the interpreter's
-walk finds it: in a married frame the register on the activation stack,
-a store needing no barrier; in a divorced frame the frame object's field
-for that register, a store through the write barrier; in a suspended
-frame its frame object.
+walk finds it, by the frame object's married word alone: of 0 or more, the
+register on the activation stack, its number of words below the position
+the word names, no word of that frame read and a store needing no barrier;
+negative, wherever the row it names has the register, through one leaf; an
+object, the register array's element, and otherwise the frame object's own
+field, a store into either through the write barrier of the object stored
+into.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -4003,7 +4057,7 @@ rules whose breach it finds.
 | COLLECT | stress | Runs a full collection -- marking, weak settling, id reclaim, compaction, site-range slide -- at the safepoints its schedule picks, so a root, id or base a collection misses is lost, minted again or left stale under a pinned outcome. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.mark-bit-clear-outside-collection`, `vm.heap.forwarding-table-exact`, `vm.heap.resolved-future-replaced-in-fields`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.weak-settled-before-compaction`, `vm.heap.symbol-canonical`, `vm.heap.reified-mixin-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.marriage`, `vm.compiler.code-id-cache-current`, `vm.compiler.patch-kept-with-its-body`, `vm.dispatch.freed-ids-scrubbed`, `vm.dispatch.application-cache-key`, `vm.dispatch.family-range-own`, `vm.dispatch.slide-rewrites-every-base`, `vm.machine.back-into-optimized-code`, `vm.machine.code-ids-kept-with-code`, `vm.machine.budget-words-name-own-row`, `vm.machine.cell-addresses-fixed`, `vm.machine.class-words-rewritten`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.moved-base-rewrites-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.application-id-table`, `vm.machine.bounds-lowered-before-decommit` |
 | SCAVENGE | stress | Verifies the remembered set against every old object, then scavenges, at the safepoints its schedule picks, so a store that bypassed the barrier is reported and a young object reached only through it is lost. | `vm.heap.collection-only-at-safepoint`, `vm.heap.roots-complete`, `vm.heap.format-decides-pointer-words`, `vm.heap.resolved-future-judged-by-value`, `vm.heap.barrier`, `vm.heap.frame-copies-remembered`, `vm.heap.old-allocations-born-remembered`, `vm.heap.remembered-set-exact`, `vm.heap.no-forwarder-reached`, `vm.heap.bulk-forward-atomic`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.heap.symbol-canonical`, `vm.heap.identity-hash-moves-with-object`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.stored-only-when-current`, `vm.activation.frame-words-tagged`, `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.machine.baseline-frame-current`, `vm.machine.class-words-rewritten`, `vm.machine.outer-local-at-its-frame`, `vm.machine.allocation-as-interpreter` |
 | WIDE | stress | Builds every instruction in its wide form, so the whole suite runs the wide arm, the four wide send forms and the reach derived for them. | `vm.activation.outer-reach` |
-| SUSPEND | stress | Suspends every activation of the run into its frame object at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
+| SUSPEND | stress | Suspends every activation of the run at the safepoints its schedule picks and resumes the top one, so every program runs on from suspended frames as a deoptimized one will. | `vm.heap.roots-complete`, `vm.heap.id-reclaimed-only-when-unnamed`, `vm.heap.frame-copies-remembered`, `vm.activation.depth-count-exact`, `vm.activation.no-suspension-outlives-run`, `vm.activation.marriage`, `vm.activation.frame-object-full-register-file`, `vm.activation.suspension-copies-registers`, `vm.activation.resume-derives-state`, `vm.activation.sender-walks-reach-suspended`, `vm.activation.program-counter-before-observation`, `vm.machine.back-into-optimized-code` |
 | JIT | stress | Compiles every body at its first entry and enters its machine code at every push, even code that exits at once, so the entry, the stubs, the exit and the resumption run under every golden. | `vm.dispatch.key-covers-every-dependency`, `vm.dispatch.unguarded-sends-receiver-independent`, `vm.dispatch.exception-reports-change-nothing`, `vm.machine.observers-after-exit`, `vm.machine.call-writes-receiver-and-class`, `vm.machine.fallback-closure-as-interpreter`, `vm.machine.depth-count-agrees`, `vm.machine.on-stack-replacement-at-loops`, `vm.machine.decline-before-write`, `vm.machine.leaf-contract`, `vm.machine.own-slot-access-guarded`, `vm.machine.cells-follow-entries`, `vm.machine.stub-acts-as-interpreter`, `vm.machine.block-frame-room`, `vm.machine.outer-local-at-its-frame`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.application-id-table`, `vm.machine.row-stub-as-leaf` |
 | EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
 | ZONE | stress | Compacts the code zone at the safepoints its schedule picks, freeing every body no activation runs, so every program runs with its bodies freed, compiled again and moved. | `vm.machine.back-into-optimized-code`, `vm.machine.reify-only-in-twin`, `vm.machine.dispatching-rows`, `vm.machine.code-ids-kept-with-code`, `vm.machine.cells-follow-entries`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.zone-compacted-at-safepoint`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.frame-names-body-by-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.code-holds-no-handle` |

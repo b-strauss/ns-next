@@ -115,6 +115,9 @@ pub(crate) enum Leaf {
     /// Finds the compiled frames an exit leaves, innermost first, with
     /// their return addresses (`materialize::walk_exit`).
     WalkExit = 21,
+    /// Reads or stores a register of an activation that has its registers
+    /// off the stack and has not returned (`outer_local`).
+    OuterLocal = 22,
 }
 
 impl Leaf {
@@ -124,7 +127,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 22] = [
+    const ALL: [Leaf; 23] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -147,6 +150,7 @@ impl Leaf {
         Leaf::Budget,
         Leaf::EntryBudget,
         Leaf::WalkExit,
+        Leaf::OuterLocal,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -175,6 +179,7 @@ impl Leaf {
             Leaf::Budget => "budget",
             Leaf::EntryBudget => "entry-budget",
             Leaf::WalkExit => "walk-exit",
+            Leaf::OuterLocal => "outer-local",
         }
     }
 
@@ -195,7 +200,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::WalkExit as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::OuterLocal as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -215,7 +220,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -242,6 +247,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
         counted!(budget),
         counted!(entry_budget),
         counted!(walk_exit),
+        counted!(outer_local),
     ]
 }
 
@@ -255,7 +261,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 23] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -279,6 +285,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] 
         counting::<{ Leaf::Budget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::EntryBudget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::WalkExit as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::OuterLocal as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -336,6 +343,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         Leaf::MaterializeInnermost => (ProfileKind::MaterializeInnermost, None),
         Leaf::WalkExit => (ProfileKind::WalkExit, None),
         Leaf::OuterLocalSite => (ProfileKind::OuterLocalSite, None),
+        Leaf::OuterLocal => (ProfileKind::OuterLocal, None),
         Leaf::Cut => (ProfileKind::Cut, None),
         Leaf::CutFrame => (ProfileKind::CutFrame, None),
         Leaf::GrowStack => (ProfileKind::GrowStack, None),
@@ -1365,6 +1373,19 @@ fn outer_local_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [site_address, frame_word, code_address] = arguments;
     jit::closures::refill_outer_site(mutator, site_address, frame_word, code_address);
     DONE
+}
+
+/// The outer-local leaf, which a `LoadOuterLocal`'s or a
+/// `StoreOuterLocal`'s template calls when the married field of the frame
+/// object it reached, `arguments[0]`, names a row of the heap's side table:
+/// the activation has not returned, and its registers are off the stack. It
+/// reads the register `arguments[1]` names or stores the word `arguments[2]`
+/// in it, through the write barrier, and answers the word
+/// (`jit::closures::access_outer_local`). It reads and writes no
+/// activation, and cannot fail.
+fn outer_local(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    let [frame_word, accessed, value] = arguments;
+    jit::closures::access_outer_local(mutator, frame_word, accessed, value)
 }
 
 /// The exit stub's call for each compiled frame its walk found, outermost

@@ -420,7 +420,7 @@ HEADER_REGISTERS`. On the activation stack it is one window, the header's words
 where those numbers are, so every register is one addition from the frame's
 start, and a send's argument slots are its callee's arguments, the callee's
 header laid where they end ([execution.md](execution.md), "Overlapping
-register windows"); a frame object has a field for every number
+register windows"); off the stack an activation has a place for every number
 but the header's, its arguments and then its registers above the header
 (`Heap::frame_field_of_register`). The resolver's `Binding::Local` numbers the arguments and
 then the temporaries with no gap, so a temporary's register is its resolver
@@ -614,7 +614,7 @@ as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
 to every set `KeptSets::registers_at` answers, so the collector's pre-pass
 drops them, and a suspension's copy and the debugger's reads take nothing
 from them. A returned frame that keeps its registers keeps none of an inlined
-block's in its frame object, wherever it returned (`Heap::divorce`): every
+block's, wherever it returned (`Heap::keep_registers`): every
 block made inside one holds a copy or the evaluation's vector, so nothing
 reads them by reference once the frame returned, and the program counter a
 return leaves in the header may be the last send's. The optimizing tier's snapshot keeps the leftover

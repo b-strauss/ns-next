@@ -250,13 +250,17 @@ a frame object                 // heap/object.rs's frame_field; an object of the
     4 program counter  5 code id  6 kind (its wire tag)   // SmallIntegers; code id nil at top level
     7 the kind's operand       // the closure of a block frame, the class of a class-carrying kind
     8 uncontinuable            // true once its activation has returned
-    9 married                  // SmallInteger: >= 0 the stack frame's offset,
-                               // < 0 -(row + 1) of a suspended frame's
-                               // side-table row; nil once divorced
-    10.. the registers         // the arguments, then the registers above the
-                               // header: register r is field 10 + r below
-                               // argument_count, 10 + r - 14 above the header;
-                               // the header's fourteen numbers have none
+    9 married                  // where the registers are. SmallInteger: >= 0 the
+                               // position of register 0 in the low 32 bits,
+                               // < 0 -(row + 1) of the side-table row whose
+                               // Array has them; once returned that Array, true
+                               // for fields 10.. or nil for none
+    10.. the registers         // only of a frame made for an activation marked to
+                               // keep them, or decoded: the arguments, then the
+                               // registers above the header: register r is field
+                               // 10 + r below argument_count, 10 + r - 14 above
+                               // the header; the header's fourteen numbers have
+                               // none. A register Array has them from element 0
 
 pub struct ActivationReference {
     offset: u32,               // the position of the frame's header
@@ -286,8 +290,9 @@ pub struct ActivationReference {
   the flags word -- then the rest of its registers, innermost highest; a
   send's own callee lies on its sender's argument slots, which are its
   arguments, every other frame above its sender's whole window. An
-  `ActivationReference` is the word offset of its frame's header, and a
-  married frame object's married word holds the same offset.
+  `ActivationReference` is the word offset of its frame's header; a
+  running activation's frame object names the position of register 0 instead,
+  from which a block's access finds any register without reading the frame.
 - **The stack grows downwards, and a word is named by its position**
   (`r[vm.activation.offset-fixed]`), how many words lie between it and the
   stack's outermost end: position 0 lies eight zero words below the
@@ -328,8 +333,8 @@ pub struct ActivationReference {
   frame's words as it meets the frame, once it has dropped the registers
   the frame does not read before writing them (`Heap::trace_stack`;
   [memory.md](memory.md), "What the collector traces"). A married frame
-  object still skips its own registers, which are nil while the stack
-  holds the live ones. The flags word packs the kind's tag in bits 0-7,
+  object's own register fields, where it has any, are skipped: they are nil
+  while the stack holds the live ones. The flags word packs the kind's tag in bits 0-7,
   the argument count in bits 8-23 -- every argument is a register, so the
   register ceiling, `u16::MAX`, bounds it: `Interpreter::push` refuses a
   longer list of values with the too-large error the only body that
@@ -504,12 +509,13 @@ pub struct ActivationReference {
   debug-asserts that it leaves the stack as deep as it found it
   (`r[vm.activation.run-balanced]`), because a leaked frame is otherwise
   silent: a later activation would sit on top of a dead one's registers.
-- **A reified frame is a frame object**: ten fixed fields, the stack frame it
-  is married to among them, and its registers inline. Only the heap module
+- **A reified frame is a frame object**: ten fixed fields, one of them saying
+  where its registers are ([object-model.md](object-model.md), "The object
+  layout"). Only the heap module
   reads or writes its words; the image encoder and decoder go through
   `Heap::frame_record` and the decoder's in-place fills, which never touch the
   marriage, so nothing outside the heap module can read or forge it. While the
-  married field is set (`r[vm.activation.marriage]`), a register read or
+  activation runs (`r[vm.activation.marriage]`), a register read or
   write through the `FrameReference`
   (`Heap::frame_local`/`frame_set_local`) reaches the stack slot. That branch
   exists only on the path from a block to its method's variables —
@@ -524,11 +530,10 @@ pub struct ActivationReference {
 **Reify.** `Heap::reify(activation) -> FrameReference` is idempotent
 (`r[vm.activation.reify-once]`): the first call allocates the frame object —
 receiver, `kind` and its operand, `current_class`, `program_counter`, the code
-id, and `home` when the activation is a closure's, with a field for every
-register of the activation's window but the header's fourteen words -- its
-arguments, then its registers above the header
-(`Heap::frame_field_of_register`;
-`r[vm.activation.frame-object-full-register-file]`) -- all nil — marries it to
+id, and `home` when the activation is a closure's: ten fields, whatever the
+method (`r[vm.activation.frame-object-full-register-file]`), and only for an
+activation marked to keep its registers past its return a field for each of
+them too, all nil — marries it to
 the stack frame, and records it in the frame's `reified` word; every later
 call answers the same handle. Its callers are closure creation, the VM's
 `MakeClosure`, for the new closure's captured frame; the `currentActivation`
@@ -548,27 +553,32 @@ paths included (`vm::run`), and only the top frame can be popped. Popping
 hands back the frame's continuation (`Popped`), which the loop applies to the
 activation's value ("The VM" below). If the activation was reified, its frame
 object is **divorced** (`r[vm.activation.divorce-on-pop]`): its married field
-becomes `true` when the divorce kept the frame's registers (below) and nil
-when it did not (`Heap::frame_registers_kept`). Then the stack's top is set
+says where the divorce kept the frame's registers (below), and is nil
+when it kept none (`Heap::frame_registers_kept`). Then the stack's top is set
 back to the top the frame was pushed at, its caller's window end or past it,
 the caller's registers above its slots its own again ("Representation" above).
 
-**The registers are copied into the frame object's registers only when the
+**The registers are kept only when the
 frame asks for it** (`r[vm.activation.outer-reach]`), and then only those
-below its body's `local_count` -- the arguments, the copied values, the named
-temporaries and the indirection vector's register, all a block reaching the
-frame by reference can name -- every scratch register nil, since it may hold a
-word a callee left. The frame asks through the `retains_registers` flag of its
+the blocks of its body name by reference (`CompiledCode::named_by_blocks`),
+every other one the dead word (`Heap::keep_registers`): copied into the
+frame object's own fields where it was made with them, and otherwise into an
+`Array` made at the return, which the married field then names. Making it
+collects nothing, as no allocation does -- the pop's callers hold handles --
+and memory running out there ends the process as it does for every other
+allocation. The frame asks through the `retains_registers` flag of its
 header, which `Heap::retain_registers` sets and which `MakeClosure` sets when
 the block it creates can reach this frame by reference — `block.outer_reach >
 0` ("Converted representation"). Under the reference lowering that is every
-activation that creates a closure, so every frame is divorced with its
-registers as it always was; under the optimized lowering it is only an
-activation whose fallback path actually created a closure. A frame divorced
-without its registers keeps the nil it was allocated with in each, so a
-register read answers `nil`; the frame object never grows or shrinks
+activation that creates a closure that reaches it so; under the optimized lowering
+it is only an
+activation whose fallback path actually created a closure. `MakeClosure`
+marks before it reifies, so that the frame object such a block is the first
+to need has the fields. A register read of a frame divorced
+without its registers answers `nil`; no frame object ever grows or shrinks
 (`r[vm.activation.frame-object-full-register-file]`), and an image carries
-every register it has ([image-format.md](image-format.md), "Verification"). A
+a word for every register of its body ([image-format.md](image-format.md),
+"Verification"). A
 frame that was never reified leaves nothing behind, so storage for activations
 nothing captured is bounded by the deepest the program has been rather than by
 every activation it has ever made.
@@ -634,7 +644,8 @@ The registers — arguments first, then temporaries — are addressed as describ
 register file, since the code is read before the push — the initializer's
 included — and a live window never grows: a frame below the top could not
 grow anyway, since its window ends where the next one's begins. A frame
-object never grows either: it is allocated with its code's whole register
+object never grows either: it has the same ten fields whatever its code, and
+what holds registers off the stack is made for its code's whole register
 file ([object-model.md](object-model.md), "The object layout"). Adding a local slot to a
 running method — growing its register file, initializing the new registers to nil
 and remapping the `program_counter`, the edit-and-continue requirement — therefore means
@@ -703,39 +714,54 @@ serializes reified frames only, and is written when nothing is running
 ### Suspending and resuming
 
 An activation can leave the stack before it returns and come back to it
-later: it is *suspended* into its frame object and *resumed* from it. That is
+later: it is *suspended* -- its frame object keeps standing for it -- and
+*resumed*. That is
 the landing point of every later deoptimization (road step 7b, "JIT
-tiers"). A frame object is in one of three states
-(`r[vm.activation.marriage]`), told by its married word
+tiers"). Where its registers are, and so which state a frame object is in
+(`r[vm.activation.marriage]`), its married word tells
 (`frame_field::MARRIED`):
 
-- **married**: a `SmallInteger` of 0 or more, the word offset of the stack
-  frame it is married to; its own registers are nil, the live ones being the
-  stack's;
+- **married**: a `SmallInteger` of 0 or more, the position of its register 0
+  on the activation stack; the header lies past the body's arguments from
+  there (`Heap::married_offset`);
 - **suspended**: a negative `SmallInteger`, `-(row + 1)`, naming its row in
-  the heap's side table of suspensions (`Heap`'s `suspensions`); the frame
-  holds every register, its program counter and, in `sender`, the frame of
+  the heap's side table (`Heap`'s `suspensions`,
+  `StoredRegisters::Suspended`), whose `Array` has every register; the frame
+  holds its program counter and, in `sender`, the frame of
   the activation it returns to, or nil when it returns to the host;
-- **returned**: `uncontinuable` true, and `true` when the divorce kept the
-  registers below the body's `local_count` (`retains_registers`), nil when
-  it did not -- machine code's inline divorce, which takes only a frame
+- **running with registers apart** (`r[vm.activation.registers-apart]`): a
+  negative `SmallInteger` too, whose row is `StoredRegisters::Apart`: the
+  `Array` has the registers the activation's blocks name, and the row the
+  married word the object has when they lie on the stack. Nothing makes such
+  a row yet; it is for a frame of optimized code that stands through a
+  collection with a register its blocks name kept elsewhere than at its
+  position ("Standing optimized frames"), and every reader takes it
+  (`Heap::register_place`, `Heap::apart_local`), held to that by tests that
+  make one (`Heap::set_registers_apart`);
+- **returned**: `uncontinuable` true, and in the married word the `Array`
+  the divorce kept registers in, `true` when it kept them in the object's own
+  fields (`retains_registers`), nil when
+  it kept none -- machine code's inline divorce, which takes only a frame
   that keeps none, writes nil, and a decoded frame has nil too. The
   debugger asks it (`Heap::frame_registers_kept`) before it reads a
   returned frame's register for a block, so that a register the divorce
   dropped shows as not available rather than as nil.
 
-A married or a suspended frame is running (`Heap::frame_is_running`); only a
-married one has a stack frame (`Heap::frame_activation`), so every reader
+A married or a suspended frame is running (`Heap::frame_is_running`); only one
+whose activation is on the stack, its registers apart or not, has a stack
+frame (`Heap::frame_activation`), so every reader
 that asks for the stack frame answers none for a suspended frame, and none
 mistakes it for a live one.
 
 **Suspending** (`Heap::suspend_activations(floor)`;
 `r[vm.activation.suspension-copies-registers]`) reifies every frame at
 or above `floor` first, so that each sender is a frame by the time the
-activation above it is suspended, then works from the top down. It copies
-every register into the frame, whatever `retains_registers` says, since the
-frame is now their only copy -- a sender's only below the header of the
-callee that lay on its slots, the rest nil, so that no frame holds a word of
+activation above it is suspended, and writes what one of them has apart back
+into its frame (`Heap::rejoin_registers`), then works from the top down. It
+copies
+every register into an `Array` of its own, whatever `retains_registers` says,
+since that is now their only copy -- a sender's only below the header of the
+callee that lay on its slots, the rest nil, so that no `Array` holds a word of
 another's header, and none the frame needs no more, by the question the
 collector's pre-pass asks at the program counter the frame stores
 ([memory.md](memory.md), "What the collector traces") -- writes the program
@@ -746,16 +772,19 @@ writes its arguments (§3.6), so the sender's copy holds them as the
 callee's does. The row holds what a frame object cannot -- the
 activation's `Continuation`,
 whether it counts against the depth limit, the level it was entered at and
-`retains_registers` -- and the frame itself, which makes the table a root
+`retains_registers` -- and the `Array` and the frame itself, which makes the
+table a root
 ([memory.md](memory.md), "What the collector traces"); a frame object grows
 by nothing for being suspended. An old frame that a suspension makes name a
-young value is remembered, as any old holder is, since the stack's roots no
-longer cover its registers ([memory.md](memory.md), "Frames, the activation
-stack and the marriage").
+young sender is remembered, as any old holder is, and the `Array`, just made,
+needs no barrier ([memory.md](memory.md), "Frames, the activation
+stack and the marriage"). A suspension takes time and memory in the windows
+it takes off the stack.
 
 **Resuming is lazy.** `Heap::resume_activation` pushes one suspended
-activation back -- its registers copied back from the frame, which is
-married to it again, its row freed -- and nothing else. When its frame
+activation back -- its registers copied back from the `Array`, which nothing
+names from then on, its frame married to it again, its row freed -- and
+nothing else. When its frame
 names a sender, its continuation is wrapped in
 `Continuation::ReturnToSuspended`, which holds that sender and the
 activation's own continuation. When such a frame is popped -- by a return,
@@ -11311,12 +11340,10 @@ of it is live, and only the top entry's register window can grow in place. The
 answer is that editing a method takes its affected activations off the stack
 first — reified and divorced while still running, the operation Cog's
 `divorceAllFrames` performs on every stack page before a snapshot. A frame
-object never grows; the activation will be divorced into a newly allocated,
-larger frame object and the VM will rewrite every reference to the old one by
-a walk of every root the collector traces (`trace.rs`) and every heap object,
-the new frame allocated old and born remembered
+object never grows and need not: the activation's registers will be put into
+an `Array` of the new method's size, the frame object staying the same one
 ([object-model.md](object-model.md), "The object layout"). Continuing
-the activation from its new frame is a resume from a suspended frame
+the activation from there is a resume from a suspended frame
 ("Suspending and resuming" above), which exists; continuing a decoded frame
 does not, since an image carries nothing of the side table
 ([image-format.md](image-format.md), "Suspend and resume"). The
@@ -11341,7 +11368,7 @@ keeps the by-reference model, as the oracle the conversion is checked against.
 Before this, the activation stack paid for the by-reference model with an
 unconditional divorce: a reified frame copied all its registers into the arena
 when its activation returned, because a surviving block might still read them.
-Whether a returning activation copies its registers out is now decided per
+Whether a returning activation keeps its registers is now decided per
 activation, from the block's own `outer_reach` ("Converted representation"
 below). Conversion did not remove reification — a block with `^` still needs its home
 activation, and so do the debugger and the activation mirrors — which is why it
@@ -11396,9 +11423,8 @@ created without it, including every closure in an image serialized from a run
 without it, could never be given it back.
 
 What a returned converted frame keeps is its receiver, its program counter, its
-`home` and its `uncontinuable` flag, but none of its registers' values -- they
-stay the nil the frame object was allocated with: a variable nothing
-captured is unreachable once its activation returns, and a captured one lives
+`home` and its `uncontinuable` flag, but none of its registers: a variable
+nothing captured is unreachable once its activation returns, and a captured one lives
 in a closure or a vector. So what a surviving block retains is what it captured
 plus that frame object, not the values of the frame's registers. An activation that created a
 fallback closure is the exception and keeps them, which is exactly what
@@ -11911,8 +11937,8 @@ A vector's size and kind are run-time values and are checked at run time
 `MakeClosure` copies, through `bytecode::disassemble`, which `inspect` uses
 too; `inspect`'s own structural walk reads a closure record's copied values
 from the same tags as the encoder and decoder. A
-returned converted frame is written with its whole register file, `nil`
-where nothing was copied, and `verify_graph` holds a frame record's register
+returned converted frame is written with a word for its whole register file,
+`nil` where nothing was kept, and `verify_graph` holds a frame record's register
 count to its body's (`r[image.verify.frames]`;
 [image-format.md](image-format.md), "Verification").
 
@@ -12606,7 +12632,7 @@ Four rules keep the path in registers, and a gate holds them.
   `vm::run_wide`, are `#[inline(never)]`, since inlined they cost
   `vm::run` its registers ("What contiguous arguments moved").
   The copy of the registers a returning frame retains for its blocks,
-  `Heap::copy_retained_registers`, is `#[inline(never)]` without
+  `Heap::keep_registers`, is `#[inline(never)]` without
   `#[cold]`: a method whose block assigns one of its variables comes
   there at each return, but every other return passes only the pop, whose
   code and stack frame the copy's lookup of what to keep would more than
@@ -12889,8 +12915,9 @@ callee                      | r0 .. r(argc-1)       | header (14) | r(argc+14) .
   analysis moved"). A debug build writes a poison word no value can be into
   both, and refuses an instruction's read of it ("Representation" above).
   Suspending a sender copies its registers below its callee's header only and
-  leaves the rest nil, so a frame object holds no stale header word, and takes
-  no register the trace would drop. A frame object and an image record hold the
+  leaves the rest nil, so the `Array` holds no stale header word, and takes
+  no register the trace would drop. A register `Array`, a frame object with
+  registers and an image record hold the
   registers without the header's numbers: register `r` is field `r` below the
   argument count and field `r - 14` above the header, and a number the header
   takes has no field (`Heap::frame_field_of_register`), so a frame of a body
@@ -13275,8 +13302,8 @@ sees.
   scope that would create a block, but does not count a fallback path
   (`Planner::creates_a_block`). A block that reads its home's registers by
   reference marks the home's frame to retain them, an eliminated one by a
-  store in the code (`Node::NoteRetained`), and the frame's divorce copies
-  them out.
+  store in the code (`Node::NoteRetained`), and the frame's divorce keeps
+  them.
 
 ### Safepoints and the depth limit
 
@@ -15492,7 +15519,7 @@ The rule is `r[vm.machine.reify-only-in-twin]`, the user's choice of
 2026-12-05. A frame that ran a `MakeClosure` is married to its frame
 object, which its blocks read and write the frame's registers through
 -- under the reference lowering by reference (`LoadOuterLocal`, `StoreOuterLocal`), a
-divorce copying them into the frame object for a block that outlives the
+divorce keeping them for a block that outlives the
 frame. Optimized code already keeps those registers current across
 every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
 lean copy lacks is the end: its return pops the frame without the
@@ -17110,7 +17137,8 @@ step is measured before the next.
    of frames takes (`heap/walk.rs`), and templates and leaves that take
    operands, wherever a value lies. And machine code is freed in two
    steps, unlinked at once and reclaimed once no frame stands in it ("The
-   code zone").
+   code zone"). And a frame object holds no registers, and every reader of
+   one takes a register that lies apart ("Suspending and resuming").
 6. Arguments in registers, then direct calls.
 7. Escaping blocks of inlined methods, then inlined `on:do:` and
    `ensure:`.
@@ -18242,7 +18270,7 @@ sends and the inline caches in machine code.
   machine code pushed and has not materialized as an activation: the
   divorce of a reified frame that retains its registers, or that a
   non-local return passes, writes the frame's header and views it as the
-  innermost while it copies the frame out
+  innermost while it copies the registers out
   (`materialize::divorce_machine_frame`).
   `Interpreter::stack_trace` after an error in a compiled callee answers
   the interpreter's own trace.
@@ -19922,8 +19950,9 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   not yet reified has its frame object bump-allocated and filled by
   machine code -- its receiver and current class from the frame, its
   home from the closure of a block's frame, its program counter as a
-  constant of the body, every register field nil -- and the header's
-  reified word written. Every closure keeps the frame that created it
+  constant of the body -- and the header's
+  reified word written. It has ten fields, and a nil field for each register
+  only where the block being made reads them by reference. Every closure keeps the frame that created it
   ("The closure keeps its defining activation"), so a frame is reified
   once per closure-creating activation, as often as closures are made;
   a leaf there would cost a call on that path. It does so only in the
@@ -20057,19 +20086,24 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   `interpreter::locals`'s `frame_at_depth` finds it (`jit::closures`'s
   `outer_local`). The template hops from the running closure's captured
   frame along each closure frame's closure's, staying, as the
-  interpreter's walk stays, at a frame that is no closure's. A married
-  frame object names its activation's header offset, and the register
-  lies on the activation stack, below the header by the argument count
-  its flags word holds, as `Heap::register_slot` finds it, wherever the
-  frame was laid, a stub's shifted block frame included; a store there
-  takes no barrier. A divorced one keeps the register in a field
+  interpreter's walk stays, at a frame that is no closure's. The frame
+  object's married word then decides alone, as `Heap::register_place` reads
+  it. Not negative, it names the position of register 0 on the activation
+  stack, and the register lies its number of words below it, wherever the
+  frame was laid, a stub's shifted block frame included: two loads, the
+  married word and the stack's origin, and none of the frame's header; a
+  store there
+  takes no barrier. Negative, it names a row of the side table, and one leaf
+  reads or writes the register (`Leaf::OuterLocal`), whatever the row is.
+  Otherwise the activation has returned, and the register lies in the `Array`
+  the word names or in the frame object's own fields, at the place
   `Heap::frame_field_of_register` names from its body's argument count,
-  which no word of the frame object holds: the instruction has a site
+  which no word of either holds: the instruction has a site
   of three data words, as a `MakeClosure` has, recording that count
   beside the code id it was read for and the code table's epoch, which
   the template compares with the frame's code id and the heap's epoch,
   calling a leaf that fills it afresh where either differs. A store
-  there goes through the inline barrier. Cog needs neither: its closures
+  there goes through the inline barrier of the object stored into. Cog needs neither: its closures
   reach their method's variables only through copied values and
   indirection vectors, which the optimized lowering adopted, so only
   its fallback blocks of an inlined conditional and the reference

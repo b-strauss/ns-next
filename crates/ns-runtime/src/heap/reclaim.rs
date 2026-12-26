@@ -257,9 +257,7 @@ impl Heap<'_> {
         }
         roots.entered_levels.extend(
             self.suspensions
-                .rows
-                .iter()
-                .flatten()
+                .suspended()
                 .map(|suspension| suspension.entered_level),
         );
     }

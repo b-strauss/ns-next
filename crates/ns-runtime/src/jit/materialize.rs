@@ -1012,10 +1012,11 @@ pub(crate) fn make_blocks(mutator: &mut Mutator<'_>, blocks: &[UnmadeBlock], bel
         let Some(code) = mutator.heap.code(block.code_id) else {
             unreachable!("internal: a copy keeps the bodies of its blocks named");
         };
-        let captured_frame = mutator.heap.reify(home);
+        // Marked before reifying, as the interpreter's `MakeClosure` does.
         if code.outer_reach > 0 {
             mutator.heap.retain_registers_for(home, &code);
         }
+        let captured_frame = mutator.heap.reify(home);
         let feedback_base = mutator.heap.activation_feedback_base(home);
         let closure = mutator.new_closure(NewClosure {
             code,

@@ -1229,7 +1229,8 @@ name, the body's own coming first -- each read where it lives:
   activation runs, is
   suspended, or returned keeping its registers
   (`Heap::frame_registers_kept`: a divorce of a frame marked by
-  `retain_registers` leaves `true` in its married word) -- or when the
+  `retain_registers` leaves `true`, or the `Array` they are in, in its
+  married word) -- or when the
   closure that hopped to it reads its creator by reference, whose creation
   marked it, which covers a frame an image decoded; otherwise the variable
   lives nowhere any more and has no value, shown as not available
@@ -2537,9 +2538,9 @@ an optional collector, and without one emit exactly the code they emitted
 before (`compiling_without_a_collector_emits_the_same_code` and its
 reference twin): every golden's outcome, the shipped code's fingerprint
 and `tests/fixtures/golden-image.bin` are unchanged, and compiling
-outside a debugger's stop collects nothing. The divorce that copies a
-frame's registers into its frame object, already the cold divorce,
-writes `true` rather than nil into the married word; machine code's
+outside a debugger's stop collects nothing. The divorce that keeps a
+frame's registers, the cold divorce,
+says in the married word where, and leaves nil for none; machine code's
 inline divorce, which takes only a frame that keeps none, is unchanged.
 Everything else stage 2 adds runs only at a stop.
 
@@ -5155,7 +5156,9 @@ through its class word -- an instance names its class, which
 `Ephemeron`'s key, which keep nothing alive; an `Ephemeron`'s value
 counts, held while its key lives. A closure refers to what it copied
 and to the frame it captured, and a suspended or returned frame object
-to its receiver, its sender and home, and to what its registers hold. A
+to its receiver, its sender and home, and to what its registers hold,
+wherever they lie: the `Array` that has them is an object to nobody
+(`r[vm.activation.register-array-unreachable]`), neither counted nor listed. A
 frame object married to a running frame of the stack is that frame's
 variables, never an object of its own; one married to an activation
 below the run, which the stack does not show, is an object whose live

@@ -437,9 +437,9 @@ fn own_slot_words(
 /// a frame since returned and pushed again is refused; and the reified
 /// word nil, which a release build's lean frame leaves as the stack held
 /// it, so that a transfer can hold the frame to being unreified
-/// (`closures::transfer_to_twin`); and the register count, by which a
-/// block's access to a variable of the frame checks the variable's register
-/// (`closures::check_married_window`).
+/// (`closures::transfer_to_twin`); and the register count, by which every
+/// access to the frame from Rust checks its register
+/// (`Heap::register_slot`).
 #[cfg(debug_assertions)]
 fn debug_frame_words(body: &mut BodyAssembler, facts: &BodyFacts) {
     let macro_assembler = &mut body.macro_assembler;

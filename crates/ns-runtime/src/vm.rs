@@ -2756,13 +2756,14 @@ fn make_closure_into(
     mutator
         .heap
         .activation_set_program_counter(activation, program_counter);
-    let captured_frame = mutator.heap.reify(activation);
     // A closure that reads this activation's registers by reference -- the
     // reference lowering's, and an optimized fallback closure -- is what
-    // makes them outlive it (`CompiledCode::retains_for`).
+    // makes them outlive it (`CompiledCode::retains_for`). Marked before
+    // reifying, so that the frame object has room for them (`Heap::reify`).
     if block.outer_reach > 0 {
         mutator.heap.retain_registers_for(activation, block);
     }
+    let captured_frame = mutator.heap.reify(activation);
     let value = Value::object(mutator.new_closure_from_registers(
         block,
         captured_frame,

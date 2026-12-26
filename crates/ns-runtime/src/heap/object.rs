@@ -168,11 +168,13 @@ pub(in crate::heap) fn pointer_ranges_of(format: Format, block: &[u64]) -> Point
         | Format::IndexablePointers
         | Format::WeakPointers
         | Format::Ephemeron => Shape::Fields(clamped(FIELDS, length)),
-        // A married frame's registers are its stack frame's, traced with
-        // the stack; its own stay nil until the divorce copies them in, so
-        // they are skipped rather than walked for nothing. A suspended
-        // frame's are the only copy of its values, and a returned one's
-        // all it kept, so both are traced.
+        // The registers of an activation on the stack are traced with the
+        // stack; the register fields its object may have stay nil until
+        // the divorce copies the registers in, so they are skipped rather
+        // than walked for nothing. The married word itself is a pointer
+        // once it names the `Array` a returned activation keeps its
+        // registers in; the `Array` a row of the side table holds is
+        // traced with the row.
         Format::Frame => {
             let married = block
                 .get(FIELDS + frame_field::MARRIED)
@@ -757,9 +759,11 @@ pub(in crate::heap) mod closure_field {
     pub(in crate::heap) const COUNT: usize = 3;
 }
 
-/// The fixed fields of a frame object, the words before its registers
-/// (`docs/design/object-model.md`): each a stored `Word`, written through
-/// `Heap::store` and read through `Heap::load` like an instance's.
+/// The fixed fields of a frame object (`docs/design/object-model.md`): each
+/// a stored `Word`, written through `Heap::store` and read through
+/// `Heap::load` like an instance's. They are all a frame object has, but
+/// for one made for an activation that keeps its registers past its
+/// return, and one an image's record filled, whose registers follow them.
 pub(in crate::heap) mod frame_field {
     /// The frame object of the activation this one returns to, or nil: a
     /// live activation's sender is the stack frame below it, and a returned
@@ -783,18 +787,25 @@ pub(in crate::heap) mod frame_field {
     pub(in crate::heap) const KIND_OPERAND: usize = 7;
     /// `true` once the activation has returned.
     pub(in crate::heap) const UNCONTINUABLE: usize = 8;
-    /// The frame's state: a `SmallInteger` ≥ 0, the stack offset of
-    /// the activation the frame is married to, while it runs; a
-    /// `SmallInteger` < 0, `-(row + 1)`, naming its row in the heap's side
-    /// table of suspensions, while its activation is suspended into it
-    /// (`Heap::suspend_activations`); once it has returned, `true` when
-    /// the divorce kept its registers (`Heap::frame_registers_kept`) and
-    /// nil otherwise, which is also a decoded frame's.
+    /// Where the activation's registers are, which is also what state it
+    /// is in (`heap::Married` reads it): a `SmallInteger` ≥ 0 while it
+    /// runs and they lie on the stack, the position of its register 0 in
+    /// the low 32 bits and above them how far that lies past the physical
+    /// frame's own register 0, 0 for the frame's own body; a
+    /// `SmallInteger` < 0, `-(row + 1)`, naming a row of the heap's side
+    /// table (`heap::StoredRegisters`), whose `Array` holds them, while the
+    /// activation is suspended (`Heap::suspend_activations`) or runs with
+    /// them apart; once it has returned, the `Array` its divorce kept them
+    /// in, `true` when it kept them in this object's own register fields,
+    /// and nil when it kept none (`Heap::frame_registers_kept`), which is
+    /// also a decoded frame's.
     pub(in crate::heap) const MARRIED: usize = 9;
-    /// How many fixed fields there are: register field `index` is word
-    /// `COUNT + index`, the arguments first and then the registers above
-    /// the header, which register each holds being
-    /// `Heap::frame_field_of_register`'s.
+    /// How many fixed fields there are. Where an object has register
+    /// fields, field `index` of them is word `COUNT + index`, the
+    /// arguments first and then the registers above the header, which
+    /// register each holds being `Heap::frame_field_of_register`'s; an
+    /// `Array` of registers has them in the same order from its first
+    /// element on.
     pub(in crate::heap) const COUNT: usize = 10;
 }
 
@@ -932,12 +943,13 @@ mod tests {
         let mut expected = vec![CLASS];
         expected.extend(class_field::POINTERS.iter().map(|field| FIELDS + field));
         assert_eq!(covered(&class), expected);
-        // A frame's registers count only once it is no longer married.
+        // A frame's own register fields count only once it is no longer
+        // married: an ended or a decoded one's.
         let mut frame = block(Format::Frame, frame_field::COUNT + 2);
         assert_eq!(covered(&frame).len(), 1 + frame_field::COUNT + 2);
         frame[FIELDS + frame_field::MARRIED] = 0b1001; // a SmallInteger
         assert_eq!(covered(&frame).len(), 1 + frame_field::COUNT);
-        // A suspended frame's registers count: they are its only copy.
+        // A word naming a row skips nothing: the fields hold nil then.
         frame[FIELDS + frame_field::MARRIED] = (-1i64 << 3 | 0b001).cast_unsigned();
         assert_eq!(covered(&frame).len(), 1 + frame_field::COUNT + 2);
     }

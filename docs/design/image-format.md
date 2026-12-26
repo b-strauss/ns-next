@@ -1691,12 +1691,13 @@ cross, a jump into a loop past its head -- is refused
 bitsets, 2.02 MiB, of one body at a time, and 3.02 MiB in a debug build
 ([memory.md](memory.md), "The amplification bound of a rejected load").
 
-**A frame record's register file matches its body.** Every reified frame is
-allocated with its code's full register file but the header's numbers -- its
-arguments, then its registers above the header
-([object-model.md](object-model.md), "The object layout") -- and the encoder
-writes every register it has, `nil` where its activation copied none
-([execution.md](execution.md), "Lifecycle"), so `verify_graph` refuses a
+**A frame record's register file matches its body.** The encoder writes a word
+for every register of a frame's body but the header's numbers -- its
+arguments, then its registers above the header -- wherever the heap has them
+([object-model.md](object-model.md), "The object layout"), `nil` where its
+activation kept none ([execution.md](execution.md), "Lifecycle";
+`Heap::frame_record`), and the decoder fills them into fields of the frame
+object itself, so `verify_graph` refuses a
 frame record whose register count is anything but its body's
 `argument_count` plus its registers above the header
 (`r[image.verify.frames]`; `CompiledCode::frame_register_count`;
@@ -3283,7 +3284,7 @@ shipped world.
   free body tag, `OBJECT_FRAME` (10), and the frame table, its count and the
   activation record (9, retired, not reused) went (the record took 15 on
   2026-10-19, when it came to name its body, below); every frame is written
-  with its full register file, so its record's count is its size like any
+  with a word for each register of its body, so its record's count is its size like any
   other's. A placeholder sized from its own record's bytes makes each byte
   count once, so the bound of a rejected load is the largest of the per-record
   and per-value ratios rather than their sum; the wire stays id-based and

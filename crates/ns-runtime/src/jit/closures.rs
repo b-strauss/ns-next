@@ -29,9 +29,10 @@
 //!
 //! `LoadOuterLocal` and `StoreOuterLocal` are here too (`outer_local`):
 //! the registers a block reaches by reference in the frames its closures
-//! captured, on the activation stack while a frame is married and in its
-//! frame object once divorced, the argument count that places a divorced
-//! frame's register read from an outer-local site kept as a closure site
+//! captured, wherever the frame object's married word says they are: on
+//! the activation stack, in what the leaf reads, or, once the activation
+//! has returned, in an `Array` or the frame object, the argument count that
+//! places one there read from an outer-local site kept as a closure site
 //! is.
 //!
 //! So are the futures of a simultaneous slot clause (`make_future`,
@@ -163,10 +164,12 @@ pub(super) struct MadeClosure<'block> {
 /// reified unless its reified word names a frame object already: a frame
 /// object bump-allocated -- or placed by the allocation leaf past the
 /// bump's limit -- and filled as `Heap::reify` fills it, from the frame's
-/// header and the body's constants, its code id from the site, every
-/// register nil, then the reified word; `retains_registers` set when the
+/// header and the body's constants, its code id from the site, then the
+/// reified word; `retains_registers` set when the
 /// block reads its creator's registers by reference (`retains`, its
-/// `CompiledCode::retains_for`); then the closure,
+/// `CompiledCode::retains_for`), and the frame object then made with a
+/// field for every register, each nil, as `Heap::reify` makes a marked
+/// activation's; then the closure,
 /// allocated the same way, of the block's code id, the frame object, the
 /// body's feedback base, the copied values and, for a fallback closure's
 /// body, the variables frame (`load_variables_frame`), and its word into
@@ -195,7 +198,7 @@ pub(super) fn make_closure(
     }
     store_program_counter(body);
     check_site(body, site, &registers);
-    reify_frame(body, site, &registers);
+    reify_frame(body, site, retains, &registers);
     if retains {
         retain_registers(body, &registers);
     }
@@ -363,12 +366,21 @@ fn check_site(body: &mut BodyAssembler, site: usize, registers: &ClosureRegister
 }
 
 /// `Heap::reify` for the frame unless its reified word names a frame
-/// object already.
-fn reify_frame(body: &mut BodyAssembler, site: usize, registers: &ClosureRegisters) {
+/// object already. The object has a field for each register only where the
+/// block it is made for keeps them past the frame's return (`retains`), so
+/// that the return copies them in place; an object made before such a block
+/// has none, and the return makes an `Array` for them
+/// (`Heap::keep_registers`).
+fn reify_frame(body: &mut BodyAssembler, site: usize, retains: bool, registers: &ClosureRegisters) {
     let layout = Heap::machine_layout();
     let divorce = Heap::machine_divorce(body.argument_count);
     let frame = body.macro_assembler.roles().frame;
-    let word_count = 1 + layout.frame_fixed_fields + body.frame_register_count;
+    let frame_register_count = if retains {
+        body.frame_register_count
+    } else {
+        0
+    };
+    let word_count = 1 + layout.frame_fixed_fields + frame_register_count;
     let ClosureRegisters {
         object,
         header,
@@ -399,9 +411,10 @@ fn reify_frame(body: &mut BodyAssembler, site: usize, registers: &ClosureRegiste
     );
     macro_assembler.assembler().bind(placed);
     fill_frame_fields(body, site, registers);
-    let frame_register_count = body.frame_register_count;
     let macro_assembler = &mut body.macro_assembler;
-    macro_assembler.nil_fill(object, layout.frame_fixed_fields, frame_register_count);
+    if frame_register_count > 0 {
+        macro_assembler.nil_fill(object, layout.frame_fixed_fields, frame_register_count);
+    }
     macro_assembler.assembler().store(
         Width::Word64,
         frame_slot(frame, divorce.reified_register),
@@ -430,7 +443,7 @@ fn reify_frame(body: &mut BodyAssembler, site: usize, registers: &ClosureRegiste
 /// method's, a factory's and a superclass clause's constants, an
 /// initializer's from its flags word, a factory's, an initializer's and a
 /// clause's operand the current class, a block's the header's operand;
-/// continuable; married to the frame's own offset.
+/// continuable; married to the frame's own position.
 fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureRegisters) {
     let layout = Heap::machine_layout();
     let kinds = Heap::machine_frame_kinds();
@@ -538,15 +551,15 @@ fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureR
         field(layout.frame_uncontinuable_displacement),
         kinds.false_word,
     );
-    // Married: the `SmallInteger` of the header's position on the
-    // activation stack, the frame's register 0's, which lies that many
-    // words below the stack's origin, plus its arguments.
+    // Married: the `SmallInteger` of register 0's position on the
+    // activation stack, which lies that many words below the stack's origin,
+    // and of distance 0, since the frame object is the physical frame's own
+    // body's.
     let stack_origin = macro_assembler.block_word(BlockWord::StackOrigin);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, value, stack_origin);
     assembler.subtract(value, frame);
     assembler.shift_right_logical(value, WORD_SHIFT);
-    assembler.add_immediate(value, i32::from(argument_count));
     assembler.shift_left(value, layout.tag_bits);
     assembler.or_immediate(value, layout.small_integer_tag);
     assembler.store(
@@ -555,6 +568,10 @@ fn fill_frame_fields(body: &mut BodyAssembler, site: usize, registers: &ClosureR
         value,
     );
 }
+
+/// How many bits of a standing frame object's married number hold the
+/// position of its register 0.
+const POSITION_BITS: u8 = 32;
 
 /// How far a byte count is shifted to be a word count.
 const WORD_SHIFT: u8 = 3;
@@ -1112,6 +1129,41 @@ pub(crate) fn refill_outer_site(
         .write_body_words(code_address, site_address, &words);
 }
 
+/// The bit of `Leaf::OuterLocal`'s second argument, past the register's
+/// number, that says the register is stored rather than read.
+const OUTER_LOCAL_STORED: u64 = 1 << 16;
+
+/// `Leaf::OuterLocal`: reads the register whose number is the low half of
+/// `accessed` of the frame object `frame_word` names, whose activation has
+/// its registers off the stack, or stores the word `value` in it where
+/// `accessed` has `OUTER_LOCAL_STORED`: `Heap::frame_local` and
+/// `Heap::frame_set_local`. Answers the word read, or the one stored.
+pub(crate) fn access_outer_local(
+    mutator: &mut Mutator<'_>,
+    frame_word: u64,
+    accessed: u64,
+    value: u64,
+) -> u64 {
+    let Some(frame) = mutator
+        .heap
+        .machine_value(frame_word)
+        .as_object()
+        .and_then(|object| mutator.heap.object_frame(object))
+    else {
+        unreachable!("internal: the outer-local template hands its leaf a frame object");
+    };
+    let Ok(register) = u16::try_from(accessed & !OUTER_LOCAL_STORED) else {
+        unreachable!("internal: a register's number is a u16");
+    };
+    if accessed & OUTER_LOCAL_STORED == 0 {
+        let read = mutator.heap.frame_local(frame, register);
+        return mutator.heap.machine_word_of(read);
+    }
+    let stored = mutator.heap.machine_value(value);
+    mutator.heap.frame_set_local(frame, register, stored);
+    value
+}
+
 /// What an outer-local instruction does with the register it reaches.
 #[derive(Clone, Copy)]
 pub(super) enum OuterAccess {
@@ -1128,7 +1180,8 @@ struct OuterRegisters {
     frame: Register,
     /// The value read or written.
     value: Register,
-    /// The frame object's address, then a married frame's register 0's.
+    /// The address of the frame object, then of a standing frame's register
+    /// 0 or of the `Array` that has a returned one's registers.
     address: Register,
     spare: Register,
     other: Register,
@@ -1165,21 +1218,23 @@ impl OuterRegisters {
 /// (`r[bytecode.verify.outer-locals]`), so no hop has one to leave out of
 /// the count.
 ///
-/// At the frame object reached, a married frame -- its married field a
-/// `SmallInteger`, its activation's header offset -- has the register
-/// read or written on the activation stack, below the header by the
-/// argument count its flags word holds, exactly as `Heap::register_slot`
-/// finds it, wherever the activation was laid; a store there takes no
-/// barrier, since the stack is no object. A divorced one -- returned, or
-/// suspended into its frame object -- has the register in its frame
-/// object's register field, which `Heap::frame_field_of_register` names
-/// from the frame's argument count: its body's, which the instruction's
-/// site records beside the code id it read it for and the code table's
-/// epoch (`refill_outer_site`), bounded by the frame's registers as
-/// `Heap::frame_argument_count` bounds it. A store there goes through the
-/// barrier, since the frame object may be old and the value young; a
-/// register the frame object has no field for reads `nil` and is not
-/// written, as `frame_local` and `frame_set_local` treat it.
+/// At the frame object reached, the married field says where the register
+/// is, as `Heap::register_place` reads it. A `SmallInteger` that is not
+/// negative is the position of register 0 on the activation stack in its
+/// low 32 bits, and the register lies its number of words below it: no word
+/// of the frame itself is read, and a store takes no barrier, since the
+/// stack is no object. A negative one names a row of the heap's side table
+/// -- the activation is suspended, or runs with the register apart --, which
+/// `Leaf::OuterLocal` reads. Any other is a returned activation's: an
+/// `Array`, which has its registers from its first element on, or no object,
+/// the registers then being the frame object's own fields past the fixed
+/// ones, if it has any. Which of them has the register
+/// `Heap::frame_field_of_register` names from the frame's argument count:
+/// its body's, which the instruction's site records beside the code id it
+/// read it for and the code table's epoch (`refill_outer_site`). A store
+/// there goes through the barrier of the object stored into, which may be
+/// old and the value young; a register there is no field for reads `nil`
+/// and is not written, as `frame_local` and `frame_set_local` treat it.
 ///
 /// A site that does not match is filled by `Leaf::OuterLocalSite` out of
 /// line, before anything is written, and the template starts over.
@@ -1223,7 +1278,9 @@ pub(super) fn outer_local(
         ..
     } = registers;
     let assembler = macro_assembler.assembler();
-    let (start, own, found, divorced, done) = (
+    let (start, own, found, stored, answered, divorced, done) = (
+        assembler.label(),
+        assembler.label(),
         assembler.label(),
         assembler.label(),
         assembler.label(),
@@ -1251,7 +1308,7 @@ pub(super) fn outer_local(
     if depth > 1 {
         further_hops(macro_assembler, depth - 1, registers, found);
     }
-    // Married or divorced.
+    // Standing, stored off the stack, or returned.
     let assembler = macro_assembler.assembler();
     assembler.bind(found);
     assembler.move_register(address, frame);
@@ -1264,19 +1321,43 @@ pub(super) fn outer_local(
             displacement: layout.frame_married_displacement,
         },
     );
-    // Married only to a non-negative `SmallInteger`, as `married_offset`
-    // decides: a suspended frame's word is the negative one of its
-    // side-table row, and its registers lie in its frame object, as a
-    // divorced frame's do.
     assembler.move_register(spare, other);
     assembler.and_immediate(spare, layout.tag_mask);
     assembler.compare_immediate(spare, layout.small_integer_tag);
     assembler.jump_if(Condition::NotEqual, divorced);
     assembler.compare_immediate(other, 0);
-    assembler.jump_if(Condition::Less, divorced);
-    married_local(macro_assembler, index, access, registers, program_counter);
+    assembler.jump_if(Condition::Less, stored);
+    standing_local(macro_assembler, index, access, registers, program_counter);
     let assembler = macro_assembler.assembler();
     assembler.jump(done);
+    // The row's `Array`, the one way in machine code for a register stored
+    // off the stack of an activation that has not returned.
+    let (accessed, handed, rejoin) = match access {
+        OuterAccess::Load { destination } => {
+            let assembler = macro_assembler.assembler();
+            assembler.bind(answered);
+            macro_assembler.store_operand(destination, value);
+            macro_assembler.assembler().jump(done);
+            (u64::from(index), LeafArgument::Immediate(0), answered)
+        }
+        OuterAccess::Store { .. } => (
+            u64::from(index) | OUTER_LOCAL_STORED,
+            LeafArgument::Register(value),
+            done,
+        ),
+    };
+    macro_assembler.call_leaf_out_of_line(
+        stored,
+        Leaf::OuterLocal.index(),
+        [
+            LeafArgument::Register(frame),
+            LeafArgument::Immediate(accessed),
+            handed,
+        ],
+        value,
+        rejoin,
+    );
+    let assembler = macro_assembler.assembler();
     assembler.bind(divorced);
     divorced_local(
         macro_assembler,
@@ -1369,11 +1450,10 @@ fn further_hops(
     assembler.jump_if(Condition::NotEqual, hop);
 }
 
-/// Register `index` of the married frame whose married field's word
-/// `registers.other` holds, on the activation stack: the header at the
-/// field's position, that many words below the stack's origin, register 0
-/// the argument count its flags word holds before it, at a higher
-/// address (`Heap::register_slot`). A debug build refuses a
+/// Register `index` of the frame whose married field's word
+/// `registers.other` holds, on the activation stack: register 0 at the
+/// position in the low 32 bits of the field's number, that many words below
+/// the stack's origin. A debug build refuses a
 /// dead register's read by an exit before anything is written, so that
 /// the interpreter refuses it as its own read is refused.
 #[cfg_attr(
@@ -1383,7 +1463,7 @@ fn further_hops(
         reason = "only a debug build's dead-register check reads the program counter"
     )
 )]
-fn married_local(
+fn standing_local(
     macro_assembler: &mut MacroAssembler,
     index: u16,
     access: OuterAccess,
@@ -1391,7 +1471,6 @@ fn married_local(
     program_counter: u32,
 ) {
     let layout = Heap::machine_layout();
-    let (argument_count_shift, argument_count_mask) = Heap::machine_argument_count_field();
     let OuterRegisters {
         value,
         address,
@@ -1402,22 +1481,12 @@ fn married_local(
     let stack_origin = macro_assembler.block_word(BlockWord::StackOrigin);
     let assembler = macro_assembler.assembler();
     assembler.move_register(spare, married);
-    assembler.shift_right_logical(spare, layout.tag_bits);
+    // The distance above the position shifted out, and the tag below it.
+    assembler.shift_left(spare, POSITION_BITS - layout.tag_bits);
+    assembler.shift_right_logical(spare, POSITION_BITS);
     assembler.shift_left(spare, WORD_SHIFT);
     assembler.load(Width::Word64, address, stack_origin);
     assembler.subtract(address, spare);
-    assembler.load(
-        Width::Word64,
-        spare,
-        frame_slot(address, Heap::flags_register()),
-    );
-    assembler.shift_right_logical(spare, argument_count_shift);
-    assembler.and_immediate(spare, argument_count_mask);
-    #[cfg(debug_assertions)]
-    check_married_window(macro_assembler, index, registers, program_counter);
-    let assembler = macro_assembler.assembler();
-    assembler.shift_left(spare, WORD_SHIFT);
-    assembler.add(address, spare);
     let slot = frame_slot(address, index);
     match access {
         OuterAccess::Load { destination } => {
@@ -1436,57 +1505,11 @@ fn married_local(
     }
 }
 
-/// A debug build's check that register `index` lies in the married
-/// frame's window, as `Heap::register_slot`'s assertion checks it: an
-/// argument, or a register above the header below the window's end. Any
-/// other exits before anything is written, so that the interpreter's
-/// re-execution of the instruction makes its own assertion fail.
-/// `registers.address` holds the header's address and `registers.spare`
-/// the argument count, both kept; clobbers the flags, `registers.frame`
-/// and `registers.hops`, which the married access no longer reads.
-#[cfg(debug_assertions)]
-fn check_married_window(
-    macro_assembler: &mut MacroAssembler,
-    index: u16,
-    registers: OuterRegisters,
-    program_counter: u32,
-) {
-    let layout = Heap::machine_layout();
-    let header_registers = i32::from(crate::bytecode::HEADER_REGISTERS);
-    let OuterRegisters {
-        frame: above,
-        address,
-        spare: argument_count,
-        hops: window,
-        ..
-    } = registers;
-    let assembler = macro_assembler.assembler();
-    let (inside, outside) = (assembler.label(), assembler.label());
-    assembler.compare_immediate(argument_count, i32::from(index));
-    assembler.jump_if(Condition::Above, inside);
-    // How far above register 0's number past the arguments `index` lies.
-    assembler.move_immediate(above, u64::from(index));
-    assembler.subtract(above, argument_count);
-    assembler.compare_immediate(above, header_registers);
-    assembler.jump_if(Condition::Below, outside);
-    assembler.load(
-        Width::Word64,
-        window,
-        frame_slot(address, Heap::register_count_register()),
-    );
-    assembler.shift_right_logical(window, layout.tag_bits);
-    assembler.add_immediate(window, header_registers);
-    assembler.compare(above, window);
-    assembler.jump_if(Condition::AboveOrEqual, outside);
-    assembler.bind(inside);
-    macro_assembler.exit_at(outside, ExitKind::Reexecute, program_counter);
-}
-
-/// Register `index` of the divorced frame object `registers.frame`
-/// names, its address in `registers.address`: the field
-/// `Heap::frame_field_of_register` names from the argument count the
-/// site records for the frame's code id, bounded by the frame's
-/// registers -- or none, which reads `nil` and writes nothing. A site
+/// Register `index` of the returned activation whose frame object
+/// `registers.frame` names, its address in `registers.address`: in the
+/// `Array` its married field names, or in the object's own register fields
+/// (`stored_local`), the argument count there the one the
+/// site records for the frame's code id. A site
 /// that does not match calls its leaf out of line and starts over at
 /// `start`; the access ends with a jump to `done`.
 fn divorced_local(
@@ -1508,12 +1531,7 @@ fn divorced_local(
         ..
     } = registers;
     let assembler = macro_assembler.assembler();
-    let (refill, argument, none, bounded) = (
-        assembler.label(),
-        assembler.label(),
-        assembler.label(),
-        assembler.label(),
-    );
+    let (refill, in_object) = (assembler.label(), assembler.label());
     // The site's check: the frame's code id, then the epoch.
     assembler.load(
         Width::Word64,
@@ -1536,42 +1554,32 @@ fn divorced_local(
     macro_assembler
         .assembler()
         .jump_if(Condition::NotEqual, refill);
-    // The argument count, bounded by the registers: `spare`, beside the
-    // registers' count in `other`.
     macro_assembler.load_body_word(spare, site + OUTER_SITE_ARGUMENTS);
-    macro_assembler.load_word_count(frame, other);
-    let fixed_words = i32::try_from(1 + layout.frame_fixed_fields)
-        .expect("internal: a frame object's fixed fields are few");
+    macro_assembler.assembler().load(
+        Width::Word64,
+        other,
+        Memory {
+            base: address,
+            displacement: layout.frame_married_displacement,
+        },
+    );
+    macro_assembler.jump_unless_object(other, in_object);
+    // The `Array` takes the frame object's place as the holder.
+    let object_space = macro_assembler.roles().object_space;
     let assembler = macro_assembler.assembler();
-    assembler.add_immediate(other, -fixed_words);
-    assembler.compare(spare, other);
-    assembler.jump_if(Condition::BelowOrEqual, bounded);
-    assembler.move_register(spare, other);
-    assembler.bind(bounded);
-    // An argument's field is its own number; a register above the header
-    // is `HEADER_REGISTERS` fields lower; a header's number has none.
-    assembler.compare_immediate(spare, i32::from(index));
-    assembler.jump_if(Condition::Above, argument);
-    match index.checked_sub(crate::bytecode::HEADER_REGISTERS) {
-        Some(above) => {
-            assembler.compare_immediate(spare, i32::from(above));
-            assembler.jump_if(Condition::Above, none);
-            assembler.compare_immediate(other, i32::from(above));
-            assembler.jump_if(Condition::BelowOrEqual, none);
-            divorced_field(macro_assembler, above, access, registers);
-            macro_assembler.assembler().jump(done);
-        }
-        None => assembler.jump(none),
-    }
-    macro_assembler.assembler().bind(argument);
-    divorced_field(macro_assembler, index, access, registers);
-    let assembler = macro_assembler.assembler();
-    assembler.jump(done);
-    assembler.bind(none);
-    if let OuterAccess::Load { destination } = access {
-        macro_assembler.store_nil(destination);
-    }
-    macro_assembler.assembler().jump(done);
+    assembler.move_register(frame, other);
+    assembler.move_register(address, frame);
+    assembler.add(address, object_space);
+    stored_local(macro_assembler, 0, index, access, registers, done);
+    macro_assembler.assembler().bind(in_object);
+    stored_local(
+        macro_assembler,
+        layout.frame_fixed_fields,
+        index,
+        access,
+        registers,
+        done,
+    );
     macro_assembler.call_leaf_out_of_line(
         refill,
         Leaf::OuterLocalSite.index(),
@@ -1585,20 +1593,86 @@ fn divorced_local(
     );
 }
 
-/// The divorced frame's register field `field`, read into a load's
-/// destination, or written from a store's value through the barrier.
-fn divorced_field(
+/// Register `index` in the object `registers.frame` names, its address in
+/// `registers.address`, which has the registers from its field `first` on:
+/// the field `Heap::frame_field_of_register` names from the argument count
+/// `registers.spare` holds, where the object has it -- or none, which reads
+/// `nil` and writes nothing. Ends with a jump to
+/// `done`.
+fn stored_local(
     macro_assembler: &mut MacroAssembler,
-    field: u16,
+    first: usize,
+    index: u16,
+    access: OuterAccess,
+    registers: OuterRegisters,
+    done: Label,
+) {
+    let OuterRegisters {
+        frame,
+        spare: argument_count,
+        other: count,
+        ..
+    } = registers;
+    let assembler = macro_assembler.assembler();
+    let (argument, none) = (assembler.label(), assembler.label());
+    macro_assembler.load_word_count(frame, count);
+    let words_before =
+        i32::try_from(1 + first).expect("internal: a frame object's fixed fields are few");
+    let assembler = macro_assembler.assembler();
+    assembler.add_immediate(count, -words_before);
+    // An argument's field is its own number; a register above the header
+    // is `HEADER_REGISTERS` fields lower; a header's number has none.
+    assembler.compare_immediate(argument_count, i32::from(index));
+    assembler.jump_if(Condition::Above, argument);
+    match index.checked_sub(crate::bytecode::HEADER_REGISTERS) {
+        Some(above) => {
+            assembler.compare_immediate(argument_count, i32::from(above));
+            assembler.jump_if(Condition::Above, none);
+            assembler.compare_immediate(count, i32::from(above));
+            assembler.jump_if(Condition::BelowOrEqual, none);
+            stored_field(
+                macro_assembler,
+                first + usize::from(above),
+                access,
+                registers,
+            );
+            macro_assembler.assembler().jump(done);
+        }
+        None => assembler.jump(none),
+    }
+    let assembler = macro_assembler.assembler();
+    assembler.bind(argument);
+    assembler.compare_immediate(count, i32::from(index));
+    assembler.jump_if(Condition::BelowOrEqual, none);
+    stored_field(
+        macro_assembler,
+        first + usize::from(index),
+        access,
+        registers,
+    );
+    let assembler = macro_assembler.assembler();
+    assembler.jump(done);
+    assembler.bind(none);
+    if let OuterAccess::Load { destination } = access {
+        macro_assembler.store_nil(destination);
+    }
+    macro_assembler.assembler().jump(done);
+}
+
+/// Field `field` of the object `registers.frame` names, read into a load's
+/// destination, or written from a store's value through the barrier.
+fn stored_field(
+    macro_assembler: &mut MacroAssembler,
+    field: usize,
     access: OuterAccess,
     registers: OuterRegisters,
 ) {
     let layout = Heap::machine_layout();
-    let displacement = i32::try_from(layout.frame_fixed_fields + usize::from(field))
+    let displacement = i32::try_from(field)
         .ok()
         .and_then(|fields| fields.checked_mul(8))
         .and_then(|bytes| bytes.checked_add(layout.fields_displacement))
-        .expect("internal: a frame object's register fields lie within 2 GiB of its start");
+        .expect("internal: an activation's registers lie within 2 GiB of their holder's start");
     let OuterRegisters {
         frame,
         value,

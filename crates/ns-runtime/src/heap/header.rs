@@ -1,12 +1,13 @@
 //! The header word every object begins with, in road step 3's layout
 //! (`docs/design/object-model.md`): bits 0-21 the dispatch guard, 22-26 the
 //! format, 27-30 the age, 31 the remembered bit, 32 a `LargeInteger`'s
-//! negative bit or an ordinary instance's under-construction mark, 33 the
+//! negative bit, an ordinary instance's under-construction mark or the mark
+//! of an `Array` that holds an activation's registers, 33 the
 //! mark bit, 34-55 the identity hash and 56-63 the number of words after
 //! the header (255: the count is in an overflow word). Bit 32 is shared
-//! because its two meanings never meet: a `LargeInteger` is
-//! `SixtyFourBit`, an instance of a value class `FixedPointers`, and each
-//! reader asks the format first.
+//! because its three meanings never meet: a `LargeInteger` is
+//! `SixtyFourBit`, an instance of a value class `FixedPointers`, an `Array`
+//! `IndexablePointers`, and each reader asks the format first.
 //! The collector sets the mark bit while a collection runs and clears it as
 //! it compacts, so that outside a collection no object is marked. The age
 //! and the remembered bit belong to the generational collector and are
@@ -31,6 +32,9 @@ const NEGATIVE_BIT: u64 = 1 << 32;
 /// bit, read only for a `FixedPointers` object. Machine code's completion
 /// clears it (`Heap::machine_layout`).
 pub(super) const UNDER_CONSTRUCTION_BIT: u64 = NEGATIVE_BIT;
+/// An `Array` that holds an activation's registers: the sign's bit, read
+/// only for an `IndexablePointers` object.
+const HOLDS_REGISTERS_BIT: u64 = NEGATIVE_BIT;
 const MARK_BIT: u64 = 1 << 33;
 const HASH_SHIFT: u32 = 34;
 const HASH_MASK: u64 = (IDENTITY_HASH_LIMIT as u64) - 1;
@@ -293,6 +297,20 @@ impl Header {
         } else {
             Header(self.0 & !UNDER_CONSTRUCTION_BIT)
         }
+    }
+
+    /// Whether this is an `Array` the runtime made for the registers of an
+    /// activation (`Heap::allocate_register_array`), which no program
+    /// reaches. The mark is what tells such an `Array` from a program's to
+    /// a walk of the space.
+    pub(super) fn holds_registers(self) -> bool {
+        self.format() == Format::IndexablePointers && self.0 & HOLDS_REGISTERS_BIT != 0
+    }
+
+    /// The header of an `Array` with the mark `holds_registers` reads.
+    pub(super) fn with_registers_held(self) -> Header {
+        debug_assert_eq!(self.format(), Format::IndexablePointers);
+        Header(self.0 | HOLDS_REGISTERS_BIT)
     }
 
     /// Whether the running collection has reached this object; clear

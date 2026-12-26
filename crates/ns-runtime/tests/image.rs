@@ -5417,9 +5417,9 @@ fn a_closure_and_its_paused_home_frame_round_trip() {
                 "makeClosure",
             );
             // Synthetic "paused" state: edit the home frame's program counter
-            // and its last register before snapshotting. `mk` reads nothing
-            // by reference, so its registers were not kept, but its frame
-            // has its code's full register file, every one nil.
+            // before snapshotting. `mk` reads nothing by reference, so its
+            // registers were not kept, but its record has its code's full
+            // register file, every one nil.
             interpreter.enter(|mutator| {
                 let closure_value = mutator.fetch(&closure);
                 let home = mutator
@@ -5427,15 +5427,7 @@ fn a_closure_and_its_paused_home_frame_round_trip() {
                     .closure_home(object(closure_value))
                     .expect("expected a closure");
                 let (_, argument_count, register_count) = mutator.heap().frame_register_shape(home);
-                assert_eq!(argument_count, 0, "`mk` takes no argument");
-                assert!(register_count > 0, "`mk` has a register to write");
-                // Its last register: every register field past the
-                // arguments is a register above the header.
-                mutator.heap_mut().frame_set_local(
-                    home,
-                    register_count as u16 - 1 + HEADER_REGISTERS,
-                    Value::small_integer(9),
-                );
+                assert_eq!((argument_count, register_count), (0, 0), "nothing is kept");
                 mutator.heap_mut().frame_set_program_counter(home, 1);
             });
             vec![closure]
@@ -5466,11 +5458,8 @@ fn a_closure_and_its_paused_home_frame_round_trip() {
         assert_eq!(home.program_counter, 1);
         let (_, argument_count, register_count) = heap.frame_register_shape(closure_home);
         assert_eq!(register_count - argument_count, home.temporaries.len());
-        assert_eq!(
-            heap.frame_local(closure_home, register_count as u16 - 1 + HEADER_REGISTERS)
-                .as_small_integer(),
-            Some(9)
-        );
+        assert!(register_count > 0, "`mk` has a register");
+        assert!(home.temporaries.iter().all(|register| register.is_nil()));
         assert!(home.uncontinuable, "`mk` had returned");
         let mixin = heap
             .class_application(class)
@@ -5488,6 +5477,7 @@ fn a_closure_and_its_paused_home_frame_round_trip() {
             .expect("the class declares `mk`");
         assert_eq!(declaration.selector, method.selector);
         assert_eq!(*declaration.code, *method.code);
+        assert_eq!(register_count, method.code.frame_register_count());
         assert!(
             heap.object_class(object(heap.frame_receiver(closure_home)))
                 .same(class)
@@ -5504,6 +5494,54 @@ fn a_closure_and_its_paused_home_frame_round_trip() {
              a surviving block from retaining its method's whole call chain"
         );
     });
+}
+
+/// The registers a returned activation kept for a block that names them by
+/// reference -- a conditional's fallback, which assigns `kept` -- come back
+/// from an image in the frame object's own fields, where the block finds
+/// them.
+// spec: image.graph.record
+#[test]
+fn a_home_that_kept_its_registers_round_trips_with_them() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          mk = (
+            |
+              kept ::= 1.
+            |
+            ^maker ifTrue: [kept:: 2]
+          )
+          maker = ( ^self )
+          public ifTrue: block = ( ^block )
+          public makeClosure = ( ^mk )
+        ) : ()
+    "};
+    let (mut interpreter, _class, _original, decoded, _max) =
+        round_trip_graph(source, |interpreter, class| {
+            let instance = expect_ok(interpreter.instantiate(class, &[]), "instantiate");
+            let closure = expect_ok(
+                interpreter.send(&instance, Symbol::intern("makeClosure"), &[]),
+                "makeClosure",
+            );
+            vec![closure]
+        });
+    let kept = |interpreter: &mut Interpreter| {
+        interpreter.enter(|mutator| {
+            let heap = mutator.heap();
+            let home = heap
+                .closure_home(object(mutator.fetch(&decoded[0])))
+                .expect("expected a closure");
+            // `kept` is the first register above the header.
+            heap.frame_local(home, HEADER_REGISTERS).as_small_integer()
+        })
+    };
+    assert_eq!(kept(&mut interpreter), Some(1));
+    expect_ok(
+        interpreter.send(&decoded[0], Symbol::intern("value"), &[]),
+        "value",
+    );
+    assert_eq!(kept(&mut interpreter), Some(2));
 }
 
 #[test]
@@ -7677,7 +7715,7 @@ fn a_closure_capturing_a_block_activation_round_trips() {
         let FrameKind::Closure(outer) = &captured.kind else {
             panic!("the captured frame is a block activation")
         };
-        // Every reified frame travels with its whole register file, so the
+        // Every reified frame travels with a word for each register, so the
         // decoded one has every register its body declares but the header's
         // numbers.
         let outer_code = heap.closure_code(*outer).expect("the outer block");
@@ -11605,8 +11643,8 @@ fn a_closure_captured_by_its_lexical_parents_activation_verifies() {
     );
 }
 
-/// Every reified frame has its body's whole register file and the encoder
-/// writes all of it, so a frame with none for a body that has some is not
+/// The encoder writes a word for every register of a frame's body, whatever
+/// the frame kept, so a frame with none for a body that has some is not
 /// something a run produces: refused like any other register file that
 /// disagrees with its body.
 // spec: image.verify.frames

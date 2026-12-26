@@ -2856,44 +2856,68 @@ sender, home, receiver, current class, program counter, code id (`nil` for a
 top-level frame), kind (the kind's wire tag), the kind's operand -- the
 closure of a block frame, or the class of an initializer, superclass-clause,
 superclass-message or mixin-application-message frame, a handle the trace
-sees -- `uncontinuable`, and its married word; its registers follow
-inline. The married word tells the frame's three states
-(`r[vm.activation.marriage]`): a `SmallInteger`
-of 0 or more is the offset of the stack frame it is married to, a negative
-one, `-(row + 1)`, names the side-table row of its suspended activation,
-and `nil` means it has returned ([execution.md](execution.md), "Suspending
-and resuming"). The `Activation` object the exception machinery holds is
-this frame object itself, so the same activation answers the same object
-every time; a running activation is a stack frame, or is suspended into
-its frame until something returns into it. A frame object is allocated at
-`reify` (`r[vm.activation.frame-object-full-register-file]`)
-with its code's full register count but the header's numbers,
-whatever the code: a field for each argument, then one for each register
-above the header, so register `r` is field `r` below the argument count
-and field `r - HEADER_REGISTERS` above the header, and a number the
+sees -- `uncontinuable`, and its married word. They are all a frame object
+has, whatever its method (`r[vm.activation.frame-object-full-register-file]`),
+but for the two cases below. The married word says where the activation's
+registers are, and with that which state the frame is in
+(`r[vm.activation.marriage]`; `heap::Married`):
+
+| Married word | State | Where the registers are |
+|---|---|---|
+| a `SmallInteger` of 0 or more | running | on the activation stack: the low 32 bits are the position of register 0, register *n* lying *n* words below it, the bits above them that position's distance from the physical frame's own register 0, 0 for the frame's own body |
+| a `SmallInteger` below 0, `-(row + 1)` | suspended, or running with registers apart | in the register `Array` the side table's row names (`heap::StoredRegisters`: `Suspended`, `Apart`) |
+| an object | returned | in this register `Array`, made at the return |
+| `true` | returned | in the object's own fields past the ten |
+| `nil` | returned, keeping none; or decoded from an image | nowhere; or in the object's own fields, which the image's record filled |
+
+`Heap::register_place` is the one decision of it in Rust, and
+`jit::closures::outer_local` the same in machine code
+([execution.md](execution.md), "Suspending and resuming").
+
+The two frame objects with fields of their own are one made for an
+activation that is already marked to keep its registers past its return
+(`retain_registers`), whose return then copies them in place and allocates
+nothing, and one an image's record filled. An activation is marked by the
+first block it makes that reads it by reference, which is mostly also what
+reifies it; one marked after its object was made has its registers put into
+an `Array` at its return.
+
+A register `Array` (`Heap::allocate_register_array`) and those fields are laid
+out alike: a place for each argument, then one for each register
+above the header, so register `r` is place `r` below the argument count
+and place `r - HEADER_REGISTERS` above the header, and a number the
 header's words take, which no instruction names, has none
 (`Heap::frame_field_of_register`; [compiler.md](compiler.md), "Registers").
-A frame of a body past the register ceiling whose arguments leave no
-number above the header holds its arguments alone. Whether the
-divorce copies the registers into it is decided per activation from the
-block's `outer_reach` ([execution.md](execution.md), "Closure conversion").
-Suspension, the debugger and
-edit-and-continue find room for the registers in every reified frame.
-Edit-and-continue adding locals will divorce the affected activation into a
-newly allocated, larger frame object -- allocated old and born remembered by
-the rule in [memory.md](memory.md), "Generations" -- the VM
-rewriting every reference to the old frame by a walk of every root the
-collector traces (`trace.rs`) and every heap object, the same walk as the
-bulk forward ("`become:` is an eager bulk forward"
-below); execution continues from the new frame as from any suspended one
+A body past the register ceiling whose arguments leave no
+number above the header has its arguments alone there. Whether the
+divorce keeps the registers is decided per activation from the
+block's `outer_reach` ([execution.md](execution.md), "Closure conversion"),
+and it keeps only those the body's blocks name; every other place holds
+`Word::DEAD_REGISTER`.
+
+**No program reaches a register `Array`**
+(`r[vm.activation.register-array-unreachable]`). Bit 32 of its header, which
+no other `Array` uses, marks it (`Header::holds_registers`). By that mark
+`Heap::each_object` hands it to nobody, so the memory view neither counts nor
+lists it and an install meets none; `Heap::refers_to` takes what it names for
+named by its frame object, which so stays the referrer the memory view
+answers; and `Mutator::is_withheld` withholds it, which the reflection leaves
+and the forward ask. An image has no record for one: a frame's record has
+its registers wherever they lie (`Heap::frame_record`).
+
+The `Activation` object the exception machinery holds is
+the frame object itself, so the same activation answers the same object
+every time; a running activation is a stack frame, or is suspended
+until something returns into it.
+Edit-and-continue adding locals takes the affected activation off the stack
+into a register `Array` of the new method's size, the frame object staying
+the same object, and
+execution continues from it as from any suspended one
 ([execution.md](execution.md), "Suspending and resuming", "How this meets
 the liveness requirements").
-The cost is a few more words per reified frame, and `bench_block.ns`, which
-reifies a frame per iteration, is the workload that shows it. While a frame
-is married its registers live on the stack and the trace skips the object's
-inline copies. `FrameReference` is the type of a handle to a frame object,
-so an `ActivationReference` is still never stored, and a frame has no store,
-forwarding table or register vector of its own.
+`FrameReference` is the type of a handle to a frame object,
+so an `ActivationReference` is still never stored, and a frame has no store
+or forwarding table of its own.
 
 **Strings have two widths** (`r[vm.heap.string-canonical-width]`). A string
 holds one byte per code point while
@@ -3479,9 +3503,9 @@ to a user object while it does; then one bulk forward replaces all of them at
 once ([liveness-and-reflection.md](liveness-and-reflection.md), "A
 MirrorBuilder and an atomic install"). The install touches no frame: a
 running activation finishes with the code it was running. Edit-and-continue,
-which is to give a live frame locals, will divorce it into a newly
-allocated, larger frame object, allocated old and born remembered,
-through the same walk, and continue from the divorced frame ("The object
+which is to give a live frame locals, will take its registers into an
+`Array` of the new method's size, the frame object staying the same, and
+continue from there ("The object
 layout" above). Closures keep their old code, as in Smalltalk, and new
 ones get the new code. A value class's instances migrate the same way, inside the VM, which
 no program can observe, since a value has no identity.

@@ -2212,7 +2212,7 @@ there is no profiler measuring time per method and per send site.
   `group:detail` in kebab case, the group never holding a colon):
   every leaf by its name -- `step`, `act`, `allocate`, `remember`,
   `own-slots`, `initializer`, `divorce`, `closure-site`,
-  `outer-local-site`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
+  `outer-local-site`, `outer-local`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
   `twin`, `budget`, `materialize-frame`, `materialize-innermost`,
   `walk-exit`;
   `miss:<outcome>`, the miss leaf's answer -- `entered`,

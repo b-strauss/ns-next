@@ -29,7 +29,8 @@
 
 use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
-    FrameReference, Heap, NO_FRAME, ObjectReference, Suspension, Value, Word, frame_header,
+    FrameReference, Heap, NO_FRAME, ObjectReference, StoredRegisters, Suspension, Value, Word,
+    frame_header,
 };
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
@@ -184,8 +185,8 @@ pub(crate) enum Place {
     /// Nowhere: its value is the object of this number that optimized code
     /// has not made.
     Virtual(u16),
-    /// In the register field of this number of the frame object the frame
-    /// is suspended into.
+    /// In the element of this number of the `Array` that has the registers
+    /// of a suspended frame.
     Field(usize),
     /// Nowhere: the frame needs it no more.
     Dead,
@@ -520,10 +521,10 @@ impl<'gc> ScopeCursor<'gc> {
             Scope::Standing(activation) => Place::Tagged(StackPosition::of_words(
                 heap.register_slot(activation.offset, register),
             )),
-            // A register the frame object has no field for reads as nil
+            // A register the `Array` has no element for reads as nil
             // (`Heap::frame_local`).
             Scope::Suspended(frame) => heap
-                .dead_frame_field(frame, register)
+                .register_field(frame, register)
                 .map_or(Place::Constant(Word::NIL.bits()), Place::Field),
         }
     }
@@ -554,7 +555,9 @@ impl<'gc> ScopeCursor<'gc> {
     /// value.
     pub(crate) fn register(self, heap: &Heap<'gc>, register: u16) -> Value<'gc> {
         match self.scope {
-            Scope::Standing(activation) => heap.activation_local(activation, register),
+            Scope::Standing(activation) => heap
+                .apart_local(activation, register)
+                .unwrap_or_else(|| heap.activation_local(activation, register)),
             Scope::Suspended(frame) => heap.frame_local(frame, register),
         }
     }
@@ -562,7 +565,11 @@ impl<'gc> ScopeCursor<'gc> {
     /// Stores `value` in register `register` of the scope.
     pub(crate) fn set_register(self, heap: &mut Heap<'gc>, register: u16, value: Value<'gc>) {
         match self.scope {
-            Scope::Standing(activation) => heap.activation_set_local(activation, register, value),
+            Scope::Standing(activation) => {
+                if !heap.set_apart_local(activation, register, value) {
+                    heap.activation_set_local(activation, register, value);
+                }
+            }
             Scope::Suspended(frame) => heap.frame_set_local(frame, register, value),
         }
     }
@@ -695,10 +702,10 @@ impl<'gc> Heap<'gc> {
 
     /// The side table's row of the activation suspended into `frame`.
     fn suspension_of(&self, frame: FrameReference<'gc>) -> Option<&Suspension<'gc>> {
-        self.suspensions
-            .rows
-            .get(self.suspension_row(frame)?)?
-            .as_ref()
+        match self.suspensions.row(self.suspension_row(frame)?) {
+            StoredRegisters::Suspended(suspension) => Some(suspension),
+            StoredRegisters::Apart(_) => None,
+        }
     }
 
     /// Every activation on the stack, innermost first, as a line naming
@@ -730,7 +737,7 @@ impl<'gc> Heap<'gc> {
             .standing_scopes()
             .map(|scope| scope.code(self))
             .collect();
-        for suspension in self.suspensions.rows.iter().flatten() {
+        for suspension in self.suspensions.suspended() {
             codes.extend(self.frame_code(suspension.frame));
         }
         codes
@@ -810,8 +817,7 @@ impl<'gc> Heap<'gc> {
         &self,
         frame: FrameReference<'gc>,
     ) -> Option<PhysicalFrame> {
-        self.married_offset(self.frame_words(frame))
-            .map(PhysicalFrame::of_header)
+        self.married_offset(frame).map(PhysicalFrame::of_header)
     }
 }
 
