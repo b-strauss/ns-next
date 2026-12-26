@@ -30,6 +30,12 @@ thread_local! {
     /// How many instructions of blocks this thread read to find what they
     /// name (`super::named_by_blocks`).
     pub(crate) static BLOCKS_READ: Cell<usize> = const { Cell::new(0) };
+    /// How many ranges of registers this thread wrote out for what blocks
+    /// name (`super::named_by_blocks`), all kept until the answer is found.
+    pub(crate) static NAMES_KEPT: Cell<usize> = const { Cell::new(0) };
+    /// How many of them it went over, each time it did
+    /// (`super::NamedByBlocks`).
+    pub(crate) static NAMES_WALKED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// `super::tainted_at` without a limit.
@@ -2888,6 +2894,57 @@ fn blocks_past_the_bound_keep_every_named_register() {
     assert_eq!(dead_at(&past, false, 17), vec![0, 1, 5]);
     for register in [0, 1, 16, 17] {
         assert_eq!(dead_at(&past, true, register), Vec::<usize>::new());
+    }
+}
+
+/// A block naming every other of `names` registers, made as many times by
+/// one method, which only a crafted image holds: what is kept of its names
+/// follows the block and not its makers, and the ranges gone over have a
+/// limit. Past it the block is taken to name every named register.
+// spec: vm.activation.dead-registers-nilled
+// spec: image.untrusted
+#[test]
+fn a_block_of_many_names_made_many_times_costs_a_bounded_answer() {
+    let first = first_named(0);
+    let ask = |names: u16| {
+        let mut instructions: Vec<Instruction> = (0..names)
+            .map(|name| Instruction::LoadOuterLocal {
+                destination: 14,
+                depth: 1,
+                index: first + 2 * name,
+            })
+            .collect();
+        instructions.push(give(14));
+        let named = 2 * names;
+        let making = make_closure(first + named, block(instructions), Vec::new());
+        let mut instructions = vec![making; usize::from(names)];
+        instructions.push(give(first + named));
+        let code = method(0, named, 2, instructions);
+        assert_eq!(check_code(&code), Ok(()));
+        let (kept, walked) = (NAMES_KEPT.get(), NAMES_WALKED.get());
+        let (dead, spent) = answers(&code, Asked::Before { retaining: true }, &[0]);
+        let cost = (NAMES_KEPT.get() - kept, NAMES_WALKED.get() - walked);
+        eprintln!(
+            "{names} names and makers: {} kept, {} walked",
+            cost.0, cost.1
+        );
+        let dead: BTreeSet<u16> = flattened(&dead[0]).into_iter().collect();
+        assert!((0..names).all(|name| !dead.contains(&(first + 2 * name))));
+        // Exact where the whole question is within the pass's limits.
+        assert_eq!(dead.contains(&(first + 1)), spent.is_some());
+        assert_eq!(spent.is_some(), names <= 2_000, "{names}");
+        // The answers' limit goes over them once, and in a body it lets
+        // through the work's limit, the form that keeps them and the walk.
+        (cost.0, cost.1, if spent.is_some() { 4 } else { 1 })
+    };
+    for names in [1_000, 2_000, 4_000, 8_000] {
+        let (kept, walked, times) = ask(names);
+        // The block's own ranges, and the one of every named register.
+        assert!(kept <= usize::from(names) + 1, "{names}: {kept} kept");
+        assert!(
+            walked <= times * (MADE_LIMIT + u64::from(names)),
+            "{names}: {walked} walked"
+        );
     }
 }
 

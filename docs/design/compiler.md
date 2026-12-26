@@ -1436,8 +1436,13 @@ kept at once, each from its target down to its first source.
   (`leftovers::BlockNames`). So conditionals nested ever deeper cost what
   their bodies hold (`nested_blocks_are_read_once_for_what_they_name`). At
   most `INSTRUCTION_LIMIT` instructions are read and `JOINED_LIMIT` registers
-  joined in all; a block past those is taken to name every argument and named
-  local.
+  joined in all. The ranges a block names are written out once and shared by
+  all its makers in the body, so that memory follows the blocks, but each
+  `MakeClosure` counts them against `MADE_LIMIT`, 2^23, since the walks over
+  the makers go over them once for each
+  (`a_block_of_many_names_made_many_times_costs_a_bounded_answer`). A body past
+  that would be past `ANSWER_LIMIT` too, so no exact answer is lost to it. A
+  block past any of the three is taken to name every argument and named local.
 
 Measured: 257 jumps out of 128 loops over 65,535 registers, crafted, take
 386 bitsets, 3,162,112 bytes and 50,179 walks of 771 instructions; every

@@ -966,7 +966,7 @@ fn answers_past_the_limit(
     for register in instructions.iter().flat_map(registers_read) {
         insert(&mut read, register);
     }
-    for range in named.values().flatten() {
+    for range in named.all() {
         insert(&mut read, range.start);
     }
     let separators = read
@@ -1030,7 +1030,7 @@ fn droppable(code: &CompiledCode, named: &NamedByBlocks, retaining: bool) -> Box
         remove(&mut droppable, 0);
     }
     if retaining {
-        for range in named.values().flatten() {
+        for range in named.all() {
             clear_range(
                 &mut droppable,
                 usize::from(range.start),
@@ -1207,21 +1207,47 @@ fn first_named(code: &CompiledCode) -> u16 {
 
 /// For each `MakeClosure` of a body whose block names registers of the
 /// body's frame by reference, itself or through a block it makes: the
-/// instruction and those registers, sorted disjoint ranges.
-type NamedByBlocks = BTreeMap<u32, Vec<Range<u16>>>;
+/// instruction and those registers, sorted disjoint ranges, which every
+/// maker of a block shares.
+#[derive(Default)]
+struct NamedByBlocks(BTreeMap<u32, Rc<[Range<u16>]>>);
+
+impl NamedByBlocks {
+    /// What the block the instruction at `here` makes names.
+    fn made_at(&self, here: u32) -> &[Range<u16>] {
+        let named = self.0.get(&here).map_or(&[][..], |named| named);
+        #[cfg(test)]
+        tests::NAMES_WALKED.set(tests::NAMES_WALKED.get() + named.len() as u64);
+        named
+    }
+
+    /// What each `MakeClosure`'s block names, one after another.
+    fn all(&self) -> impl Iterator<Item = &Range<u16>> {
+        self.0.values().flat_map(|named| {
+            #[cfg(test)]
+            tests::NAMES_WALKED.set(tests::NAMES_WALKED.get() + named.len() as u64);
+            named.iter()
+        })
+    }
+}
 
 /// Finds them. None names a register of a fallback closure's body, whose
 /// frame no step outward counts (`CompiledCode::stands_in`).
 fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedByBlocks {
-    let mut found = NamedByBlocks::new();
+    let mut found = NamedByBlocks::default();
     if code.stands_in() {
         return found;
     }
     let mut blocks = BlockNames {
         frame: code,
         found: HashMap::new(),
+        made: HashMap::new(),
+        every_named: kept(std::iter::once(
+            0..code.local_count.min(code.register_count),
+        )),
         instructions_left: INSTRUCTION_LIMIT as usize,
         registers_left: JOINED_LIMIT,
+        made_left: MADE_LIMIT,
     };
     for (index, instruction) in (0u32..).zip(instructions) {
         let Instruction::MakeClosure { code: block, .. } = instruction else {
@@ -1230,24 +1256,23 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
         if block.outer_reach == 0 {
             continue;
         }
-        let named = match blocks.named_by(block) {
-            Some(registers) => {
-                let mut joined: Vec<Range<u16>> = Vec::new();
-                for register in registers.iter().copied() {
-                    match joined.last_mut() {
-                        Some(last) if last.end == register => last.end = register + 1,
-                        _ => joined.push(register..register + 1),
-                    }
-                }
-                joined
-            }
-            None => std::iter::once(0..code.local_count.min(code.register_count)).collect(),
-        };
+        let named = blocks.made(block);
         if !named.is_empty() {
-            found.insert(index, named);
+            found.0.insert(index, named);
         }
     }
     found
+}
+
+/// `ranges`, written out once for all that share them.
+fn kept(ranges: impl IntoIterator<Item = Range<u16>>) -> Rc<[Range<u16>]> {
+    let ranges: Rc<[Range<u16>]> = ranges
+        .into_iter()
+        .filter(|range| !range.is_empty())
+        .collect();
+    #[cfg(test)]
+    tests::NAMES_KEPT.set(tests::NAMES_KEPT.get() + ranges.len());
+    ranges
 }
 
 /// The most registers `BlockNames` joins from the blocks inside a block
@@ -1256,6 +1281,15 @@ fn named_by_blocks(code: &CompiledCode, instructions: &[Instruction]) -> NamedBy
 /// variable of its own.
 const JOINED_LIMIT: usize = 4 * INSTRUCTION_LIMIT as usize;
 
+/// The most ranges the `MakeClosure`s of the analysed body hand to the walks
+/// over them, each counted with all its block names, however many share the
+/// block. No body loses an exact answer to it: the ranges of one block start
+/// at different registers, so their sum is at most the registers any block's
+/// range starts at times the body's instructions, and past `ANSWER_LIMIT`
+/// of those `answers_past_the_limit` refuses the body whatever is counted
+/// here. That check goes over them too, which this bounds.
+const MADE_LIMIT: u64 = ANSWER_LIMIT;
+
 /// A block, by its address, and how many frames in from the analysed
 /// body's it runs, no fallback closure's counted.
 type BlockAtLevel = (usize, u32);
@@ -1263,15 +1297,21 @@ type BlockAtLevel = (usize, u32);
 /// What the blocks a body makes name of its frame by reference, each block
 /// read once a level, however many of the blocks around it make it: what
 /// one names, the blocks inside it included, is kept and joined into every
-/// maker's. Within `INSTRUCTION_LIMIT` instructions read and `JOINED_LIMIT`
-/// registers joined: a block past them is taken to name every argument and
-/// named local.
+/// maker's. Within `INSTRUCTION_LIMIT` instructions read, `JOINED_LIMIT`
+/// registers joined and `MADE_LIMIT` ranges named by the analysed body's
+/// makers: a block past them is taken to name every argument and named local.
 struct BlockNames<'code> {
     frame: &'code CompiledCode,
     /// The registers each block read names, ascending.
     found: HashMap<BlockAtLevel, Rc<[u16]>>,
+    /// What each block the analysed body makes names, as ranges, by the
+    /// block's address.
+    made: HashMap<usize, Rc<[Range<u16>]>>,
+    /// Every argument and named local, for a block past a limit.
+    every_named: Rc<[Range<u16>]>,
     instructions_left: usize,
     registers_left: usize,
+    made_left: u64,
 }
 
 /// A block being read: what it names so far, and the blocks inside it
@@ -1283,6 +1323,34 @@ struct OpenBlock {
 }
 
 impl BlockNames<'_> {
+    /// What `block` names for one `MakeClosure` of the analysed body, which
+    /// pays for all of it however often the block was made before: whatever
+    /// goes over the makers goes over these ranges once for each.
+    fn made(&mut self, block: &Rc<CompiledCode>) -> Rc<[Range<u16>]> {
+        let address = Rc::as_ptr(block).addr();
+        if !self.made.contains_key(&address) {
+            let Some(registers) = self.named_by(block) else {
+                return Rc::clone(&self.every_named);
+            };
+            let mut joined: Vec<Range<u16>> = Vec::new();
+            for register in registers.iter().copied() {
+                match joined.last_mut() {
+                    Some(last) if last.end == register => last.end = register + 1,
+                    _ => joined.push(register..register + 1),
+                }
+            }
+            self.made.insert(address, kept(joined));
+        }
+        let ranges = &self.made[&address];
+        match self.made_left.checked_sub(ranges.len() as u64) {
+            Some(left) => {
+                self.made_left = left;
+                Rc::clone(ranges)
+            }
+            None => Rc::clone(&self.every_named),
+        }
+    }
+
     /// The registers `block`, which the analysed body makes, names, itself
     /// or through a block it makes; `None` past a limit. By a stack of its
     /// own, since an image decides how deep blocks nest.
@@ -1387,12 +1455,7 @@ fn needs_work(
         while let Some(region) = regions.next_if(|region| region.head == here) {
             open.push(region.end);
         }
-        let spanned = named
-            .get(&here)
-            .into_iter()
-            .flatten()
-            .map(words_spanned)
-            .sum::<u64>();
+        let spanned = named.made_at(here).iter().map(words_spanned).sum::<u64>();
         let walks = open.len() as u64 + 1;
         let step = (words + registers_read(instruction).count()) as u64 + spanned;
         work = work.saturating_add(walks * step + spanned);
@@ -1553,7 +1616,7 @@ impl NeedsWalk<'_> {
                 insert(&mut self.current, *index);
             }
             Instruction::MakeClosure { .. } => {
-                for range in self.named.get(&here).into_iter().flatten() {
+                for range in self.named.made_at(here) {
                     operations += set_range(
                         &mut self.current,
                         usize::from(range.start),
