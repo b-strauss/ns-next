@@ -94,7 +94,9 @@ pub(crate) fn outer_frame_written<'gc>(
     }
 }
 
-/// The VM's `LoadOuterLocal`.
+/// The VM's `LoadOuterLocal`. Out of the run loop, as the store is: under
+/// the optimized lowering only a fallback closure's body comes here.
+#[inline(never)]
 pub(crate) fn read_outer_local<'gc>(
     heap: &Heap<'gc>,
     activation: ActivationReference,
@@ -108,6 +110,7 @@ pub(crate) fn read_outer_local<'gc>(
 }
 
 /// The VM's `StoreOuterLocal`.
+#[inline(never)]
 pub(crate) fn write_outer_local<'gc>(
     heap: &mut Heap<'gc>,
     activation: ActivationReference,

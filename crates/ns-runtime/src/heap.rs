@@ -11463,15 +11463,21 @@ impl<'gc> Heap<'gc> {
             .expect("internal: a running activation's code row is never freed")
     }
 
-    /// Whether `activation` keeps its registers for `block`, a block it
-    /// makes (`CompiledCode::retains_for`).
-    #[inline(always)]
-    pub(crate) fn activation_retains_for(
-        &self,
+    /// Marks `activation` as `retain_registers` does if it keeps its registers
+    /// for `block`, a block it makes that reads some frame by reference
+    /// (`CompiledCode::retains_for`). Out of the run loop: under the
+    /// optimized lowering only a conditional whose receiver is no Boolean
+    /// comes here.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn retain_registers_for(
+        &mut self,
         activation: ActivationReference,
         block: &CompiledCode,
-    ) -> bool {
-        block.outer_reach > 0 && self.running_code(activation).code.retains_for(block)
+    ) {
+        if self.running_code(activation).code.retains_for(block) {
+            self.retain_registers(activation);
+        }
     }
 
     /// What the body `activation` runs is to an evaluated expression.
