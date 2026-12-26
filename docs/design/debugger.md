@@ -1273,8 +1273,17 @@ passed by for a variable further out, as an assignment passes by every
 local without a setter (`frame_variable_target`), in the program and
 under both lowerings alike. A split block's
 temporary is listed at both places, its register and its vector slot, each
-shown where the lowering frame stands in the copy that keeps it there. A
-debugger's restart of that frame begins the activation again, the same one,
+shown where the lowering frame stands in the copy that keeps it there.
+
+So a stop in a block that a fallback closure's body made, kept, and run after
+that body returned shows the outer block's temporaries it was handed and no
+other: the frame of such a body keeps no registers once it returned
+(`Heap::retain_registers_for`), since no closure reads one of them by reference.
+There the two lowerings differ, and the difference is accepted: the reference
+lowering's block reaches every variable by reference, so the returned frame
+keeps its registers and the stop shows the value.
+
+A debugger's restart of that frame begins the activation again, the same one,
 so where the frame stands no longer tells the evaluation a block made before
 the restart from the restarted run's: the debugger records every frame a stop
 restarts (`unwinding::RestartedFrames`), and a block whose lowering frame is
@@ -5403,7 +5412,9 @@ refused leaves the program stopped where it was, nothing begun.
 - **The next stop.** A restart patches a one-shot for the frame, before
   the unwind (`stepping::stop_at_restart`), where a step into stops a
   pushed frame (`stepping::first_stop`): its first statement start --
-  index 1 past the vector it keeps -- a factory's first instruction, its
+  index 1 past the vector it keeps, and in a fallback closure's body, which
+  first sets its block's register temporaries to `nil`, where the metadata
+  places its first statement, those temporaries in scope -- a factory's first instruction, its
   entry, the first slot of an initializer whose declaration writes no
   superclass clause, past the implicit `Object new`, and index 0 or 1 of
   a body without metadata, an image's without source; the stop is a
@@ -5423,7 +5434,9 @@ refused leaves the program stopped where it was, nothing begun.
   ("Every variable is kept"). A block's copied values stay (Primordial
   Soup's restart, `primordialsoup/newspeak/Mirrors.ns:2325-2353`). Under
   the optimized
-  lowering a body with vector variables makes its indirection vector at
+  lowering a body with vector variables -- a fallback closure's, whose arm
+  shares a temporary, among them ([execution.md](execution.md), "Splitting a
+  block at its fallback paths") -- makes its indirection vector at
   index 0, outside every statement's range; a restart there would make a
   fresh vector, and blocks made in the first run would keep the old one
   and see neither the reset nor any later assignment, while under the

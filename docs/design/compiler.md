@@ -650,6 +650,8 @@ in the second copy, which reads and writes them there
 "Splitting a block at its fallback paths"); a split block's vector register
 lives only from each fallback path's `MakeVector` to its jump and over the
 second copy, so that it is dead all through a later evaluation's first copy.
+A fallback closure's body lowers its own arm unsplit, the vector made by its
+first instruction, and the blocks inside it as anywhere else.
 The
 debugger names each temporary over its block's instructions only
 ([debugger.md](debugger.md), "The metadata").

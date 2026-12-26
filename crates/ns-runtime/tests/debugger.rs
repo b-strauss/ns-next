@@ -7136,6 +7136,206 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Blocks with temporaries sent to an object that is no Boolean: one whose
+/// temporary only the block names, one whose first a block inside it
+/// writes, and one that begins with a loop whose body makes a vector.
+const FALLING_INTO: &str = indoc! {"
+    class FallingInto = Object new () (
+      public own = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          | value ::= 1. |
+          value:: value + 10.
+          value]
+      )
+      public shared = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          | value ::= 1. other ::= 2. |
+          yes ifTrue: [value:: value + 8].
+          value + other]
+      )
+      public looping = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          [
+            | value ::= 11. |
+            yes ifTrue: [value:: value + 0].
+            yes pass: [value].
+            value = 11] whileFalse.
+          11]
+      )
+      class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+        public pass: block = (
+          ^block value
+        )
+      )
+    ) : ()
+"};
+
+/// The names of the stopped top frame's variables with their labels, but
+/// for `self`.
+fn labels(remote: &DebugRemote) -> Vec<(String, String)> {
+    variables(remote, Command::Variables { frame: 0 })
+        .iter()
+        .filter(|variable| variable.name != "self")
+        .map(|variable| {
+            let label = match &variable.value {
+                VariableValue::Shown(value) => value.label.clone(),
+                _ => String::from("not available"),
+            };
+            (variable.name.clone(), label)
+        })
+        .collect()
+}
+
+ns_runtime::for_each_lowering! {
+    /// A step into a fallback block stops at its first statement, its
+    /// first temporary's initializer, with its temporaries in scope and
+    /// `nil`, and the next step stands at the next statement.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_into_a_fallback_block_stops_at_its_first_statement(lowering) {
+        for (selector, first, second, temporaries) in [
+            ("own", "value ::= 1.", "value:: value + 10", &["value"][..]),
+            ("shared", "value ::= 1.", "other ::= 2.", &["value", "other"][..]),
+        ] {
+            let offset = line_start(FALLING_INTO, "^block value");
+            let ((stood, shown, after), answer) = stepped(
+                FALLING_INTO,
+                lowering,
+                selector,
+                |remote| set_breakpoints(remote, "FallingInto", vec![offset]),
+                |remote| {
+                    expect_first_stop(remote, "FallingInto");
+                    step(remote, Command::StepInto);
+                    let stood = standing(remote, FALLING_INTO);
+                    let shown = labels(remote);
+                    set_breakpoints(remote, "FallingInto", Vec::new());
+                    expect_breakpoints(remote, "FallingInto");
+                    step(remote, Command::StepOver);
+                    let after = standing(remote, FALLING_INTO).1;
+                    continue_stopped(remote);
+                    (stood, shown, after)
+                },
+            );
+            assert_eq!(
+                stood,
+                (format!("[] in FallingInto>>{selector}"), String::from(first)),
+                "{selector}"
+            );
+            let mut names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
+            names.sort_unstable();
+            let mut expected = temporaries.to_vec();
+            expected.push("yes");
+            expected.sort_unstable();
+            assert_eq!(names, expected, "{selector}");
+            for (name, label) in &shown {
+                assert_eq!(label == "nil", name != "yes", "{selector}: {name} is {label}");
+            }
+            assert_eq!(after, second, "{selector}");
+            assert_eq!(answer, 11, "{selector}");
+        }
+    }
+}
+
+/// A fallback block that makes another, kept and run once the first
+/// returned. The kept one uses `around` and not `unused`.
+const FALLING_KEPT: &str = indoc! {"
+    class FallingKept = Object new (
+      | kept ::= nil. |
+    ) (
+      public run = (
+        | yes |
+        yes:: Yes new.
+        yes ifTrue: [
+          | around ::= 7. unused ::= 42. |
+          kept:: yes ifFalse: [around + 1].
+          unused:: unused + 1].
+        ^kept value
+      )
+      class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+        public ifFalse: block = (
+          ^block
+        )
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Stopped in a kept fallback block whose maker, another fallback
+    /// block, returned, the debugger shows the maker's temporary the block
+    /// was handed. The one it was not handed is gone with the maker's
+    /// frame, but under the reference lowering, whose blocks reach every
+    /// variable through the frame and so keep it.
+    // spec: vm.compiler.inlined-temporaries-fresh
+    fn a_kept_fallback_block_shows_what_its_returned_maker_handed_it(lowering) {
+        let offset = line_start(FALLING_KEPT, "kept:: yes ifFalse: [around + 1].")
+            + u32::try_from("kept:: yes ifFalse: [".len()).expect("short");
+        let (shown, answer) = stepped(
+            FALLING_KEPT,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingKept", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingKept");
+                let shown = labels(remote);
+                continue_stopped(remote);
+                shown
+            },
+        );
+        let label = |name: &str| {
+            shown
+                .iter()
+                .find(|(shown, _)| shown == name)
+                .map(|(_, label)| label.as_str())
+        };
+        assert_eq!(label("around"), Some("7"), "{shown:?}");
+        let gone = if matches!(lowering, Lowering::Reference) {
+            "43"
+        } else {
+            "not available"
+        };
+        assert_eq!(label("unused"), Some(gone), "{shown:?}");
+        assert_eq!(answer, 8);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A fallback block that begins with a loop whose own block makes a
+    /// vector has none itself: a step into it stops at the loop.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_into_a_fallback_block_that_begins_with_a_loop_stops_at_it(lowering) {
+        let offset = line_start(FALLING_INTO, "^block value");
+        let (stood, answer) = stepped(
+            FALLING_INTO,
+            lowering,
+            "looping",
+            |remote| set_breakpoints(remote, "FallingInto", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingInto");
+                step(remote, Command::StepInto);
+                let stood = standing(remote, FALLING_INTO);
+                set_breakpoints(remote, "FallingInto", Vec::new());
+                expect_breakpoints(remote, "FallingInto");
+                continue_stopped(remote);
+                stood
+            },
+        );
+        assert_eq!(stood.0, "[] in FallingInto>>looping");
+        assert!(stood.1.ends_with("whileFalse"), "stood at {}", stood.1);
+        assert_eq!(answer, 11);
+    }
+}
+
 /// An `ifTrue:` in an `ifTrue:`'s block, both sent to an object that is no
 /// Boolean, so that the inner fallback closure is made by the outer one's
 /// body. The inner block uses the outer one's `around` and not its `unused`.
@@ -17518,6 +17718,135 @@ mod restarting {
             );
             assert_eq!(value, "nil");
             assert_eq!(answer, 21);
+        }
+    }
+
+    /// Blocks sent to an object that is no Boolean, each with a temporary a
+    /// block inside it writes, which the first run keeps and each run
+    /// assigns differently. The kept block is a conditional's, a
+    /// conditional's one level deeper, or a real one.
+    const FALLING_KEEPING: &str = indoc! {"
+        class FallingKeeping = Object new (
+          | yes = Yes new.
+            keeper = Keeper new.
+            runs ::= 0. |
+        ) (
+          public near = (
+            yes ifTrue: [
+              | value ::= 1. |
+              keeper ifTrue: [value:: value + 0. value].
+              runs:: runs + 1.
+              value:: value + (runs * 10).
+              self sink: value].
+            ^keeper kept value
+          )
+          public deep = (
+            yes ifTrue: [
+              | unshared ::= 5. value ::= 1. |
+              yes ifTrue: [
+                | between ::= 0. |
+                between:: value.
+                keeper ifTrue: [value:: value + between - between. value]].
+              runs:: runs + 1.
+              value:: value + (runs * 10) + unshared - 5.
+              self sink: value].
+            ^keeper kept value
+          )
+          public real = (
+            yes ifTrue: [
+              | value ::= 1. |
+              keeper keep: [value:: value + 0. value].
+              runs:: runs + 1.
+              value:: value + (runs * 10).
+              self sink: value].
+            ^keeper kept value
+          )
+          sink: value = (
+            ^value
+          )
+          class Yes = Object new () (
+            public ifTrue: block = (
+              ^block value
+            )
+          )
+          class Keeper = Object new (
+            | public kept ::= nil. |
+          ) (
+            public ifTrue: block = (
+              ^self keep: block
+            )
+            public keep: block = (
+              kept isNil ifTrue: [kept:: block].
+              ^nil
+            )
+          )
+        ) : ()
+    "};
+
+    /// Sends `selector` to an instance of `FALLING_KEEPING`, restarts the
+    /// outer block where it sends `sink:`, and answers where the restart
+    /// stopped, the block's variables there and the run's answer, which is
+    /// the kept block's.
+    fn restarted_keeping(
+        lowering: Lowering,
+        selector: &'static str,
+    ) -> ((String, String), Vec<(String, String)>, i64) {
+        let (mut interpreter, class) = interpreted(FALLING_KEEPING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let method = FALLING_KEEPING
+            .find(&format!("public {selector} = ("))
+            .expect("the method");
+        let sink = FALLING_KEEPING[method..]
+            .find("self sink:")
+            .expect("the send");
+        let offset = u32::try_from(method + sink).expect("an offset");
+        let remote = interpreter.attach_debugger();
+        set_breakpoints(&remote, "FallingKeeping", vec![offset]);
+        let ((stood, shown), result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_first_stop(remote, "FallingKeeping");
+                going_on(remote, Command::RestartFrame { frame: 0 });
+                let stood = standing(remote, FALLING_KEEPING);
+                let shown = labels(remote);
+                clear_and_continue(remote, "FallingKeeping");
+                (stood, shown)
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        (stood, shown, answered(&mut interpreter, result))
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A restarted fallback block stops at its first statement, its
+        /// temporaries in scope and `nil`, and a block its first run kept
+        /// reads what the second assigns: the body makes the vector of the
+        /// temporaries it shares before anything else, and the restart
+        /// keeps it.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: vm.compiler.fallback-closure-by-reference
+        fn a_restarted_fallback_block_keeps_its_first_run_s_blocks(lowering) {
+            for (selector, first, temporaries) in [
+                ("near", "value ::= 1.", &["value"][..]),
+                ("deep", "unshared ::= 5.", &["unshared", "value"][..]),
+                ("real", "value ::= 1.", &["value"][..]),
+            ] {
+                let (stood, shown, answer) = restarted_keeping(lowering, selector);
+                assert_eq!(
+                    stood,
+                    (format!("[] in FallingKeeping>>{selector}"), String::from(first)),
+                    "{selector}"
+                );
+                for temporary in temporaries {
+                    let label = shown.iter().find(|(name, _)| name == temporary);
+                    assert_eq!(
+                        label.map(|(_, label)| label.as_str()),
+                        Some("nil"),
+                        "{selector}: {temporary} in {shown:?}"
+                    );
+                }
+                assert_eq!(answer, 21, "{selector}");
+            }
         }
     }
 

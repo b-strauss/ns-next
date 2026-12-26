@@ -1771,7 +1771,15 @@ An inlined block whose temporaries need the indirection vector only for
 the fallback closures of the conditionals inside it -- no real block
 reaches one of them -- is split, while the code its lowering emits stays
 within a fixed size, and is otherwise given its vector at every
-evaluation (`vm.compiler.inlined-temporaries-fresh`). That code, counted
+evaluation (`vm.compiler.inlined-temporaries-fresh`). The fallback
+closure's body made of a split block lowers that block unsplit, its
+vector made by the body's first instruction, and splits the blocks inside
+it as the frame does: such a body runs only once its conditional's
+receiver was no Boolean, so it has no path without a closure for a split
+to save, and a frame that runs it, restarted, keeps the vector the blocks
+of its first run hold. The closures made in the block are handed the
+vector either way, so every maker of a literal makes the same body
+(`vm.compiler.fallback-closure-by-reference`). The split code, counted
 from above, is both copies, each with every block inside it -- a block
 split inside it twice -- and in a second copy every inlined loop around a
 conditional whose fallback path may jump there once more, as the

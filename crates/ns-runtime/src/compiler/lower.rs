@@ -402,6 +402,14 @@ impl Layout {
     /// The registers of the inlined blocks with temporaries `key` lowers,
     /// from `first` on, and the base past them; `None` when they do not fit
     /// a `u16`.
+    ///
+    /// A fallback closure's body lowers its own arm unsplit, the arm's
+    /// split temporaries in a vector it makes with its first instruction:
+    /// the body runs only once the conditional's receiver was no Boolean,
+    /// so there is no path without a closure for the split to save, and a
+    /// frame that is restarted finds the vector the blocks of its first run
+    /// hold, as a real block's does (`unwind::restart_frame`). What the
+    /// closures in the arm are handed is the vector either way.
     fn inlined_scopes(
         key: BodyKey,
         first: u16,
@@ -421,16 +429,21 @@ impl Layout {
             } else {
                 None
             };
+            let mut places = body.places.clone();
+            if key == BodyKey::Block(*span) {
+                for place in &mut places {
+                    if let Place::Split(slot) = *place {
+                        *place = Place::Vector(slot);
+                    }
+                }
+            }
             scopes.push(InlinedScope {
                 span: *span,
                 first_register,
-                places: body.places.clone(),
+                split: places.iter().any(|place| matches!(place, Place::Split(_))),
+                places,
                 vector_register,
                 vector_size: body.vector_size,
-                split: body
-                    .places
-                    .iter()
-                    .any(|place| matches!(place, Place::Split(_))),
             });
         }
         Some((scopes, next))
@@ -884,12 +897,10 @@ struct LoweredLoop {
 }
 
 /// What `Lowerer::lower_inline_block` lowered: the register of the block's
-/// value, `None` where it has none; whether its last statement returns; and
-/// whether a second copy of it was lowered, past which the first one jumps.
+/// value, `None` where it has none, and whether its last statement returns.
 struct InlinedBlock {
     value: Option<u16>,
     returned: bool,
-    joined: bool,
 }
 
 /// An evaluation of an inlined block with temporaries whose stretch of
@@ -1857,15 +1868,15 @@ impl<'a> Lowerer<'a> {
     /// Lowers a fallback closure's body: its arm as an inlined block, and
     /// the arm's value as what the body answers. Each of the arm's items is
     /// a statement of the body, as a real block's are
-    /// (`statement_program_counter`), one of a split arm's second copy with
-    /// two ranges.
+    /// (`statement_program_counter`).
     fn lower_arm(&mut self, arm: &ast::BlockExpression) {
         self.arm = Some(arm.span);
         let ended = self.ended_inlined.len();
         let lowered = self.lower_inline_block(arm, ValueUse::Read, None);
-        // Where the arm returned and nothing jumps to its end, the body ends
-        // with that return.
-        if lowered.value.is_none() && lowered.returned && !lowered.joined {
+        // Where the arm returned, the body ends with that return: the arm is
+        // never split here (`Layout::inlined_scopes`), so nothing jumps to
+        // its end.
+        if lowered.value.is_none() && lowered.returned {
             self.close_inlined_evaluations(ended);
             return;
         }
@@ -3306,7 +3317,6 @@ impl<'a> Lowerer<'a> {
             });
         }
         let result = self.lower_inline_items(block, use_, mark, 0);
-        let mut joined = false;
         let mut ranges = Vec::new();
         if let Some(start) = start {
             ranges.push((start..self.here(), false));
@@ -3344,7 +3354,6 @@ impl<'a> Lowerer<'a> {
                 // collector's pre-pass drops it wherever a frame stands
                 // outside every stretch.
                 self.vectorized.pop();
-                joined = true;
                 let join = self.here();
                 self.patch_target(over, continue_at.unwrap_or(join));
                 for jump in split_block.jumps {
@@ -3388,7 +3397,6 @@ impl<'a> Lowerer<'a> {
                 block.body.statements.last().map(|last| &last.kind),
                 Some(StatementKind::Return(_))
             ),
-            joined,
         }
     }
 
@@ -4338,9 +4346,6 @@ impl<'a> Lowerer<'a> {
         code
     }
 
-    /// The registers of the inlined block with temporaries `span` this body
-    /// lowers: its temporaries' and its vector's, contiguous
-    /// (`Layout::inlined_scopes`).
     /// Whether the inlined block at `span` is split, its vector made only
     /// on a fallback path (`r[vm.compiler.inlined-temporaries-split]`).
     fn is_split(&self, span: Span) -> bool {
@@ -4349,6 +4354,9 @@ impl<'a> Lowerer<'a> {
             .is_some_and(|scope| scope.split && scope.vector_register.is_some())
     }
 
+    /// The registers of the inlined block with temporaries `span` this body
+    /// lowers: its temporaries' and its vector's, contiguous
+    /// (`Layout::inlined_scopes`).
     fn inlined_registers(&self, span: Span) -> Range<u16> {
         let scope = self
             .layout
@@ -7462,6 +7470,48 @@ mod tests {
             instruction,
             Instruction::Move { source: 0, .. }
         )));
+    }
+
+    /// A fallback closure's body makes the vector of its own arm's
+    /// temporaries with its first instruction and lowers the arm once, and
+    /// a block with temporaries inside the arm is split there as the method
+    /// splits both.
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_fallback_closure_s_body_lowers_its_own_arm_unsplit() {
+        let code = compile_foo(
+            "x ifTrue: [ | t ::= 1. | x ifTrue: [ t:: 2 ]. \
+             true ifTrue: [ | u ::= 3. | x ifTrue: [ u:: 4 ]. x foo: u ]. x bar: t ]",
+        );
+        let sends = |code: &CompiledCode, name: &str| {
+            code.instructions()
+                .iter()
+                .filter(|instruction| {
+                    matches!(instruction, Instruction::SendPublic { selector, .. } if selector.as_str() == name)
+                })
+                .count()
+        };
+        assert_eq!(sends(&code, "bar:"), 2, "the method splits the arm");
+        assert!(!matches!(
+            code.instruction(0),
+            Instruction::MakeVector { .. }
+        ));
+        let fallback = code
+            .instructions()
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::MakeClosure { code, .. } => Some(Rc::clone(code)),
+                _ => None,
+            })
+            .find(|made| sends(made, "bar:") > 0)
+            .expect("the outer arm's fallback closure");
+        assert!(fallback.stands_in());
+        assert!(matches!(
+            fallback.instruction(0),
+            Instruction::MakeVector { size: 1, .. }
+        ));
+        assert_eq!(sends(&fallback, "bar:"), 1, "its own arm once");
+        assert_eq!(sends(&fallback, "foo:"), 2, "the block inside it split");
     }
 
     /// A block literal in a conditional's arm is one body, whether the

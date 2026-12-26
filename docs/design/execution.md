@@ -11506,7 +11506,9 @@ of them made it:
 
 - A fallback closure's body (`CompiledCode::stands_in`) lowers its block as the
   frame does, inlined into itself (`Lowerer::lower_arm`), with the block's
-  temporaries in its own registers. A real block in it is converted, handed the
+  temporaries in its own registers, or in a vector it makes with its first
+  instruction where closures share them ("Splitting a block at its fallback
+  paths"). A real block in it is converted, handed the
   same variables in the same order as the frame hands it; a value only the frame
   has is loaded by `LoadOuterLocal` first (`Lowerer::hand_over`).
 - Its closure names two frames: the one that made it, `captured_frame`, by which
@@ -11668,6 +11670,19 @@ copy's, so that one evaluation's vector is dead all through a later one's
 first copy, a loop's later turns included
 (`goldens/library/weak/a_kept_arms_turn_keeps_nothing_once_it_ends.ns`). A fallback path jumps at most once, so at most one
 second copy follows each split block, whatever the conditionals inside it.
+
+**A fallback closure's body lowers its own arm unsplit** (decided 2026-12-26),
+though the frame splits it: the arm's shared temporaries live in a vector the
+body makes with its first instruction, as a real block's body does
+(`Layout::inlined_scopes`), and only the blocks nested in the arm are split. The
+body runs only once its conditional's receiver was no Boolean, so it has no path
+free of closures for a split to save. And a debugger's restart keeps the vector
+a frame made with its first instruction, so that the blocks the first run kept
+see the second run's assignments ([debugger.md](debugger.md), "Restart frame and
+force return"); a vector made midway, at a fallback path, would be made again by
+the second run and lost to them
+(`a_restarted_fallback_block_keeps_its_first_run_s_blocks`). What the arm hands
+its closures is the vector either way, so a literal in it keeps its one body.
 
 The jump lands mid-copy, so the two copies must agree on every register: both
 are lowered from the same tree with the same scratch marks, and the clobber

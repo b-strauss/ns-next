@@ -1613,9 +1613,7 @@ fn patch_method(
     method: &Rc<MixinMethod>,
 ) {
     let code = &method.code;
-    let count = code.instruction_count();
-    let entry =
-        usize::from(count > 1 && matches!(code.instruction(0), Instruction::MakeVector { .. }));
+    let entry = super::stepping::first_statement(code);
     let table = &mut mutator.breakpoints;
     table.add(code, entry, PatchKind::Entry(id), Some(method));
     for (index, instruction) in code.instructions().iter().enumerate() {

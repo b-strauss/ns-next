@@ -716,6 +716,9 @@ pub(crate) fn begin_smart(
             records: false,
             leaves: false,
         };
+        // A block aimed at runs as a real one: an inlined form's, whose
+        // closure would be a fallback's, is no target (`targets`).
+        debug_assert!(!code.stands_in());
         patch(mutator, &code, first_statement(&code), one_shot);
         settle(mutator);
     }
@@ -2086,9 +2089,10 @@ pub(crate) fn begin_at_header(mutator: &mut Mutator<'_>, action: StepAction) {
 
 /// The index a step into stops at in `frame`, the frame it just pushed --
 /// or one the debugger restarts (`stop_at_restart`) -- running `code`:
-/// its first statement start -- index 0, or index 1 for a body whose
-/// first instruction makes its indirection vector
-/// (`MakeVector`, emitted before every statement) -- but for an
+/// its first statement start (`first_statement`) -- which for a fallback
+/// closure's body the metadata says, since the instructions that start
+/// its arm's temporaries afresh, one a register, stand before it and
+/// before the temporaries' scope -- but for an
 /// initializer of a declaration that writes no superclass clause, whose
 /// first statement is the clause that stands for `Object new` (§6.1),
 /// placed at the class's name: no step stops there, and the push stops at
@@ -2101,6 +2105,19 @@ fn first_stop(
     code: &Rc<CompiledCode>,
 ) -> Option<usize> {
     let first = first_statement(code);
+    if code.stands_in() {
+        let (_, _, metadata) = stack::body(mutator, frame);
+        return metadata
+            .and_then(|metadata| {
+                metadata
+                    .statements
+                    .iter()
+                    .map(|entry| entry.instructions.start)
+                    .min()
+            })
+            .and_then(|start| usize::try_from(start).ok())
+            .or(Some(first));
+    }
     if !stack::is_initializer(&mutator.heap, frame) {
         return Some(first);
     }
@@ -2141,10 +2158,12 @@ fn first_stop(
         .and_then(|start| usize::try_from(start).ok())
 }
 
-/// The first statement start of `code`: index 0, or index 1 for a body
-/// whose first instruction makes its indirection vector (`MakeVector`,
-/// emitted before every statement).
-fn first_statement(code: &CompiledCode) -> usize {
+/// The first statement start of `code`, a body but a fallback closure's:
+/// index 0, or index 1 for a body whose first instruction makes its
+/// indirection vector (`MakeVector`, emitted before every statement). No
+/// other vector is made there: an inlined block that begins a body is a
+/// loop's, whose value is set first.
+pub(super) fn first_statement(code: &CompiledCode) -> usize {
     usize::from(
         code.instruction_count() > 1
             && matches!(code.instruction(0), Instruction::MakeVector { .. }),
