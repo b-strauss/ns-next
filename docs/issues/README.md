@@ -45,7 +45,7 @@ copy.
 | [9](0009-edit-and-continue-of-running-activations-is-not.md) | Edit-and-continue of running activations is not built | enhancement | debugger, interpreter, jit, memory | P2 |
 | [13](0013-a-block-the-interpreter-pushes-itself-pays-the.md) | A block the interpreter pushes itself pays the bridge into its machine code | performance | jit, interpreter | P2 |
 | [15](0015-a-leaf-call-decides-its-send-again-and.md) | A leaf call decides its send again and finds its call site by a hash lookup | performance | jit, interpreter | P2 |
-| [23](0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md) | Linux AArch64's stress modes, the code zone's BSD paths and a missing instruction-cache flush run under no gate | missing-test | jit, memory, tooling | P2 |
+| [23](0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md) | The code zone's BSD paths run under no gate, and Apple's JIT under none that starts by itself | missing-test | jit, memory, tooling | P2 |
 | [30](0030-road-step-8s-fourth-stage-left-the-stubs.md) | Road step 8's fourth stage left the stubs, the barrier and the reclamation partly untested | missing-test | jit, memory | P2 |
 | [33](0033-the-architecture-scan-misses-a-register-built-directly.md) | The architecture scan misses a register built directly, re-exported or aliased outside `jit/` | missing-test | jit, tooling | P2 |
 | [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
@@ -457,4 +457,5 @@ copy.
 | [445](0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md) | Machine code does not run under an enforced shadow stack | enhancement | jit, memory | P3 |
 | [452](0452-largeinteger-arithmetic-has-no-row-stub.md) | `LargeInteger` arithmetic has no row stub | performance | jit, library | P3 |
 | [453](0453-the-lean-gate-writes-every-generated-input-as-a-file-of-its-own.md) | The lean gate writes every generated input as a file of its own | performance | tooling | P3 |
+| [454](0454-a-body-past-one-mebibyte-of-code-stays-interpreted-on-aarch64.md) | A body past one mebibyte of machine code stays interpreted on AArch64 | performance | jit | P3 |
 <!-- end index -->

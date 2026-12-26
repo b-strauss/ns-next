@@ -18655,7 +18655,9 @@ Open: [issue 33](../issues/0033-the-architecture-scan-misses-a-register-built-di
 the architecture scan misses a register built directly, re-exported or
 aliased outside `jit/`;
 [issue 372](../issues/0372-the-aarch64-encoder-sources-are-unfetched.md),
-the AArch64 encoder's sources are unfetched.
+the AArch64 encoder's sources are unfetched;
+[issue 454](../issues/0454-a-body-past-one-mebibyte-of-code-stays-interpreted-on-aarch64.md),
+a body past one mebibyte of machine code stays interpreted on AArch64.
 
 ### Executable memory
 
@@ -20199,7 +20201,10 @@ lookup's remembered answers ("The code zone").
   registers from the host's roles and so run on either architecture;
   `ns-memory`'s code zone tests have AArch64 twins of the x64 words they
   run.
-- **AArch64 runs under QEMU**, in the gate group `aarch64` (decided with
+- **AArch64 runs natively in the CI**, on Linux at every pull request and
+  nightly under the stress modes, on macOS by hand (decided with the user on
+  2026-12-26; [README.md](README.md), "The gates in the CI"), **and under
+  QEMU here**, in the gate group `aarch64` (decided with
   the user on 2026-11-03; `CLAUDE.md`, "The gates"): in Docker, in a
   working copy the checkout is rsynced into, the suite cross-compiled for
   `aarch64-unknown-linux-gnu` and run through the image's own
@@ -20226,9 +20231,9 @@ lookup's remembered answers ("The code zone").
   `x86_64-unknown-linux-gnu` in the same working copy, System V's path.
   Both run only when the user asks, since the CI runs every platform,
   never at a commit, and under no stress mode. QEMU does not model an incoherent
-  instruction cache, so a missing flush passes there; Apple's `MAP_JIT`
-  path is checked by clippy only (`release-checks`' lint for
-  `aarch64-apple-darwin`).
+  instruction cache, so a missing flush passes there and can show only in
+  the CI; Apple's `MAP_JIT` path is checked by clippy (`release-checks`' lint
+  for `aarch64-apple-darwin`) and runs only by hand.
 - **The image** is the repository's code, pinned, so that no setup of the
   machine decides what the two groups check (decided with the user on
   2026-11-04): an x86_64 image (`xtask/docker/Dockerfile`), so that rustc
@@ -20269,8 +20274,8 @@ lookup's remembered answers ("The code zone").
   the repository.
 
 Open: [issue 23](../issues/0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md),
-Linux AArch64's stress modes, the code zone's BSD paths and a missing
-instruction-cache flush run under no gate;
+the code zone's BSD paths run under no gate, and Apple's JIT under none that
+starts by itself;
 [issue 344](../issues/0344-road-step-8-fifth-stage-left-back-edge.md),
 road step 8's fifth stage left the back-edge wait and the zone
 replacement untested;

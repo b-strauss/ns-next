@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-04
 origin: "Road step 8's sixth stage, the AArch64 encoder, 2026-11-04"
-related: [23]
+related: [23, 454]
 ---
 
 ### What is slow or unexplained
