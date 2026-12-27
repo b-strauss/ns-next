@@ -3090,7 +3090,7 @@ mod tests {
     /// eliminates both of its blocks, each passed to an inlined callee
     /// that only sends it `value:` (`TWO_ELIMINATED_BLOCKS`), which
     /// compiles with both eliminated. The corpus's synthetic feedback is
-    /// drawn by the index of each body among those of the JIT's goldens
+    /// drawn from the content of the JIT's goldens' bodies
     /// (`inlining_corpus`), so how many blocks it eliminates is no
     /// property of the compiler: the dedicated tree is.
     #[test]

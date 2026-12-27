@@ -9648,8 +9648,9 @@ difference is:
     `a_block_made_on_a_way_not_run_traps`).
     Towers 320 exits a run to 0, Queens 320 to 0, RichardsTon80 129 to
     4, none abandoned. The rule costs blocks the plan eliminated before:
-    the inlining corpus eliminates 6 where it eliminated 18, a callee
-    that receives an eliminated block and creates another being sent.
+    the inlining corpus eliminates 64 where it would eliminate 200, a
+    callee that receives an eliminated block and creates another being
+    sent.
   - *The leaves' lookups.* `bench_new2` and `bench_newarg` measured about
     10% slower, bisected to `737b796d` and sampled: every leaf called
     from optimized code asked whether its site lay inside an inlined
@@ -15693,7 +15694,11 @@ married to its home, a reified scope's and a freed copy's poll, and a
 failure way that starts running; and `plan.rs`, `build.rs` and
 `metadata.rs` their passes over hand-written bodies and, through
 `inlining_corpus`, over every body of `goldens/runtime/jit/`, whose
-graphs the verifier and the allocation's replay hold. The replay checks
+graphs the verifier and the allocation's replay hold. The corpus's
+feedback is synthetic: which callees a site has is drawn from the content
+of the bodies (`optimizing/corpus.rs`), never from a code id or a body's
+place, so that a stress mode sees the trees a plain run does and a change
+to one body changes only the trees that hold it. The replay checks
 every scope's words at every interrupt point, the header bindings
 among them, and each poll's entry. Every stress mode runs every golden
 in the `stress` group; `NS_NEXT_STRESS_DEOPT` exits inside inlined
@@ -16925,7 +16930,7 @@ No gain of the whole is measured. Each of these is measured in its step:
 | How many arguments travel in registers | four proposed; the gain expected small |
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
-| Inlining methods whose blocks escape | the inlining corpus eliminates 6 blocks with today's rule, 18 without |
+| Inlining methods whose blocks escape | the inlining corpus eliminates 64 blocks with today's rule, 200 without |
 | Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more, whose cause was not looked for; DeltaBlue ends with 96,399 live objects where it had 120,415 |
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |

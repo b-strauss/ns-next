@@ -6,6 +6,8 @@
 #[cfg(ns_jit)]
 pub(crate) mod allocate;
 pub(crate) mod build;
+#[cfg(test)]
+mod corpus;
 #[cfg(ns_jit)]
 pub(crate) mod description;
 #[cfg(ns_jit)]
@@ -1017,20 +1019,34 @@ pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
 /// A tree over every body of `corpus_of_bodies()` as its root, with
 /// synthetic feedback: each send of each body walked a site whose cache
 /// recorded a callee of the corpus that takes as many arguments -- one,
-/// or for every third site two, and for every fifth of at most two
-/// arguments two arms always inlined beside them: a unary one's slot
+/// or for a third of the sites two, and for a fifth of those of at most
+/// two arguments two arms always inlined beside them: a unary one's slot
 /// getter and `class` or a lazy slot's getter, a one-argument one's
-/// setter and `==` or an `Array`'s `at:` and a `SmallInteger`'s `+`, and
-/// a two-argument one's `at:put:` of an `Array` and of a `ByteArray` --
-/// each its own guard's, all of one application, so that a `super` or
-/// lexical send in an inlined scope is taken without a test; a
-/// `value`-family send a closure's leaf, as a send to a block records it,
-/// every block a walked body makes walked as a callee is; and every
-/// seventh site left never run; walked from the root three callees deep. The inlining passes' sweeps
-/// hold every scope, return, type-case and trap such trees make to their
-/// checks.
+/// setter and `==` or an `Array`'s `at:` and a `SmallInteger`'s `+`, each
+/// pair for half of them, and a two-argument one's `at:put:` of an
+/// `Array` and of a `ByteArray` -- each arm of a site a guard's of its
+/// own, all of one application, so that a `super` or lexical send in an
+/// inlined scope is taken without a test; a `value`-family send a
+/// closure's leaf, as a send to a block records it, every block a walked
+/// body makes walked as a callee is; and a seventh of the sites left
+/// without a callee, as their bodies' snapshots, taken against no
+/// feedback range, have them: sent. Walked from the root three callees
+/// deep. The inlining passes' sweeps hold every scope, return, type-case
+/// and trap such trees make to their checks.
+///
+/// Which sites those are and which callees each has is drawn from the
+/// content of the bodies (`corpus`), so the shares hold on average, a run
+/// under any stress mode sees the same trees, and a commit that changes a
+/// body changes only the trees that hold it.
 #[cfg(test)]
 pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
+    inlining_corpus_over(&corpus_of_bodies())
+}
+
+/// `inlining_corpus` over `bodies`, each block before the body that makes
+/// it.
+#[cfg(test)]
+fn inlining_corpus_over(bodies: &[snapshot::Snapshot]) -> Vec<tree::SnapshotTree> {
     use std::collections::{HashMap, HashSet};
 
     use crate::builtins::primitive::{
@@ -1046,7 +1062,6 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
     use snapshot::Snapshot;
     use tree::CalleeFacts;
 
-    let bodies = corpus_of_bodies();
     // A lazy slot's getter, its own slot 0 filled with 1 when empty: a
     // callee the plan always inlines as a load and a test.
     let mut lazy_getter = test_snapshot(vec![
@@ -1069,21 +1084,19 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
     }
     let by_id: HashMap<CodeId, &Snapshot> =
         bodies.iter().map(|body| (body.code_id, body)).collect();
-    let mut methods: HashMap<u16, Vec<CodeId>> = HashMap::new();
-    for body in &bodies {
+    let contents = corpus::contents_of(bodies);
+    let mut methods: HashMap<u16, corpus::Pool> = HashMap::new();
+    for body in bodies {
         if body.facts.kind == CodeKind::Method {
             methods
                 .entry(body.facts.argument_count)
                 .or_default()
-                .push(body.code_id);
+                .add(contents[&body.code_id], body.code_id);
         }
     }
-    let raw = |code_id: CodeId| {
-        u32::try_from(code_id.index()).expect("internal: a test's code ids are few")
-    };
     // Each body's sends, each with the callees its synthetic cache
     // recorded, and the body with those sites run.
-    let fed = |body: &Snapshot| {
+    let feed = |body: &Snapshot| {
         let mut fed = body.clone();
         let mut sites = Vec::new();
         for (index, instruction) in body.instructions.iter().enumerate() {
@@ -1101,8 +1114,8 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
             ) {
                 continue;
             }
-            let seed = raw(body.code_id) * 31 + facts.site;
-            if seed % 7 == 6 {
+            let draw = corpus::SiteDraw::of_send(contents[&body.code_id], index);
+            if draw.is_left_without_a_callee() {
                 continue;
             }
             let arity = u16::try_from(sources.len()).expect("a send's arguments fit a u16");
@@ -1123,20 +1136,21 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
             let Some(pool) = methods.get(&arity) else {
                 continue;
             };
-            let pick = |turn: u32| pool[(seed + turn) as usize % pool.len()];
-            let mut arms = vec![pick(0)];
-            if seed % 3 == 0 {
-                arms.push(pick(1));
-            }
             ran_site(&mut fed, index, facts.site);
             sites.push((
                 facts.site,
-                arms,
-                (seed % 5 == 0).then_some((arity, seed % 2 == 0)),
+                draw.callees(pool),
+                draw.arms_always_inlined().map(|first| (arity, first)),
             ));
         }
         (fed, sites)
     };
+    // Drawn once a body: most trees name most callees again.
+    let fed_bodies: HashMap<CodeId, _> = bodies
+        .iter()
+        .map(|body| (body.code_id, feed(body)))
+        .collect();
+    let fed = |body: &Snapshot| fed_bodies[&body.code_id].clone();
     bodies
         .iter()
         .map(|root| {
@@ -1166,7 +1180,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                             callees.push(fed_callee.clone());
                         }
                         facts.push((
-                            test_receiver(raw(*callee) * 4 + turn, 0, 2),
+                            test_receiver(corpus::guard_of(contents[callee], turn), 0, 2),
                             CalleeFacts::Method {
                                 snapshot: std::sync::Arc::new(fed_callee),
                                 level: 0,
@@ -1213,7 +1227,7 @@ pub(crate) fn inlining_corpus() -> Vec<tree::SnapshotTree> {
                     };
                     for (turn, callee) in (0_u32..).zip(always) {
                         facts.push((
-                            test_receiver(raw(code_id) * 4 + 3 + turn * (1 << 20), 0, 2),
+                            test_receiver(corpus::guard_of(contents[&code_id], 2 + turn), 0, 2),
                             callee,
                         ));
                     }
@@ -1319,7 +1333,9 @@ fn snapshots_of(modules: &[std::rc::Rc<crate::ResolvedModule>]) -> Vec<snapshot:
 }
 
 /// Every body `modules` compile to in `interpreter`, closures' blocks
-/// included, each block before the body that makes it.
+/// included, each block before the body that makes it, and a mixin's
+/// methods by their selectors' text: its table's own order follows the
+/// numbers the selectors were interned under.
 #[cfg(test)]
 fn bodies_of(
     interpreter: &mut crate::Interpreter,
@@ -1344,7 +1360,9 @@ fn bodies_of(
     }
 
     fn collect_mixin(mixin: &Rc<Mixin>, into: &mut Vec<Rc<CompiledCode>>) {
-        for entry in mixin.methods.values() {
+        let mut methods: Vec<_> = mixin.methods.iter().collect();
+        methods.sort_unstable_by_key(|(selector, _)| selector.as_str());
+        for (_, entry) in methods {
             match entry {
                 MethodEntry::Compiled(method) => collect(&method.code, into),
                 MethodEntry::Factory(factory) => collect(&factory.code, into),
