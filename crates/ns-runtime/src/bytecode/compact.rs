@@ -561,8 +561,8 @@ pub struct EncodedBody {
     slots: Box<[Cell<CompactInstruction>]>,
     /// The instruction each patched slot held, sorted by slot index, so
     /// that a lookup is a binary search however many slots a step's flood
-    /// or the breakpoint stress mode patched. A boxed slice, not a `Vec`
-    /// or a map: a body never patched -- nearly every one -- pays three
+    /// or the stress mode `PATCH_STATEMENTS` patched. A boxed slice, not a
+    /// `Vec` or a map: a body never patched -- nearly every one -- pays three
     /// words and no allocation for it; a patch or a restore rebuilds the
     /// slice, which only a debugger does, once for every slot of the body
     /// it patches or restores together (`patch_all`, `restore_all`).
@@ -725,11 +725,13 @@ impl Default for CodeBuilder {
 
 impl CodeBuilder {
     /// A builder that takes a wide form only where an instruction has no
-    /// eight-byte one, or for every instruction when the `NS_NEXT_STRESS_WIDE`
-    /// stress mode asks: what the compiler builds, so that the whole suite
-    /// runs the wide forms under that mode.
+    /// eight-byte one, or for every instruction when the
+    /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` stress mode asks: what the compiler
+    /// builds, so that the whole suite runs the wide forms under that mode.
     pub fn new() -> CodeBuilder {
-        CodeBuilder::with_always_wide(crate::interpreter::safepoint::stress_wide_from_env())
+        CodeBuilder::with_always_wide(
+            crate::interpreter::safepoint::stress_widen_instructions_from_env(),
+        )
     }
 
     /// A builder that takes a wide form only where an instruction has no
@@ -3632,7 +3634,7 @@ mod tests {
     /// Every instruction a lowering emits before it knows its target, each
     /// patched in the form it took: in its slot, in a mirror site's
     /// `failure`, or in the wide table. `never_wide_by_stress` keeps the
-    /// narrow half narrow under `NS_NEXT_STRESS_WIDE`.
+    /// narrow half narrow under `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`.
     // spec: bytecode.compact.round-trip
     #[test]
     fn a_patched_target_round_trips_narrow_and_wide() {
@@ -3799,8 +3801,8 @@ mod tests {
     /// The block, mirror-site, superclass-site and register-list tables each
     /// have their own limit check in `fits_narrow`; the entry after the last narrow one must
     /// take `Wide` and read back exactly. `never_wide_by_stress` keeps
-    /// `NS_NEXT_STRESS_WIDE` from making every entry wide and so hiding the
-    /// boundary.
+    /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` from making every entry wide and so
+    /// hiding the boundary.
     // spec: bytecode.compact.choice
     #[test]
     fn past_sixteen_bits_the_other_tables_take_the_wide_form() {

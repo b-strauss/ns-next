@@ -22,64 +22,64 @@ const ROUNDS: usize = 5;
 
 /// The modes only machine code has a turn of.
 const OF_MACHINE_CODE: [&str; 4] = [
-    "NS_NEXT_STRESS_LEAVE",
-    "NS_NEXT_STRESS_EXIT",
-    "NS_NEXT_STRESS_DEOPT",
-    "NS_NEXT_STRESS_INVALIDATE",
+    "NS_NEXT_STRESS_LEAVE_CALLERS",
+    "NS_NEXT_STRESS_EXIT_LOOPS",
+    "NS_NEXT_STRESS_FORCE_DEOPTS",
+    "NS_NEXT_STRESS_DISCARD_OPTIMIZED",
 ];
 
 /// Each mode that has its turns while a program runs, by its environment
 /// variable, with what counts them: those that hold the run loop's
 /// safepoints and those the JIT's state holds. The others change how a body
-/// is compiled, check what an install leaves or, the switch stress mode, act
-/// on frames in baseline code alone, of which this program has none once its
-/// calls enter optimized code.
+/// is compiled, check what an install leaves or, the stress mode
+/// `REENTER_LOOPS`, act on frames in baseline code alone, of which this program
+/// has none once its calls enter optimized code.
 const MODES: [(&str, Count); 13] = [
-    ("NS_NEXT_STRESS_MOVES", |interpreter| {
+    ("NS_NEXT_STRESS_MOVE_OBJECTS", |interpreter| {
         interpreter.stress_safepoints()
     }),
-    ("NS_NEXT_STRESS_CACHES", |interpreter| {
+    ("NS_NEXT_STRESS_CLEAR_CACHES", |interpreter| {
         interpreter.cache_invalidations()
     }),
-    ("NS_NEXT_STRESS_COLLECT", |interpreter| {
+    ("NS_NEXT_STRESS_COLLECT_HEAP", |interpreter| {
         interpreter.stress_collections()
     }),
-    ("NS_NEXT_STRESS_SCAVENGE", |interpreter| {
+    ("NS_NEXT_STRESS_COLLECT_NURSERY", |interpreter| {
         interpreter.stress_scavenges()
     }),
-    ("NS_NEXT_STRESS_SUSPEND", |interpreter| {
+    ("NS_NEXT_STRESS_SUSPEND_FRAMES", |interpreter| {
         interpreter.stress_suspensions()
     }),
-    ("NS_NEXT_STRESS_ZONE", |interpreter| {
+    ("NS_NEXT_STRESS_COMPACT_CODE", |interpreter| {
         interpreter.stress_zone_compactions()
     }),
-    ("NS_NEXT_STRESS_LEAVE", |interpreter| {
+    ("NS_NEXT_STRESS_LEAVE_CALLERS", |interpreter| {
         interpreter.stress_leaves()
     }),
-    ("NS_NEXT_STRESS_PAUSE", |interpreter| {
+    ("NS_NEXT_STRESS_PAUSE_DEBUGGER", |interpreter| {
         interpreter.stress_pauses()
     }),
-    ("NS_NEXT_STRESS_BREAKPOINTS", |interpreter| {
+    ("NS_NEXT_STRESS_PATCH_STATEMENTS", |interpreter| {
         interpreter.stress_breakpoint_hits()
     }),
-    ("NS_NEXT_STRESS_STEP", |interpreter| {
+    ("NS_NEXT_STRESS_STEP_DEBUGGER", |interpreter| {
         interpreter.stress_steps()
     }),
-    ("NS_NEXT_STRESS_EXIT", |interpreter| {
+    ("NS_NEXT_STRESS_EXIT_LOOPS", |interpreter| {
         interpreter
             .jit_statistics()
             .exits
             .try_into()
             .expect("a count")
     }),
-    ("NS_NEXT_STRESS_DEOPT", |interpreter| {
+    ("NS_NEXT_STRESS_FORCE_DEOPTS", |interpreter| {
         interpreter
             .jit_statistics()
             .forced_exits
             .try_into()
             .expect("a count")
     }),
-    ("NS_NEXT_STRESS_INVALIDATE", |interpreter| {
+    ("NS_NEXT_STRESS_DISCARD_OPTIMIZED", |interpreter| {
         interpreter
             .jit_statistics()
             .invalidated_copies
@@ -192,4 +192,35 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
         })
         .collect::<Vec<_>>();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A stress variable no mode has.
+const UNKNOWN: &str = "NS_NEXT_STRESS_UNKNOWN";
+
+/// An interpreter a host embeds refuses a stress variable no mode has with
+/// the message `ns-next` reports (`stress::unknown_stress_variable_refusal`).
+#[test]
+fn an_interpreter_refuses_a_stress_variable_no_mode_has() {
+    if std::env::var_os(UNKNOWN).is_some() {
+        Interpreter::bootstrap();
+        return;
+    }
+    let output = target_runner::target_command(std::env::current_exe().expect("this binary"))
+        .args([
+            "--exact",
+            "interpreter::stress_hold_tests::an_interpreter_refuses_a_stress_variable_no_mode_has",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(UNKNOWN, "0")
+        .output()
+        .expect("a child");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "no stress mode is switched by {UNKNOWN}; the modes are "
+        )),
+        "{stderr}"
+    );
 }

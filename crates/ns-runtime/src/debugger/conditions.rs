@@ -187,8 +187,8 @@ impl Deciding {
     /// it answered `true`, and only then; a log expression's `printString`
     /// joins the message; an error is the breakpoint's failure; an abort
     /// ends the decision. The frame the evaluation stood above, now on
-    /// top, is the reaching frame, which the suspend stress mode may have
-    /// moved.
+    /// top, is the reaching frame, which the stress mode `SUSPEND_FRAMES` may
+    /// have moved.
     pub(crate) fn evaluated(&mut self, mutator: &mut Mutator<'_>, outcome: Outcome) {
         if let Some(top) = mutator.heap.top_activation() {
             self.stop.slot.activation = top;

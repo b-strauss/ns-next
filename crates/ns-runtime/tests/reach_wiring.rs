@@ -211,17 +211,38 @@ const KERNEL: (&str, &str) = (
 
 /// The readers that record themselves, by file and signature.
 const RECORDING_READERS: [(&str, &str); 11] = [
-    ("ns-runtime/src/jit/mod.rs", "fn stress_jit_from_env()"),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_exit_from_env()"),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_zone_from_env()"),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_optimize_from_env()"),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_leave_from_env()"),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_deopt_from_env()"),
     (
         "ns-runtime/src/jit/mod.rs",
-        "fn stress_invalidate_from_env()",
+        "fn stress_compile_early_from_env()",
     ),
-    ("ns-runtime/src/jit/mod.rs", "fn stress_switch_from_env()"),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_exit_loops_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_compact_code_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_optimize_early_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_leave_callers_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_force_deopts_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_discard_optimized_from_env()",
+    ),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn stress_reenter_loops_from_env()",
+    ),
     // Reads `NS_NEXT_NO_JIT`.
     (
         "ns-runtime/src/jit/mod.rs",
@@ -229,7 +250,7 @@ const RECORDING_READERS: [(&str, &str); 11] = [
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_wide_from_env()",
+        "fn stress_widen_instructions_from_env()",
     ),
     KERNEL,
 ];
@@ -239,18 +260,18 @@ const RECORDING_READERS: [(&str, &str); 11] = [
 const KERNEL_READERS: [(&str, &str, &str); 6] = [
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_caches_from_env()",
-        "stress_caches_from_env(",
+        "fn stress_clear_caches_from_env()",
+        "stress_clear_caches_from_env(",
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_install_from_env()",
-        "stress_install_from_env(",
+        "fn stress_verify_caches_from_env()",
+        "stress_verify_caches_from_env(",
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_breakpoints_from_env()",
-        "stress_breakpoints_from_env(",
+        "fn stress_patch_statements_from_env()",
+        "stress_patch_statements_from_env(",
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
@@ -268,6 +289,10 @@ const KERNEL_READERS: [(&str, &str, &str); 6] = [
         "StepStress::from_env(",
     ),
 ];
+
+/// The one reader of the stress variables' names that needs no record: it
+/// refuses a name no mode has, so no stress run differs by it.
+const REFUSING_READER: (&str, &str) = ("ns-runtime/src/stress.rs", "const VARIABLE_PREFIX: &str");
 
 fn source_named<'a>(sources: &'a [Source], name: &str) -> &'a Source {
     sources
@@ -293,6 +318,7 @@ fn every_switch_read_stands_in_a_reader_the_record_covers() {
             let covered = RECORDING_READERS
                 .iter()
                 .any(|(file, reader)| source.name == *file && declares(function, reader))
+                || (source.name == REFUSING_READER.0 && code.contains(REFUSING_READER.1))
                 || KERNEL_READERS
                     .iter()
                     .any(|(file, reader, _)| source.name == *file && declares(function, reader));

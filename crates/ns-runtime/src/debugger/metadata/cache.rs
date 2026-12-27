@@ -1,7 +1,7 @@
 //! The metadata of each body the debugger asked about, compiled again once
 //! and kept (`docs/design/debugger.md`, "Compiling the metadata again").
-//! On the `Mutator`, so that the pause stress mode, which runs with no
-//! debugger attached, reads through it too.
+//! On the `Mutator`, so that the stress mode `PAUSE_DEBUGGER`, which runs with
+//! no debugger attached, reads through it too.
 
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};

@@ -1321,7 +1321,7 @@ and the stub finds the block's machine code by the closure's code id in
 the machine entry table ([execution.md](execution.md), "Stage 4:
 closures, non-local return, allocation and the barrier"), never through
 a cell. In a debug build every
-`NS_NEXT_STRESS_SCAVENGE` scavenge first checks every cell against its
+`NS_NEXT_STRESS_COLLECT_NURSERY` scavenge first checks every cell against its
 entry (`InlineCaches::verify_cells`) -- a vacant entry's cell whole, its
 entry word 0 as well as its guard, since the polymorphic stub jumps to
 the entry of a cell whose guard is vacant -- allowing only a miss stub's
@@ -1394,8 +1394,8 @@ follows the live families, not the most it ever held.
   ranges down when the free ranges cover at least a quarter of the
   table, the code zone's fraction ([execution.md](execution.md), "The
   code zone"), so neither table compacts for a hole of a few entries. A
-  debug build's collect stress mode (`NS_NEXT_STRESS_COLLECT`) slides
-  whenever any range is free, so that the stress gate runs every slide.
+  debug build's stress mode `COLLECT_HEAP` (`NS_NEXT_STRESS_COLLECT_HEAP`)
+  slides whenever any range is free, so that the stress gate runs every slide.
   The slide (`InlineCaches::plan_slide`, a `SiteSlide`) packs the live
   ranges -- every family's and every decoded closure's -- from 0 in
   ascending order; a base is moved by a binary search over them
@@ -1817,10 +1817,10 @@ and the records past a
 family the table forgets go with the table, so that no record keeps the
 code of a body nothing else reaches alive (`interpreter/reclaim.rs`,
 `a_body_an_initializer_cell_entered_dies_after_its_class_is_replaced`). The
-debug check of the cells (`Interpreter::verify_cells`, the install stress
-mode) also verifies that no record outlives its entry, that every cell
-and every walk reads as its record, and every `Regular` application's class objects
-against it (`Heap::verify_regular_applications`).
+debug check of the cells (`Interpreter::verify_cells`, the stress mode
+`VERIFY_CACHES`) also verifies that no record outlives its entry, that every
+cell and every walk reads as its record, and every `Regular` application's class
+objects against it (`Heap::verify_regular_applications`).
 
 Open: [issue 98](../issues/0098-initializer-leaf-copies-its-decided-step-through-memory.md),
 the initializer leaf copies its decided `Step` through memory.
@@ -1838,8 +1838,8 @@ something, a vacant entry's cell and row being vacant whole already: every
 writer leaves them so, and `InlineCaches::verify_cells` checks it under the
 stress modes that verify the cells, since reading each skipped cell back at
 every vacate would cost more than the skip saves. A debug-build stress mode,
-`NS_NEXT_STRESS_CACHES=1`, invalidates at every safepoint
-(`interpreter/safepoint.rs`, ahead of the move stress mode's schedule, either
+`NS_NEXT_STRESS_CLEAR_CACHES=1`, invalidates at every safepoint
+(`interpreter/safepoint.rs`, ahead of `MOVE_OBJECTS`'s schedule, either
 mode keeping the safepoint request set), so that filling, transitions and
 invalidation run under the whole suite; `Interpreter::cache_invalidations`
 counts them. The bulk forward's leaf invalidates every cache this way after
@@ -1875,8 +1875,8 @@ factory entry stays: its class side is not the one replaced. The dependency key 
 of [liveness-and-reflection.md](liveness-and-reflection.md), "Caches and
 their dependency keys": the application, never the class object.
 
-The install stress mode, `NS_NEXT_STRESS_INSTALL=1` (debug builds,
-`Interpreter::set_stress_install` for a test), checks the criterion after
+The stress mode `VERIFY_CACHES`, `NS_NEXT_STRESS_VERIFY_CACHES=1` (debug builds,
+`Interpreter::set_stress_verify_caches` for a test), checks the criterion after
 every commit, the suite's installs all among them: every entry the
 caches kept -- each site's, each polymorphic slot's, each global entry
 and the verified pair -- is compared with what a fresh lookup decides for
@@ -1961,15 +1961,16 @@ cached, and both are held to every `goldens/**/*.ns` and the outcome
 recorded beside it, and to `run-corpus` from source and
 as a binary, so a cache defect shows as the two lowerings disagreeing. The seven
 goldens under `goldens/runtime/cache/`, added before any
-cache existed, pin the outcomes a cache could change. `NS_NEXT_STRESS_CACHES=1`
-is a gate of its own beside `NS_NEXT_STRESS_MOVES`; the two are not combined,
-because an entry holds no handle for a move to break, and emptied caches would
-leave the moves hardly any hit to run under. The suite takes about 1 min 5 s
-under it, against about 3 min 9 s under the move stress mode. A test that
-observes cache states turns the mode off for its own interpreter
-(`Interpreter::set_stress_caches(false)`), so that it still runs, and asserts,
-under the gate. Targeted tests pin, through a test view of a site's state
-(`Interpreter::call_site_states`), in
+cache existed, pin the outcomes a cache could change.
+`NS_NEXT_STRESS_CLEAR_CACHES=1` is a gate of its own beside
+`NS_NEXT_STRESS_MOVE_OBJECTS`; the two are not combined, because an entry holds
+no handle for a move to break, and emptied caches would leave the moves hardly
+any hit to run under. The suite takes about 1 min 5 s under it, against about 3
+min 9 s under the stress mode `MOVE_OBJECTS`. A test that observes cache states
+turns the mode off for its own interpreter
+(`Interpreter::set_stress_clear_caches(false)`), so that it still runs, and
+asserts, under the gate. Targeted tests pin, through a test view of a site's
+state (`Interpreter::call_site_states`), in
 `crates/ns-runtime/tests/inline_caches.rs`, `stress.rs`, `image.rs` and
 `opcode_tags.rs`, `inline_cache.rs`'s unit tests and
 `crates/ns-cli/tests/run_goldens.rs`:

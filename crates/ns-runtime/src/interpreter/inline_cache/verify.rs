@@ -1,4 +1,4 @@
-//! The install stress mode's check (`NS_NEXT_STRESS_INSTALL`): every
+//! `VERIFY_CACHES`'s check (`NS_NEXT_STRESS_VERIFY_CACHES`): every
 //! entry the caches hold -- each site's, each polymorphic slot's, each
 //! global entry and the verified slot level -- compared with what a fresh
 //! lookup decides for its key. An install vacates only the entries naming
@@ -308,7 +308,7 @@ impl<'gc> Mutator<'gc> {
     /// Whether every entry the caches hold is what a fresh lookup decides
     /// for its key now -- each site's, each polymorphic slot's, each
     /// global entry and the verified slot level -- answering the first that
-    /// is not, described. The install stress mode runs it after every
+    /// is not, described. The stress mode `VERIFY_CACHES` runs it after every
     /// commit (`Mutator::commit_install`). It calls the lookups alone and
     /// leaves every cache as it found it.
     pub(crate) fn verify_caches_against_lookups(&mut self) -> Result<(), String> {
@@ -729,10 +729,10 @@ mod tests {
         )
         .expect("resolve");
         let mut interpreter = crate::Interpreter::bootstrap();
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress_compile_early(true);
         let class = interpreter.load_module(&resolved);
         let program = expect_ok(interpreter.instantiate(&class, &[]), "a Program");
         let instance_of = |interpreter: &mut crate::Interpreter, name: &str| {
@@ -872,15 +872,15 @@ mod tests {
     }
 
     /// After an install the caches kept, and those the program fills
-    /// again, are what the lookups decide -- the install stress mode's
-    /// own check at the commit among them -- every kind of entry compared,
-    /// and the check changes no cache.
+    /// again, are what the lookups decide -- `VERIFY_CACHES`'s own check at the
+    /// commit among them -- every kind of entry compared, and the check changes
+    /// no cache.
     // spec: vm.dispatch.cache-records-lookup
     // spec: vm.dispatch.invalidation-after-change
     #[test]
     fn a_warm_cache_after_an_install_passes() {
         let (mut interpreter, program, edited, untouched) = warmed();
-        interpreter.set_stress_install(true);
+        interpreter.set_stress_verify_caches(true);
         interpreter.enter(|mutator| {
             let edited_class = mutator.class_of(mutator.fetch(&edited));
             let edited_id = mutator

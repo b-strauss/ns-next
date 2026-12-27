@@ -70,8 +70,8 @@ impl Mutator<'_> {
         // on, once its key lives without it, and what an unlinked one did.
         let rows = self.heap.application_rows();
         // The buffers of the last collection, emptied when it ended: a
-        // collection at every safepoint, as the collect stress mode makes,
-        // would otherwise allocate them afresh each time.
+        // collection at every safepoint, as the stress mode `COLLECT_HEAP`
+        // makes, would otherwise allocate them afresh each time.
         live.clear();
         live.resize(rows, false);
         work.clear();
@@ -411,7 +411,7 @@ impl Mutator<'_> {
     /// afresh. A debug build holds a kept one to the tables' lengths at
     /// every collection, and to a memo derived afresh at its first reuse
     /// and every `MIXIN_MEMO_CHECK_PERIOD`th, so that a change that raised no
-    /// generation is found under the collect stress mode.
+    /// generation is found under the stress mode `COLLECT_HEAP`.
     fn current_mixin_memo(&mut self) -> MixinReclaimMemo {
         let generation = self.mixin_generations();
         #[cfg_attr(
@@ -530,9 +530,8 @@ struct Witnesses {
 }
 
 /// How often a debug build derives a kept `MixinReclaimMemo` afresh to
-/// compare: every collection would cost what the memo saves, and the
-/// collect stress mode's collections at every safepoint make every
-/// eighth plenty.
+/// compare: every collection would cost what the memo saves, and
+/// `COLLECT_HEAP`'s collections at every safepoint make every eighth plenty.
 #[cfg(debug_assertions)]
 const MIXIN_MEMO_CHECK_PERIOD: u64 = 8;
 
@@ -592,16 +591,16 @@ mod tests {
 
     fn load_with(lowering: Lowering, source: &str) -> (Interpreter, Root) {
         let mut interpreter = Interpreter::bootstrap_with(lowering);
-        // What a collection reclaims is what these pin: the breakpoint
-        // stress mode's patches keep every body they patched, and its code
-        // id, for as long as the mode is on.
+        // What a collection reclaims is what these pin: `PATCH_STATEMENTS`'s
+        // patches keep every body they patched, and its code id, for as long as
+        // the mode is on.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
-        // The step stress mode is off for the same reason: a step's one-shot
-        // breakpoints keep the bodies they patch, and their code ids, while the
-        // step lasts.
+        interpreter.set_stress_patch_statements(false);
+        // The stress mode `STEP_DEBUGGER` is off for the same reason: a step's
+        // one-shot breakpoints keep the bodies they patch, and their code ids,
+        // while the step lasts.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_step_debugger(false);
         let class = load_into(&mut interpreter, source);
         (interpreter, class)
     }
@@ -1107,10 +1106,10 @@ mod tests {
     #[test]
     fn a_dead_module_with_optimized_code_is_reclaimed() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_optimize_early(true);
         for _ in 0..3 {
             let hot = load_into(&mut interpreter, HOT);
             let instance = expect_ok(interpreter.instantiate(&hot, &[]), "a Hot");
@@ -1477,10 +1476,10 @@ mod tests {
     fn a_return_address_never_names_a_body_that_took_a_freed_id() {
         let (mut interpreter, outer) = load(OUTER);
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         // Its rounds free the optimized copies of bodies that live, whose
         // return addresses then answer nothing.
-        interpreter.set_invalidate_stress(false);
+        interpreter.set_stress_discard_optimized(false);
         let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
         let id = id_of(&mut interpreter, &outer);
         // Every body each id was answered for, by its allocation.
@@ -1522,10 +1521,10 @@ mod tests {
                 }
             });
         }
-        // The zone stress mode's compactions free a dead body's code, which
+        // `COMPACT_CODE`'s compactions free a dead body's code, which
         // no installed body then names.
         assert!(
-            died > 0 || crate::jit::stress_zone_from_env(),
+            died > 0 || crate::jit::stress_compact_code_from_env(),
             "edited-away bodies die with their mixin"
         );
         assert!(
@@ -1725,8 +1724,9 @@ mod tests {
             // on the live `Guards` would keep `A`'s application, whose
             // type-case arm it tests, and with it the guard this reuses
             // (`jit::copied_applications`).
-            // Off, it turns the deopt, invalidate and switch modes off too.
-            interpreter.set_optimize_stress(false);
+            // Off, it turns `FORCE_DEOPTS`, `DISCARD_OPTIMIZED` and
+            // `REENTER_LOOPS` off too.
+            interpreter.set_stress_optimize_early(false);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "a Guards");
             let instance_of_a = send(&mut interpreter, &instance, "newA");
             let guard = interpreter.enter(|mutator| mutator.heap.dispatch_id(mutator.fetch(&instance_of_a)));

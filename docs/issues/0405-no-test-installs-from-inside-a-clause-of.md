@@ -14,7 +14,7 @@ related: [186, 406, 439]
 **An install from inside a clause of a creation in progress**: a
 superclass clause or an initializer that, while a class object is being
 created, commits an install changing the declaration being created. The
-complete install's tests and its INSTALL stress check leave it out, so
+complete install's tests and the check of `VERIFY_CACHES` leave it out, so
 nothing holds the caches, the cells and the half-made class object to
 the install's rules in that case.
 

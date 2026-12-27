@@ -2047,17 +2047,17 @@ bytes", as for `,`, `withAll:`, `asUtf8` and a typed array's `new:`.
 **Every mover realigns the data** (`r[vm.heap.every-mover-realigns]`),
 through `heap/object.rs`'s `realign`, a `copy_within` whose ranges may
 overlap: the scavenger's `copy` (`heap/scavenge.rs`), the
-compaction's slide (`heap.rs`), and the move stress mode, which shifts
+compaction's slide (`heap.rs`), and the stress mode `MOVE_OBJECTS`, which shifts
 whole regions and so walks each afterwards, realigning every `AlignedBytes`
-object from its old header index, the new one less the shift. An
-allocation's fields are a range of word indices into the space, whose base
-is page-aligned, so the data begin at the first field index rounded up to
-a multiple of four. It is the first format that needs a per-object fix-up
-in the movers; slack inside the object touches the fewest invariants,
-where an aligned bump with `Free` fillers would break the compaction's
-dense forwarding. The heap's readers `debug_assert!` the alignment, and the
-move stress mode's shifting offsets reach all four positions
-([memory.md](memory.md), "Every mover realigns a `ByteArray`'s data").
+object from its old header index, the new one less the shift. An allocation's
+fields are a range of word indices into the space, whose base is page-aligned,
+so the data begin at the first field index rounded up to a multiple of four. It
+is the first format that needs a per-object fix-up in the movers; slack inside
+the object touches the fewest invariants, where an aligned bump with `Free`
+fillers would break the compaction's dense forwarding. The heap's readers
+`debug_assert!` the alignment, and `MOVE_OBJECTS`'s shifting offsets reach all
+four positions ([memory.md](memory.md), "Every mover realigns a `ByteArray`'s
+data").
 
 **`heap.rs`'s accessors copy out**, as the seam's do: allocating, `size`,
 a byte, a range copied, a range replaced (`memmove`), and a value read or
@@ -2460,7 +2460,7 @@ storage, and `a_typed_array_refuses_a_size_it_cannot_allocate`) and
 under both lowerings. `tests/byte_array_leaves.rs` and
 `tests/element_access.rs` call the leaves from the host; heap tests in
 `heap.rs` hold the alignment and the bytes through a scavenge, a
-compaction and the move stress mode in all four positions; and
+compaction and the stress mode `MOVE_OBJECTS` in all four positions; and
 `tests/image.rs` round-trips a `ByteArray`, the views and a builder,
 refuses a truncated, overlong or mismatched record without a panic, and
 refuses a view or a builder whose slots an image crafted with an
@@ -2845,11 +2845,11 @@ program's store into a weak slot goes through the barrier like every
 store (`Heap::weak_array_set_element`), so the scavenge forwards or clears
 the word.
 
-**The stress modes take them as they are.** The collection and scavenge
-stress modes run the passes above at their own safepoints, the move stress
-mode forwards every word through `pointer_ranges`, and the scavenge stress
-mode's check of the remembered set reads `pointer_ranges` too, so it
-counts weak words.
+**The stress modes take them as they are.** The stress modes `COLLECT_HEAP` and
+`COLLECT_NURSERY` run the passes above at their own safepoints, the stress mode
+`MOVE_OBJECTS` forwards every word through `pointer_ranges`, and
+`COLLECT_NURSERY`'s check of the remembered set reads `pointer_ranges` too, so
+it counts weak words.
 
 Open: [issue 129](../issues/0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md),
 the image encoder's ephemeron fixpoint rescans its pending list each
@@ -3587,7 +3587,7 @@ interpreter booted on the thread before adds to as well. Nothing a run
 observes may depend on that number but one thing: the canonical
 symbols' table is indexed by it, so `Heap::traced_size`, which paces the
 stress modes' schedules, counts the table's live entries, never its
-length -- paced by the length, the suspend stress mode fired at every
+length -- paced by the length, the stress mode `SUSPEND_FRAMES` fired at every
 safepoint of a test after a decoding boot and at every other after a
 compiling one. The one exception is the global cache: its group is a
 hash of the guard, the selector's number and the rule

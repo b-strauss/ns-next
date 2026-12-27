@@ -132,7 +132,7 @@ copy.
 | [281](0281-level-over-shipped-class-side-cannot-be-written.md) | A level over a shipped class side cannot be written into an image | bug | image | P2 |
 | [282](0282-refusal-of-level-over-shipped-class-side-prints.md) | The refusal of a level over a shipped class side prints the mixin as `class side` | bug | image | P2 |
 | [283](0283-plugin-debugger-test-timed-out-once-under-load.md) | A plugin debugger test timed out once under load | bug | plugin, debugger | P2 |
-| [284](0284-debugger-test-runs-close-to-its-event-wait.md) | A debugger test runs close to its event wait under MOVES | bug | debugger, memory | P2 |
+| [284](0284-debugger-test-runs-close-to-its-event-wait.md) | A debugger test runs close to its event wait under MOVE_OBJECTS | bug | debugger, memory | P2 |
 | [286](0286-manifest-quotes-range-with-control-or-format-character.md) | The manifest quotes a range with a control or format character raw | bug | library | P2 |
 | [291](0291-load-print-source-of-project-prints-every-module.md) | `load --print-source` of a project prints every module's source with nothing between them | bug | image, tooling | P2 |
 | [292](0292-disasm-of-an-artifact-reaches-module-0-only.md) | `disasm` of an artifact reaches module 0 only | bug | analyzer, image | P2 |
@@ -199,13 +199,13 @@ copy.
 | [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
 | [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [444](0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md) | Every optimized frame is rebuilt before anything observes it | enhancement | jit, interpreter, memory | P2 |
-| [446](0446-the-collect-stress-run-takes-far-longer-than-in-november.md) | The collect stress run takes far longer than in November | investigation | tooling, memory | P2 |
+| [446](0446-the-collect-stress-run-takes-far-longer-than-in-november.md) | The stress run COLLECT_HEAP takes far longer than in November | investigation | tooling, memory | P2 |
 | [448](0448-a-builder-from-source-takes-no-edit-before-its-install.md) | A builder of a new class takes no edit before its first install | enhancement | library | P2 |
 | [449](0449-a-builder-adds-no-member-to-a-newspeaknext-class.md) | A builder adds no member to a NewspeakNext class | bug | library | P2 |
 | [450](0450-super-is-accepted-as-an-operand-that-receives-no-message.md) | `super` is accepted as an operand that receives no message | spec-deviation | syntax | P2 |
 | [451](0451-claude-md-is-too-long-to-be-read-as-rules.md) | `CLAUDE.md` is too long to be read as rules | documentation | tooling | P2 |
 | [456](0456-a-loop-past-a-send-no-cache-records-stays-in-baseline-code.md) | A loop past a send no cache records never reaches optimized code in the frame that runs it | performance | jit | P2 |
-| [457](0457-eighteen-stress-modes-overlap-and-their-names-say-little.md) | The eighteen stress modes run one by one, partly overlap, and their names say little of what each does | enhancement | tooling, jit, memory, debugger | P2 |
+| [457](0457-eighteen-stress-modes-overlap-and-their-names-say-little.md) | The eighteen stress modes run one by one and partly overlap | enhancement | tooling, jit, memory, debugger | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
@@ -234,7 +234,7 @@ copy.
 | [39](0039-a-switch-gives-up-one-resumption-just-after.md) | A switch gives up one resumption just after a served collection | performance | jit, interpreter | P3 |
 | [40](0040-the-depth-words-rest-on-convention.md) | The depth words rest on convention | code-quality | jit, interpreter | P3 |
 | [42](0042-three-comments-of-the-jits-third-stage-say.md) | Three comments of the JIT's third stage say less or other than the code | documentation | jit, library | P3 |
-| [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the scavenge stress mode | performance | jit, tooling | P3 |
+| [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the stress mode `COLLECT_NURSERY` | performance | jit, tooling | P3 |
 | [44](0044-the-jits-third-stage-left-four-trivial-cleanups.md) | The JIT's third stage left four trivial cleanups | code-quality | jit, memory | P3 |
 | [45](0045-the-jits-third-stage-left-four-smaller-costs.md) | The JIT's third stage left four smaller costs | performance | jit, interpreter, memory | P3 |
 | [51](0051-optimized-code-takes-no-immediate-literal-as-an.md) | Optimized code takes no immediate literal as an operand | performance | jit | P3 |

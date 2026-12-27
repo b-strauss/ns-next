@@ -107,8 +107,8 @@ What must hold either way: the barrier stays in `heap.rs`'s store
 accessors and the macro assembler's one idiom, never in `vm.rs`; the
 bulk forward and the collector's own rewrites keep the table
 themselves (`r[vm.heap.bulk-forward-atomic]`). An image is unaffected;
-a load tenures and allocates old with a clean table. The scavenge
-stress mode and `Heap::verify_remembered_set`
+a load tenures and allocates old with a clean table. The stress mode
+`COLLECT_NURSERY` and `Heap::verify_remembered_set`
 (`crates/ns-runtime/src/heap.rs:11757`) are the detectors, the
 verification rewritten for cards.
 

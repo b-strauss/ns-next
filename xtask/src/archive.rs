@@ -281,10 +281,10 @@ mod tests {
     #[test]
     fn a_corpus_run_takes_the_archived_binary() {
         let step = Step::cargo(
-            "run-corpus under MOVES",
+            "run-corpus under MOVE_OBJECTS",
             &["run", "-p", "ns-cli", "--", "run-corpus", "corpus/modules"],
         )
-        .with_environment("NS_NEXT_STRESS_MOVES", "1");
+        .with_environment("NS_NEXT_STRESS_MOVE_OBJECTS", "1");
         let converted = from_archive(&step, Path::new("checkout")).expect("a corpus run");
         assert_eq!(converted.program, Program::ArchivedNsNext);
         assert_eq!(converted.arguments, ["run-corpus", "corpus/modules"]);

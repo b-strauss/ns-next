@@ -99,7 +99,7 @@ optimized frames hold virtually (`:208-219`).
    order, and that a query clears no weak reference. Goldens under
    `goldens/library/mirror/`: instances across enclosing objects,
    garbage not answered, a weakly held object not answered, the same
-   output under every stress mode -- the collect and scavenge modes are
+   output under every stress mode -- `COLLECT_HEAP` and `COLLECT_NURSERY` are
    the detectors of an order that follows addresses.
 
 An image is unaffected. With actors, a query is cohort-wide and stops

@@ -75,10 +75,10 @@ const LEAF_OPERANDS: usize = 37;
 /// and 24, a frame object's 25 and 26, the code table's epoch 27, the
 /// machine entry table's bound 28, the callee closure and whether it
 /// counts 29 and 30, a future's class word and header 31 and 32, the
-/// unpointed budget 33, the deopt stress mode's countdown 34, a wide
-/// `String`'s header 35, a boxed `Float`'s header 36, a leaf's further
-/// operands 37 and 38, and the builtin classes 39 to 76, in
-/// `BuiltinClass::ALL`'s order; the rest are free for the later stages.
+/// unpointed budget 33, `FORCE_DEOPTS`'s countdown 34, a wide `String`'s header
+/// 35, a boxed `Float`'s header 36, a leaf's further operands 37 and 38, and
+/// the builtin classes 39 to 76, in `BuiltinClass::ALL`'s order; the rest are
+/// free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow
@@ -212,12 +212,12 @@ pub(crate) enum MachineWord {
     /// is not known, so that the spend needs no test for a word naming
     /// none.
     UnpointedBudget,
-    /// Under the deopt stress mode, how many interrupt points optimized
-    /// code passes before the next leaves it: each point subtracts one,
-    /// and the one that brings it to zero exits there
-    /// (`MacroAssembler::count_down_to_deoptimize`); the run loop's
-    /// safepoint sets it afresh (`JitState::rotate_deoptimization_countdown`).
-    /// Under the invalidate stress mode alone it starts at
+    /// Under the stress mode `FORCE_DEOPTS`, how many interrupt points
+    /// optimized code passes before the next leaves it: each point subtracts
+    /// one, and the one that brings it to zero exits there
+    /// (`MacroAssembler::count_down_to_deoptimize`); the run loop's safepoint
+    /// sets it afresh (`JitState::rotate_deoptimization_countdown`). Under the
+    /// stress mode `DISCARD_OPTIMIZED` alone it starts at
     /// `STRESS_INVALIDATION_POINTS` after each of the mode's rounds, and
     /// the point that brings it to zero leaves for the safepoint that runs
     /// the next (`JitState::invalidation_due_for_stress`).

@@ -182,18 +182,23 @@ fn matches_with_the_profile(source: &Path, name: &str) -> Result<(), Failed> {
 
 /// A golden under `goldens/runtime/optimizer/` answers alike when the
 /// optimizing compiler is asked for every body at its first spend
-/// (`NS_NEXT_STRESS_OPTIMIZE`, `docs/design/execution.md`), so that what it
-/// compiles is held to the interpreter's recorded outcome.
+/// (`NS_NEXT_STRESS_OPTIMIZE_EARLY`, `docs/design/execution.md`), so that what
+/// it compiles is held to the interpreter's recorded outcome.
 fn matches_under_the_optimize_stress_mode(source: &Path) -> Result<(), Failed> {
     let expectation = common::expectation_of(source);
     let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))
         .arg("run")
         .arg(source)
         .args(common::program_arguments(source))
-        .env("NS_NEXT_STRESS_OPTIMIZE", "1")
+        .env("NS_NEXT_STRESS_OPTIMIZE_EARLY", "1")
         .output()
         .map_err(|error| format!("run ns-next: {error}"))?;
-    common::compare(&output, &expectation, "under the optimize stress mode").map_err(Failed::from)
+    common::compare(
+        &output,
+        &expectation,
+        "under the stress mode OPTIMIZE_EARLY",
+    )
+    .map_err(Failed::from)
 }
 
 /// A golden answers alike when the global cache is one two-slot group, so

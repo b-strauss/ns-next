@@ -1,5 +1,5 @@
 ---
-title: "The collect stress run takes far longer than in November"
+title: "The stress run COLLECT_HEAP takes far longer than in November"
 kind: investigation
 areas: [tooling, memory]
 priority: P2
@@ -11,7 +11,7 @@ related: [457]
 
 ### What is slow or unexplained
 
-The nightly suite under `NS_NEXT_STRESS_COLLECT`, both lowerings, grew from
+The nightly suite under `NS_NEXT_STRESS_COLLECT_HEAP`, both lowerings, grew from
 about half an hour to one hour and more, and on 2026-12-22 the Linux job
 reached its limit of 100 minutes with 6,723 of 6,829 tests run. The part of
 its log that was read shows passes only. Why it grew, and why Linux took
@@ -41,7 +41,7 @@ None is tested:
 - a change to the runtime made a collection or the mode's checks slower;
 - the Linux runner of that night was slow, which a second run would show.
 
-The nightly run is two jobs a platform, `stress COLLECT 1/2` and `2/2`,
+The nightly run is two jobs a platform, `stress COLLECT_HEAP 1/2` and `2/2`,
 each half the suite (decided with the user on 2026-12-22), which hides the
 growth and does not explain it. A job's length in the table is of the
 whole suite; a half's is not comparable with it.

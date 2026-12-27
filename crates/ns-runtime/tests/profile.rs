@@ -156,33 +156,34 @@ fn deterministic(interpreter: &mut Interpreter) {
     // On whatever the environment says: what is counted is machine code's,
     // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(true);
-    // Off whatever the environment says: the JIT stress mode compiles at
-    // the first entry, and a body the breakpoint, step or zone stress mode
-    // patches or frees leaves its machine code where these tests count.
-    interpreter.set_jit_stress(false);
-    // Off whatever the environment says: the optimize stress mode inlines
-    // the sites these tests count at, so that their leaves are never
-    // called, and the deopt and invalidate stress modes free the copies
-    // over and over, each exit and miss of the baseline code they go back
-    // to counted beside the ones a test pins.
-    interpreter.set_optimize_stress(false);
-    interpreter.set_deopt_stress(false);
-    interpreter.set_invalidate_stress(false);
+    // Off whatever the environment says: the stress mode `COMPILE_EARLY`
+    // compiles at the first entry, and a body the stress mode
+    // `PATCH_STATEMENTS`, `STEP_DEBUGGER` or `COMPACT_CODE` patches or frees
+    // leaves its machine code where these tests count.
+    interpreter.set_stress_compile_early(false);
+    // Off whatever the environment says: the stress mode `OPTIMIZE_EARLY`
+    // inlines the sites these tests count at, so that their leaves are never
+    // called, and the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` free
+    // the copies over and over, each exit and miss of the baseline code they go
+    // back to counted beside the ones a test pins.
+    interpreter.set_stress_optimize_early(false);
+    interpreter.set_stress_force_deopts(false);
+    interpreter.set_stress_discard_optimized(false);
     #[cfg(debug_assertions)]
     {
-        // The cache stress mode vacates every cache at each safepoint, so
-        // that a site misses again where a test pins the stub its cell
+        // The stress mode `CLEAR_CACHES` vacates every cache at each safepoint,
+        // so that a site misses again where a test pins the stub its cell
         // names.
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_scavenge(false);
-        interpreter.set_stress_collect(false);
-        // A stop of the pause stress mode delivers the counts made so far,
-        // and so a body's before an install lets it die: the dead-body
+        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress_compact_code(false);
+        interpreter.set_stress_collect_nursery(false);
+        interpreter.set_stress_collect_heap(false);
+        // A stop of the stress mode `PAUSE_DEBUGGER` delivers the counts made
+        // so far, and so a body's before an install lets it die: the dead-body
         // test would see it delivered alive.
-        interpreter.set_stress_pause(false);
+        interpreter.set_stress_pause_debugger(false);
     }
 }
 
@@ -2495,7 +2496,9 @@ fn a_string_literal_in_a_loop_calls_no_step_leaf() {
 #[test]
 fn an_optimized_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
     let forty = subclass_chain(40, 2000);
-    let profile = profile_of(&forty, |interpreter| interpreter.set_optimize_stress(true));
+    let profile = profile_of(&forty, |interpreter| {
+        interpreter.set_stress_optimize_early(true)
+    });
     let calls = own_slots_calls(&profile);
     assert!(
         calls < 200,

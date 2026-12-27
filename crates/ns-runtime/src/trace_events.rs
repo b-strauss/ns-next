@@ -729,7 +729,7 @@ pub enum VacateCause {
     ZoneReplaced,
     /// The host asked for it (`Interpreter::invalidate_caches`).
     Host,
-    /// The cache stress mode's safepoint.
+    /// `CLEAR_CACHES`'s safepoint.
     Stress,
 }
 
@@ -787,7 +787,7 @@ pub enum RecompileWalkEnd {
     NotRecompilable,
     /// The next frame's plan would not inline the frame the walk came from.
     NotInlined,
-    /// No walk was made: the optimize stress mode requests the spending
+    /// No walk was made: the stress mode `OPTIMIZE_EARLY` requests the spending
     /// frame's own copy, and so does a test's request.
     NotWalked,
 }
@@ -936,7 +936,7 @@ pub enum InvalidationCause {
     /// A debugger was attached, or the run it was attached in ended: which
     /// variables a frame keeps changed for every body.
     Debugger,
-    /// The invalidate stress mode's round.
+    /// `DISCARD_OPTIMIZED`'s round.
     Stress,
 }
 
@@ -1018,7 +1018,7 @@ pub enum CompactionFreeing {
     /// The least used first, until a quarter of the bodies' room is free,
     /// and at least what the compile that found no room needed.
     ToAQuarter,
-    /// Every body no activation runs: the zone stress mode's.
+    /// Every body no activation runs: `COMPACT_CODE`'s.
     EveryInactiveBody,
 }
 

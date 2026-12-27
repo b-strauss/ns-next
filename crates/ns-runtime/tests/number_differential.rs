@@ -662,8 +662,8 @@ struct Done {
 }
 
 /// The lines `source`'s `run` writes, and what the optimizing tier did
-/// meanwhile: optimized under the optimize stress mode where `optimized`
-/// says -- each body optimized at its first spend -- and otherwise
+/// meanwhile: optimized under the stress mode `OPTIMIZE_EARLY` where
+/// `optimized` says -- each body optimized at its first spend -- and otherwise
 /// interpreted. In a debug build eden asks for a scavenge past a few
 /// kilobytes, so that optimized code finds it full often and leaves by
 /// its exit for a full eden, a `Float`'s box (`Node::FloatToTagged`)
@@ -687,8 +687,8 @@ fn run_under(source: &str, optimized: bool, lowering: Lowering) -> (Vec<String>,
 enum Tier {
     /// Interpreted only.
     Interpreted,
-    /// Each body optimized at its first spend, under the optimize stress
-    /// mode.
+    /// Each body optimized at its first spend, under the stress mode
+    /// `OPTIMIZE_EARLY`.
     Forced,
     /// The same, every safepoint taking the exit, as one that does more than
     /// collect does.
@@ -714,7 +714,7 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
     if matches!(tier, Tier::Forced | Tier::ForcedExiting) {
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_optimize_early(true);
     }
     interpreter.set_every_safepoint_exits(tier == Tier::ForcedExiting);
     if !optimized {
@@ -726,12 +726,12 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
         run_plain(&mut interpreter);
     }
     if optimized {
-        // A body the breakpoint or the step stress mode patched is
-        // neither optimized nor inlined.
+        // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched
+        // is neither optimized nor inlined.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_patch_statements(false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_step_debugger(false);
     }
     #[cfg(debug_assertions)]
     interpreter.set_scavenge_threshold(SMALL_EDEN);
@@ -768,16 +768,16 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
 /// says.
 #[cfg(debug_assertions)]
 fn run_plain(interpreter: &mut Interpreter) {
-    interpreter.set_stress_moves(false);
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_scavenge(false);
-    interpreter.set_stress_suspend(false);
-    interpreter.set_stress_zone(false);
-    interpreter.set_stress_pause(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_install(false);
+    interpreter.set_stress_move_objects(false);
+    interpreter.set_stress_collect_heap(false);
+    interpreter.set_stress_collect_nursery(false);
+    interpreter.set_stress_suspend_frames(false);
+    interpreter.set_stress_compact_code(false);
+    interpreter.set_stress_pause_debugger(false);
+    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress_step_debugger(false);
+    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress_verify_caches(false);
 }
 
 /// The bytes eden holds before an allocation asks for a scavenge, in a
@@ -1197,8 +1197,8 @@ fn generated_probes_print_alike_optimized_and_interpreted() {
 
 /// `generated_probes_print_alike_optimized_and_interpreted` over the other
 /// `PROBE_MODULES` modules, a test of its own so that the two run side by
-/// side -- each runs for minutes under the zone stress mode -- and nothing
-/// under a sweep, which the first covers.
+/// side -- each runs for minutes under the stress mode `COMPACT_CODE` -- and
+/// nothing under a sweep, which the first covers.
 // spec: semantics.number.exact
 // spec: vm.machine.float-shadow
 // spec: vm.machine.optimized-frame-is-interpreters

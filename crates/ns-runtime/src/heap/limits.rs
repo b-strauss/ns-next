@@ -367,8 +367,8 @@ pub struct ShrinkPairs {
     pub application_ids: Shrink,
     pub code_zone: Shrink,
     /// Whether every shrink is damped (`ShrinkDamping`); false gives back
-    /// all of the way at the first collection in the band, as the collect
-    /// and zone stress modes do.
+    /// all of the way at the first collection in the band, as the stress modes
+    /// `COLLECT_HEAP` and `COMPACT_CODE` do.
     pub damped: bool,
 }
 

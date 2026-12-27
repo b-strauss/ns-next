@@ -180,8 +180,8 @@ and its `Trace`.
 A scavenge walks only the young objects and the remembered ones, so an old
 object whose store missed the write barrier (`r[vm.heap.barrier]`) keeps a
 stale young word; that
-is what `NS_NEXT_STRESS_SCAVENGE`'s check of the remembered set before each
-scavenge, and a debug build's poison over the nursery a scavenge vacated,
+is what `NS_NEXT_STRESS_COLLECT_NURSERY`'s check of the remembered set before
+each scavenge, and a debug build's poison over the nursery a scavenge vacated,
 catch ([memory.md](memory.md), "Generations").
 
 A `String`'s words hold its code points in one of two widths and no handle
@@ -2637,7 +2637,7 @@ one nothing reaches is dropped, since nothing can compare it any more.
    `Rc::strong_count` against the counts. A debug build holds a kept memo
    to the tables' lengths at every collection and to one derived afresh at
    its first reuse and every eighth (the reuses count afresh whenever the
-   memo is derived), which the collect stress mode turns into a check at
+   memo is derived), which the stress mode `COLLECT_HEAP` turns into a check at
    millions of collections. The trees are not walked at all while every
    witness of the last walk stands (`Witnesses`): the two generations
    unchanged since, no application freed by step 1, and every id the
@@ -2734,7 +2734,7 @@ either layout open.
 | 3 | closure | three fixed fields, then its copied values, then, in a fallback closure, its variables frame |
 | 4 | 64-bit-indexed | a `LargeInteger`'s magnitude (its sign in the header's negative bit), a boxed `Float` |
 | 5 | forwarded | a forwarder -- the scavenger's for a young object it has copied, and the bulk forward's for each object it forwarded, its guard `FORWARDED` ("`become:` is an eager bulk forward") -- whose class word holds the new location; once the scavenge or the forward that made it ends, nothing names it, so no send, accessor or reader outside the two ever meets one, and a bulk forward's stays in the space as garbage until the next scavenge (a young one) or full collection (an old one) |
-| 6 | free | a gap a collector leaves, walkable like an object; no object has it, since the sliding compaction and the scavenge leave no gap; a debug build writes it as the poison over the nursery a scavenge vacated, and `Heap::block` refuses it there ([memory.md](memory.md), "Finding a missed barrier: the scavenge stress mode") |
+| 6 | free | a gap a collector leaves, walkable like an object; no object has it, since the sliding compaction and the scavenge leave no gap; a debug build writes it as the poison over the nursery a scavenge vacated, and `Heap::block` refuses it there ([memory.md](memory.md), "Finding a missed barrier: the stress mode `COLLECT_NURSERY`") |
 | 7 | class | a class object: eight fixed fields, nine for a level a `<:` clause added, eleven for a body-less declaration's class object |
 | 8-9 | 32-bit-indexed | a wide string or symbol |
 | 10 | weak pointers (`WeakPointers`) | a `WeakArray`'s slots, forwarded like any pointer words but not traced for liveness ([memory.md](memory.md), "Weak references") |
@@ -3363,7 +3363,7 @@ still finds what it holds (the last pair's, for a merge), and the old
 object becomes a forwarder -- the forwarded format, the guard `FORWARDED`,
 the new object in its class word, its word count kept so the space stays
 walkable. Then one walk rewrites every handle: `forward_everything`, the
-walk the compaction and the move stress mode run, through a fourth
+walk the compaction and the stress mode `MOVE_OBJECTS` run, through a fourth
 `Relocation`, `IdentityForward`, which answers each old object's
 replacement and every other offset unchanged, over every handle the heap
 holds -- the activation stack, the reified mixins, the host roots and the

@@ -172,12 +172,14 @@ cargo xtask gates benchmarks
 cargo xtask gates release-checks
 # the hot path's machine code against its budgets; needs cargo-show-asm
 cargo xtask gates codegen
-# the suite under the eighteen stress modes (MOVES, CACHES, COLLECT, SCAVENGE,
-# WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE,
-# BREAKPOINTS, STEP, INSTALL, SWITCH and LEAVE) and
-# once without the JIT, each into .temp/stress-<MODE>.log (NO_JIT for the
-# last), then run-corpus plain and under each mode, then the JIT's and the
-# optimizer's goldens under ZONE and INVALIDATE together
+# the suite under the eighteen stress modes (MOVE_OBJECTS, CLEAR_CACHES,
+# COLLECT_HEAP, COLLECT_NURSERY, WIDEN_INSTRUCTIONS, SUSPEND_FRAMES,
+# COMPILE_EARLY, EXIT_LOOPS, COMPACT_CODE, OPTIMIZE_EARLY, FORCE_DEOPTS,
+# DISCARD_OPTIMIZED, PAUSE_DEBUGGER, PATCH_STATEMENTS, STEP_DEBUGGER,
+# VERIFY_CACHES, REENTER_LOOPS and LEAVE_CALLERS) and once without the JIT,
+# each into .temp/stress-<MODE>.log (NO_JIT for the last), then run-corpus
+# plain and under each mode, then the JIT's and the optimizer's goldens under
+# COMPACT_CODE and DISCARD_OPTIMIZED together
 cargo xtask gates stress
 # the JetBrains plugin against several IDEs, which it downloads
 cargo xtask gates plugin-verification
@@ -198,7 +200,7 @@ cargo xtask codegen .temp/stage2
 # suite, doctests, "spec book", "corpus parse", plugin, ...
 cargo xtask gates commit --only lint
 # one stress mode alone, on every thread, as the nightly workflow runs each
-cargo xtask gates stress --only "stress MOVES"
+cargo xtask gates stress --only "stress MOVE_OBJECTS"
 # check the specification's book -- rule identifiers, chapters, the tests'
 # references to rules, links -- and render it into
 # target/spec/html/index.html, which opens in a browser; needs mdBook 0.5.4

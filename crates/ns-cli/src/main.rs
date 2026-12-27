@@ -298,6 +298,12 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     let command = Cli::parse().command;
+    // A debug build's own refusal, made here so that it is one message and
+    // the command line's status rather than an interpreter's panic.
+    if let Some(refusal) = ns_runtime::unknown_stress_variable_refusal() {
+        report_line!("error: {refusal}");
+        return ExitCode::from(2);
+    }
     // The whole command runs on the interpreter's thread, not only its sends:
     // the symbol interner is thread-local, so every symbol a command interns
     // has to be interned where it is used.

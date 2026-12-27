@@ -37,13 +37,13 @@ pub(crate) const GENERATED_CONFIG: &str = "target/xtask/nextest.toml";
 /// The repository's nextest config, relative to its root.
 const CONFIG: &str = ".config/nextest.toml";
 
-/// The profile every stress mode but WIDE runs: `stress` without any
-/// listed test.
+/// The profile every stress mode but WIDEN_INSTRUCTIONS runs: `stress` without
+/// any listed test.
 pub(crate) const STRESS_PROFILE: &str = "stress-reached";
 
-/// The profile WIDE runs: `stress` without the listed tests that compile
-/// no body, since the wide encoding changes what the compiler builds.
-pub(crate) const WIDE_PROFILE: &str = "stress-wide-reached";
+/// The profile WIDEN_INSTRUCTIONS runs: `stress` without the listed tests that
+/// compile no body, since the wide encoding changes what the compiler builds.
+pub(crate) const WIDEN_INSTRUCTIONS_PROFILE: &str = "stress-widen-instructions-reached";
 
 /// The profile the Docker groups run: `default` without the listed tests
 /// that reach no platform-dependent code.
@@ -394,7 +394,7 @@ type LeaveOut = fn(&BTreeSet<Reach>) -> bool;
 /// which listed tests it leaves out.
 const GENERATED_PROFILES: [(&str, &str, LeaveOut); 3] = [
     (STRESS_PROFILE, "stress", |_| true),
-    (WIDE_PROFILE, "stress", |reaches| {
+    (WIDEN_INSTRUCTIONS_PROFILE, "stress", |reaches| {
         !reaches.contains(&Reach::Compiler)
     }),
     (PLATFORM_PROFILE, "default", |reaches| {
@@ -580,7 +580,7 @@ mod tests {
              | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
         );
         assert_eq!(
-            left_out(WIDE_PROFILE),
+            left_out(WIDEN_INSTRUCTIONS_PROFILE),
             "(binary_id(=ns-cli::bin/ns-next) & (test(=project::a_path))) \
              | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
         );
@@ -607,7 +607,10 @@ mod tests {
             "\n[profile.platform]\ninherits = \"default\"\n\
              default-filter = \"(not binary(slow)) and not ((binary_id(=ns-cli::debug_metadata)"
         ));
-        assert!(generated.contains("\n[profile.stress-wide-reached]\ninherits = \"stress\"\n"));
+        assert!(
+            generated
+                .contains("\n[profile.stress-widen-instructions-reached]\ninherits = \"stress\"\n")
+        );
         assert!(generated_config("[profile.stress]\n", &example()).is_err());
     }
 

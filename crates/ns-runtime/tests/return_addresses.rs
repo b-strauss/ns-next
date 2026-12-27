@@ -152,39 +152,39 @@ fn answers_noting(
     interpreter.set_jit_enabled(setting.is_some());
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
     }
     interpreter.set_jit_counting(true);
     match setting {
         None => {}
-        Some(Setting::Baseline) => interpreter.set_jit_stress(true),
+        Some(Setting::Baseline) => interpreter.set_stress_compile_early(true),
         #[cfg(debug_assertions)]
         Some(Setting::BaselineScavenging | Setting::BaselineExiting) => {
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress_compile_early(true);
             interpreter.set_every_safepoint_exits(setting == Some(Setting::BaselineExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
-        Some(Setting::Optimized) => interpreter.set_optimize_stress(true),
+        Some(Setting::Optimized) => interpreter.set_stress_optimize_early(true),
         #[cfg(debug_assertions)]
         Some(Setting::OptimizedScavenging | Setting::OptimizedExiting) => {
-            interpreter.set_optimize_stress(true);
+            interpreter.set_stress_optimize_early(true);
             interpreter.set_every_safepoint_exits(setting == Some(Setting::OptimizedExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
         Some(Setting::Deoptimizing) => {
-            interpreter.set_optimize_stress(true);
-            interpreter.set_deopt_stress(true);
+            interpreter.set_stress_optimize_early(true);
+            interpreter.set_stress_force_deopts(true);
         }
         #[cfg(debug_assertions)]
         Some(Setting::Collecting | Setting::Attached) => {
-            interpreter.set_jit_stress(true);
-            interpreter.set_stress_collect(true);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_collect_heap(true);
         }
         #[cfg(debug_assertions)]
         Some(Setting::Moving) => {
-            interpreter.set_jit_stress(true);
-            interpreter.set_stress_moves(true);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_move_objects(true);
         }
     }
     #[cfg(debug_assertions)]
@@ -970,8 +970,8 @@ fn to_the_depth_limit_with(bytes: usize) -> (String, JitStatistics, JitStatistic
     interpreter.set_jit_enabled(true);
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
     }
     interpreter.set_jit_counting(true);
     let class = interpreter.load_module(&resolved);

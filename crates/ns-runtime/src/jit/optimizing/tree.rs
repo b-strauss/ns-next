@@ -684,14 +684,15 @@ mod tests {
         let resolved = crate::resolve(module, source.into(), SourceOrigin::File("tree.ns".into()))
             .unwrap_or_else(|_| panic!("the module resolves"));
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        // The run's feedback is what the tree reads: the cache stress mode
-        // would vacate it at the run's safepoints.
+        // The run's feedback is what the tree reads: the stress mode
+        // `CLEAR_CACHES` would vacate it at the run's safepoints.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_caches(false);
-        // A body the breakpoint stress mode patched is neither optimized
-        // nor inlined, and its baseline code exits at every statement.
+        interpreter.set_stress_clear_caches(false);
+        // A body the stress mode `PATCH_STATEMENTS` patched is neither
+        // optimized nor inlined, and its baseline code exits at every
+        // statement.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_patch_statements(false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(

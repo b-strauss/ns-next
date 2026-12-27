@@ -75,7 +75,7 @@ impl StackFrame {
 /// on the activation stack are walked from the top down to the run's floor
 /// (`Heap::lies_above`): the activations below belong to the host's sends
 /// that started this run, which the stop does not show. An activation
-/// whose sender is suspended -- the suspend stress mode suspends every
+/// whose sender is suspended -- the stress mode `SUSPEND_FRAMES` suspends every
 /// activation of the run into its frame object and resumes the top one --
 /// returns to that frame rather than to the one below it, and the walk
 /// goes on through the senders the suspended frames name

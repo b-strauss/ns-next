@@ -63,7 +63,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   caches               every golden with a two-entry global cache (profile caches)
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
-  stress               the suite under the eighteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode, then the JIT's and the optimizer's goldens under ZONE and INVALIDATE together
+  stress               the suite under the eighteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode, then the JIT's and the optimizer's goldens under COMPACT_CODE and DISCARD_OPTIMIZED together
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
@@ -77,24 +77,24 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
 /// The stress switches the runtime reads in a debug build
 /// (`docs/design/README.md`, "Gates").
 const STRESS_MODES: [&str; 18] = [
-    "MOVES",
-    "CACHES",
-    "COLLECT",
-    "SCAVENGE",
-    "WIDE",
-    "SUSPEND",
-    "JIT",
-    "EXIT",
-    "ZONE",
-    "OPTIMIZE",
-    "DEOPT",
-    "INVALIDATE",
-    "PAUSE",
-    "BREAKPOINTS",
-    "STEP",
-    "INSTALL",
-    "SWITCH",
-    "LEAVE",
+    "MOVE_OBJECTS",
+    "CLEAR_CACHES",
+    "COLLECT_HEAP",
+    "COLLECT_NURSERY",
+    "WIDEN_INSTRUCTIONS",
+    "SUSPEND_FRAMES",
+    "COMPILE_EARLY",
+    "EXIT_LOOPS",
+    "COMPACT_CODE",
+    "OPTIMIZE_EARLY",
+    "FORCE_DEOPTS",
+    "DISCARD_OPTIMIZED",
+    "PAUSE_DEBUGGER",
+    "PATCH_STATEMENTS",
+    "STEP_DEBUGGER",
+    "VERIFY_CACHES",
+    "REENTER_LOOPS",
+    "LEAVE_CALLERS",
 ];
 
 /// The suite run beside the stress modes with the JIT off: every other
@@ -115,8 +115,8 @@ fn stress_suite_runs() -> Vec<(String, String)> {
 
 /// The stress runs that can also run in parts, each with the number of its
 /// parts: the nightly workflow runs each part as a job of its own, since
-/// COLLECT whole outgrew a job's time limit.
-const STRESS_RUNS_IN_PARTS: &[(&str, u32)] = &[("COLLECT", 2)];
+/// COLLECT_HEAP whole outgrew a job's time limit.
+const STRESS_RUNS_IN_PARTS: &[(&str, u32)] = &[("COLLECT_HEAP", 2)];
 
 /// Two stress modes switched on together over the goldens of some
 /// directories: what one mode does to the state the other leaves shows
@@ -137,7 +137,7 @@ const STRESS_PAIRS: &[StressPair] = &[
     // safepoint gives up: it left a stale code address that failed 16 of
     // these goldens and none under either mode alone (2026-12-27).
     StressPair {
-        modes: ["ZONE", "INVALIDATE"],
+        modes: ["COMPACT_CODE", "DISCARD_OPTIMIZED"],
         goldens: &["runtime/jit", "runtime/optimizer"],
     },
 ];
@@ -291,16 +291,16 @@ fn stress_runs_named(names: &[String]) -> Vec<(String, String)> {
 
 /// The nextest arguments of the stress group's run `name`, a mode or a part
 /// of one, with the generated config at `config`: the profile `stress`
-/// without every test the list of unreached tests names, or under WIDE,
-/// which changes what the compiler builds, without those of them that
-/// compile nothing
-/// (`unreached.rs`). `ns-cli`'s `debug_metadata` is left out too but under
-/// WIDE: it boots an interpreter, so the record does not list it, but runs
-/// no program -- only the boot every other test runs -- and only WIDE
-/// changes what it compiles. Under `Lowerings::OptimizedOnly` the
-/// reference-lowered halves are left out too (`REFERENCE_HALVES`). A part
-/// takes its share of the tests by nextest's hash of their names, so that
-/// the parts divide the suite without a list of which test is whose.
+/// without every test the list of unreached tests names, or under
+/// WIDEN_INSTRUCTIONS, which changes what the compiler builds, without those of
+/// them that compile nothing (`unreached.rs`). `ns-cli`'s `debug_metadata` is
+/// left out too but under WIDEN_INSTRUCTIONS: it boots an interpreter, so the
+/// record does not list it, but runs no program -- only the boot every other
+/// test runs -- and only WIDEN_INSTRUCTIONS changes what it compiles. Under
+/// `Lowerings::OptimizedOnly` the reference-lowered halves are left out too
+/// (`REFERENCE_HALVES`). A part takes its share of the tests by nextest's hash
+/// of their names, so that the parts divide the suite without a list of which
+/// test is whose.
 fn stress_suite_arguments(
     name: &str,
     config: &Path,
@@ -308,8 +308,8 @@ fn stress_suite_arguments(
     lowerings: Lowerings,
 ) -> Vec<String> {
     let (mode, part) = mode_and_part(name);
-    let profile = if mode == "WIDE" {
-        unreached::WIDE_PROFILE
+    let profile = if mode == "WIDEN_INSTRUCTIONS" {
+        unreached::WIDEN_INSTRUCTIONS_PROFILE
     } else {
         unreached::STRESS_PROFILE
     };
@@ -325,7 +325,7 @@ fn stress_suite_arguments(
     ];
     // One expression: nextest runs the union of several `-E`s.
     let mut left_out = Vec::new();
-    if mode != "WIDE" {
+    if mode != "WIDEN_INSTRUCTIONS" {
         left_out.push("binary(debug_metadata)");
     }
     if lowerings == Lowerings::OptimizedOnly {
@@ -357,29 +357,29 @@ const INTERNAL_FAILURES_PANIC: &str = "NS_NEXT_INTERNAL_FAILURES_PANIC";
 /// stress group's run of 2026-11-30 on the development machine's 24 cores
 /// (each suite at the threads these weights gave before; `.temp/stress-<MODE>.log`):
 /// the weights by which `stress_threads` shares the threads out, but
-/// `SWITCH`'s, scaled from `OPTIMIZE`'s by the two suites' wall times
-/// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s), and
-/// `LEAVE`'s, scaled so on 2026-12-27 (71.3 s against 64.3 s). Only their
-/// ratios matter; a mode missing here weighs as the heaviest.
+/// `REENTER_LOOPS`'s, scaled from `OPTIMIZE_EARLY`'s by the two suites' wall
+/// times run alone on every thread on 2026-12-05 (31.2 s against 29.9 s), and
+/// `LEAVE_CALLERS`'s, scaled so on 2026-12-27 (71.3 s against 64.3 s). Only
+/// their ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
-    ("MOVES", 1577),
-    ("CACHES", 722),
-    ("COLLECT", 2969),
-    ("SCAVENGE", 1162),
-    ("WIDE", 562),
-    ("SUSPEND", 495),
-    ("JIT", 392),
-    ("EXIT", 366),
-    ("ZONE", 1140),
-    ("OPTIMIZE", 401),
-    ("DEOPT", 404),
-    ("INVALIDATE", 532),
-    ("PAUSE", 1117),
-    ("BREAKPOINTS", 555),
-    ("STEP", 1144),
-    ("INSTALL", 403),
-    ("SWITCH", 418),
-    ("LEAVE", 445),
+    ("MOVE_OBJECTS", 1577),
+    ("CLEAR_CACHES", 722),
+    ("COLLECT_HEAP", 2969),
+    ("COLLECT_NURSERY", 1162),
+    ("WIDEN_INSTRUCTIONS", 562),
+    ("SUSPEND_FRAMES", 495),
+    ("COMPILE_EARLY", 392),
+    ("EXIT_LOOPS", 366),
+    ("COMPACT_CODE", 1140),
+    ("OPTIMIZE_EARLY", 401),
+    ("FORCE_DEOPTS", 404),
+    ("DISCARD_OPTIMIZED", 532),
+    ("PAUSE_DEBUGGER", 1117),
+    ("PATCH_STATEMENTS", 555),
+    ("STEP_DEBUGGER", 1144),
+    ("VERIFY_CACHES", 403),
+    ("REENTER_LOOPS", 418),
+    ("LEAVE_CALLERS", 445),
     ("NO_JIT", 380),
 ];
 
@@ -2062,12 +2062,12 @@ mod tests {
     fn only_one_stress_run_keeps_that_run_alone() {
         let mut parts = group("stress").expect("a group");
         place_shipped_code(&mut parts);
-        let kept = only(parts.clone(), "stress MOVES").expect("a stress run");
+        let kept = only(parts.clone(), "stress MOVE_OBJECTS").expect("a stress run");
         assert_eq!(
             kept,
             [
                 Part::ShippedCode,
-                Part::StressSuites(vec!["MOVES".to_string()], Lowerings::Both)
+                Part::StressSuites(vec!["MOVE_OBJECTS".to_string()], Lowerings::Both)
             ]
         );
         let kept = only(parts.clone(), "stress NO_JIT").expect("the run without the JIT");
@@ -2078,8 +2078,11 @@ mod tests {
                 Part::StressSuites(vec!["NO_JIT".to_string()], Lowerings::Both)
             ]
         );
-        let kept = only(parts.clone(), "run-corpus under MOVES").expect("a corpus run");
-        assert_eq!(labels_of(&kept), ["shipped code", "run-corpus under MOVES"]);
+        let kept = only(parts.clone(), "run-corpus under MOVE_OBJECTS").expect("a corpus run");
+        assert_eq!(
+            labels_of(&kept),
+            ["shipped code", "run-corpus under MOVE_OBJECTS"]
+        );
         let kept = only(parts.clone(), "stress suites").expect("every stress run");
         assert_eq!(kept.len(), 2);
         assert!(only(parts, "stress UNKNOWN").is_err());
@@ -2093,11 +2096,11 @@ mod tests {
         let mut parts = group("stress").expect("a group");
         place_shipped_code(&mut parts);
         let config = Path::new("generated.toml");
-        let whole = stress_suite_arguments("COLLECT", config, 3, Lowerings::Both);
+        let whole = stress_suite_arguments("COLLECT_HEAP", config, 3, Lowerings::Both);
         assert!(!whole.contains(&"--partition".to_string()));
-        assert!(only(parts.clone(), "stress COLLECT").is_ok());
+        assert!(only(parts.clone(), "stress COLLECT_HEAP").is_ok());
         for part in ["1/2", "2/2"] {
-            let run = format!("COLLECT {part}");
+            let run = format!("COLLECT_HEAP {part}");
             let kept = only(parts.clone(), &format!("stress {run}")).expect("half a run");
             assert_eq!(
                 kept,
@@ -2114,7 +2117,7 @@ mod tests {
             );
             assert_eq!(
                 stress_runs_named(std::slice::from_ref(&run)),
-                [(run, "NS_NEXT_STRESS_COLLECT".to_string())]
+                [(run, "NS_NEXT_STRESS_COLLECT_HEAP".to_string())]
             );
         }
     }
@@ -2126,10 +2129,10 @@ mod tests {
         let mut parts = group("stress").expect("a group");
         place_shipped_code(&mut parts);
         for label in [
-            "stress COLLECT 0/2",
-            "stress COLLECT 3/2",
-            "stress COLLECT 1/3",
-            "stress MOVES 1/2",
+            "stress COLLECT_HEAP 0/2",
+            "stress COLLECT_HEAP 3/2",
+            "stress COLLECT_HEAP 1/3",
+            "stress MOVE_OBJECTS 1/2",
         ] {
             let refusal = only(parts.clone(), label).expect_err(label);
             assert!(
@@ -2546,30 +2549,18 @@ mod tests {
         }
     }
 
+    /// The modes the group runs are the ones the runtime reads, which refuses
+    /// every other name: a mode added or renamed in one place alone would run
+    /// nowhere. A debug build's test, as the runtime's list is.
+    #[cfg(debug_assertions)]
     #[test]
-    fn the_stress_group_runs_eighteen_modes() {
-        assert_eq!(STRESS_MODES.len(), 18);
-        for mode in [
-            "JIT",
-            "EXIT",
-            "ZONE",
-            "OPTIMIZE",
-            "DEOPT",
-            "INVALIDATE",
-            "PAUSE",
-            "BREAKPOINTS",
-            "STEP",
-            "INSTALL",
-            "SWITCH",
-            "LEAVE",
-        ] {
-            assert!(STRESS_MODES.contains(&mode), "no stress mode {mode}");
-        }
+    fn the_stress_group_runs_every_mode_of_the_runtime() {
+        assert_eq!(STRESS_MODES, ns_runtime::STRESS_MODES);
     }
 
     /// The matrices of `key` in the workflow `name` under
     /// `.github/workflows/`: each `<key>:` key's list, written inline
-    /// (`run: [MOVES, …]`) or as the lines below it (`- MOVES`).
+    /// (`run: [MOVE_OBJECTS, …]`) or as the lines below it (`- MOVE_OBJECTS`).
     fn matrices(name: &str, key: &str) -> Vec<Vec<String>> {
         let workflow =
             std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
@@ -2608,8 +2599,8 @@ mod tests {
     /// Every matrix of stress runs -- the nightly workflow's one per
     /// platform, the pull request's one -- runs every one of the group's
     /// runs, and nothing else, one a job: the pull request's each run
-    /// whole, the nightly ones COLLECT in all of its parts and not whole.
-    /// The corpus under COLLECT, which no part's name reaches by itself,
+    /// whole, the nightly ones COLLECT_HEAP in all of its parts and not whole.
+    /// The corpus under COLLECT_HEAP, which no part's name reaches by itself,
     /// is named by each nightly job.
     #[test]
     fn the_stress_workflows_run_every_stress_run() {
@@ -2620,7 +2611,10 @@ mod tests {
         let in_parts: Vec<String> = runs
             .iter()
             .flat_map(|run| match run.as_str() {
-                "COLLECT" => vec!["COLLECT 1/2".to_string(), "COLLECT 2/2".to_string()],
+                "COLLECT_HEAP" => vec![
+                    "COLLECT_HEAP 1/2".to_string(),
+                    "COLLECT_HEAP 2/2".to_string(),
+                ],
                 _ => vec![run.clone()],
             })
             .collect();
@@ -2647,10 +2641,10 @@ mod tests {
                 .expect("the workflow");
         assert_eq!(
             workflow
-                .matches("matrix.run == 'COLLECT 1/2' && 'run-corpus under COLLECT'")
+                .matches("matrix.run == 'COLLECT_HEAP 1/2' && 'run-corpus under COLLECT_HEAP'")
                 .count(),
             nightly.len(),
-            "each nightly job runs the corpus under COLLECT in its first part"
+            "each nightly job runs the corpus under COLLECT_HEAP in its first part"
         );
     }
 
@@ -2704,7 +2698,10 @@ mod tests {
             }
         }
         let pair = &STRESS_PAIRS[0];
-        assert_eq!(pair.label(), "goldens under ZONE and INVALIDATE");
+        assert_eq!(
+            pair.label(),
+            "goldens under COMPACT_CODE and DISCARD_OPTIMIZED"
+        );
         assert_eq!(
             pair.selection(Lowerings::OptimizedOnly),
             [
@@ -2761,7 +2758,10 @@ mod tests {
         let runs = stress_suite_runs();
         assert_eq!(runs.len(), STRESS_MODES.len() + 1);
         assert!(runs.contains(&("NO_JIT".to_string(), "NS_NEXT_NO_JIT".to_string())));
-        assert!(runs.contains(&("JIT".to_string(), "NS_NEXT_STRESS_JIT".to_string())));
+        assert!(runs.contains(&(
+            "COMPILE_EARLY".to_string(),
+            "NS_NEXT_STRESS_COMPILE_EARLY".to_string()
+        )));
         let names: std::collections::HashSet<&str> =
             runs.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names.len(), runs.len(), "every run has a log of its own");
@@ -2786,8 +2786,8 @@ mod tests {
         assert!(shares.iter().all(|threads| *threads >= 1));
         let collect = modes
             .iter()
-            .position(|mode| *mode == "COLLECT")
-            .expect("COLLECT");
+            .position(|mode| *mode == "COLLECT_HEAP")
+            .expect("COLLECT_HEAP");
         let no_jit = modes
             .iter()
             .position(|mode| *mode == "NO_JIT")
@@ -2796,8 +2796,12 @@ mod tests {
         assert!(shares[collect] > shares[no_jit]);
         assert_eq!(stress_threads(&modes, 1), vec![1; modes.len()]);
         assert_eq!(stress_threads(&["UNKNOWN", "NO_JIT"], 3), vec![3, 1]);
-        let arguments =
-            stress_suite_arguments("MOVES", Path::new("generated.toml"), 3, Lowerings::Both);
+        let arguments = stress_suite_arguments(
+            "MOVE_OBJECTS",
+            Path::new("generated.toml"),
+            3,
+            Lowerings::Both,
+        );
         assert!(
             arguments
                 .windows(2)
@@ -2821,24 +2825,25 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            filters("MOVES", Lowerings::OptimizedOnly),
+            filters("MOVE_OBJECTS", Lowerings::OptimizedOnly),
             [format!("not (binary(debug_metadata) | {REFERENCE_HALVES})")]
         );
         assert_eq!(
-            filters("WIDE", Lowerings::OptimizedOnly),
+            filters("WIDEN_INSTRUCTIONS", Lowerings::OptimizedOnly),
             [format!("not ({REFERENCE_HALVES})")]
         );
-        assert!(filters("WIDE", Lowerings::Both).is_empty());
+        assert!(filters("WIDEN_INSTRUCTIONS", Lowerings::Both).is_empty());
         assert!(group("stress-optimized").expect("a group").iter().any(
             |part| matches!(part, Part::StressSuites(modes, Lowerings::OptimizedOnly) if modes.len() == STRESS_MODES.len() + 1)
         ));
     }
 
-    /// Every stress run takes a generated profile: WIDE the one that keeps
-    /// the listed tests that compile, every other mode the one without any
-    /// listed test, and without `debug_metadata`.
+    /// Every stress run takes a generated profile: WIDEN_INSTRUCTIONS the one
+    /// that keeps the listed tests that compile, every other mode the one
+    /// without any listed test, and without `debug_metadata`.
     #[test]
-    fn every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_wide_checks_the_metadata() {
+    fn every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_widen_instructions_checks_the_metadata()
+     {
         let config = Path::new("generated.toml");
         for (mode, _) in stress_suite_runs() {
             let arguments = stress_suite_arguments(&mode, config, 2, Lowerings::Both);
@@ -2848,8 +2853,8 @@ mod tests {
                     .any(|pair| pair == ["--config-file", "generated.toml"]),
                 "{mode} runs the generated config"
             );
-            let profile = if mode == "WIDE" {
-                "stress-wide-reached"
+            let profile = if mode == "WIDEN_INSTRUCTIONS" {
+                "stress-widen-instructions-reached"
             } else {
                 "stress-reached"
             };
@@ -2860,7 +2865,7 @@ mod tests {
                 "{mode} runs {profile}"
             );
             let checks_metadata = !arguments.contains(&"not (binary(debug_metadata))".to_string());
-            assert_eq!(checks_metadata, mode == "WIDE", "{mode}");
+            assert_eq!(checks_metadata, mode == "WIDEN_INSTRUCTIONS", "{mode}");
         }
     }
 
@@ -2925,10 +2930,10 @@ mod tests {
         assert!(runs[0].environment.is_empty(), "the first run is plain");
         assert_eq!(
             runs[1].environment,
-            [("NS_NEXT_STRESS_MOVES".to_string(), "1".to_string())]
+            [("NS_NEXT_STRESS_MOVE_OBJECTS".to_string(), "1".to_string())]
         );
         assert_eq!(runs.len(), 1 + STRESS_MODES.len());
-        for mode in ["SUSPEND", "JIT", "EXIT"] {
+        for mode in ["SUSPEND_FRAMES", "COMPILE_EARLY", "EXIT_LOOPS"] {
             assert!(
                 runs.iter()
                     .any(|run| run.environment

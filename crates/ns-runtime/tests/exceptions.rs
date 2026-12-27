@@ -481,9 +481,8 @@ const SIGNALLER: &str = indoc! {"
 /// A `Signaller` in an interpreter compiling with `lowering`, with every
 /// stress mode that allocates or frees at a safepoint turned off: a
 /// collection or a scavenge would change the count of objects in the
-/// space, a suspension reifies every frame it suspends, and the pause
-/// stress mode's evaluations reify the frame they stand in and make their
-/// closures.
+/// space, a suspension reifies every frame it suspends, and `PAUSE_DEBUGGER`'s
+/// evaluations reify the frame they stand in and make their closures.
 fn a_signaller(lowering: Lowering) -> (Interpreter, Root) {
     let module = ns_syntax::parse(SIGNALLER).expect("parse");
     let resolved = ns_runtime::resolve(
@@ -496,10 +495,10 @@ fn a_signaller(lowering: Lowering) -> (Interpreter, Root) {
     // The stress modes exist only in a debug build.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_collect(false);
-        interpreter.set_stress_scavenge(false);
-        interpreter.set_stress_suspend(false);
-        interpreter.set_stress_pause(false);
+        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress_collect_nursery(false);
+        interpreter.set_stress_suspend_frames(false);
+        interpreter.set_stress_pause_debugger(false);
     }
     let class = interpreter.load_module(&resolved);
     let signaller = expect_ok(interpreter.instantiate(&class, &[]), "Signaller new");
@@ -585,9 +584,9 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the suspend stress mode every activation below the running
-    /// one lives in its frame at the safepoints the schedule picks, so the
-    /// handler search walks from a live frame into suspended ones and
+    /// Under the stress mode `SUSPEND_FRAMES` every activation below the
+    /// running one lives in its frame at the safepoints the schedule picks, so
+    /// the handler search walks from a live frame into suspended ones and
     /// finds its handler there, an enabled one and past a disabled one.
     // spec: vm.activation.sender-walks-reach-suspended
     fn a_handler_search_finds_a_handler_in_a_suspended_frame(lowering) {
@@ -595,7 +594,7 @@ ns_runtime::for_each_lowering! {
         // The stress modes exist only in a debug build; a release build
         // runs the same sends unsuspended.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_suspend(true);
+        interpreter.set_stress_suspend_frames(true);
         let caught = expect_ok(
             send_integers(&mut interpreter, &signaller, "catchFrom:", &[10]),
             "catchFrom:",

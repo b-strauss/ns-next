@@ -246,9 +246,9 @@ id of the heap that minted it, and every accessor in `heap.rs` that takes a
 handle asserts the two match. The check of an `ActivationReference` also
 compares a generation, because a stack offset is reused as soon as its frame
 is popped. An `ObjectReference` or a `FrameReference` also carries the heap's
-move epoch, which the same check compares ("The move stress mode" below). In
-a release build neither the fields nor the checks exist, and a handle is
-exactly its 64-bit offset, a `NonZeroU64`, so an `Option` of a handle is one
+move epoch, which the same check compares ("The stress mode `MOVE_OBJECTS`"
+below). In a release build neither the fields nor the checks exist, and a handle
+is exactly its 64-bit offset, a `NonZeroU64`, so an `Option` of a handle is one
 word too (`a_handle_and_an_optional_handle_are_one_word`, `heap.rs`, a
 release-build test). The offset is never 0 (`r[vm.handle.never-zero]`): the
 first object starts at byte 16 ("The object space").
@@ -1157,7 +1157,7 @@ read. A future held there
 survives the collection and is replaced by the first one after it lets go,
 so a resolved future lives at most until then. The walk is gated on
 `Mutator::futures_made`, so a program that never made a future pays nothing
-for it, and the move stress mode (`World::move_everything`) does not
+for it, and the stress mode `MOVE_OBJECTS` (`World::move_everything`) does not
 replace: moving is not collecting ([object-model.md](object-model.md),
 "Simultaneous slots"). A scavenge does not replace either: the walk reads
 every object of both generations, which a scavenge exists not to do, so a
@@ -1171,16 +1171,16 @@ Open: [issue 351](../issues/0351-pointer-ranges-test-has-no-short-block-and.md),
 `pointer_ranges`' test has no short block and no `IndexablePointers`
 case.
 
-### The move stress mode
+### The stress mode `MOVE_OBJECTS`
 
 The brand checks what Rust locals hold; it cannot check that the list above
 is complete (`r[vm.heap.roots-complete]`), and nothing checks that at compile
 time. A debug-build
-stress mode checks it by running. With `NS_NEXT_STRESS_MOVES` set to anything
-but empty or `0`, every interpreter the process bootstraps — the `ns-next`
-binary the CLI tests spawn included — keeps the safepoint flag set and moves
-everything at the safepoints its schedule picks, so the whole existing suite,
-which pins every program's outcome, runs under it unchanged.
+stress mode checks it by running. With `NS_NEXT_STRESS_MOVE_OBJECTS` set to
+anything but empty or `0`, every interpreter the process bootstraps — the
+`ns-next` binary the CLI tests spawn included — keeps the safepoint flag set and
+moves everything at the safepoints its schedule picks, so the whole existing
+suite, which pins every program's outcome, runs under it unchanged.
 
 A move (`World::move_everything`: `Heap::move_everything`, then the step
 state's own roots) shifts the objects of each region that holds any -- the
@@ -1233,37 +1233,36 @@ the last move reach the traced size over a budget of 250, rounded up
 spends about 250 handle rewrites per safepoint on average above the floor,
 the size-proportional pacing a collector's allocation-driven trigger has. Where
 compiled frames stand through the safepoint, the words they lie on are counted
-too, past the stack's top (`jit::standing::words`), for this mode, the collect
-and the scavenge stress mode, each of whose turns reads every such frame. The
-floor and the budget are two numbers because they decide two things: the
-shipped world alone traces about 1,000, so a floor at the budget's 1,000
-left almost no program within it -- measured over the 529 goldens that reach
-a safepoint, 21 were moved at nine safepoints in ten or more -- while with a
-floor of 2,000 and a budget of 250, 427 are, at 0.44 of the work: a program
-that allocates little is moved at every safepoint, and a large one at a
-quarter of the rate a budget of 1,000 gave it. The scavenge stress mode's
-schedule is paced alike, since the verification of the remembered set
-before each scavenge walks the old space. The prior art uses a fixed
-frequency instead:
-HotSpot's `ScavengeALotInterval`, SpiderMonkey's `JS_GC_ZEAL=mode,N`, V8's
+too, past the stack's top (`jit::standing::words`), for this mode,
+`COLLECT_HEAP` and `COLLECT_NURSERY`, each of whose turns reads every such
+frame. The floor and the budget are two numbers because they decide two things:
+the shipped world alone traces about 1,000, so a floor at the budget's 1,000
+left almost no program within it -- measured over the 529 goldens that reach a
+safepoint, 21 were moved at nine safepoints in ten or more -- while with a floor
+of 2,000 and a budget of 250, 427 are, at 0.44 of the work: a program that
+allocates little is moved at every safepoint, and a large one at a quarter of
+the rate a budget of 1,000 gave it. `COLLECT_NURSERY`'s schedule is paced alike,
+since the verification of the remembered set before each scavenge walks the old
+space. The prior art uses a fixed frequency instead: HotSpot's
+`ScavengeALotInterval`, SpiderMonkey's `JS_GC_ZEAL=mode,N`, V8's
 `--gc-interval`. A fixed interval of one is the quadratic case, and any larger
 one takes coverage from the small tests to spare the large ones, so pacing by
-size was chosen instead, with the user, on 2026-09-13. The floor stays at
-2,000 although a lower one would shorten the small programs' long loops
-(`runtime/jit/counting_loop`, about 1,000 traced over 10 million
-safepoints, 75 s under MOVES): below the shipped world's 1,000 every
-program would be paced by the budget and moved at fewer of its
-safepoints (decided with the user on 2026-11-30). A move comes only at a
-safepoint, and a run that makes no send and closes no loop — a host's send of
-`answer = ( ^42 )` — passes none, so a test made only of such runs is not
-moved at all.
+size was chosen instead, with the user, on 2026-09-13. The floor stays at 2,000
+although a lower one would shorten the small programs' long loops
+(`runtime/jit/counting_loop`, about 1,000 traced over 10 million safepoints, 75
+s under MOVE_OBJECTS): below the shipped world's 1,000 every program would be
+paced by the budget and moved at fewer of its safepoints (decided with the user
+on 2026-11-30). A move comes only at a safepoint, and a run that makes no send
+and closes no loop — a host's send of `answer = ( ^42 )` — passes none, so a
+test made only of such runs is not moved at all.
 
-**Each paced mode is fed what its firing costs.** The collect, suspend,
-zone, pause and step stress modes take `Pacing::STANDARD`, floor and
-budget 1,000. The collect and suspend stress modes are fed the traced
-size, the pause and the step stress modes the traced size with the
-stack's words counted eight times more (`PAUSE_STACK_WEIGHT`). The zone
-stress mode ([execution.md](execution.md), "The code zone") is fed what a
+**Each paced mode is fed what its firing costs.** The stress modes
+`COLLECT_HEAP`, `SUSPEND_FRAMES`, `COMPACT_CODE`, `PAUSE_DEBUGGER` and
+`STEP_DEBUGGER` take `Pacing::STANDARD`, floor and budget 1,000. The stress
+modes `COLLECT_HEAP` and `SUSPEND_FRAMES` are fed the traced size, the stress
+modes `PAUSE_DEBUGGER` and `STEP_DEBUGGER` the traced size with the stack's
+words counted eight times more (`PAUSE_STACK_WEIGHT`). The stress mode
+`COMPACT_CODE` ([execution.md](execution.md), "The code zone") is fed what a
 compaction walks instead (`code_zone_size`): every cell -- each site's,
 each polymorphic block slot's and each global row, which it remaps and a
 debug build's check verifies after it -- and every body the zone records,
@@ -1290,18 +1289,17 @@ the costliest ratio, rounded up. The compaction's walk of the stack costs
 it, a recursion a million words deep would compact at every safepoint,
 each compaction walking all of it.
 
-**No program lies within the zone stress mode's floor.** The global
-cache's 1,024 rows alone weigh 4,096, past `STANDARD`'s floor of 1,000,
-so a small program compacts at about every fifth safepoint and never at
-every one. That is deliberate (decided with the user on 2026-12-10): a
-compaction at every safepoint frees every baseline body no activation
-runs before it spends its optimization budget -- a freed body's next
-compile arms its budget afresh -- so nothing in a loop would ever be
-optimized, and the mode would lose the optimized code it exists to free,
-slide and remap. The floor's reason, a small program's whole coverage,
-holds for the modes that free nothing and not for this one. Measured with
-the ZONE gate (`cargo xtask gates stress-optimized --only "stress
-ZONE"`, locally): with this floor the suite takes 124 s and passes. A
+**No program lies within `COMPACT_CODE`'s floor.** The global cache's 1,024 rows
+alone weigh 4,096, past `STANDARD`'s floor of 1,000, so a small program compacts
+at about every fifth safepoint and never at every one. That is deliberate
+(decided with the user on 2026-12-10): a compaction at every safepoint frees
+every baseline body no activation runs before it spends its optimization budget
+-- a freed body's next compile arms its budget afresh -- so nothing in a loop
+would ever be optimized, and the mode would lose the optimized code it exists to
+free, slide and remap. The floor's reason, a small program's whole coverage,
+holds for the modes that free nothing and not for this one. Measured with the
+COMPACT_CODE gate (`cargo xtask gates stress-optimized --only "stress
+COMPACT_CODE"`, locally): with this floor the suite takes 124 s and passes. A
 floor of 2,000 cells and bodies, weighted, which held 677 of the 701
 goldens that compact at every safepoint, took 278 s and failed
 `a_frame_returned_to_resumes_in_baseline_code`, whose body never got
@@ -1324,15 +1322,15 @@ golden — `build_load.rs` 48.3 s against 3.5 s, `run_goldens.rs`
 `cargo test -p ns-cli` alone takes about 97 s against 7.5 s. `run-corpus`,
 whose six modules are small, takes about a third of a second either way.
 
-**The inline caches have a stress mode of their own**, `NS_NEXT_STRESS_CACHES`,
-which shares this one's safepoint: set, every safepoint first vacates every
-inline cache, then the move schedule runs if it is on too, and either mode
-keeps the safepoint flag set ([dispatch.md](dispatch.md), "Invalidation").
-It moves nothing, so it checks the caches' filling and invalidation rather
-than the roots; the suite takes about 1 min 5 s under it, against about
-3 min 9 s under `NS_NEXT_STRESS_MOVES` (2026-09-16, 3b's head). The two are
-separate gates, not combined, because an entry holds no handle for a move to
-break.
+**The inline caches have a stress mode of their own**,
+`NS_NEXT_STRESS_CLEAR_CACHES`, which shares this one's safepoint: set, every
+safepoint first vacates every inline cache, then the move schedule runs if it is
+on too, and either mode keeps the safepoint flag set
+([dispatch.md](dispatch.md), "Invalidation"). It moves nothing, so it checks the
+caches' filling and invalidation rather than the roots; the suite takes about 1
+min 5 s under it, against about 3 min 9 s under `NS_NEXT_STRESS_MOVE_OBJECTS`
+(2026-09-16, 3b's head). The two are separate gates, not combined, because an
+entry holds no handle for a move to break.
 
 The stress runs are gates: `CLAUDE.md` requires the whole suite and
 `run-corpus` — every runnable module through `run` and through `build` then
@@ -1341,10 +1339,11 @@ optimized lowering and `run-corpus` under both, every night both under
 both (`CLAUDE.md`, "The gates"), as the `finishing-a-batch` skill lists
 them. A release build contains none of it:
 the epoch, the move, the schedule and the test hooks
-(`Interpreter::move_now`, `moves`, `stress_safepoints`, `set_stress_moves`)
-are `#[cfg(debug_assertions)]`, and only the poll is left, whose price is
-measured in "Where a collection can happen" above; `trace.rs` stays, since
-the collector and the scavenger trace through it in every build.
+(`Interpreter::move_now`, `moves`, `stress_safepoints`,
+`set_stress_move_objects`) are `#[cfg(debug_assertions)]`, and only the poll is
+left, whose price is measured in "Where a collection can happen" above;
+`trace.rs` stays, since the collector and the scavenger trace through it in
+every build.
 
 ### Considered and rejected: Nova's scopes
 
@@ -1801,9 +1800,9 @@ Mark-compact was chosen for four reasons:
   and copy only the survivors. A free list's sweep walks the same space and
   keeps all of it.
 - **It uses the machinery that exists and is under test.** `trace.rs`,
-  `Forwarder`, the epoch check and the move stress mode were built for exactly
-  this shape; under a free list they would stay a debug-only appendage with no
-  production role.
+  `Forwarder`, the epoch check and the stress mode `MOVE_OBJECTS` were built for
+  exactly this shape; under a free list they would stay a debug-only appendage
+  with no production role.
 
 The prior art points the same way. Nova (`prior-art/nova/nova_vm/src/heap/`),
 whose handles are indices, is mark-and-sweep with compaction over per-type
@@ -1930,7 +1929,7 @@ follows, and every weak word it keeps, that names an offset outside the
 occupied ranges (`assert_names_occupied`): at the collection, before eden
 can allocate there and the word name a fresh object. A collection that
 slides site ranges walks, since the walk rewrites closures' feedback
-bases. It is the collection the collect stress mode runs at the
+bases. It is the collection the stress mode `COLLECT_HEAP` runs at the
 safepoints of a program that allocates nothing between them, a third of
 whose time the walk took. The table takes two `u64`s per 64 words of the
 space below the old space's top, about 3% (decided with the user on
@@ -1944,8 +1943,8 @@ forwarded handle; but its span includes the whole nursery's reservation,
 10 MiB, about 20,000 chunks, while what the nursery holds at a collection
 is only the past survivor space's and eden's filled prefixes. A table
 allocated, zeroed and summarized over its whole span would make every
-collection cost the reservation however little lives: under the collect
-stress mode, which collects at every safepoint of a program with a hundred
+collection cost the reservation however little lives: under the stress mode
+`COLLECT_HEAP`, which collects at every safepoint of a program with a hundred
 live objects, three quarters of the time would go to it. So a collection
 writes and reads only the chunks that cover the occupied ranges: `set_live`
 marks inside them, and `summarize` fills in their prefixes, the old space's
@@ -1989,12 +1988,13 @@ which a correct heap holds none of and a debug build's marking refuses.
 Protecting the vacated pages waits until generated code dereferences
 addresses ("The object space").
 
-The move stress mode stays beside the collector rather than being folded into
-it. It moves everything without liveness, so it isolates the completeness of
-the root enumeration from the correctness of marking: when the collector's own
-gate fails, a green move stress says the fault is in marking. `Forwarder`
-therefore takes its mapping as a parameter, a `Relocation` -- the shift for
-the stress mode, the forwarding table for the collector.
+The stress mode `MOVE_OBJECTS` stays beside the collector rather than being
+folded into it. It moves everything without liveness, so it isolates the
+completeness of the root enumeration from the correctness of marking: when the
+collector's own gate fails, a green run under `MOVE_OBJECTS` says the fault is
+in marking. `Forwarder` therefore takes its mapping as a parameter, a
+`Relocation` -- the shift for the stress mode, the forwarding table for the
+collector.
 
 ### The trigger and the growth policy
 
@@ -2252,9 +2252,9 @@ the growth, 16 with growth past the committed end alone),
 The pairs are constants named per reservation in `heap/limits.rs`, and a
 test sets them all at once, the damping with them
 (`Interpreter::set_shrink_pairs`, `ShrinkPairs::damped`). Under the
-collect and the zone stress modes every pair is one page of threshold and
-one of headroom, undamped -- HotSpot without `ShrinkHeapInSteps`, its
-factor 100 throughout (`tenuredGeneration.cpp:294-295`) --
+stress modes `COLLECT_HEAP` and `COMPACT_CODE` every pair is one page of
+threshold and one of headroom, undamped -- HotSpot without `ShrinkHeapInSteps`,
+its factor 100 throughout (`tenuredGeneration.cpp:294-295`) --
 (`Interpreter::shrink_pairs_for_stress`), so that every collection and
 compaction in the band gives back nearly everything above its high mark
 and the stress runs check that each bound is lowered before its pages go:
@@ -2674,73 +2674,77 @@ four frame accessors debug-assert only that the frame is not married.
 ### The gates the collector needs
 
 The existing gates cover the completeness of the roots and the rewriting,
-because the move stress treats everything as live. The collector's own failures
+because `MOVE_OBJECTS` treats everything as live. The collector's own failures
 are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
 There are eighteen stress modes, each a gate of its own, a job in the CI
-(and `ZONE` with `INVALIDATE` together over the JIT's and the optimizer's
-goldens; [README.md](README.md), "Gates"), each
-set by an environment variable to anything but empty or `0`, all of them debug
-builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
-`NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
-`NS_NEXT_STRESS_COLLECT`, `NS_NEXT_STRESS_SCAVENGE` ("Finding a missed barrier:
-the scavenge stress mode"), `NS_NEXT_STRESS_SUSPEND`, `NS_NEXT_STRESS_ZONE`,
-which compacts the code zone, freeing every body no activation runs, every other
-compaction keeping each body that has optimized code
-([execution.md](execution.md), "The code zone"), `NS_NEXT_STRESS_PAUSE`, which
-stops the run as a debugger's pause does, reads its whole stack and every value
-one level deep and continues ([debugger.md](debugger.md), "The pause stress
-mode"), `NS_NEXT_STRESS_BREAKPOINTS`, which patches every statement start of
-every body it finds running at a safepoint with a breakpoint that never stops,
-each gone past through the run loop's arm ([debugger.md](debugger.md), "The
-breakpoint stress mode"), `NS_NEXT_STRESS_STEP`, which stops the run as a pause
-does at the safepoints its schedule picks and takes a burst of steps into, over
-and out from there, reading the stack at every stop ([debugger.md](debugger.md),
-"The step stress mode"), `NS_NEXT_STRESS_LEAVE`, which implies the optimize
-stress mode and, at the safepoints its schedule picks, has every frame of
-optimized code that stands, but the innermost, leave its code once its callee
-returns ([execution.md](execution.md), "Code is left at the return"), each of
-these ten keeping the safepoint flag set while it is on, `NS_NEXT_STRESS_WIDE`,
-which emits every instruction in a wide form ([execution.md](execution.md), "The
-compact instruction encoding"), `NS_NEXT_STRESS_JIT`, which compiles every body
-at its first entry and enters its machine code at every push, even when that
-exits at once, `NS_NEXT_STRESS_EXIT`, which makes every poll in machine code --
-every backward jump it takes -- take its exit, as if a safepoint were requested,
-`NS_NEXT_STRESS_OPTIMIZE`, which arms every body's optimization budget at 0, so
-that the next safepoint compiles its optimized code once its baseline code first
-spends (under it the back-off after an abandonment or a trap is void, the budget
-times 4 to the version still 0), `NS_NEXT_STRESS_DEOPT`, which implies it and
-makes optimized code leave at every n-th interrupt point it passes, n drawn
-afresh at each safepoint ([execution.md](execution.md), "The optimizing tier's
-foundation", "Verification"), and `NS_NEXT_STRESS_INVALIDATE`, which implies the
-optimize stress mode too and makes optimized code leave for a safepoint at every
+(and `COMPACT_CODE` with `DISCARD_OPTIMIZED` together over the JIT's and the
+optimizer's goldens; [README.md](README.md), "Gates"), each set by an
+environment variable to anything but empty or `0`, all of them debug builds
+only: `NS_NEXT_STRESS_MOVE_OBJECTS` ("The stress mode `MOVE_OBJECTS`"),
+`NS_NEXT_STRESS_CLEAR_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
+`NS_NEXT_STRESS_COLLECT_HEAP`, `NS_NEXT_STRESS_COLLECT_NURSERY` ("Finding a
+missed barrier: the stress mode `COLLECT_NURSERY`"),
+`NS_NEXT_STRESS_SUSPEND_FRAMES`, `NS_NEXT_STRESS_COMPACT_CODE`, which compacts
+the code zone, freeing every body no activation runs, every other compaction
+keeping each body that has optimized code ([execution.md](execution.md), "The
+code zone"), `NS_NEXT_STRESS_PAUSE_DEBUGGER`, which stops the run as a
+debugger's pause does, reads its whole stack and every value one level deep and
+continues ([debugger.md](debugger.md), "The stress mode `PAUSE_DEBUGGER`"),
+`NS_NEXT_STRESS_PATCH_STATEMENTS`, which patches every statement start of every
+body it finds running at a safepoint with a breakpoint that never stops, each
+gone past through the run loop's arm ([debugger.md](debugger.md), "The stress
+mode `PATCH_STATEMENTS`"), `NS_NEXT_STRESS_STEP_DEBUGGER`, which stops the run
+as a pause does at the safepoints its schedule picks and takes a burst of steps
+into, over and out from there, reading the stack at every stop
+([debugger.md](debugger.md), "The stress mode `STEP_DEBUGGER`"),
+`NS_NEXT_STRESS_LEAVE_CALLERS`, which implies the stress mode `OPTIMIZE_EARLY`
+and, at the safepoints its schedule picks, has every frame of optimized code
+that stands, but the innermost, leave its code once its callee returns
+([execution.md](execution.md), "Code is left at the return"), each of these ten
+keeping the safepoint flag set while it is on,
+`NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`, which emits every instruction in a wide
+form ([execution.md](execution.md), "The compact instruction encoding"),
+`NS_NEXT_STRESS_COMPILE_EARLY`, which compiles every body at its first entry and
+enters its machine code at every push, even when that exits at once,
+`NS_NEXT_STRESS_EXIT_LOOPS`, which makes every poll in machine code -- every
+backward jump it takes -- take its exit, as if a safepoint were requested,
+`NS_NEXT_STRESS_OPTIMIZE_EARLY`, which arms every body's optimization budget at
+0, so that the next safepoint compiles its optimized code once its baseline code
+first spends (under it the back-off after an abandonment or a trap is void, the
+budget times 4 to the version still 0), `NS_NEXT_STRESS_FORCE_DEOPTS`, which
+implies it and makes optimized code leave at every n-th interrupt point it
+passes, n drawn afresh at each safepoint ([execution.md](execution.md), "The
+optimizing tier's foundation", "Verification"), and
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED`, which implies the stress mode
+`OPTIMIZE_EARLY` too and makes optimized code leave for a safepoint at every
 tenth interrupt point it passes, which frees every body's copies -- a body freed
 often sitting out ever more rounds -- before it installs what was requested
 since ([execution.md](execution.md), "Speculation", "Verification"),
-`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of every body
-with an optimized copy armed at 0, so that every backward jump of its baseline
-code leaves for the interpreter and tries the switch into the copy at the loop's
-head ([execution.md](execution.md), "On-stack replacement into optimized code"),
-and `NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
-install's commit, checks every cache entry the install kept against a fresh
-lookup for its key and every cell against its entry, panicking on a difference
-([dispatch.md](dispatch.md), "Invalidation").
+`NS_NEXT_STRESS_REENTER_LOOPS`, which implies it too and keeps the budget of
+every body with an optimized copy armed at 0, so that every backward jump of its
+baseline code leaves for the interpreter and tries the switch into the copy at
+the loop's head ([execution.md](execution.md), "On-stack replacement into
+optimized code"), and `NS_NEXT_STRESS_VERIFY_CACHES`, which holds no safepoint
+and, after every install's commit, checks every cache entry the install kept
+against a fresh lookup for its key and every cell against its entry, panicking
+on a difference ([dispatch.md](dispatch.md), "Invalidation").
 
-`NS_NEXT_STRESS_COLLECT=1` runs a full collection at every safepoint rather
-than at a limit, paced by heap size like the move stress mode but with floor
-and budget alike at 1,000 (`Pacing::STANDARD`, `StressSchedule`,
+`NS_NEXT_STRESS_COLLECT_HEAP=1` runs a full collection at every safepoint rather
+than at a limit, paced by heap size like the stress mode `MOVE_OBJECTS` but with
+floor and budget alike at 1,000 (`Pacing::STANDARD`, `StressSchedule`,
 `interpreter/safepoint.rs`), since collecting at literally every safepoint is
-quadratic in a deep recursion. Under it every
-golden and every corpus module runs at the highest collection frequency there
-is, so a missed root kills its object at the earliest possible moment and the
-recorded outputs catch the difference. `NS_NEXT_STRESS_SCAVENGE=1` does the
-same with a scavenge, after a check of the remembered set, and is what finds
-a store that missed the write barrier.
+quadratic in a deep recursion. Under it every golden and every corpus module
+runs at the highest collection frequency there is, so a missed root kills its
+object at the earliest possible moment and the recorded outputs catch the
+difference. `NS_NEXT_STRESS_COLLECT_NURSERY=1` does the same with a scavenge,
+after a check of the remembered set, and is what finds a store that missed the
+write barrier.
 
-`NS_NEXT_STRESS_SUSPEND=1` suspends every activation of the run into its
-frame at the safepoints its own schedule picks, paced as the collect mode
+`NS_NEXT_STRESS_SUSPEND_FRAMES=1` suspends every activation of the run into its
+frame at the safepoints its own schedule picks, paced as `COLLECT_HEAP`
 is (`Pacing::STANDARD`), and
 resumes the top one, so every program runs on from suspended frames, the
 path a deoptimized frame will take ([execution.md](execution.md),
@@ -3594,9 +3598,9 @@ none: a global allocator is the whole program's, so one set in
 `ns-runtime`'s own test binaries set it too, on x86_64 (`tests/support/mod.rs`,
 declared by every integration test, and a `#[cfg(test)]` one in `lib.rs`):
 the process heap was a third of the debugger's stop reader's time under the
-PAUSE and STEP stress modes, and the tests then run on the allocator the
-binaries ship with. Only on x86_64, since the release checks lint the crate
-for two AArch64 targets from a machine without their C compilers.
+stress modes `PAUSE_DEBUGGER` and `STEP_DEBUGGER`, and the tests then run on the
+allocator the binaries ship with. Only on x86_64, since the release checks lint
+the crate for two AArch64 targets from a machine without their C compilers.
 
 The crate is mimalloc's own Rust bindings, taken from its repository at a
 release tag (`v3.7.1`), not crates.io's `mimalloc`: that crate's 0.1.52
@@ -3716,7 +3720,7 @@ objects lie end to end from the region's start up to its top.
   unknown Rust field. A scavenge walks only the young objects and the
   remembered old ones, so an old object whose store missed the write
   barrier keeps a word naming a young object the scavenge moved or
-  reclaimed; that is what `NS_NEXT_STRESS_SCAVENGE`'s check of the
+  reclaimed; that is what `NS_NEXT_STRESS_COLLECT_NURSERY`'s check of the
   remembered set and the poison over the vacated nursery find
   ("Generations"). The one
   exception is deliberate: a married frame's own register fields are skipped,
@@ -3778,11 +3782,11 @@ objects lie end to end from the region's start up to its top.
 - **The triggers** compare eden's occupied bytes against the scavenge
   threshold, and the old space's against a limit reset after each full
   collection, with a 512 KiB floor ("The trigger and the growth policy").
-- **The move stress mode shifts every region's objects within the
-  region** by `8 * (2 + epoch % 31)` bytes, `epoch` the new move epoch, up
-  from the region's first offset, and back down to it at the next move, so
-  every handle changes at every move and young stays young ("The move
-  stress mode"). The other five stress modes are in "The gates the
+- **The stress mode `MOVE_OBJECTS` shifts every region's objects within the
+  region** by `8 * (2 + epoch % 31)` bytes, `epoch` the new move epoch, up from
+  the region's first offset, and back down to it at the next move, so every
+  handle changes at every move and young stays young ("The stress mode
+  `MOVE_OBJECTS`"). The other five stress modes are in "The gates the
   collector needs".
 - **Running out of memory aborts the process.** A commit the operating
   system refuses, or a reservation used up, ends in
@@ -3798,8 +3802,8 @@ objects lie end to end from the region's start up to its top.
   lands in live, compacted memory, which is what the epoch check is for.
   The nursery lies inside that slice whatever its regions hold, so a debug
   build poisons what a scavenge vacates instead ("Finding a missed
-  barrier: the scavenge stress mode"). Protecting the vacated pages pays
-  when code dereferences addresses itself, which is road step 8's
+  barrier: the stress mode `COLLECT_NURSERY`"). Protecting the vacated pages
+  pays when code dereferences addresses itself, which is road step 8's
   generated code; it is open until then
   ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **The space belongs to a `Heap`**, never to a thread or the process,
@@ -3821,8 +3825,8 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name eighteen stress modes, `SCAVENGE` among them;
-and "Every store into an existing object goes through `heap.rs`'s store
+send; the end-of-batch gates name eighteen stress modes, `COLLECT_NURSERY` among
+them; and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit
 to a shipped mixin, in `asBuilder` and again in `prepare_edit`, and
@@ -3855,8 +3859,8 @@ the full collection, over both generations. The code is `heap/space.rs`
 the tenuring threshold), `heap.rs` (the barrier, the remembered set, the
 triggers, `Heap::scavenge` and `Heap::compact`), `heap/world.rs`
 (`World::scavenge`, `StepRoots`) and `interpreter/safepoint.rs` (the
-safepoint that serves a request, `Interpreter::tenure_now` and the scavenge
-stress mode). What it measured is in [execution.md](execution.md), "What
+safepoint that serves a request, `Interpreter::tenure_now` and the stress mode
+`COLLECT_NURSERY`). What it measured is in [execution.md](execution.md), "What
 generations moved".
 
 ### The layout and its constants
@@ -3887,7 +3891,7 @@ generations moved".
   space reads them, so none can miss a region. Every object is read
   through one slice, `[0, old top)`, which covers the nursery.
 - **Every nursery region keeps 264 bytes free past what it fills**
-  (`REGION_SLACK`, `8 * 33`), so that the move stress mode's shift of up
+  (`REGION_SLACK`, `8 * 33`), so that `MOVE_OBJECTS`'s shift of up
   to 256 bytes never pushes an object out of its region (chosen by the
   plan, confirmed below).
 - **The nursery is committed whole when the heap is made**, with the old
@@ -4023,7 +4027,7 @@ aligned position** (`object::realign`, a `copy_within`, since the old and
 the new offset can overlap): the scavenger's `copy` (`heap/scavenge.rs`),
 which knows the old and the new header index; the compaction's slide
 (`heap.rs`), likewise, the slide copying downward so the words inside the
-new block are all in place when it realigns; and the move stress mode
+new block are all in place when it realigns; and the stress mode `MOVE_OBJECTS`
 (`Heap::move_everything`), which shifts a whole region by one distance and
 realigns each `AlignedBytes` object in the walk that rewrites the handles
 (`Shift::finish_copy`), from its old header index, the new one less the
@@ -4039,8 +4043,8 @@ would break the compaction's dense forwarding. The image decoder places a
 
 The heap's readers `debug_assert!` the alignment, and
 `an_aligned_byte_array_keeps_its_bytes_through_every_mover_at_every_position`
-(`heap.rs`) holds the bytes through a scavenge, a compaction and the move
-stress mode at each of the four positions; the move stress mode's varied
+(`heap.rs`) holds the bytes through a scavenge, a compaction and the stress mode
+`MOVE_OBJECTS` at each of the four positions; `MOVE_OBJECTS`'s varied
 shifts reach all four in the suite too. Bytes are no handles: the tracer
 never sees them, and storing a byte takes no write barrier.
 
@@ -4134,7 +4138,7 @@ value's heap id and epoch, which every store makes (`Heap::store`; "The
 object space"), holds here too. A store that writes a word into an old
 object any other way leaves the young object it names unreachable to the
 next scavenge, silently; that is the invariant `CLAUDE.md` states, and the
-scavenge stress mode below is what finds a breach.
+stress mode `COLLECT_NURSERY` below is what finds a breach.
 
 ### The remembered set and its limit
 
@@ -4174,12 +4178,12 @@ after the builds (`Interpreter::tenure_now`), makes the shipped world old,
 and the graph pass then allocates old, its stores old-to-old (decision 4;
 [image-format.md](image-format.md), "The image under generations").
 
-### Finding a missed barrier: the scavenge stress mode
+### Finding a missed barrier: the stress mode `COLLECT_NURSERY`
 
-`NS_NEXT_STRESS_SCAVENGE`, the fifth stress mode, scavenges at the
-safepoints its schedule picks -- every safepoint while the traced size is
-within 2,000, and above it once per traced size over 250 safepoints, as the
-move stress mode is paced (`Pacing::HEAP_WALK`, `StressSchedule`,
+`NS_NEXT_STRESS_COLLECT_NURSERY`, the fifth stress mode, scavenges at the
+safepoints its schedule picks -- every safepoint while the traced size is within
+2,000, and above it once per traced size over 250 safepoints, as the stress mode
+`MOVE_OBJECTS` is paced (`Pacing::HEAP_WALK`, `StressSchedule`,
 `interpreter/safepoint.rs`), since the verification walks the old space as
 a move walks everything -- and verifies the
 remembered set before each of them (`Heap::verify_remembered_set`): a walk
@@ -4307,17 +4311,16 @@ large object is filled with `nil` store by store.
   `Space::place_eden_top`. An allocation that reaches the threshold
   therefore always takes the cold path, which requests the scavenge, and
   the fast path requests nothing; and the limit never lies within
-  `REGION_SLACK` of eden's end, which the move stress mode needs ("The
+  `REGION_SLACK` of eden's end, which the stress mode `MOVE_OBJECTS` needs ("The
   layout and its constants"). While the image decoder allocates old
   (`Heap::set_allocating_old`) there is no threshold and the limit is
-  `eden_start`, so every fast bump fails and the decoder allocates old
-  and not remembered ("An image load tenures once"). The limit is placed
-  again by everything that changes eden's start, its top or the
-  threshold: `Space::set_young_threshold` (from `set_allocating_old`, and
-  from the threshold a debug-build test sets), every placement of eden's
-  extent (`Space::set_region_extent`, which the move stress mode's shift
-  uses), the survivors' flip after a scavenge and the nursery emptied by a
-  full collection.
+  `eden_start`, so every fast bump fails and the decoder allocates old and not
+  remembered ("An image load tenures once"). The limit is placed again by
+  everything that changes eden's start, its top or the threshold:
+  `Space::set_young_threshold` (from `set_allocating_old`, and from the
+  threshold a debug-build test sets), every placement of eden's extent
+  (`Space::set_region_extent`, which `MOVE_OBJECTS`'s shift uses), the
+  survivors' flip after a scavenge and the nursery emptied by a full collection.
 - **What takes the fast path**: every young object whose header holds its
   word count -- at most 254 words after the header, so no overflow word --
   while the bump stays within the limit. `Space::bump_object` bumps the
@@ -4467,8 +4470,9 @@ not its free room still aborts.
   reads the object, and the debug check above covers the explicit fills.
 - **The origin guard and the move epoch**: a handle is still minted only
   by `object_handle` and `frame_handle`.
-- **The move stress mode**: the limit is placed again at every move of
-  eden, and `REGION_SLACK` stays free past it ("The move stress mode").
+- **The stress mode `MOVE_OBJECTS`**: the limit is placed again at every move of
+  eden, and `REGION_SLACK` stays free past it ("The stress mode
+  `MOVE_OBJECTS`").
 - **An image is untrusted input**: the decoder's graph pass allocates
   only through `allocate_block`, since no fast bump succeeds while it
   allocates old, so the amplification bound stands as derived ("The
@@ -4635,11 +4639,11 @@ moved".
   top is already in hand where an allocation happens, so the hot path pays
   one predictable branch and carries no new state.
 - **Collecting at every safepoint is a stress mode and a gate of its own**,
-  `NS_NEXT_STRESS_COLLECT`, kept beside the move stress rather than replacing
-  it, because moving everything without liveness is what separates a missing
-  root from a mistake in marking; scavenging at every safepoint,
-  `NS_NEXT_STRESS_SCAVENGE`, is another, because a scavenge reads only the
-  young objects and the remembered ones and so is the one collection a
+  `NS_NEXT_STRESS_COLLECT_HEAP`, kept beside `MOVE_OBJECTS` rather than
+  replacing it, because moving everything without liveness is what separates a
+  missing root from a mistake in marking; scavenging at every safepoint,
+  `NS_NEXT_STRESS_COLLECT_NURSERY`, is another, because a scavenge reads only
+  the young objects and the remembered ones and so is the one collection a
   missed barrier breaks.
 - **Fields go inline after the header word and the class word, and the
   objects into a space the heap owns, not payloads into a region beside the
@@ -4679,8 +4683,8 @@ moved".
   dereferences addresses itself, which is road step 8's baseline JIT
   ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **A missed write barrier is found by verification and poisoning, not by
-  page protection** (decided with the user on 2026-10-04): the scavenge
-  stress mode verifies the remembered set before each scavenge it runs, as
+  page protection** (decided with the user on 2026-10-04): the stress mode
+  `COLLECT_NURSERY` verifies the remembered set before each scavenge it runs, as
   Strongtalk's `VerifyBeforeScavenge` and HotSpot's `VerifyBeforeGC` do,
   and every debug-build scavenge poisons the nursery it vacated, as
   HotSpot's `ZapUnusedHeapArea` does, because the one slice the heap reads

@@ -2246,21 +2246,22 @@ fn loaded_over_a_base(
         snapshot_one(mutator, false, "t.ns", class, &[]).expect("snapshot")
     });
     let mut loaded = image::load(&bytes).expect("load");
-    // What is inlined follows from the caches' feedback, which the cache
-    // stress mode would vacate; a body the breakpoint or step stress mode
-    // patched is neither optimized nor inlined; the zone stress mode frees
-    // the copies, and a frame the suspension one reified leaves them.
+    // What is inlined follows from the caches' feedback, which the stress mode
+    // `CLEAR_CACHES` would vacate; a body the stress mode `PATCH_STATEMENTS` or
+    // `STEP_DEBUGGER` patched is neither optimized nor inlined; the stress mode
+    // `COMPACT_CODE` frees the copies, and a frame the suspension one reified
+    // leaves them.
     #[cfg(debug_assertions)]
     {
-        loaded.interpreter.set_stress_caches(false);
-        loaded.interpreter.set_stress_breakpoints(false);
-        loaded.interpreter.set_stress_step(false);
-        loaded.interpreter.set_stress_zone(false);
-        loaded.interpreter.set_stress_suspend(false);
+        loaded.interpreter.set_stress_clear_caches(false);
+        loaded.interpreter.set_stress_patch_statements(false);
+        loaded.interpreter.set_stress_step_debugger(false);
+        loaded.interpreter.set_stress_compact_code(false);
+        loaded.interpreter.set_stress_suspend_frames(false);
     }
     loaded.interpreter.set_jit_enabled(optimized);
     if optimized {
-        loaded.interpreter.set_jit_stress(true);
+        loaded.interpreter.set_stress_compile_early(true);
         loaded.interpreter.set_optimization_budget(200);
     }
     let module = expect_ok(
@@ -2587,7 +2588,7 @@ fn an_exit_out_of_an_inlined_own_slot_scope_goes_on_at_its_level() {
     // optimized.
     optimized.interpreter.set_optimization_budget(i64::MAX);
     run_over_a_base(&mut optimized, &derived, 0);
-    optimized.interpreter.set_deopt_stress(true);
+    optimized.interpreter.set_stress_force_deopts(true);
     let before = optimized
         .interpreter
         .jit_statistics()
@@ -17493,12 +17494,13 @@ fn a_snapshot_with_full_caches_loads_with_empty_ones() {
     "};
     let (mut interpreter, class) = load(source);
     // This test pins what a site holds right after a run -- caches full
-    // before the snapshot, empty right after load -- which the cache stress
-    // mode vacates at every safepoint by design
+    // before the snapshot, empty right after load -- which the stress mode
+    // `CLEAR_CACHES` vacates at every safepoint by design
     // (`docs/design/dispatch.md`, "Invalidation"); turned off here regardless
-    // of `NS_NEXT_STRESS_CACHES` so the assertions below still run under it.
+    // of `NS_NEXT_STRESS_CLEAR_CACHES` so the assertions below still run under
+    // it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
+    interpreter.set_stress_clear_caches(false);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
         interpreter.send(&instance, Symbol::intern("prepare"), &[]),
@@ -17519,7 +17521,7 @@ fn a_snapshot_with_full_caches_loads_with_empty_ones() {
     // `image::load` bootstraps its own interpreter from the environment, so
     // it must be turned off here too, for the same reason as above.
     #[cfg(debug_assertions)]
-    loaded.interpreter.set_stress_caches(false);
+    loaded.interpreter.set_stress_clear_caches(false);
     // The bootstrap runs shipped code of its own (the platform's boot), so
     // an empty table is one that holds only what a fresh bootstrap leaves.
     let booted = Interpreter::bootstrap().cache_statistics().site_entries;
@@ -17642,8 +17644,8 @@ fn a_decoded_closures_range_is_reclaimed() {
 /// A decoded closure that outlives a slide keeps its range: two closures an
 /// image carries take a range each at their first activation, the second
 /// above the first; once the program drops the first, a collection that
-/// slides -- every one, under the collect stress mode, which this turns on
-/// for it -- frees the first range and moves the second down, rewriting
+/// slides -- every one, under the stress mode `COLLECT_HEAP`, which this turns
+/// on for it -- frees the first range and moves the second down, rewriting
 /// the live closure's base and the loose range's key alike. The closure
 /// answers as before, and the next collection keeps its range, which it
 /// would free were the key no longer the base the closure names.
@@ -17716,9 +17718,9 @@ fn a_decoded_closure_keeps_its_range_across_a_slide() {
         "dropFirst",
     );
     let slides = loaded.interpreter.cache_statistics().site_slides;
-    loaded.interpreter.set_stress_collect(true);
+    loaded.interpreter.set_stress_collect_heap(true);
     loaded.interpreter.collect_now();
-    loaded.interpreter.set_stress_collect(false);
+    loaded.interpreter.set_stress_collect_heap(false);
     let after = loaded
         .interpreter
         .closure_feedback_base(&second)
@@ -19670,7 +19672,7 @@ fn reaches_a_future<'gc>(mutator: &Mutator<'gc>, value: Value<'gc>) -> bool {
 ///
 /// `kept`'s future is made and forced from the host and stored after the
 /// last run, because a collection replaces every resolved future a field
-/// holds with its value (`World::collect`): under `NS_NEXT_STRESS_COLLECT`
+/// holds with its value (`World::collect`): under `NS_NEXT_STRESS_COLLECT_HEAP`
 /// the clause's own futures are gone before the snapshot, and this one is
 /// what keeps the test from passing without meeting one.
 #[test]

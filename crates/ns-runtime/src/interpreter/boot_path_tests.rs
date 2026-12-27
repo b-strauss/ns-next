@@ -68,8 +68,9 @@ const PROGRAM: &str = indoc::indoc! {"
 
 /// The stress modes a test switches on for one interpreter after its boot,
 /// each through its setter, beside whatever mode the environment asks for.
-/// The wide, exit and install stress modes have no schedule and no setter
-/// a run could start differently from, and are left to the environment.
+/// The stress modes `WIDEN_INSTRUCTIONS`, `EXIT_LOOPS` and `VERIFY_CACHES` have
+/// no schedule and no setter a run could start differently from, and are left
+/// to the environment.
 #[derive(Clone, Copy, Debug)]
 enum Mode {
     Plain,
@@ -113,21 +114,21 @@ impl Mode {
     fn switch_on(self, interpreter: &mut Interpreter) {
         match self {
             Mode::Plain => {}
-            Mode::Moves => interpreter.set_stress_moves(true),
-            Mode::Caches => interpreter.set_stress_caches(true),
-            Mode::Collect => interpreter.set_stress_collect(true),
-            Mode::Scavenge => interpreter.set_stress_scavenge(true),
-            Mode::Suspend => interpreter.set_stress_suspend(true),
-            Mode::Zone => interpreter.set_stress_zone(true),
-            Mode::Pause => interpreter.set_stress_pause(true),
-            Mode::Breakpoints => interpreter.set_stress_breakpoints(true),
-            Mode::Step => interpreter.set_stress_step(true),
-            Mode::Jit => interpreter.set_jit_stress(true),
-            Mode::Optimize => interpreter.set_optimize_stress(true),
-            Mode::Deopt => interpreter.set_deopt_stress(true),
-            Mode::Invalidate => interpreter.set_invalidate_stress(true),
-            Mode::Switch => interpreter.set_switch_stress(true),
-            Mode::Leave => interpreter.set_stress_leave(true),
+            Mode::Moves => interpreter.set_stress_move_objects(true),
+            Mode::Caches => interpreter.set_stress_clear_caches(true),
+            Mode::Collect => interpreter.set_stress_collect_heap(true),
+            Mode::Scavenge => interpreter.set_stress_collect_nursery(true),
+            Mode::Suspend => interpreter.set_stress_suspend_frames(true),
+            Mode::Zone => interpreter.set_stress_compact_code(true),
+            Mode::Pause => interpreter.set_stress_pause_debugger(true),
+            Mode::Breakpoints => interpreter.set_stress_patch_statements(true),
+            Mode::Step => interpreter.set_stress_step_debugger(true),
+            Mode::Jit => interpreter.set_stress_compile_early(true),
+            Mode::Optimize => interpreter.set_stress_optimize_early(true),
+            Mode::Deopt => interpreter.set_stress_force_deopts(true),
+            Mode::Invalidate => interpreter.set_stress_discard_optimized(true),
+            Mode::Switch => interpreter.set_stress_reenter_loops(true),
+            Mode::Leave => interpreter.set_stress_leave_callers(true),
         }
     }
 }
@@ -154,7 +155,7 @@ fn expect_ok(result: HostResult, step: &str) -> Root {
     }
 }
 
-/// What each stress mode counts: the move stress mode's safepoints, the
+/// What each stress mode counts: `MOVE_OBJECTS`'s safepoints, the
 /// moves and collections' compactions made, which a boot's own advance,
 /// and each schedule's firings.
 fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {

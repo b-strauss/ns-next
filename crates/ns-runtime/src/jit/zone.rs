@@ -109,7 +109,7 @@ pub(crate) enum Freeing {
     /// compile that found no room needed (`freeOlderMethodsForCompaction`,
     /// `:13512-13540`).
     ToAQuarter,
-    /// The zone stress mode's: every body below `MAXIMUM_USAGE`, so every
+    /// `COMPACT_CODE`'s: every body below `MAXIMUM_USAGE`, so every
     /// body no activation runs is freed and compiled again, and every
     /// other moves whenever something below it was freed.
     EveryInactiveBody,
@@ -300,15 +300,15 @@ impl JitState {
 
     /// How many bodies the zone records -- lean bodies, twins, optimized
     /// copies and their twins, freed ones not yet reclaimed among them --
-    /// each of which a compaction marks, plans and slides or reclaims: the
-    /// zone stress mode's schedule is fed it (`World::code_zone_work`).
+    /// each of which a compaction marks, plans and slides or reclaims:
+    /// `COMPACT_CODE`'s schedule is fed it (`World::code_zone_work`).
     #[cfg(debug_assertions)]
     pub(crate) fn body_count(&self) -> usize {
         self.bodies.len()
     }
 
-    /// Every live body that has optimized code here: what the zone stress
-    /// mode's sparing compaction keeps (`compact_code_zone_for_stress`).
+    /// Every live body that has optimized code here: what `COMPACT_CODE`'s
+    /// sparing compaction keeps (`compact_code_zone_for_stress`).
     #[cfg(debug_assertions)]
     fn codes_with_optimized_code(&self) -> Vec<std::rc::Rc<CompiledCode>> {
         self.bodies
@@ -1583,10 +1583,10 @@ impl Mutator<'_> {
         self.compact_code_zone_freeing(Freeing::ToAQuarter, Vec::new());
     }
 
-    /// The compaction the zone stress mode makes (`NS_NEXT_STRESS_ZONE`):
-    /// every body no activation runs freed -- but, when
-    /// `spare_optimized`, every body that has optimized code, which the
-    /// compaction slides and remaps with the rest. The mode alternates
+    /// The compaction the stress mode `COMPACT_CODE` makes
+    /// (`NS_NEXT_STRESS_COMPACT_CODE`): every body no activation runs freed --
+    /// but, when `spare_optimized`, every body that has optimized code, which
+    /// the compaction slides and remaps with the rest. The mode alternates
     /// the two: freed at every compaction, a callee's optimized code,
     /// installed while the callee still ran its baseline code, would be
     /// freed at its caller's next poll, before any call entered it, and
@@ -1798,8 +1798,8 @@ impl Mutator<'_> {
     /// and every machine entry row names the start of a lean body or of
     /// optimized code the zone holds that something may enter; no cell names a
     /// twin's start; and every address the compiled frames that stand hold
-    /// (`standing::verify_addresses`). The zone and collect stress modes so
-    /// check every compaction and every slide they make.
+    /// (`standing::verify_addresses`). The stress modes `COMPACT_CODE` and
+    /// `COLLECT_HEAP` so check every compaction and every slide they make.
     #[cfg(all(ns_jit, debug_assertions))]
     fn verify_code_zone_holders(&mut self) {
         self.verify_unlinked_stand();
@@ -2153,12 +2153,12 @@ mod tests {
     fn optimizing_interpreter() -> crate::interpreter::Interpreter {
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
-        interpreter.set_switch_stress(false);
+        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress_reenter_loops(false);
         interpreter
     }
 
@@ -2708,7 +2708,7 @@ mod tests {
         interpreter.set_jit_enabled(true);
         // Whose collections, while the module runs, would free the range
         // before the one that slides.
-        interpreter.set_stress_collect(false);
+        interpreter.set_stress_collect_heap(false);
         let block = {
             use crate::bytecode::{
                 CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction,
@@ -3242,12 +3242,12 @@ mod tests {
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
         // Each would free the code or vacate the cell the test needs.
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_collect(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_install(false);
+        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress_compact_code(false);
+        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress_verify_caches(false);
         interpreter.set_jit_enabled(true);
         let class = interpreter.load_module(&resolved);
         let Ok(program) = interpreter.instantiate(&class, &[]) else {

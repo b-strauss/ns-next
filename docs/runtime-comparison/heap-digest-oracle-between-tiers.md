@@ -58,7 +58,7 @@ than found in the field.
   `image::snapshot` writes a graph from any roots a host hands it
   (`docs/design/image-format.md`, "The artifact").
 - The debugger's memory view walks the heap for counts and referrers
-  (`crates/ns-runtime/src/debugger/memory.rs`); the pause stress mode
+  (`crates/ns-runtime/src/debugger/memory.rs`); the stress mode `PAUSE_DEBUGGER`
   reads the whole stack at the safepoints its schedule picks.
 - Missing: any comparison of two runs' heaps, and points of a run that
   every tier reaches in the same state.

@@ -17,14 +17,15 @@ answer of `None` on a mismatch would hold in release too.
 
 ### Where
 
-`jit::frame_code_listing`; the pause and step stress modes' readers;
+`jit::frame_code_listing`; `PAUSE_DEBUGGER`'s and `STEP_DEBUGGER`'s readers;
 [developer-tool.md](../design/developer-tool.md), "A stopped frame's code";
-[debugger.md](../design/debugger.md), "The pause stress mode".
+[debugger.md](../design/debugger.md), "The stress mode `PAUSE_DEBUGGER`".
 
 ### Why
 
-The pause and step stress modes' readers never issue `Command::FrameCode`, so
-`jit::frame_code_listing`'s check that a body assembled again is the body in the
-zone -- a debug build's `debug_assert_eq!` over every byte up to `code_end` --
-runs only in the debugger's and the DAP agent's few tests, never where the
-stress modes compact the zone, move objects and free bodies.
+`PAUSE_DEBUGGER`'s and `STEP_DEBUGGER`'s readers never issue
+`Command::FrameCode`, so `jit::frame_code_listing`'s check that a body assembled
+again is the body in the zone -- a debug build's `debug_assert_eq!` over every
+byte up to `code_end` -- runs only in the debugger's and the DAP agent's few
+tests, never where the stress modes compact the zone, move objects and free
+bodies.

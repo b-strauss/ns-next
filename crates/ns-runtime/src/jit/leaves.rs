@@ -1278,9 +1278,9 @@ fn twin(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// `arguments[1]`, and an address inside the body, `arguments[2]`: once
 /// the row the address names ran out, parks the row and decides whether
 /// an optimization is due -- none for a pair refused or a key that has
-/// its copy, whose budget it arms afresh, and under the optimize stress
-/// mode it records the spending frame's own request; otherwise points
-/// the data word at the body's row, armed (`jit::budget_spent`). It runs
+/// its copy, whose budget it arms afresh, and under the stress mode
+/// `OPTIMIZE_EARLY` it records the spending frame's own request; otherwise
+/// points the data word at the body's row, armed (`jit::budget_spent`). It runs
 /// no Newspeak code, cannot collect, reads of a frame only its own
 /// header's receiver and current class, which its call wrote, and
 /// compiles nothing: only the request list, the body's rows of copies,

@@ -490,8 +490,8 @@ fn safepoint_once(
 ) -> Option<AfterSafepoint> {
     let after = match interpreter.safepoint(floor) {
         // A different frame is on top -- the running activation,
-        // suspended and resumed by the suspend stress mode, the factory
-        // below it, whose initializer's push the debugger undid, or an
+        // suspended and resumed by the stress mode `SUSPEND_FRAMES`, the
+        // factory below it, whose initializer's push the debugger undid, or an
         // expression the debugger pushed to evaluate above it -- whose
         // state the stretch wrote back before it left; it goes on
         // interpreted, as a frame resumed does.

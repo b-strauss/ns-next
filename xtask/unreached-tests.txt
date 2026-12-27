@@ -2780,7 +2780,7 @@ xtask::bin/xtask tests::a_linked_worktree_mounts_the_repositorys_git_metadata
 xtask::bin/xtask tests::a_stress_run_of_the_corpus_sets_its_switch
 xtask::bin/xtask tests::a_volume_is_named_after_its_checkout
 xtask::bin/xtask tests::an_unknown_part_is_refused
-xtask::bin/xtask tests::every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_wide_checks_the_metadata
+xtask::bin/xtask tests::every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_widen_instructions_checks_the_metadata
 xtask::bin/xtask tests::half_a_stress_run_partitions_the_suite
 xtask::bin/xtask tests::no_step_rebuilds_the_running_xtask
 xtask::bin/xtask tests::only_a_part_of_its_own_keeps_that_part
@@ -2805,7 +2805,7 @@ xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_o
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_group_also_runs_the_suite_without_the_jit
-xtask::bin/xtask tests::the_stress_group_runs_eighteen_modes
+xtask::bin/xtask tests::the_stress_group_runs_every_mode_of_the_runtime
 xtask::bin/xtask tests::the_stress_suites_share_the_threads_by_their_lengths
 xtask::bin/xtask tests::the_stress_workflows_run_every_stress_run
 xtask::bin/xtask tests::the_usage_names_every_group

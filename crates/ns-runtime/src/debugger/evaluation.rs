@@ -178,26 +178,25 @@ pub(crate) fn compile(
     })
 }
 
-/// The pause stress mode's evaluations, compiled once for each body,
-/// variable name and variable table (`compile_for_stress`): every
-/// evaluation's block is a body of its own, which takes a code id as it is
-/// pushed, so that compiling the same name again at every stop would mint
-/// a row per evaluation and grow the code id table to its limit, whose
-/// collections no program without the mode makes. Each body's are held
-/// with it, weakly, so that a body freed and another allocated at its
-/// address never finds the first's.
+/// `PAUSE_DEBUGGER`'s evaluations, compiled once for each body, variable name
+/// and variable table (`compile_for_stress`): every evaluation's block is a
+/// body of its own, which takes a code id as it is pushed, so that compiling
+/// the same name again at every stop would mint a row per evaluation and grow
+/// the code id table to its limit, whose collections no program without the
+/// mode makes. Each body's are held with it, weakly, so that a body freed and
+/// another allocated at its address never finds the first's.
 #[cfg(debug_assertions)]
 #[derive(Default)]
 pub(crate) struct StressCompilations {
     compiled: HashMap<(usize, String), (std::rc::Weak<CompiledCode>, Vec<StressCompilation>)>,
 }
 
-/// A compilation the pause stress mode keeps: the variable table it was
-/// resolved against, and what it compiled to.
+/// A compilation the stress mode `PAUSE_DEBUGGER` keeps: the variable table it
+/// was resolved against, and what it compiled to.
 #[cfg(debug_assertions)]
 type StressCompilation = (Vec<FrameVariable>, Compiled);
 
-/// `compile` for the pause stress mode's reader, whose expression is a
+/// `compile` for `PAUSE_DEBUGGER`'s reader, whose expression is a
 /// variable's name: the compilation made at an earlier stop for the
 /// frame's body, the name and the variable table the frame shows at this
 /// stop, if one was, or compiled now and kept in `compilations`. The
@@ -424,10 +423,10 @@ fn compile_against(
     if let Some(compiled) = earlier(&variables) {
         return Ok((compiled, variables));
     }
-    // Asked only for a compilation made now: the pause stress mode's
-    // evaluations, taken from an earlier stop's compilation, need no chain,
-    // and reading it compares the module's whole text with the one its
-    // kept chain was read from, at every stop.
+    // Asked only for a compilation made now: `PAUSE_DEBUGGER`'s evaluations,
+    // taken from an earlier stop's compilation, need no chain, and reading it
+    // compares the module's whole text with the one its kept chain was read
+    // from, at every stop.
     let chain = declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
     // Read in the dialect of the module's text the chain was read from, the
     // one the frame's metadata is compiled again from (`r[syntax.dialect]`).

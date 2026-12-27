@@ -406,16 +406,16 @@ mod code {
         // On whatever the environment says, every body compiled at its
         // second entry: the listings are the JIT's installs.
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(false);
-        // Off whatever the environment says: a body the breakpoint or
-        // step stress mode patched loses its machine code at every
-        // statement, and one the zone stress mode freed is compiled and
-        // listed again.
+        interpreter.set_stress_compile_early(false);
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, and one the stress mode `COMPACT_CODE` freed is
+        // compiled and listed again.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
+            interpreter.set_stress_compact_code(false);
         }
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -717,23 +717,23 @@ mod code {
         // second entry and optimized when its budget runs out: the
         // listings are the JIT's installs, the plan made of what ran.
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(false);
-        interpreter.set_optimize_stress(false);
-        // Off whatever the environment says: a body the breakpoint or
-        // step stress mode patched loses its machine code at every
-        // statement, the suspend stress mode serves a safepoint at the
-        // loop's backward jumps, so that the loop is never compiled, and
-        // the cache stress mode vacates the caches at every poll, so that
-        // the plan finds no receiver the caches saw, and the zone stress
-        // mode frees the loop's code at every safepoint, so that its
-        // budget never runs out.
+        interpreter.set_stress_compile_early(false);
+        interpreter.set_stress_optimize_early(false);
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, the stress mode `SUSPEND_FRAMES` serves a
+        // safepoint at the loop's backward jumps, so that the loop is never
+        // compiled, and the stress mode `CLEAR_CACHES` vacates the caches at
+        // every poll, so that the plan finds no receiver the caches saw, and
+        // the stress mode `COMPACT_CODE` frees the loop's code at every
+        // safepoint, so that its budget never runs out.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_suspend(false);
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
+            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress_compact_code(false);
         }
         prepare(&mut interpreter);
         let class = interpreter.load_module(&resolved);
@@ -1043,15 +1043,14 @@ mod code {
         };
         let roomy = |interpreter: &mut Interpreter| {
             interpreter.set_jit_zone_bytes(1 << 20);
-            // The zone stress mode's compactions and frees change what
-            // the zone holds when the copy is compiled; and the pause
-            // stress mode's stop reifies the looping frame, which goes on
-            // in its body's baseline twin, whose bytes are counted with no
-            // copy's.
+            // `COMPACT_CODE`'s compactions and frees change what the zone holds
+            // when the copy is compiled; and `PAUSE_DEBUGGER`'s stop reifies
+            // the looping frame, which goes on in its body's baseline twin,
+            // whose bytes are counted with no copy's.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_zone(false);
-                interpreter.set_stress_pause(false);
+                interpreter.set_stress_compact_code(false);
+                interpreter.set_stress_pause_debugger(false);
             }
         };
         // The zone the run fills with room for every copy, and the copies'

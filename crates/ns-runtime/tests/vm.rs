@@ -817,7 +817,7 @@ fn make_future_load_own_slot_and_resolve_future_run_a_simultaneous_clause_by_han
     // clause's end does, but forcing left it resolved, not stuck resolving:
     // the `Reexecute` this test's `ResolveFuture` triggered ran the block
     // and recorded its answer. `n` holds that future still -- or, once a
-    // collection has run (`NS_NEXT_STRESS_COLLECT` collects at every
+    // collection has run (`NS_NEXT_STRESS_COLLECT_HEAP` collects at every
     // safepoint), the value itself, since a collection replaces a resolved
     // future in an object field (`docs/design/memory.md`, "A resolved future
     // is traced as its value").
@@ -1354,13 +1354,13 @@ fn a_stretch_leaves_for_a_requested_safepoint_and_resumes_where_it_stood() {
     // switch of the loop's.
     interpreter.set_jit_enabled(false);
     // A step's stop leaves its stretch for a safepoint of its own, and so
-    // do the pause stress mode's evaluations, their push and their end.
-    interpreter.set_stress_step(false);
-    interpreter.set_stress_pause(false);
-    interpreter.set_stress_moves(true);
+    // do `PAUSE_DEBUGGER`'s evaluations, their push and their end.
+    interpreter.set_stress_step_debugger(false);
+    interpreter.set_stress_pause_debugger(false);
+    interpreter.set_stress_move_objects(true);
     let answer = expect_ok(send(&mut interpreter, &probe, "caller", &[]), "caller");
     let safepoints = interpreter.stress_safepoints();
-    interpreter.set_stress_moves(false);
+    interpreter.set_stress_move_objects(false);
     interpreter.enter(|mutator| assert_eq!(integer_of(mutator.fetch(&answer)), 42));
     // 2 switches: the push of callee, and the return to caller. No jump in
     // either method's body, forward or backward, so a safepoint wrongly
@@ -1385,20 +1385,20 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
     "});
     let probe = new_instance(&mut interpreter, &class);
     // A step's stop leaves its stretch for a safepoint of its own, and so
-    // do the pause stress mode's evaluations, their push and their end.
-    interpreter.set_stress_step(false);
-    interpreter.set_stress_pause(false);
-    // The switch stress mode leaves the loop's baseline code at a budget's
-    // run-out, whose exit goes on interpreted at the loop's head past the
-    // poll of the jump it stood at: the safepoint comes a turn later.
-    interpreter.set_switch_stress(false);
-    // The invalidate stress mode gives the loop's copy up while its frame
-    // stands through the safepoint, whose exit then asks for another.
-    interpreter.set_invalidate_stress(false);
-    interpreter.set_stress_moves(true);
+    // do `PAUSE_DEBUGGER`'s evaluations, their push and their end.
+    interpreter.set_stress_step_debugger(false);
+    interpreter.set_stress_pause_debugger(false);
+    // The stress mode `REENTER_LOOPS` leaves the loop's baseline code at a
+    // budget's run-out, whose exit goes on interpreted at the loop's head past
+    // the poll of the jump it stood at: the safepoint comes a turn later.
+    interpreter.set_stress_reenter_loops(false);
+    // The stress mode `DISCARD_OPTIMIZED` gives the loop's copy up while its
+    // frame stands through the safepoint, whose exit then asks for another.
+    interpreter.set_stress_discard_optimized(false);
+    interpreter.set_stress_move_objects(true);
     let answer = expect_ok(send(&mut interpreter, &probe, "count", &[]), "count");
     let safepoints = interpreter.stress_safepoints();
-    interpreter.set_stress_moves(false);
+    interpreter.set_stress_move_objects(false);
     interpreter.enter(|mutator| assert_eq!(integer_of(mutator.fetch(&answer)), 1000));
     // 1000 backward jumps, one per iteration, and no switches: the whole
     // loop is inlined, so nothing here ever sends. The loop's exit is a
@@ -1509,7 +1509,7 @@ fn a_string_literal_is_one_object() {
 
 /// A literal's row names its object wherever a collector puts it: a
 /// scavenge, which reads the rows naming a young object, a full
-/// collection's compaction and the move stress mode's shift each rewrite
+/// collection's compaction and `MOVE_OBJECTS`'s shift each rewrite
 /// the row, so that the literal evaluated after each is still the one
 /// object a root followed, and reads as written.
 #[cfg(debug_assertions)]

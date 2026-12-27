@@ -638,8 +638,8 @@ pub struct Mutator<'gc> {
     /// so nothing traces it.
     pub(crate) futures_made: bool,
     /// The debugger metadata of every body asked about, compiled again
-    /// (`debugger::metadata::Cache`): on the mutator, so that the pause
-    /// stress mode, which runs with no debugger attached, reads through it
+    /// (`debugger::metadata::Cache`): on the mutator, so that the stress mode
+    /// `PAUSE_DEBUGGER`, which runs with no debugger attached, reads through it
     /// too. Holds no handle, so nothing traces it.
     pub(crate) debug_metadata: crate::debugger::metadata::Cache,
     /// The attached debugger's breakpoints (`debugger::breakpoints`): on
@@ -672,14 +672,15 @@ pub struct Mutator<'gc> {
     /// same entries at the same epoch (`install::prepared`): ids, texts
     /// and mixins, no handle, so nothing traces it.
     pub(crate) prepared_install: install::prepared::PreparedInstallCache,
-    /// Whether the install stress mode is on (`NS_NEXT_STRESS_INSTALL`, or
-    /// `Interpreter::set_stress_install`): after every install's commit,
+    /// Whether the stress mode `VERIFY_CACHES` is on
+    /// (`NS_NEXT_STRESS_VERIFY_CACHES`, or
+    /// `Interpreter::set_stress_verify_caches`): after every install's commit,
     /// every cache entry is checked against a fresh lookup
     /// (`Mutator::verify_caches_against_lookups`). On the mutator, since
     /// the commit runs inside a mirror leaf and reaches nothing else.
     /// Debug builds only.
     #[cfg(debug_assertions)]
-    pub(crate) stress_install: bool,
+    pub(crate) stress_verify_caches: bool,
 }
 
 /// A host's interpreter: the step state at rest (`World`), and what only
@@ -702,19 +703,19 @@ pub struct Interpreter {
     /// (`stress_pauses_ahead_of_a_collection`).
     #[cfg(debug_assertions)]
     pauses_ahead_of_a_collection: usize,
-    /// The pause stress mode's stop an evaluation its reader began left to
+    /// `PAUSE_DEBUGGER`'s stop an evaluation its reader began left to
     /// run, kept, as the attached debugger keeps its own
     /// (`Debugger::stop`), until the safepoint the evaluation's end asks
     /// for re-enters it (`debugger::StressReader`). Debug builds only.
     #[cfg(debug_assertions)]
     pub(crate) stress_stop: Option<crate::debugger::Stop>,
-    /// The evaluations the pause stress mode's reader compiled, kept for
+    /// The evaluations `PAUSE_DEBUGGER`'s reader compiled, kept for
     /// its later stops in the same bodies
     /// (`debugger::evaluation::StressCompilations`). Debug builds only.
     #[cfg(debug_assertions)]
     pub(crate) stress_compilations: crate::debugger::evaluation::StressCompilations,
-    /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on, for a test to pin that it actually ran
+    /// How many times the stress mode `CLEAR_CACHES` has invalidated the caches
+    /// since it was turned on, for a test to pin that it actually ran
     /// (`cache_invalidations`). Debug builds only.
     #[cfg(debug_assertions)]
     cache_invalidations: usize,
@@ -775,6 +776,10 @@ impl Interpreter {
     /// a test stops here to see what the kernel phase alone built.
     pub(crate) fn with_kernel(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         crate::reach::record(crate::reach::Reach::Runtime);
+        // A host that means to report it asks first, as `ns-next` does.
+        if let Some(refusal) = crate::stress::unknown_stress_variable_refusal() {
+            panic!("{refusal}");
+        }
         // Only the debug build's stress modes write to these fields below.
         #[cfg_attr(
             not(debug_assertions),
@@ -788,17 +793,23 @@ impl Interpreter {
             running: false,
             #[cfg(debug_assertions)]
             stress: safepoint::StressModes {
-                moves: safepoint::StressMoves::from_env(),
-                caches: safepoint::stress_caches_from_env(),
-                collect: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT"),
-                scavenge: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SCAVENGE")
-                    .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
-                suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
-                zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
-                leave: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE"),
-                pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
-                breakpoints: safepoint::stress_breakpoints_from_env(),
-                step: crate::debugger::StepStress::from_env(),
+                move_objects: safepoint::StressMoves::from_env(),
+                clear_caches: safepoint::stress_clear_caches_from_env(),
+                collect_heap: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT_HEAP"),
+                collect_nursery: safepoint::StressSchedule::from_env(
+                    "NS_NEXT_STRESS_COLLECT_NURSERY",
+                )
+                .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
+                suspend_frames: safepoint::StressSchedule::from_env(
+                    "NS_NEXT_STRESS_SUSPEND_FRAMES",
+                ),
+                compact_code: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COMPACT_CODE"),
+                leave_callers: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE_CALLERS"),
+                pause_debugger: safepoint::StressSchedule::from_env(
+                    "NS_NEXT_STRESS_PAUSE_DEBUGGER",
+                ),
+                patch_statements: safepoint::stress_patch_statements_from_env(),
+                step_debugger: crate::debugger::StepStress::from_env(),
             },
             #[cfg(debug_assertions)]
             pauses_ahead_of_a_collection: 0,
@@ -817,11 +828,11 @@ impl Interpreter {
         #[cfg(debug_assertions)]
         {
             interpreter.hold_safepoints_for_stress();
-            interpreter.set_stress_install(safepoint::stress_install_from_env());
-            // The collect stress mode slides the site ranges at every
+            interpreter.set_stress_verify_caches(safepoint::stress_verify_caches_from_env());
+            // The stress mode `COLLECT_HEAP` slides the site ranges at every
             // collection that finds one free, so that its collections
             // exercise every slide (`InlineCaches::plan_slide`).
-            let eager_slides = interpreter.stress.collect.is_some();
+            let eager_slides = interpreter.stress.collect_heap.is_some();
             interpreter.world.set_eager_slides(eager_slides);
             interpreter.shrink_pairs_for_stress();
             // A fixture run small enough that every insert contends for the
@@ -1083,7 +1094,7 @@ impl Interpreter {
                 // activation at its first statement start
                 // (`Interpreter::serve_before_run`), as a step the run
                 // before left in progress goes on from it, for a debugger
-                // or the step stress mode.
+                // or the stress mode `STEP_DEBUGGER`.
                 if self.has_agent() {
                     self.serve_before_run();
                 }
@@ -1092,11 +1103,11 @@ impl Interpreter {
                 self.running = false;
                 // An evaluation's end asks for the safepoint that re-enters
                 // the stop kept for it before the frame below runs again, so
-                // no run ends with the pause stress mode's stop still kept.
+                // no run ends with `PAUSE_DEBUGGER`'s stop still kept.
                 #[cfg(debug_assertions)]
                 debug_assert!(
                     self.stress_stop.is_none(),
-                    "internal: the pause stress mode's stop outlived its run"
+                    "internal: PAUSE_DEBUGGER's stop outlived its run"
                 );
                 self.drop_kept_at_run_end();
                 self.serve_between_runs();
@@ -1510,13 +1521,13 @@ impl Interpreter {
         }
     }
 
-    /// Compacts the code zone now, between runs, as the zone stress mode
-    /// does at a safepoint where it spares optimized code: every body no
-    /// activation runs freed but those with optimized code, which slide
-    /// into the room the others left. Unlike `compact_jit_zone`, which
-    /// frees nothing while a quarter of the zone is free, it moves what
-    /// it spares whenever a freed body lay below it. A test hook, in
-    /// debug builds, where the zone stress mode exists.
+    /// Compacts the code zone now, between runs, as the stress mode
+    /// `COMPACT_CODE` does at a safepoint where it spares optimized code: every
+    /// body no activation runs freed but those with optimized code, which slide
+    /// into the room the others left. Unlike `compact_jit_zone`, which frees
+    /// nothing while a quarter of the zone is free, it moves what it spares
+    /// whenever a freed body lay below it. A test hook, in debug builds, where
+    /// the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn compact_jit_zone_sparing_optimized(&mut self) {
@@ -1687,45 +1698,27 @@ impl Interpreter {
         })
     }
 
-    /// Turns the JIT stress mode (`NS_NEXT_STRESS_JIT`) on or off for this
-    /// interpreter: every body compiled at its first entry, installed and
-    /// entered at every send, push and frame returned to -- one that exits
-    /// at once among them -- and never abandoned. A test hook, set before the code it is meant
-    /// for runs.
+    /// Turns the stress mode `COMPILE_EARLY` (`NS_NEXT_STRESS_COMPILE_EARLY`)
+    /// on or off for this interpreter: every body compiled at its first entry,
+    /// installed and entered at every send, push and frame returned to -- one
+    /// that exits at once among them -- and never abandoned. A test hook, set
+    /// before the code it is meant for runs.
     #[doc(hidden)]
-    pub fn set_jit_stress(&mut self, stress: bool) {
+    pub fn set_stress_compile_early(&mut self, stress: bool) {
         self.enter(|mutator| mutator.jit.set_stress(stress));
     }
 
-    /// Turns the optimize stress mode (`NS_NEXT_STRESS_OPTIMIZE`) on or
-    /// off for this interpreter: every body compiled at its first entry or
-    /// interpreted backward jump, and every budget armed at 0 -- the ones
-    /// armed already, whatever `set_optimization_budget` set, among them
-    /// -- so that a body's first spend requests its optimization; off,
-    /// the budget set before, and the deopt stress mode off with it. A
-    /// test hook, set before the code it is meant for runs.
-    #[doc(hidden)]
-    pub fn set_optimize_stress(&mut self, stress: bool) {
-        self.enter(|mutator| {
-            let budget = mutator.jit.set_optimize_stress(stress);
-            #[cfg(ns_jit)]
-            crate::jit::rearm_all_budgets(mutator, budget);
-            #[cfg(not(ns_jit))]
-            let _ = budget;
-        });
-    }
-
-    /// Turns the deopt stress mode (`NS_NEXT_STRESS_DEOPT`) on or off for
-    /// this interpreter: on, with the optimize stress mode, the optimized
-    /// code compiled from now on leaving at every n-th interrupt point it
-    /// passes, n set afresh at every safepoint, rotating over the
-    /// Fibonacci numbers from 1 to 987; off, the optimize stress mode left
-    /// on. A test hook, set
+    /// Turns the stress mode `OPTIMIZE_EARLY` (`NS_NEXT_STRESS_OPTIMIZE_EARLY`)
+    /// on or off for this interpreter: every body compiled at its first entry
+    /// or interpreted backward jump, and every budget armed at 0 -- the ones
+    /// armed already, whatever `set_optimization_budget` set, among them -- so
+    /// that a body's first spend requests its optimization; off, the budget set
+    /// before, and the stress mode `FORCE_DEOPTS` off with it. A test hook, set
     /// before the code it is meant for runs.
     #[doc(hidden)]
-    pub fn set_deopt_stress(&mut self, stress: bool) {
+    pub fn set_stress_optimize_early(&mut self, stress: bool) {
         self.enter(|mutator| {
-            let budget = mutator.jit.set_deopt_stress(stress);
+            let budget = mutator.jit.set_stress_optimize_early(stress);
             #[cfg(ns_jit)]
             crate::jit::rearm_all_budgets(mutator, budget);
             #[cfg(not(ns_jit))]
@@ -1733,17 +1726,16 @@ impl Interpreter {
         });
     }
 
-    /// Turns the invalidate stress mode (`NS_NEXT_STRESS_INVALIDATE`) on
-    /// or off for this interpreter: on, with the optimize stress mode, the
-    /// optimized code compiled from now on leaves for a safepoint at every
-    /// tenth interrupt point it passes, which frees the copies of every
-    /// body but those backing off before it installs what was requested
-    /// since; off, the optimize stress mode left on. A test hook, set
-    /// before the code it is meant for runs.
+    /// Turns the stress mode `FORCE_DEOPTS` (`NS_NEXT_STRESS_FORCE_DEOPTS`) on
+    /// or off for this interpreter: on, with the stress mode `OPTIMIZE_EARLY`,
+    /// the optimized code compiled from now on leaving at every n-th interrupt
+    /// point it passes, n set afresh at every safepoint, rotating over the
+    /// Fibonacci numbers from 1 to 987; off, the stress mode `OPTIMIZE_EARLY`
+    /// left on. A test hook, set before the code it is meant for runs.
     #[doc(hidden)]
-    pub fn set_invalidate_stress(&mut self, stress: bool) {
+    pub fn set_stress_force_deopts(&mut self, stress: bool) {
         self.enter(|mutator| {
-            let budget = mutator.jit.set_invalidate_stress(stress);
+            let budget = mutator.jit.set_stress_force_deopts(stress);
             #[cfg(ns_jit)]
             crate::jit::rearm_all_budgets(mutator, budget);
             #[cfg(not(ns_jit))]
@@ -1751,16 +1743,35 @@ impl Interpreter {
         });
     }
 
-    /// Turns the switch stress mode (`NS_NEXT_STRESS_SWITCH`) on or off for
-    /// this interpreter: on, with the optimize stress mode, the budget of
-    /// every body with an optimized copy installed is kept armed at 0, so
-    /// that every frame of its baseline code leaves at its next backward
-    /// jump for a switch into the copy; off, the optimize stress mode left
-    /// on. A test hook, set before the code it is meant for runs.
+    /// Turns the stress mode `DISCARD_OPTIMIZED`
+    /// (`NS_NEXT_STRESS_DISCARD_OPTIMIZED`) on or off for this interpreter: on,
+    /// with the stress mode `OPTIMIZE_EARLY`, the optimized code compiled from
+    /// now on leaves for a safepoint at every tenth interrupt point it passes,
+    /// which frees the copies of every body but those backing off before it
+    /// installs what was requested since; off, the stress mode `OPTIMIZE_EARLY`
+    /// left on. A test hook, set before the code it is meant for runs.
     #[doc(hidden)]
-    pub fn set_switch_stress(&mut self, stress: bool) {
+    pub fn set_stress_discard_optimized(&mut self, stress: bool) {
         self.enter(|mutator| {
-            let budget = mutator.jit.set_switch_stress(stress);
+            let budget = mutator.jit.set_stress_discard_optimized(stress);
+            #[cfg(ns_jit)]
+            crate::jit::rearm_all_budgets(mutator, budget);
+            #[cfg(not(ns_jit))]
+            let _ = budget;
+        });
+    }
+
+    /// Turns the stress mode `REENTER_LOOPS` (`NS_NEXT_STRESS_REENTER_LOOPS`)
+    /// on or off for this interpreter: on, with the stress mode
+    /// `OPTIMIZE_EARLY`, the budget of every body with an optimized copy
+    /// installed is kept armed at 0, so that every frame of its baseline code
+    /// leaves at its next backward jump for a switch into the copy; off, the
+    /// stress mode `OPTIMIZE_EARLY` left on. A test hook, set before the code
+    /// it is meant for runs.
+    #[doc(hidden)]
+    pub fn set_stress_reenter_loops(&mut self, stress: bool) {
+        self.enter(|mutator| {
+            let budget = mutator.jit.set_stress_reenter_loops(stress);
             #[cfg(ns_jit)]
             crate::jit::rearm_all_budgets(mutator, budget);
             #[cfg(not(ns_jit))]
@@ -1939,25 +1950,26 @@ impl Interpreter {
 
 #[cfg(debug_assertions)]
 impl Interpreter {
-    /// Turns the cache stress mode on or off for this interpreter, whatever
-    /// `NS_NEXT_STRESS_CACHES` says. For tests. Keeps the safepoint request
-    /// set while any other stress mode is on (`hold_safepoints_for_stress`).
-    pub fn set_stress_caches(&mut self, enabled: bool) {
-        self.stress.caches = enabled;
+    /// Turns the stress mode `CLEAR_CACHES` on or off for this interpreter,
+    /// whatever `NS_NEXT_STRESS_CLEAR_CACHES` says. For tests. Keeps the
+    /// safepoint request set while any other stress mode is on
+    /// (`hold_safepoints_for_stress`).
+    pub fn set_stress_clear_caches(&mut self, enabled: bool) {
+        self.stress.clear_caches = enabled;
         self.hold_safepoints_for_stress();
     }
 
-    /// Turns the install stress mode on or off for this interpreter,
-    /// whatever `NS_NEXT_STRESS_INSTALL` says: after every install's
+    /// Turns the stress mode `VERIFY_CACHES` on or off for this interpreter,
+    /// whatever `NS_NEXT_STRESS_VERIFY_CACHES` says: after every install's
     /// commit, every cache entry checked against a fresh lookup and a
     /// difference a panic. For tests. It holds no safepoint: the check
     /// runs inside the install's leaf.
-    pub fn set_stress_install(&mut self, enabled: bool) {
-        self.enter(|mutator| mutator.stress_install = enabled);
+    pub fn set_stress_verify_caches(&mut self, enabled: bool) {
+        self.enter(|mutator| mutator.stress_verify_caches = enabled);
     }
 
-    /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on or the boot ended; 0 while it is off.
+    /// How many times the stress mode `CLEAR_CACHES` has invalidated the caches
+    /// since it was turned on or the boot ended; 0 while it is off.
     pub fn cache_invalidations(&self) -> usize {
         self.cache_invalidations
     }
@@ -5239,7 +5251,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             // A fresh allocator: a collection during the boot, which the
-            // collection stress mode makes, frees ids that would be
+            // stress mode `COLLECT_HEAP` makes, frees ids that would be
             // minted first.
             mutator.dispatch_ids = crate::heap::DispatchIdAllocator::new();
             mutator
@@ -5359,11 +5371,12 @@ mod tests {
             .expect("resolve");
             let mut interpreter =
                 crate::heap::with_stack_reservation(1 << 20, || Interpreter::bootstrap_with(lowering));
-            // The suspend stress mode moves the running activations off the
-            // stack into their frame objects, so the reservation would never
-            // fill and the depth limit would refuse the recursion instead.
+            // The stress mode `SUSPEND_FRAMES` moves the running activations
+            // off the stack into their frame objects, so the reservation would
+            // never fill and the depth limit would refuse the recursion
+            // instead.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress_suspend_frames(false);
             let class = interpreter.load_module(&resolved);
             let deep = expect_ok(interpreter.instantiate(&class, &[]), "Deep new");
             let text = expect_ok(

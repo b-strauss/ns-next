@@ -218,7 +218,7 @@ pub struct ObjectReference<'gc> {
     /// about into the new epoch, so one still carrying an old epoch is one
     /// the tracer missed, and reading it panics instead of answering for
     /// whatever object now lies at its offset (`docs/design/memory.md`,
-    /// "The move stress mode").
+    /// "The stress mode `MOVE_OBJECTS`").
     #[cfg(debug_assertions)]
     epoch: u32,
     brand: Brand<'gc>,
@@ -298,7 +298,7 @@ pub struct FrameReference<'gc> {
     /// about into the new epoch, so one still carrying an old epoch is one
     /// the tracer missed, and reading it panics instead of answering for
     /// whatever object now lies at its offset (`docs/design/memory.md`,
-    /// "The move stress mode").
+    /// "The stress mode `MOVE_OBJECTS`").
     #[cfg(debug_assertions)]
     epoch: u32,
     brand: Brand<'gc>,
@@ -861,7 +861,7 @@ struct ActivationStack {
     /// Whether every variable is kept to its method's end, rather than to
     /// its last read (`Heap::keeps_every_variable`).
     keeps_every_variable: bool,
-    /// Whether an expression the debugger, or the pause stress mode,
+    /// Whether an expression the debugger, or the stress mode `PAUSE_DEBUGGER`,
     /// evaluates runs above one of the frames: its block reads that frame by
     /// reference, which no body's analysis knows, so every variable is kept
     /// meanwhile (`Heap::set_evaluation_runs`).
@@ -3294,11 +3294,11 @@ pub(crate) trait Relocation {
     }
 
     /// Finishes the copy of the object whose header lies at word `header`,
-    /// as `forward_everything` reaches it. Only the move stress mode's
-    /// `Shift` copies without looking at each object, so only it has work
-    /// left here -- realigning a ByteArray's data -- and does it in the
-    /// walk that visits every object anyway rather than in one more walk of
-    /// the whole space. The scavenger and the slide realign as they copy.
+    /// as `forward_everything` reaches it. Only `MOVE_OBJECTS`'s `Shift` copies
+    /// without looking at each object, so only it has work left here --
+    /// realigning a ByteArray's data -- and does it in the walk that visits
+    /// every object anyway rather than in one more walk of the whole space. The
+    /// scavenger and the slide realign as they copy.
     #[inline(always)]
     fn finish_copy(&self, _words: &mut [u64], _header: usize) {}
 }
@@ -11279,7 +11279,7 @@ impl<'gc> Heap<'gc> {
         not(any(test, debug_assertions)),
         expect(
             dead_code,
-            reason = "only the suspend stress mode, a debug build's, and the tests suspend a run"
+            reason = "only the stress mode SUSPEND_FRAMES, a debug build's, and the tests suspend a run"
         )
     )]
     pub(crate) fn suspend_activations(
@@ -12812,7 +12812,7 @@ impl<'gc> Heap<'gc> {
         self.synchronize_depth_limit();
     }
 
-    /// Holds the request for the deopt stress mode's next safepoint, as a
+    /// Holds the request for `FORCE_DEOPTS`'s next safepoint, as a
     /// stress mode holds it (`STRESS_HOLD`), beside any request standing
     /// already, whose bits it leaves: the safepoint sets the countdown a
     /// forced exit spent (`jit::JitState::take_forced_exit`). In every
@@ -14388,8 +14388,8 @@ impl<'gc> Heap<'gc> {
     /// the scavenge that would lose the young object, as Strongtalk's
     /// `VerifyBeforeScavenge`
     /// (`prior-art/strongtalk/vm/memory/universe_more.cpp:98`) and HotSpot's
-    /// `VerifyBeforeGC` find it. A walk of the old space, so only the scavenge
-    /// stress mode runs it.
+    /// `VerifyBeforeGC` find it. A walk of the old space, so only the stress
+    /// mode `COLLECT_NURSERY` runs it.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_remembered_set(&self) {
         // Sorted rather than hashed: a duplicate is an adjacent pair, and
@@ -15198,7 +15198,7 @@ impl<'gc> Heap<'gc> {
     /// everything as live; the stress mode runs one at the run loop's
     /// safepoints. Every object shifts by one distance, up from the first
     /// offset and back down to it, so every offset changes at every move
-    /// (`docs/design/memory.md`, "The move stress mode").
+    /// (`docs/design/memory.md`, "The stress mode `MOVE_OBJECTS`").
     ///
     /// Sound only where nothing outside the heap and the interpreter holds a
     /// handle: at a safepoint of the run loop, or between runs.

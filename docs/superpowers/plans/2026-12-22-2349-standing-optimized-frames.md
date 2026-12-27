@@ -442,7 +442,7 @@ struct LeavingFrame {
 - *Leaving at the return.* `leave_at_return` swaps the return word for the exit stub's address and records the original. The stub hands the value to the loop, which calls `rebuild` with the record and goes on in baseline code, or interpreted where the debugger wrote. It serves invalidation, a debugger's write, a restart, a forced return, and an object the runtime makes for a scope of a frame whose code does not test for it.
 - *Before* an install re-parents and before a bulk forward, the classes of every standing scope that the change can reach are recorded.
 - *The compaction* remaps each standing frame's return word, or the record's original. A body with a standing frame is unlinked, never reclaimed; `free_by_usage` plans around it. `verify_code_zone_holders` walks the stack too.
-- *The stress mode* `NS_NEXT_STRESS_LEAVE` makes every standing optimized frame leave at its return at every safepoint, and ZONE moves every body at every safepoint with frames standing.
+- *The stress mode* `NS_NEXT_STRESS_LEAVE_CALLERS` makes every standing optimized frame leave at its return at every safepoint, and COMPACT_CODE moves every body at every safepoint with frames standing.
 - *What goes:* `StoppedAtPoll`, `resumed_at_poll`, `poll_reentry`, `fold_inlined_scopes`, `poll_restores`, `arm_for_switch_back`, `ThrownOut`. An install's arming stays, and so does the switch at a loop's head.
 
 **For blocks that name their method's registers** (the decision before Task 18; "add" is meant beside what this task says):
@@ -476,11 +476,11 @@ The note on `lost_at_frame` stays. **Rules**, add: `r[vm.machine.eliminated-bloc
   12. `a_baseline_frame_stands_through_a_collection`.
   13. `a_dead_argument_is_dropped_when_its_frame_is_rebuilt`: an argument dead across the call, a scavenge under it, then a debugger attached and the frame shown; the same with an argument the sender still reads, which keeps its value.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement**, in the four commits above, each passing every gate.
-- [ ] **Step 4: Run** the suite; `codegen`; every stress mode, LEAVE among them from 22b on. **Step 5: Commit**, with the message of each part.
+- [ ] **Step 4: Run** the suite; `codegen`; every stress mode, LEAVE_CALLERS among them from 22b on. **Step 5: Commit**, with the message of each part.
 
 ### Task 23: A callee without machine code leaves its caller standing
 
-**Files:** Modify `jit/{stubs,targets,leaves,mod}.rs`, `vm.rs` (`run_stretch`, `resume_caller`), `interpreter/{mod,unwind}.rs`; `r[vm.machine.exited-frame-returns-through-loop]`; issue 82; for the stress mode CALLEES the same files as LEAVE's.
+**Files:** Modify `jit/{stubs,targets,leaves,mod}.rs`, `vm.rs` (`run_stretch`, `resume_caller`), `interpreter/{mod,unwind}.rs`; `r[vm.machine.exited-frame-returns-through-loop]`; issue 82; for the stress mode CALLEES the same files as LEAVE_CALLERS's.
 
 **Interfaces:**
 - Produces: `ExitKind::CallInterpreted`: nothing is materialized, the loop lays the callee on the caller's slots or below its raw area with the caller's return address in its header, and `resume_caller` returns into the caller by the return stub. `ExitKind::PushRefused` stays for the depth limit and a stack without room. The call spends none of the caller's exit budget. `NS_NEXT_STRESS_CALLEES` gives every call from optimized code an interpreted callee.
@@ -490,7 +490,7 @@ The note on `lost_at_frame` stays. **Rules**, add: `r[vm.machine.eliminated-bloc
   2. `a_callee_that_unwinds_past_a_standing_caller`, by `^`, `return:` and `retry`.
   3. `machine_code_and_interpreter_alternate_to_the_depth_limit`, on a thread with the leaves' room alone; a collection, a debugger's stop and a handler search at several levels.
   4. `a_caller_goes_on_in_its_code_after_its_callee_was_compiled`.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; `codegen`; stress CALLEES, LEAVE, EXIT, STEP, PAUSE, BREAKPOINTS. Count `bench_signal`'s and Havlak's exits and abandoned bodies before and after, for issue 82. **Step 5: Close** issue 82; **commit:** `perf(jit): a call into an interpreted callee leaves its caller standing`.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; `codegen`; stress CALLEES, LEAVE_CALLERS, EXIT_LOOPS, STEP_DEBUGGER, PAUSE_DEBUGGER, PATCH_STATEMENTS. Count `bench_signal`'s and Havlak's exits and abandoned bodies before and after, for issue 82. **Step 5: Close** issue 82; **commit:** `perf(jit): a call into an interpreted callee leaves its caller standing`.
 
 ### Task 24: Free slots
 
@@ -532,7 +532,7 @@ One commit over `jit/optimizing/`: the builder's rule that values live across a 
   5. `a_scope_past_the_split_limit_keeps_its_slots_from_its_entry`: at one step below and above the limit, with equal outcomes.
   6. `a_marked_frame_enters_the_way_that_shares`, and an unmarked one the other; `a_marked_frame_a_copy_has_no_way_for_gets_one`: marked before the copy existed, and by an evaluation.
   7. `what_a_weak_array_shows_does_not_depend_on_the_split`: the same collection in the interpreter, baseline code and each way.
-- [ ] **Step 3: Run:** FAIL. **Step 4: Implement. Step 5: Run** the suite; `codegen`; stress OPTIMIZE, SWITCH, DEOPT, LEAVE, COLLECT, SCAVENGE.
+- [ ] **Step 3: Run:** FAIL. **Step 4: Implement. Step 5: Run** the suite; `codegen`; stress OPTIMIZE_EARLY, REENTER_LOOPS, FORCE_DEOPTS, LEAVE_CALLERS, COLLECT_HEAP, COLLECT_NURSERY.
 - [ ] **Step 6: Measure** the limit: Task 11's programs `yes` and `heavy` and compile time and code size over the benchmarks at 0, 500, 2,000 and without a limit. Keep the smallest that loses no speed, and write the numbers into the design. **Step 7: Commit:** `perf(jit): a variable leaves its register only once a block shares it`.
 
 **Rules:** `r[vm.machine.optimized-frame-is-interpreters]` (its last sentence, the mark), `r[vm.machine.fallback-closure-as-interpreter]`, `r[vm.machine.switch-into-optimized-code]`, `r[vm.machine.eliminated-block-made-once]`, `r[vm.machine.feedback-decides-layout]`; and a new one:
@@ -548,7 +548,7 @@ Protects: `semantics.block.closure`, `runtime.memory.variable-lifetime`
 **Files:** Modify `jit/optimizing/plan.rs` (`copied_source_written` goes); `r[vm.machine.eliminated-block-made-once]`.
 
 - [ ] First, a commit of its own (found by Task 5's last review, the same on `master`): which blocks escape is decided in one pass over the instructions for all blocks together, not one a block (`Planner::escapes`, `decide_blocks`), and what `holdings_of` keeps, registers holding blocks times instructions, is bounded before it is kept, refused as `too-many-registers`. 1,000 locals holding a block and 1,000 sends take 17 s to plan, 4,000 and 6,000 over 6.5 GiB. The decisions stay equal to today's on every body of the suites; the test holds a body of 500 such locals to a count of steps. Correct `execution.md`, "The registers and steps of a compile". **Commit:** `fix(jit): which blocks escape is decided in one pass`.
-- [ ] Turn `a_block_whose_copied_source_is_written_while_it_lives_is_created` round, and add `a_block_made_late_has_the_value_it_captured`. FAIL, implement, PASS; stress DEOPT, LEAVE. Record how many blocks the inlining corpus eliminates. **Commit:** `perf(jit): a block is eliminated though its captured variable changes`.
+- [ ] Turn `a_block_whose_copied_source_is_written_while_it_lives_is_created` round, and add `a_block_made_late_has_the_value_it_captured`. FAIL, implement, PASS; stress FORCE_DEOPTS, LEAVE_CALLERS. Record how many blocks the inlining corpus eliminates. **Commit:** `perf(jit): a block is eliminated though its captured variable changes`.
 
 The late block's test runs with a fallback block too, whose variable the loop assigns after it was made.
 
@@ -564,7 +564,7 @@ The late block's test runs with a fallback block too, whose variable the loop as
 
 **Files:** Modify `jit/{sends,targets,stubs,mod}.rs`, `macro_assembler.rs` (`Roles`); `r[vm.machine.call-writes-receiver-and-class]`.
 
-- [ ] A copy computes its current class from the receiver and its own level, and only where it is read; the send walks no chain for it. A baseline body is still given it. Test: `a_copy_at_each_level_reads_its_own_class`, with private, `super` and lexical sends at three levels. `codegen`; stress OPTIMIZE, INSTALL. **Commit:** `perf(jit): a copy computes the class it runs at`.
+- [ ] A copy computes its current class from the receiver and its own level, and only where it is read; the send walks no chain for it. A baseline body is still given it. Test: `a_copy_at_each_level_reads_its_own_class`, with private, `super` and lexical sends at three levels. `codegen`; stress OPTIMIZE_EARLY, VERIFY_CACHES. **Commit:** `perf(jit): a copy computes the class it runs at`.
 
 ### Task 28: Arguments in registers
 
@@ -587,7 +587,7 @@ An argument a by-reference block names is stored into its slot where the way tha
 **Interfaces:**
 - Produces: `ArmPlan::Call { target: CustomizationKey }` for `self`, `super`, a private send and an arm past a type check, through the callee's row of the tables that exist; the caller records the receiver's and the entered application.
 
-- [ ] Tests: `a_known_callee_is_called_without_a_check`, by the listing; `a_call_of_a_known_callee_follows_an_edit_an_install_and_a_breakpoint`. FAIL, implement, PASS; stress INSTALL, INVALIDATE, BREAKPOINTS, LEAVE. **Commit:** `perf(jit): a known callee is called without a check`.
+- [ ] Tests: `a_known_callee_is_called_without_a_check`, by the listing; `a_call_of_a_known_callee_follows_an_edit_an_install_and_a_breakpoint`. FAIL, implement, PASS; stress VERIFY_CACHES, DISCARD_OPTIMIZED, PATCH_STATEMENTS, LEAVE_CALLERS. **Commit:** `perf(jit): a known callee is called without a check`.
 
 ### Task 30: Direct calls, or the table
 
@@ -596,14 +596,14 @@ An argument a by-reference block names is stored into its slot where the way tha
 **Interfaces:**
 - Produces: `DirectCall { caller: BodyIndex, offset: u32 }`, a list a callee and one a caller; `JitState::retarget_callers(&mut self, callee: BodyIndex, target: CodeOffset)`, called where a callee is compiled again, unlinked, patched or moved; with no code to name, a resolve stub that finds the site by its return address and links it again. `set_jit_zone_bytes` refuses a zone a call cannot reach across.
 
-- [ ] **Step 1: Write the failing tests:** `a_direct_call_follows_its_callee` through a second compile, retirement, an edit, a breakpoint, abandonment, a full collection and a compaction, with the caller standing; the holders' check covers every call site. **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; stress ZONE, INVALIDATE, BREAKPOINTS, INSTALL.
+- [ ] **Step 1: Write the failing tests:** `a_direct_call_follows_its_callee` through a second compile, retirement, an edit, a breakpoint, abandonment, a full collection and a compaction, with the caller standing; the holders' check covers every call site. **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; stress COMPACT_CODE, DISCARD_OPTIMIZED, PATCH_STATEMENTS, VERIFY_CACHES.
 - [ ] **Step 5: Measure** against Task 29's head, three builds a side. If the direct call gains nothing the builds separate, this commit is not made: the branch stays at the table, as decision 5 says. Either way the numbers go into issue 10, which closes. **Commit:** `perf(jit): a known callee is called directly`.
 
 ### Task 31: The cut passes handlers
 
 **Files:** Modify `jit/cut.rs`; `r[vm.machine.cut-pops-as-returns-pop]`; issue 17.
 
-- [ ] The cut passes an `on:do:` activation, and an `ensure:` or `ifCurtailed:` whose block has run; at any other it exits to the unwinder. Tests: `a_return_out_of_a_protected_block_needs_no_exit`; `a_return_past_an_ensure_runs_its_block_once`; `a_return_past_a_finished_ensure_needs_no_exit`. Stress EXIT, LEAVE. **Commit:** `perf(jit): a non-local return passes handlers without an exit`.
+- [ ] The cut passes an `on:do:` activation, and an `ensure:` or `ifCurtailed:` whose block has run; at any other it exits to the unwinder. Tests: `a_return_out_of_a_protected_block_needs_no_exit`; `a_return_past_an_ensure_runs_its_block_once`; `a_return_past_a_finished_ensure_needs_no_exit`. Stress EXIT_LOOPS, LEAVE_CALLERS. **Commit:** `perf(jit): a non-local return passes handlers without an exit`.
 
 ### Task 32: An inlined scope's object, and the return into it
 
@@ -634,7 +634,7 @@ Between Task 24a and this one a fallback block of an inlined scope exits as it d
 
 **Files:** Modify `jit/optimizing/plan.rs` (`creates_a_block`, `InlineDecline::CreatesABlock` go); issue 3.
 
-- [ ] Test: `a_callee_whose_block_escapes_is_inlined`; the seam of Task 32 goes. Run the inlining corpus (6 blocks with the old rule, 18 without) and time it, Richards and DeltaBlue. Stress OPTIMIZE, DEOPT, LEAVE, MOVES. Close issue 3. **Commit:** `perf(jit): a method whose block escapes is inlined`.
+- [ ] Test: `a_callee_whose_block_escapes_is_inlined`; the seam of Task 32 goes. Run the inlining corpus (6 blocks with the old rule, 18 without) and time it, Richards and DeltaBlue. Stress OPTIMIZE_EARLY, FORCE_DEOPTS, LEAVE_CALLERS, MOVE_OBJECTS. Close issue 3. **Commit:** `perf(jit): a method whose block escapes is inlined`.
 
 `creates_a_block`'s exception for fallback paths goes with it.
 
@@ -652,7 +652,7 @@ One commit: search, unwinder and plan must agree on scopes.
   2. `retry_resume_and_pass_with_an_inlined_handler`; `retry` rebuilds the frame.
   3. `an_inlined_unwind_block_runs_once_by_every_way_out`: a normal end, `^`, `return:`, a second exception in the block, the depth limit; with a collection in the block, and with the block virtual when the unwinder needs it.
   4. `a_handler_disabled_while_it_runs_is_enabled_again`, inlined.
-  5. every golden of `goldens/library/exception/` under OPTIMIZE, DEOPT and LEAVE.
+  5. every golden of `goldens/library/exception/` under OPTIMIZE_EARLY, FORCE_DEOPTS and LEAVE_CALLERS.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; every stress mode. **Step 5: Bring** issue 17 up to date, closing it if a `^` several calls deep no longer costs a leaf call a frame, else leaving that part open. **Commit:** `perf(jit): handlers and unwind blocks are inlined`.
 
 ### Task 35: Part D measured

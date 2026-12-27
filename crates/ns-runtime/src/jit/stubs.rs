@@ -2015,7 +2015,7 @@ mod tests {
     }
 
     #[test]
-    fn a_poll_under_the_exit_stress_mode_exits_whatever_is_requested() {
+    fn a_poll_under_the_stress_mode_exit_loops_exits_whatever_is_requested() {
         let [value] = scratch();
         let mut machine = Machine::new();
         let body = machine.body(|macro_assembler| {

@@ -564,8 +564,8 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
     }
 }
 
-/// Under the suspend stress mode, which suspends every activation of the
-/// run into its frame at the safepoints its schedule picks and resumes
+/// Under the stress mode `SUSPEND_FRAMES`, which suspends every activation of
+/// the run into its frame at the safepoints its schedule picks and resumes
 /// only the top one, the hover's own frame is suspended while a block it
 /// made writes the hover's temporary by reference -- a `StoreOuterLocal`
 /// under the reference lowering, as
@@ -581,7 +581,7 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
 fn a_hover_writing_its_suspended_frames_temporary_passes() {
     let suspended_run = |hover: bool| {
         let (mut interpreter, instance) = writes_instance(Lowering::Reference);
-        interpreter.set_stress_suspend(true);
+        interpreter.set_stress_suspend_frames(true);
         let stop = Stop {
             module: "Writes",
             source: WRITES,
@@ -1060,12 +1060,12 @@ fn an_identity_hash_already_drawn_answers_in_a_hover() {
     }
 }
 
-/// The stress modes that move objects -- the move, the collect and the
-/// scavenge stress modes, each turned on here whatever the environment
-/// says -- leave a checked evaluation's safepoints out, since no
-/// collection runs there: the hovers answer as they do without the modes,
-/// and the move stress mode's schedule counts as many safepoints as in a
-/// twin run whose stop evaluates nothing, at least one.
+/// The stress modes that move objects -- `MOVE_OBJECTS`, `COLLECT_HEAP` and
+/// `COLLECT_NURSERY`, each turned on here whatever the environment says --
+/// leave a checked evaluation's safepoints out, since no collection runs there:
+/// the hovers answer as they do without the modes, and `MOVE_OBJECTS`'s
+/// schedule counts as many safepoints as in a twin run whose stop evaluates
+/// nothing, at least one.
 #[cfg(debug_assertions)]
 // spec: vm.activation.evaluation-checked
 #[test]
@@ -1073,9 +1073,9 @@ fn the_moving_stress_modes_leave_a_checked_evaluation_alone() {
     for lowering in LOWERINGS {
         let stressed_run = |hover: bool| {
             let (mut interpreter, instance) = hovers_instance(lowering);
-            interpreter.set_stress_moves(true);
-            interpreter.set_stress_collect(true);
-            interpreter.set_stress_scavenge(true);
+            interpreter.set_stress_move_objects(true);
+            interpreter.set_stress_collect_heap(true);
+            interpreter.set_stress_collect_nursery(true);
             let (answers, answer) =
                 to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
                     hover.then(|| {
@@ -1382,7 +1382,7 @@ fn a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone() {
 /// run again once that scavenge was served, from an empty eden, and
 /// answers. The second of two such hovers in a row always begins so, the
 /// first's allocations in eden. The rest of the threshold is the room the
-/// hover's other allocations take: under the suspend stress mode, the
+/// hover's other allocations take: under the stress mode `SUSPEND_FRAMES`, the
 /// `Array` with the registers of every activation it suspends at the
 /// safepoints its schedule picks, made anew at each suspension, and the
 /// frame objects. They follow how often the loop turns, not how large its

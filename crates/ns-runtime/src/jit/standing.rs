@@ -100,8 +100,8 @@ pub(crate) struct NamedByFrames {
 /// every frame to be the interpreter's. These do: an optimizing compile,
 /// which reads the frames for its feedback and may switch one; every request
 /// of a debugger, and a run that keeps every variable for one, which the maps
-/// do not; and a stress mode that suspends or patches there, or the deopt
-/// stress mode where it forced this exit. A scavenge and a full collection,
+/// do not; and a stress mode that suspends or patches there, or the stress mode
+/// `FORCE_DEOPTS` where it forced this exit. A scavenge and a full collection,
 /// with the slide of the feedback sites, a compaction of the code zone, the
 /// freeing of copies, and the stress modes that make them or move every
 /// object, do not.
@@ -112,11 +112,12 @@ fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
         || !jit.parked_for_recompilees.is_empty()
         || mutator.heap.debugger_bits() != 0
         || mutator.heap.keeps_every_variable()
-        || jit.deopt_stress && countdown_is_spent(jit)
+        || jit.stress_force_deopts && countdown_is_spent(jit)
 }
 
-/// Whether the point just left brought the countdown of the deopt or the
-/// invalidate stress mode to zero (`JitState::take_forced_exit`).
+/// Whether the point just left brought the countdown of the stress mode
+/// `FORCE_DEOPTS` or `DISCARD_OPTIMIZED` to zero
+/// (`JitState::take_forced_exit`).
 fn countdown_is_spent(jit: &super::JitState) -> bool {
     let countdown = crate::heap::machine_words::MachineWord::DeoptCountdown;
     jit.machine_words.get(countdown) == 0
@@ -146,11 +147,11 @@ pub(crate) fn stands(
     let served = collects || mutator.jit.compaction_requested();
     let real = mutator.heap.real_safepoint_requested();
     let asks = match asked_by {
-        // The invalidate stress mode's own exit asks for its round.
+        // `DISCARD_OPTIMIZED`'s own exit asks for its round.
         AskedBy::Poll => {
             served
                 || (mutator.heap.safepoint_requested() && !real)
-                || (mutator.jit.invalidate_stress && countdown_is_spent(&mutator.jit))
+                || (mutator.jit.stress_discard_optimized && countdown_is_spent(&mutator.jit))
         }
         // An empty eden that is full holds nothing of this size, and would
         // be asked for again without end.
@@ -1346,13 +1347,13 @@ fn return_into_at(
 }
 
 /// Has every frame that stands in a copy given up since it was compiled leave
-/// it once its callee returns -- under the leave stress mode, where `all` is
-/// set, every frame of optimized code --, but for those that are to leave
-/// already: the last thing the safepoint does, so that whatever gave a copy up
-/// there is met. One pass over the frames as they were read, outermost first,
-/// beside the records there are, which are in the same order, and none where
-/// no such copy is among the bodies. The innermost, which waits for no callee,
-/// leaves as it is to go on (`resumed`).
+/// it once its callee returns -- under the stress mode `LEAVE_CALLERS`, where
+/// `all` is set, every frame of optimized code --, but for those that are to
+/// leave already: the last thing the safepoint does, so that whatever gave a
+/// copy up there is met. One pass over the frames as they were read, outermost
+/// first, beside the records there are, which are in the same order, and none
+/// where no such copy is among the bodies. The innermost, which waits for no
+/// callee, leaves as it is to go on (`resumed`).
 pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
     let given_up = |body: &BodyIndex| mutator.jit.bodies[*body as usize].given_up;
     let Some(standing) = &mutator.jit.standing else {

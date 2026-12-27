@@ -12,12 +12,13 @@ origin: "Road step 9's design, 2026-11-05; left by its sixth stage, 2026-12-06"
 
 From [execution.md](../design/execution.md), "The optimizing JIT",
 "Verification": not built is on-stack replacement at the first back jump under
-`NS_NEXT_STRESS_OPTIMIZE`, as V8's `stress_maglev`
+`NS_NEXT_STRESS_OPTIMIZE_EARLY`, as V8's `stress_maglev`
 (`prior-art/v8/src/flags/flag-definitions.h:621`), with stage 6. Stage 6,
 on-stack replacement into optimized code, is built
 ([execution.md](../design/execution.md), "On-stack replacement into optimized
-code"); its stress mode for the switch exists, but `NS_NEXT_STRESS_OPTIMIZE`
-does not yet switch a frame in at the first back jump.
+code"); its stress mode for the switch exists, but
+`NS_NEXT_STRESS_OPTIMIZE_EARLY` does not yet switch a frame in at the first back
+jump.
 
 ### Where
 

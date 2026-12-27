@@ -254,7 +254,7 @@ mod tests {
     }
 
     /// A code id says nothing of a body: it follows how many bodies the
-    /// boot registered before, which `NS_NEXT_STRESS_COLLECT` and a stale
+    /// boot registered before, which `NS_NEXT_STRESS_COLLECT_HEAP` and a stale
     /// shipped-code artifact change. The trees over the same bodies numbered
     /// otherwise -- shifted, and in the opposite order -- are the same.
     #[test]

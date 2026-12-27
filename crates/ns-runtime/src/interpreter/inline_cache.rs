@@ -375,8 +375,8 @@ pub(crate) struct InlineCaches {
     /// The stamp the next initializer entry carries.
     next_initializer_stamp: u32,
     /// Whether a full collection slides whenever any range is free, not
-    /// only once a quarter of the table is: the collect stress mode's
-    /// (`Interpreter::set_stress_collect`), so that its collections
+    /// only once a quarter of the table is: `COLLECT_HEAP`'s
+    /// (`Interpreter::set_stress_collect_heap`), so that its collections
     /// exercise every slide.
     #[cfg(debug_assertions)]
     eager_slides: bool,
@@ -779,7 +779,7 @@ impl InlineCaches {
         base
     }
 
-    /// Turns on or off the collect stress mode's slide at every collection
+    /// Turns on or off `COLLECT_HEAP`'s slide at every collection
     /// that finds a range free (`eager_slides`).
     #[cfg(debug_assertions)]
     pub(crate) fn set_eager_slides(&mut self, eager: bool) {
@@ -935,7 +935,7 @@ impl InlineCaches {
     /// How many cells a walk of every cell reads -- each site's, each
     /// polymorphic block slot's and each global row, vacant or not --
     /// which a compaction of the code zone remaps and a debug build's
-    /// check after it verifies: the zone stress mode's schedule is fed it
+    /// check after it verifies: `COMPACT_CODE`'s schedule is fed it
     /// (`World::code_zone_work`).
     #[cfg(debug_assertions)]
     pub(crate) fn cell_count(&self) -> usize {
@@ -1320,10 +1320,10 @@ impl InlineCaches {
     pub(crate) fn invalidate(&mut self) {
         // Only an entry that holds something has a cell to write: a vacant
         // entry's cell already reads `Cell::VACANT` whole, which every writer
-        // keeps and the SCAVENGE, ZONE, COLLECT and INSTALL modes'
-        // `verify_cells` checks, so rewriting it would only cost (a stress
-        // mode vacates at every safepoint). Reading it back here to assert
-        // that would cost more than the write it saves.
+        // keeps and the COLLECT_NURSERY, COMPACT_CODE, COLLECT_HEAP and
+        // VERIFY_CACHES modes' `verify_cells` checks, so rewriting it would
+        // only cost (a stress mode vacates at every safepoint). Reading it back
+        // here to assert that would cost more than the write it saves.
         for (index, entry) in self.sites.iter_mut().enumerate() {
             if !matches!(entry.target, Target::Vacant) {
                 self.cells.write_site(index, Cell::VACANT);
@@ -3644,10 +3644,10 @@ fn fill<'gc>(
             record_transition(mutator, index, transition, selector, *key.receiver);
         }
         // The sender's feedback changed: its optimization waits for it to
-        // settle -- but under the optimize stress mode, whose budgets run
-        // out at once.
+        // settle -- but under the stress mode `OPTIMIZE_EARLY`, whose budgets
+        // run out at once.
         #[cfg(ns_jit)]
-        if !mutator.jit.optimize_stress() {
+        if !mutator.jit.stress_optimize_early() {
             let at_least = jit::BUDGET_AFTER_CACHE_CHANGE;
             match sender {
                 Sender::Running => jit::budgets::raise_running(&mut mutator.heap, at_least),
@@ -3923,7 +3923,7 @@ impl InlineCaches {
     /// polymorphic block slot's, each global row's -- as the writes beside
     /// the entries are to keep it: the first disagreement found, described,
     /// otherwise. Run by `Interpreter::verify_cells` and, in a debug build,
-    /// before every scavenge of the scavenge stress mode.
+    /// before every scavenge of the stress mode `COLLECT_NURSERY`.
     pub(crate) fn verify_cells(&self, heap: &Heap<'_>, jit: &JitState) -> Result<(), String> {
         self.verify_cells_visiting(heap, jit, &mut |_| {})
     }
@@ -4836,8 +4836,8 @@ mod tests {
     /// `Sub` in its new layout.
     /// The cells name machine code: every body is compiled at its first
     /// entry. A subclass in another module is re-applied as this one is;
-    /// the install stress mode checks every entry against a fresh lookup
-    /// after each install of the suite, that one among them.
+    /// the stress mode `VERIFY_CACHES` checks every entry against a fresh
+    /// lookup after each install of the suite, that one among them.
     // spec: vm.dispatch.invalidation-after-change
     #[test]
     fn an_install_vacates_only_entries_naming_a_reapplied_application() {
@@ -4851,15 +4851,15 @@ mod tests {
         .expect("resolve");
         let mut interpreter = crate::Interpreter::bootstrap();
         // Each would vacate every cache between the warming and the
-        // install: the cache stress mode at every safepoint, a breakpoint
-        // or a step through a fast path's switch.
+        // install: the stress mode `CLEAR_CACHES` at every safepoint, a
+        // breakpoint or a step through a fast path's switch.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
         }
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let class = interpreter.load_module(&resolved);
         let program = expect_ok(interpreter.instantiate(&class, &[]), "a Program");
         let edited_class = expect_ok(
@@ -5626,7 +5626,7 @@ mod tests {
         .expect("resolve");
         let mut interpreter = crate::Interpreter::bootstrap();
         #[cfg(debug_assertions)]
-        interpreter.set_stress_caches(false);
+        interpreter.set_stress_clear_caches(false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let mirror = interpreter.enter(|mutator| {

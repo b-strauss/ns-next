@@ -342,28 +342,28 @@ impl Subject {
         // it assembles and ends in it.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_moves(false);
-            interpreter.set_stress_collect(false);
-            interpreter.set_stress_scavenge(false);
-            interpreter.set_stress_suspend(false);
-            interpreter.set_stress_pause(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_move_objects(false);
+            interpreter.set_stress_collect_heap(false);
+            interpreter.set_stress_collect_nursery(false);
+            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress_pause_debugger(false);
+            interpreter.set_stress_step_debugger(false);
+            interpreter.set_stress_patch_statements(false);
         }
-        interpreter.set_deopt_stress(false);
-        interpreter.set_invalidate_stress(false);
-        interpreter.set_switch_stress(false);
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress_force_deopts(false);
+        interpreter.set_stress_discard_optimized(false);
+        interpreter.set_stress_reenter_loops(false);
+        interpreter.set_stress_optimize_early(false);
         // The zone, which the first compile makes; nothing the cases run
         // interpreted compiles after it.
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let class = interpreter.load_module(&resolved);
         let module = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(
             interpreter.send(&module, Symbol::intern("warm"), &[]),
             "warm",
         );
-        interpreter.set_jit_stress(false);
+        interpreter.set_stress_compile_early(false);
         Subject {
             interpreter,
             module,
@@ -2084,17 +2084,18 @@ fn loaded(source: &str) -> (Interpreter, Root) {
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // What is inlined follows from the caches' feedback, which the cache
-    // stress mode would vacate; a body the breakpoint or step stress mode
-    // patched is neither optimized nor inlined; the zone stress mode frees
-    // the copies, and a frame the suspension one reified leaves them.
+    // What is inlined follows from the caches' feedback, which the stress mode
+    // `CLEAR_CACHES` would vacate; a body the stress mode `PATCH_STATEMENTS` or
+    // `STEP_DEBUGGER` patched is neither optimized nor inlined; the stress mode
+    // `COMPACT_CODE` frees the copies, and a frame the suspension one reified
+    // leaves them.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_suspend(false);
+        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress_compact_code(false);
+        interpreter.set_stress_suspend_frames(false);
     }
     interpreter.set_jit_enabled(true);
     let class = interpreter.load_module(&resolved);
@@ -2322,13 +2323,13 @@ fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
     ", keywords(&|index| format!("p{index}")), keywords(&|_| "0".to_owned())};
     let (mut interpreter, class) = loaded(&source);
     // Each has machine code exit where it otherwise would not.
-    interpreter.set_deopt_stress(false);
-    interpreter.set_invalidate_stress(false);
-    interpreter.set_switch_stress(false);
-    interpreter.set_stress_moves(false);
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_scavenge(false);
-    interpreter.set_stress_pause(false);
+    interpreter.set_stress_force_deopts(false);
+    interpreter.set_stress_discard_optimized(false);
+    interpreter.set_stress_reenter_loops(false);
+    interpreter.set_stress_move_objects(false);
+    interpreter.set_stress_collect_heap(false);
+    interpreter.set_stress_collect_nursery(false);
+    interpreter.set_stress_pause_debugger(false);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let run = |interpreter: &mut Interpreter| {
         let answer = expect_ok(
@@ -2340,7 +2341,7 @@ fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
     };
     run(&mut interpreter);
     run(&mut interpreter);
-    // The exits but the polls', every one of which the exit stress mode
+    // The exits but the polls', every one of which the stress mode `EXIT_LOOPS`
     // takes.
     let exits = |interpreter: &Interpreter| {
         let statistics = interpreter.jit_statistics();

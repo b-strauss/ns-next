@@ -964,7 +964,7 @@ fn a_weak_map_holds_its_key_until_the_value_is_stored() {
     let output = ns_next()
         .env("NS_NEXT_NO_JIT", "1")
         .env("NS_NEXT_NO_PRIMITIVE_METHODS", "1")
-        .env("NS_NEXT_STRESS_COLLECT", "1")
+        .env("NS_NEXT_STRESS_COLLECT_HEAP", "1")
         .arg("run")
         .arg(&golden)
         .output()

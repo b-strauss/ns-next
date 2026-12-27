@@ -2169,7 +2169,7 @@ mod tests {
     }
 
     /// Compiles `code`, polls exiting only on a requested safepoint
-    /// whatever `NS_NEXT_STRESS_EXIT` says, and runs it on `frame` with
+    /// whatever `NS_NEXT_STRESS_EXIT_LOOPS` says, and runs it on `frame` with
     /// `safepoint_requested`.
     fn run(code: &CompiledCode, frame: &mut [u64], safepoint_requested: bool) -> MachineExit {
         run_spending(code, frame, safepoint_requested).0

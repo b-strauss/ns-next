@@ -47,15 +47,15 @@ fn load_spending_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     // gate runs the suite once with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(true);
     // Off whatever the environment says, for the same reason: a body the
-    // breakpoint stress mode patched is neither optimized nor inlined, and
-    // its baseline code exits at every statement.
+    // stress mode `PATCH_STATEMENTS` patched is neither optimized nor inlined,
+    // and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
-    // The step stress mode is off for the same reason: a body a step's one-shot
-    // breakpoints patched loses its machine code and every copy that inlined
-    // it.
+    interpreter.set_stress_patch_statements(false);
+    // The stress mode `STEP_DEBUGGER` is off for the same reason: a body a
+    // step's one-shot breakpoints patched loses its machine code and every copy
+    // that inlined it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step(false);
+    interpreter.set_stress_step_debugger(false);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)
 }
@@ -255,7 +255,7 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The JIT stress mode's setting compiles every body at its first
+    /// `COMPILE_EARLY`'s setting compiles every body at its first
     /// entry and enters machine code that exits at once, so that a program
     /// runs the entry stub, the exit and the resumption on every push and
     /// still answers right. The optimized lowering's `self answer` is a
@@ -265,7 +265,7 @@ ns_runtime::for_each_lowering! {
     /// `answer`'s (`jit::called`).
     fn the_stress_setting_enters_machine_code_on_every_push(lowering) {
         let (mut interpreter, class) = load_with(THREE_ANSWERS, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 42);
@@ -283,7 +283,7 @@ ns_runtime::for_each_lowering! {
                     "`run` calls `answer`'s machine code three times, the first through the miss"
                 );
             }
-        } else if !the_zone_stress_mode_is_on() {
+        } else if !the_stress_mode_compact_code_is_on() {
             assert_eq!(
                 done.machine_entries, 3,
                 "the two base activations the host pushes, the factory's and `run`'s, and \
@@ -378,7 +378,7 @@ ns_runtime::for_each_lowering! {
         interpreter.set_jit_zone_bytes(1 << 20);
         let stubs = interpreter.table_sizes().zone_used_bytes;
         interpreter.set_jit_zone_bytes(stubs + 1_472);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), count * (count - 1));
         let done = since(interpreter.jit_statistics(), before);
@@ -435,7 +435,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 500_000_500_000);
@@ -584,7 +584,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         assert_eq!(
             run_described(&mut interpreter, &class),
             ["1152921504606846977"]
@@ -620,7 +620,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut compiled, compiled_class) = load_with(source, lowering);
-        compiled.set_jit_stress(true);
+        compiled.set_stress_compile_early(true);
         let before = compiled.jit_statistics();
         let in_machine_code = run_described(&mut compiled, &compiled_class);
         assert!(since(compiled.jit_statistics(), before).machine_entries >= 1);
@@ -664,7 +664,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.safepoint-request-bits
     fn a_back_edge_poll_takes_the_safepoint(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
@@ -721,7 +721,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.decline-before-write
     fn a_compiled_call_at_a_requested_safepoint_is_refused(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP_WITH_A_CALL, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
@@ -741,10 +741,10 @@ ns_runtime::for_each_lowering! {
     /// the frame at its loop's head, and once the safepoint is served the
     /// frame switches into machine code there, as the jump would have
     /// switched it: the counting loop sent once, its body compiled at its
-    /// first interpreted backward jump, run while the cache stress mode
-    /// holds the request, so that no interpreted backward jump gets past
-    /// the safepoint's test -- every compile at a backward jump, and every
-    /// switch, is the safepoint's. The allocating loop, with no request
+    /// first interpreted backward jump, run while the stress mode
+    /// `CLEAR_CACHES` holds the request, so that no interpreted backward jump
+    /// gets past the safepoint's test -- every compile at a backward jump, and
+    /// every switch, is the safepoint's. The allocating loop, with no request
     /// held, switches at its first backward jump, its scavenges' requests
     /// found by machine code's polls.
     // spec: vm.machine.switch-is-safepoint
@@ -760,7 +760,7 @@ ns_runtime::for_each_lowering! {
         {
             let (mut interpreter, class) = load_with(COUNTING_LOOP, lowering);
             interpreter.set_jit_compile_at_back_jump(1);
-            interpreter.set_stress_caches(true);
+            interpreter.set_stress_clear_caches(true);
             let (answer, done) = run_measured(&mut interpreter, &class);
             assert_eq!(answer, 500_500);
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -889,7 +889,7 @@ const COUNTING_LOOP: &str = indoc! {"
 /// body's optimization budget the JIT's own.
 fn run_spending(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_jit_counting(true);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -933,9 +933,9 @@ ns_runtime::for_each_lowering! {
     fn a_hot_loop_requests_its_body_s_optimization(lowering) {
         let (answer, statistics) = run_spending(HOT_LOOP, lowering);
         assert_eq!(answer, 20_000_100_000);
-        // The invalidate stress mode frees the copies the requests made,
-        // and each body asks for its copy again at its next spend.
-        if the_stress_mode_is_on("INVALIDATE") {
+        // The stress mode `DISCARD_OPTIMIZED` frees the copies the requests
+        // made, and each body asks for its copy again at its next spend.
+        if the_stress_mode_is_on("DISCARD_OPTIMIZED") {
             return;
         }
         let requested = match lowering {
@@ -951,21 +951,20 @@ ns_runtime::for_each_lowering! {
 }
 
 /// Whether a stress mode keeps a hot loop's bodies from running a budget
-/// out: only machine code spends one. The suspend stress mode's held
-/// request stops the loop at every backward jump, and the safepoint
-/// suspends its frame and resumes it, a frame that goes on interpreted
-/// rather than switch back into machine code at the loop's head
-/// (`vm::run`), so that after its first poll the loop never runs in
-/// machine code again. Under the zone stress mode the reference
-/// lowering's `run` runs each turn in machine code only up to its first
-/// send, uncached, which exits, so that it never reaches its backward
-/// jump there, while its blocks, which no activation runs at a
+/// out: only machine code spends one. `SUSPEND_FRAMES`'s held request stops the
+/// loop at every backward jump, and the safepoint suspends its frame and
+/// resumes it, a frame that goes on interpreted rather than switch back into
+/// machine code at the loop's head (`vm::run`), so that after its first poll
+/// the loop never runs in machine code again. Under the stress mode
+/// `COMPACT_CODE` the reference lowering's `run` runs each turn in machine code
+/// only up to its first send, uncached, which exits, so that it never reaches
+/// its backward jump there, while its blocks, which no activation runs at a
 /// safepoint, are freed at every compaction, which clears their budgets
 /// (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
 fn spends_no_budget_in_a_loop(lowering: Lowering) -> bool {
-    let suspending = std::env::var_os("NS_NEXT_STRESS_SUSPEND")
+    let suspending = std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES")
         .is_some_and(|value| !value.is_empty() && value != "0");
-    suspending || (lowering == Lowering::Reference && the_zone_stress_mode_is_on())
+    suspending || (lowering == Lowering::Reference && the_stress_mode_compact_code_is_on())
 }
 
 /// A loop whose every turn sends a method without a loop of its own,
@@ -995,12 +994,12 @@ const STEPPING_BUDGET: i64 = 50_000;
 
 /// An interpreter with `STEPPING` loaded under `lowering`, every body's
 /// budget `STEPPING_BUDGET`, and an instance to send `run` to: the
-/// optimize stress mode off, whatever the environment says, since it arms
-/// every budget at 0 by design, and these pin what a budget carries.
+/// stress mode `OPTIMIZE_EARLY` off, whatever the environment says, since it
+/// arms every budget at 0 by design, and these pin what a budget carries.
 #[cfg(debug_assertions)]
 fn stepping(lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_spending_with(STEPPING, lowering);
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress_optimize_early(false);
     interpreter.set_optimization_budget(STEPPING_BUDGET);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     (interpreter, instance)
@@ -1031,7 +1030,7 @@ fn run_stepping(interpreter: &mut Interpreter, instance: &Root, before: JitStati
 fn a_full_collection_keeps_what_is_left_of_a_budget() {
     let lowering = Lowering::Optimized;
     {
-        if the_zone_stress_mode_is_on() {
+        if the_stress_mode_compact_code_is_on() {
             // No budget runs out: the compactions free `step:`, which no
             // activation runs between two of its calls, and clear its
             // budget, so that its next compile arms a full one
@@ -1098,7 +1097,7 @@ fn run_optimizing(
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -1114,8 +1113,9 @@ fn run_optimizing(
 
 /// Whether the decisions about optimized code are pinned here: under the
 /// optimized lowering with no stress mode that changes which copy of a
-/// body runs when (`MODES_THAT_CHANGE_THE_COPY`). The wide stress mode
-/// keeps the pins, so that it holds the tiers' decisions too.
+/// body runs when (`MODES_THAT_CHANGE_THE_COPY`). The stress mode
+/// `WIDEN_INSTRUCTIONS` keeps the pins, so that it holds the tiers' decisions
+/// too.
 fn pins_the_tiers(lowering: Lowering) -> bool {
     lowering == Lowering::Optimized
         && !MODES_THAT_CHANGE_THE_COPY
@@ -1126,28 +1126,29 @@ fn pins_the_tiers(lowering: Lowering) -> bool {
 /// The stress modes that change which copy of a body runs when: by their
 /// compactions, collections, suspensions, moves and stops, by compiling or
 /// optimizing every body at once, or by leaving machine code at every
-/// poll or interrupt point -- the cache stress mode among them, since it
-/// holds the safepoint request, which every poll takes, and vacates the
-/// caches there -- and by freeing the copies at every tenth interrupt
-/// point optimized code passes, the invalidate stress mode. The wide
-/// stress mode changes no machine code's decision. The switch stress mode
-/// leaves baseline code at every backward jump of a body with a copy, and
-/// the leave stress mode a copy where its frames' callees return.
+/// poll or interrupt point -- the stress mode `CLEAR_CACHES` among them, since
+/// it holds the safepoint request, which every poll takes, and vacates the
+/// caches there -- and by freeing the copies at every tenth interrupt point
+/// optimized code passes, the stress mode `DISCARD_OPTIMIZED`. The stress mode
+/// `WIDEN_INSTRUCTIONS` changes no machine code's decision. The stress mode
+/// `REENTER_LOOPS` leaves baseline code at every backward jump of a body with a
+/// copy, and the stress mode `LEAVE_CALLERS` a copy where its frames' callees
+/// return.
 const MODES_THAT_CHANGE_THE_COPY: [&str; 14] = [
-    "MOVES",
-    "COLLECT",
-    "SCAVENGE",
-    "SUSPEND",
-    "ZONE",
-    "JIT",
-    "EXIT",
-    "OPTIMIZE",
-    "DEOPT",
-    "CACHES",
-    "INVALIDATE",
-    "PAUSE",
-    "SWITCH",
-    "LEAVE",
+    "MOVE_OBJECTS",
+    "COLLECT_HEAP",
+    "COLLECT_NURSERY",
+    "SUSPEND_FRAMES",
+    "COMPACT_CODE",
+    "COMPILE_EARLY",
+    "EXIT_LOOPS",
+    "OPTIMIZE_EARLY",
+    "FORCE_DEOPTS",
+    "CLEAR_CACHES",
+    "DISCARD_OPTIMIZED",
+    "PAUSE_DEBUGGER",
+    "REENTER_LOOPS",
+    "LEAVE_CALLERS",
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1320,7 +1321,7 @@ fn run_over_collections(
     };
     let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     // `allocate:` gets its copy from its own loop, then its senders from
@@ -1455,7 +1456,7 @@ const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
 fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
     let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let first = class_answered(&mut interpreter, &subject, "first");
@@ -1557,7 +1558,7 @@ ns_runtime::for_each_lowering! {
     fn an_exit_that_is_no_collection_s_arms_nothing(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_EXITING_CALLEE, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // Both receivers seen before the copy is made, so that neither traps.
         for setting in ["exiting", "staying"] {
@@ -1654,7 +1655,7 @@ const A_LOOP_THAT_COLLECTS_THEN_TRAPS: &str = indoc! {"
 fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
     let (mut interpreter, class) = load_spending_with(A_LOOP_THAT_COLLECTS_THEN_TRAPS, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     for _ in 0..10 {
@@ -1741,7 +1742,7 @@ ns_runtime::for_each_lowering! {
     fn an_allocation_that_finds_eden_full_arms_its_loop(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_every_safepoint_exits(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..10 {
@@ -1872,7 +1873,7 @@ ns_runtime::for_each_lowering! {
     fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
         let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(interpreter.send(&subject, Symbol::intern("warm"), &[]), "warm");
         let before = interpreter.jit_statistics();
@@ -2096,8 +2097,8 @@ ns_runtime::for_each_lowering! {
 /// `returned` answers it, `handed` hands it on and `chosen` takes one of
 /// two, a round adding 1, 4 and 8 or 16; `valued` sends it `value` in a
 /// loop of its own, adding 2 a turn, so that it runs its budget out
-/// whatever becomes of the methods it sends: the zone stress mode frees
-/// those, and their budgets with them, at every compaction.
+/// whatever becomes of the methods it sends: the stress mode `COMPACT_CODE`
+/// frees those, and their budgets with them, at every compaction.
 const A_BLOCK_AN_ASSIGNMENT_ANSWERS: &str = indoc! {"
     class Subject = Object new (
       | kept ::= 0. |
@@ -2217,7 +2218,7 @@ ns_runtime::for_each_lowering! {
         let (mut interpreter, class) =
             load_spending_with(A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let _remote = interpreter.attach_debugger();
@@ -2275,7 +2276,7 @@ fn send_optimizing(
 ) -> (Vec<i64>, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -2364,9 +2365,9 @@ ns_runtime::for_each_lowering! {
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // A first entry, interpreted, so that the copy expects the blocks
         // though no machine code of the body's has made one.
-        interpreter.set_jit_stress(false);
+        interpreter.set_stress_compile_early(false);
         assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 9_001);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 50_005_000);
         let statistics = since(interpreter.jit_statistics(), before);
@@ -2458,9 +2459,9 @@ ns_runtime::for_each_lowering! {
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // A first entry, interpreted, so that the copy expects the blocks
         // though no machine code of the body's has made one.
-        interpreter.set_jit_stress(false);
+        interpreter.set_stress_compile_early(false);
         assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 18_002);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         let before = interpreter.jit_statistics();
         let twice_past_nine_thousand: i64 = (9_001..=10_000).sum();
         assert_eq!(
@@ -3021,8 +3022,8 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `run` calling `three` twice: under the optimize stress mode `three` is
-/// compiled at its first entry, a push, which spends nothing, and its
+/// `run` calling `three` twice: under the stress mode `OPTIMIZE_EARLY` `three`
+/// is compiled at its first entry, a push, which spends nothing, and its
 /// second, a call through its prologue, spends its budget, armed at 0.
 const RETURN_THREE_TWICE: &str = indoc! {"
     class Subject = Object new () (
@@ -3036,22 +3037,22 @@ const RETURN_THREE_TWICE: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// The optimize stress mode arms every budget at 0 whatever the test
-    /// parked it at, so that a body run twice is optimized: at the
+    /// The stress mode `OPTIMIZE_EARLY` arms every budget at 0 whatever the
+    /// test parked it at, so that a body run twice is optimized: at the
     /// safepoint its request asks for, which the reference lowering's
     /// `run`, interpreted and with no loop, first reaches in its second
     /// run, at its push.
-    fn under_the_optimize_stress_a_body_run_twice_is_optimized(lowering) {
+    fn under_optimize_early_a_body_run_twice_is_optimized(lowering) {
         let (mut interpreter, class) = load_with(RETURN_THREE_TWICE, lowering);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_optimize_early(true);
         assert_eq!(run(&mut interpreter, &class), 6);
         assert_eq!(run(&mut interpreter, &class), 6);
         let statistics = interpreter.jit_statistics();
-        // Under the zone stress mode the safepoint between the reference
-        // lowering's sends frees `three`, which no activation runs, so
-        // that each send compiles it afresh and enters it at a push,
+        // Under the stress mode `COMPACT_CODE` the safepoint between the
+        // reference lowering's sends frees `three`, which no activation runs,
+        // so that each send compiles it afresh and enters it at a push,
         // which spends nothing.
-        if lowering == Lowering::Reference && the_zone_stress_mode_is_on() {
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
             return;
         }
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
@@ -3104,8 +3105,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.switch-into-optimized-code
     fn a_poll_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
         let (mut interpreter, class) = load_with(A_SPLIT_LOOP_BODY, lowering);
-        interpreter.set_optimize_stress(true);
-        interpreter.set_stress_collect(true);
+        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress_collect_heap(true);
         assert_eq!(run(&mut interpreter, &class), 820);
     }
 }
@@ -3113,12 +3114,13 @@ ns_runtime::for_each_lowering! {
 /// Whether the copies a test counts are pinned here: under no stress mode
 /// that frees or compiles again the code a run made -- by its
 /// compactions, collections, suspensions and moves, or by leaving machine
-/// code at every poll -- beside the optimize, JIT and deopt stress modes,
-/// which these tests set or which change no copy's key.
+/// code at every poll -- beside the stress modes `OPTIMIZE_EARLY`,
+/// `COMPILE_EARLY` and `FORCE_DEOPTS`, which these tests set or which change no
+/// copy's key.
 fn counts_the_copies() -> bool {
     !MODES_THAT_CHANGE_THE_COPY
         .iter()
-        .filter(|mode| !matches!(**mode, "OPTIMIZE" | "JIT" | "DEOPT"))
+        .filter(|mode| !matches!(**mode, "OPTIMIZE_EARLY" | "COMPILE_EARLY" | "FORCE_DEOPTS"))
         .any(|mode| the_stress_mode_is_on(mode))
 }
 
@@ -3128,8 +3130,8 @@ fn counts_the_copies() -> bool {
 /// has run.
 fn load_customizing(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_with(source, lowering);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress_optimize_early(true);
     (interpreter, class)
 }
 
@@ -3807,7 +3809,7 @@ ns_runtime::for_each_lowering! {
                     "optimized, then baseline" => {
                         interpreter.set_optimization_budget(2_000);
                         interpreter.set_optimized_switch(false);
-                        interpreter.set_jit_stress(true);
+                        interpreter.set_stress_compile_early(true);
                     }
                     _ => {}
                 }
@@ -3918,8 +3920,8 @@ ns_runtime::for_each_lowering! {
         ] {
             let (mut interpreter, class) = load_with(TWO_VARIABLES_OF_ONE_VALUE, lowering);
             interpreter.set_optimization_budget(5_000);
-            interpreter.set_jit_stress(true);
-            interpreter.set_switch_stress(true);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_reenter_loops(true);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
             for _ in 0..5 {
                 send_integer(&mut interpreter, &subject, one, 100_000);
@@ -4459,16 +4461,16 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the invalidate stress mode optimized code leaves for a
+    /// Under the stress mode `DISCARD_OPTIMIZED` optimized code leaves for a
     /// safepoint at every tenth interrupt point it passes, which frees
     /// the copies before it installs what was requested since, and the
     /// bodies are optimized afresh at their next run-out: copies are
     /// installed and freed run after run, and the answers hold.
     // spec: vm.machine.stale-copies-freed
-    fn under_the_invalidate_stress_copies_are_freed_and_the_answer_holds(lowering) {
+    fn under_discard_optimized_copies_are_freed_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(ONE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_invalidate_stress(true);
+        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress_discard_optimized(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..5 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 500);
@@ -5047,15 +5049,15 @@ const PICK_ON_NINE_APPLICATIONS: &str = indoc! {"
 /// mode changes the copy, and none forces the exits that would leave it
 /// before its trap.
 fn a_copy_runs_to_its_trap() -> bool {
-    counts_the_copies() && !the_stress_mode_is_on("DEOPT")
+    counts_the_copies() && !the_stress_mode_is_on("FORCE_DEOPTS")
 }
 
 /// Ends `load_customizing`'s stress once its copies are made: no key is
 /// optimized from here on, and a body is compiled at its second entry
 /// again, so that a method entered once runs interpreted.
 fn stop_customizing(interpreter: &mut Interpreter) {
-    interpreter.set_optimize_stress(false);
-    interpreter.set_jit_stress(false);
+    interpreter.set_stress_optimize_early(false);
+    interpreter.set_stress_compile_early(false);
 }
 
 /// An interpreted send into a body with a copy for its receiver enters
@@ -5175,30 +5177,30 @@ fn an_interpreted_send_reaches_a_copy_past_the_dispatching_rows() {
 
 ns_runtime::for_each_lowering! {
     /// A compaction of the code zone moves the copies a body's
-    /// dispatching rows name, and the rows move with them: under the zone
-    /// stress mode, which compacts at its safepoints, the program's answer
-    /// holds at every run, and after a compaction between runs that frees
-    /// the lean bodies and slides the optimized code down into their room
-    /// the rows name the same copies at their new addresses. The second
-    /// half runs in an interpreter of its own, without the mode: which
-    /// bodies the first half's compactions left optimized, and which of
-    /// them inlined `sum`, depends on where the mode's schedule fell, and
-    /// the body must have copies before the compaction for the check to
-    /// say anything. Debug builds only, where the zone stress mode exists.
+    /// dispatching rows name, and the rows move with them: under the stress
+    /// mode `COMPACT_CODE`, which compacts at its safepoints, the program's
+    /// answer holds at every run, and after a compaction between runs that
+    /// frees the lean bodies and slides the optimized code down into their room
+    /// the rows name the same copies at their new addresses. The second half
+    /// runs in an interpreter of its own, without the mode: which bodies the
+    /// first half's compactions left optimized, and which of them inlined
+    /// `sum`, depends on where the mode's schedule fell, and the body must have
+    /// copies before the compaction for the check to say anything. Debug builds
+    /// only, where the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.dispatching-rows
     // spec: vm.machine.compaction-remaps-every-holder
     fn a_compaction_remaps_the_dispatching_rows(lowering) {
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress_compact_code(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..4 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         }
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_zone(false);
+        interpreter.set_stress_compact_code(false);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
@@ -5228,8 +5230,8 @@ ns_runtime::for_each_lowering! {
 
 /// The squares of 1 to 100,000 summed by a loop that sends `square:` for
 /// each, whose send is an interrupt point of its optimized code: every
-/// call pushes `square:` into its optimized code afresh, so that the
-/// deopt stress mode's countdown meets its point at every turn.
+/// call pushes `square:` into its optimized code afresh, so that
+/// `FORCE_DEOPTS`'s countdown meets its point at every turn.
 const SUM_OF_SQUARES_BY_SENDS: &str = indoc! {"
     class Subject = Object new () (
       square: value = (
@@ -5253,23 +5255,23 @@ const SUM_OF_SQUARES_BY_SENDS: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Under the deopt stress mode optimized code leaves at every n-th
+    /// Under the stress mode `FORCE_DEOPTS` optimized code leaves at every n-th
     /// interrupt point it passes, writing its frame back and handing the
-    /// instruction to the interpreter, and the answer is the
-    /// interpreter's. With the JIT stress mode, as `run_optimizing`, so
+    /// instruction to the interpreter, and the answer is the interpreter's.
+    /// With the stress mode `COMPILE_EARLY`, as `run_optimizing`, so
     /// that the reference lowering's bodies, which exit at once at their
     /// uncached sends, are compiled and optimized too.
-    fn under_the_deopt_stress_every_point_leaves_and_the_answer_holds(lowering) {
+    fn under_force_deopts_every_point_leaves_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_deopt_stress(true);
+        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress_force_deopts(true);
         assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
         let statistics = interpreter.jit_statistics();
-        // Under the zone stress mode the reference lowering's bodies spend
-        // no budget: each is compiled afresh at its push, which spends
+        // Under the stress mode `COMPACT_CODE` the reference lowering's bodies
+        // spend no budget: each is compiled afresh at its push, which spends
         // nothing, and exits at its first send, uncached, before it
         // spends at a back jump (`spends_no_budget_in_a_loop`).
-        if lowering == Lowering::Reference && the_zone_stress_mode_is_on() {
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
             return;
         }
         assert!(
@@ -5280,16 +5282,16 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// The deopt stress mode's forced exits never count against the optimized
-/// code's `EXIT_BUDGET`, as the exit stress mode's forced poll exits never
-/// do: outside the JIT stress mode, which abandons nothing, `square:`'s
-/// optimized code leaves thousands of times and stays installed. The
-/// optimized lowering's: the reference lowering's uncached sends exit at
-/// once, so that no body of it is compiled outside the JIT stress mode.
+/// `FORCE_DEOPTS`'s forced exits never count against the optimized code's
+/// `EXIT_BUDGET`, as `EXIT_LOOPS`'s forced poll exits never do: outside the
+/// stress mode `COMPILE_EARLY`, which abandons nothing, `square:`'s optimized
+/// code leaves thousands of times and stays installed. The optimized
+/// lowering's: the reference lowering's uncached sends exit at once, so that no
+/// body of it is compiled outside the stress mode `COMPILE_EARLY`.
 #[test]
-fn the_deopt_stress_s_forced_exits_abandon_nothing() {
+fn the_forced_exits_of_force_deopts_abandon_nothing() {
     let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, Lowering::Optimized);
-    interpreter.set_deopt_stress(true);
+    interpreter.set_stress_force_deopts(true);
     assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
     let statistics = interpreter.jit_statistics();
     assert!(
@@ -5338,7 +5340,7 @@ const LONG_OPTIMIZED_LOOP: &str = indoc! {"
     ) : ()
 "};
 
-/// The deopt stress mode forces exits deep in one long activation of
+/// The stress mode `FORCE_DEOPTS` forces exits deep in one long activation of
 /// optimized code, not only within its first few points: a forced exit
 /// leaves the activation's optimized code for good, so that its n-th
 /// point is forced only by a countdown of n, and the draw reaches
@@ -5350,14 +5352,14 @@ const LONG_OPTIMIZED_LOOP: &str = indoc! {"
 /// its sends ran, it would trap at the first, and each activation would
 /// leave it at its first turn.
 #[test]
-fn the_deopt_stress_forces_exits_deep_in_a_long_optimized_activation() {
+fn force_deopts_forces_exits_deep_in_a_long_optimized_activation() {
     let (mut interpreter, class) = load_with(LONG_OPTIMIZED_LOOP, Lowering::Optimized);
     // Whatever stress mode the environment sets, the first run optimizes
     // nothing.
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress_optimize_early(false);
     let turn = (0..300).sum::<i64>() + 3 * 300;
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
-    interpreter.set_deopt_stress(true);
+    interpreter.set_stress_force_deopts(true);
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
     let statistics = interpreter.jit_statistics();
     assert!(statistics.forced_exits > 0, "no forced exit");
@@ -5365,7 +5367,7 @@ fn the_deopt_stress_forces_exits_deep_in_a_long_optimized_activation() {
     // activation of `sweep:` leaves its optimized code for good at its
     // first back edge, and the safepoint there sets the next countdown,
     // so that no point past the first few is ever reached.
-    if a_stress_mode_beside_deopt_polls_out() {
+    if a_stress_mode_beside_force_deopts_polls_out() {
         return;
     }
     assert!(
@@ -5519,8 +5521,8 @@ fn a_caller_of_callees_never_compiled() -> String {
 /// yet -- never compiled, or freed by a compaction and counting its
 /// entries again -- is not counted against the caller, whose code it
 /// says nothing of: a caller of more such callees than its exit budget
-/// is not abandoned. Under the zone stress mode, whose compactions free
-/// every callee between two of its caller's calls, every call of a loop
+/// is not abandoned. Under the stress mode `COMPACT_CODE`, whose compactions
+/// free every callee between two of its caller's calls, every call of a loop
 /// was refused this way, and the loop's body abandoned.
 #[test]
 fn a_caller_of_callees_never_compiled_is_not_abandoned() {
@@ -5530,9 +5532,9 @@ fn a_caller_of_callees_never_compiled_is_not_abandoned() {
     let expected: i64 = (0..CALLEES).map(|index| 1 + index).sum();
     assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
     let statistics = interpreter.jit_statistics();
-    // The zone stress mode alone frees every callee between two calls,
-    // the very case the rule is for.
-    if !a_stress_mode_is_on() || only_the_zone_stress_mode_is_on() {
+    // The stress mode `COMPACT_CODE` alone frees every callee between two
+    // calls, the very case the rule is for.
+    if !a_stress_mode_is_on() || only_the_stress_mode_compact_code_is_on() {
         assert_eq!(statistics.abandoned_bodies, 0, "{statistics:?}");
     }
     if a_stress_mode_is_on() {
@@ -5541,14 +5543,14 @@ fn a_caller_of_callees_never_compiled_is_not_abandoned() {
     assert!(statistics.pushes_refused >= 64, "{statistics:?}");
 }
 
-/// Whether the zone stress mode is the one stress mode the environment
-/// turns on.
-fn only_the_zone_stress_mode_is_on() -> bool {
-    the_zone_stress_mode_is_on()
+/// Whether the stress mode `COMPACT_CODE` is the one stress mode the
+/// environment turns on.
+fn only_the_stress_mode_compact_code_is_on() -> bool {
+    the_stress_mode_compact_code_is_on()
         && std::env::vars_os().all(|(name, value)| {
             let name = name.to_string_lossy();
             !name.starts_with("NS_NEXT_STRESS_")
-                || name == "NS_NEXT_STRESS_ZONE"
+                || name == "NS_NEXT_STRESS_COMPACT_CODE"
                 || value.is_empty()
                 || value == "0"
         })
@@ -5692,12 +5694,12 @@ ns_runtime::for_each_lowering! {
     fn a_frame_returned_to_resumes_in_baseline_code(lowering) {
         let (answers, statistics, last) = run_optimizing(SIGNAL_IN_A_HOT_LOOP, lowering, 2);
         assert_eq!(answers, vec![10_000; 2]);
-        // The zone stress mode compacts several times a turn here, by a
-        // schedule the frames' size sets, and each compaction clears the
+        // The stress mode `COMPACT_CODE` compacts several times a turn here, by
+        // a schedule the frames' size sets, and each compaction clears the
         // budgets of the bodies it frees: whether one ever runs out is an
         // accident of the two rhythms
         // (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
-        if !the_zone_stress_mode_is_on() {
+        if !the_stress_mode_compact_code_is_on() {
             assert_some_optimized(&statistics, lowering);
         }
         if pins_the_tiers(lowering) {
@@ -5805,8 +5807,8 @@ const EXITING_HOT_LOOP: &str = indoc! {"
 "};
 
 /// `source`'s `run` with the JIT on and every body's budget
-/// `OPTIMIZING_BUDGET`, outside the JIT stress mode, which never abandons
-/// a body; and what the JIT did meanwhile.
+/// `OPTIMIZING_BUDGET`, outside the stress mode `COMPILE_EARLY`, which never
+/// abandons a body; and what the JIT did meanwhile.
 fn run_abandoning(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     // `run`'s frame never switches into its copy, which would inline
@@ -5877,7 +5879,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 50_005_000);
@@ -6001,13 +6003,13 @@ ns_runtime::for_each_lowering! {
         let (compiled, statistics) = called_then_closure_stack(lowering, true);
         let (interpreted, _) = called_then_closure_stack(lowering, false);
         assert_eq!(compiled, interpreted);
-        // The suspension stress mode suspends every activation into its
+        // The stress mode `SUSPEND_FRAMES` suspends every activation into its
         // frame object at a safepoint and resumes only the top one, and
         // the trace (`Interpreter::stack_trace`) names only the
         // activations on the stack: there, with the JIT on as off, it
         // holds only those pushed since the last suspension --
         // `defaultAction`'s alone -- and none of the two frames.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND")
+        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES")
             .is_some_and(|value| !value.is_empty() && value != "0")
         {
             return;
@@ -6043,30 +6045,48 @@ fn a_stress_mode_is_on() -> bool {
     })
 }
 
-/// Whether the environment turns the zone stress mode on, which frees and
-/// compiles again every body no activation runs at its safepoints, so that
+/// Whether the environment turns the stress mode `COMPACT_CODE` on, which frees
+/// and compiles again every body no activation runs at its safepoints, so that
 /// a body's entries and calls are not those of its one compile.
-fn the_zone_stress_mode_is_on() -> bool {
-    std::env::var_os("NS_NEXT_STRESS_ZONE").is_some_and(|value| !value.is_empty() && value != "0")
+fn the_stress_mode_compact_code_is_on() -> bool {
+    std::env::var_os("NS_NEXT_STRESS_COMPACT_CODE")
+        .is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// The stress modes beside the deopt stress mode under which every poll
-/// leaves machine code (`a_stress_mode_polls_out`): the exit stress
-/// mode, whose polls exit unconditionally, and every mode that holds the
-/// safepoint request, which a poll takes
-/// (`Interpreter::hold_safepoints_for_stress`), but the breakpoint and the
-/// step stress modes, which `load_spending_with` switches off, so that
-/// they hold nothing here; and the switch stress mode, under which a
-/// body with a copy leaves its baseline code at every backward jump.
+/// The stress modes beside the stress mode `FORCE_DEOPTS` under which every
+/// poll leaves machine code (`a_stress_mode_polls_out`): the stress mode
+/// `EXIT_LOOPS`, whose polls exit unconditionally, and every mode that holds
+/// the safepoint request, which a poll takes
+/// (`Interpreter::hold_safepoints_for_stress`), but the stress modes
+/// `PATCH_STATEMENTS` and `STEP_DEBUGGER`, which `load_spending_with` switches
+/// off, so that they hold nothing here; and the stress mode `REENTER_LOOPS`,
+/// under which a body with a copy leaves its baseline code at every backward
+/// jump.
 const MODES_THAT_POLL_OUT: [&str; 10] = [
-    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE", "SWITCH", "LEAVE",
+    "EXIT_LOOPS",
+    "MOVE_OBJECTS",
+    "CLEAR_CACHES",
+    "COLLECT_HEAP",
+    "COLLECT_NURSERY",
+    "SUSPEND_FRAMES",
+    "COMPACT_CODE",
+    "PAUSE_DEBUGGER",
+    "REENTER_LOOPS",
+    "LEAVE_CALLERS",
 ];
 
 /// The stress modes under which every body is compiled at its first
-/// entry: the JIT stress mode, and the optimize stress mode, which the
-/// deopt, invalidate, switch and leave stress modes turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 6] =
-    ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH", "LEAVE"];
+/// entry: the stress mode `COMPILE_EARLY`, and the stress mode
+/// `OPTIMIZE_EARLY`, which the stress modes `FORCE_DEOPTS`,
+/// `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS` turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 6] = [
+    "COMPILE_EARLY",
+    "OPTIMIZE_EARLY",
+    "FORCE_DEOPTS",
+    "DISCARD_OPTIMIZED",
+    "REENTER_LOOPS",
+    "LEAVE_CALLERS",
+];
 
 /// Whether the environment turns `mode`'s stress mode on.
 fn the_stress_mode_is_on(mode: &str) -> bool {
@@ -6074,24 +6094,24 @@ fn the_stress_mode_is_on(mode: &str) -> bool {
         .is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// Whether the environment turns on a stress mode, other than the deopt
-/// stress mode a test sets itself, under which every poll leaves machine
+/// Whether the environment turns on a stress mode, other than the stress mode
+/// `FORCE_DEOPTS` a test sets itself, under which every poll leaves machine
 /// code.
-fn a_stress_mode_beside_deopt_polls_out() -> bool {
+fn a_stress_mode_beside_force_deopts_polls_out() -> bool {
     MODES_THAT_POLL_OUT
         .iter()
         .any(|mode| the_stress_mode_is_on(mode))
 }
 
 /// Whether the environment turns on a stress mode under which every poll
-/// leaves machine code: the exit stress mode, whose polls exit
-/// unconditionally, and every mode that holds the safepoint request,
-/// which a poll takes (`Interpreter::hold_safepoints_for_stress`), and the
-/// deopt stress mode, whose every forced exit holds it until the next
+/// leaves machine code: the stress mode `EXIT_LOOPS`, whose polls exit
+/// unconditionally, and every mode that holds the safepoint request, which a
+/// poll takes (`Interpreter::hold_safepoints_for_stress`), and the stress mode
+/// `FORCE_DEOPTS`, whose every forced exit holds it until the next
 /// safepoint resets the countdown. The JIT's, the optimize and the wide
 /// encoding's stress modes leave the polls alone.
 fn a_stress_mode_polls_out() -> bool {
-    a_stress_mode_beside_deopt_polls_out() || the_stress_mode_is_on("DEOPT")
+    a_stress_mode_beside_force_deopts_polls_out() || the_stress_mode_is_on("FORCE_DEOPTS")
 }
 
 /// A chain of compiled sends three deep -- `run:`, `first:with:`,
@@ -6144,7 +6164,7 @@ const THREE_DEEP: &str = indoc! {"
 fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(THREE_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     let before = interpreter.jit_statistics();
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -6161,11 +6181,11 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.return-address-slot
     fn an_exit_in_a_callee_materializes_every_frame(lowering) {
-        // The suspension stress mode suspends the frames below a
+        // The stress mode `SUSPEND_FRAMES` suspends the frames below a
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND").is_some_and(|value| !value.is_empty() && value != "0") {
+        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES").is_some_and(|value| !value.is_empty() && value != "0") {
             return;
         }
         let (compiled, statistics) = three_deep_stack(lowering, true);
@@ -6228,7 +6248,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 2890);
@@ -6595,7 +6615,7 @@ const LEXICAL_DEPTHS: &str = indoc! {"
 fn run_compiled(source: &str, lowering: Lowering, jit: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -6689,7 +6709,7 @@ ns_runtime::for_each_lowering! {
 }
 
 /// Three compiled frames deep, `third:` allocates in a loop: under the
-/// scavenge stress mode its back edge polls a held request, exits, the
+/// stress mode `COLLECT_NURSERY` its back edge polls a held request, exits, the
 /// exit materializes `second:`, `first:` and `third:` above `run:`, and
 /// the scavenge -- its remembered set and cells verified first -- traces
 /// them; each frame goes on, and the sum is the interpreter's.
@@ -6737,19 +6757,19 @@ const COLLECTED_DEEP: &str = indoc! {"
     ) : ()
 "};
 
-/// `COLLECTED_DEEP` under the scavenge stress mode, with the JIT on (its
-/// stress setting) or off, and its frames left standing at a scavenge or,
+/// `COLLECTED_DEEP` under the stress mode `COLLECT_NURSERY`, with the JIT on
+/// (its stress setting) or off, and its frames left standing at a scavenge or,
 /// as `exits` says, materialized: the answer and what the JIT did.
 #[cfg(debug_assertions)]
 fn collected_deep(lowering: Lowering, jit: bool, exits: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(COLLECTED_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
-    interpreter.set_stress_scavenge(true);
+    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress_collect_nursery(true);
     interpreter.set_every_safepoint_exits(exits);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
-    interpreter.set_stress_scavenge(false);
+    interpreter.set_stress_collect_nursery(false);
     (answer, since(interpreter.jit_statistics(), before))
 }
 
@@ -6849,7 +6869,7 @@ fn run_twice_compiled(
 ) -> ([i64; 2], [JitStatistics; 2]) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let first = run(&mut interpreter, &class);
@@ -6925,7 +6945,7 @@ ns_runtime::for_each_lowering! {
     fn the_entry_block_follows_a_resized_global_cache(lowering) {
         let source = polymorphic_source(6);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress_compile_early(true);
         interpreter.set_jit_counting(true);
         let offsets: i64 = [1, 10, 100, 1000, 10_000, 100_000].iter().sum();
         let expected = 6 * 499_500 + 1000 * offsets;
@@ -7073,7 +7093,7 @@ fn run_thrice_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     interpreter.set_jit_counting(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let mut answers = [0; 3];
@@ -7521,21 +7541,22 @@ fn string_concatenation_with_eden_full_is_the_leaf_s() {
 }
 
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
-/// off, under the optimize stress mode (`Interpreter::set_optimize_stress`),
-/// which optimizes every body run twice: the answers, what the JIT did
-/// over all the runs, and what it did in the last.
-fn run_optimize_stressed(
+/// off, under the stress mode `OPTIMIZE_EARLY`
+/// (`Interpreter::set_stress_optimize_early`), which optimizes every body run
+/// twice: the answers, what the JIT did over all the runs, and what it did in
+/// the last.
+fn run_optimized_early(
     source: &str,
     lowering: Lowering,
     jit: bool,
     runs: usize,
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
-    run_optimize_stressed_configured(source, lowering, jit, runs, |_| {})
+    run_optimized_early_configured(source, lowering, jit, runs, |_| {})
 }
 
-/// `run_optimize_stressed`, the interpreter set up by `configure` once
+/// `run_optimized_early`, the interpreter set up by `configure` once
 /// the module is loaded.
-fn run_optimize_stressed_configured(
+fn run_optimized_early_configured(
     source: &str,
     lowering: Lowering,
     jit: bool,
@@ -7545,9 +7566,9 @@ fn run_optimize_stressed_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     interpreter.set_jit_counting(jit);
-    interpreter.set_optimize_stress(jit);
+    interpreter.set_stress_optimize_early(jit);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     let mut last = before;
@@ -7596,14 +7617,14 @@ const FLOAT_ORBIT: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Under the optimize stress mode `run` is optimized, its every float
-    /// operation a node of its copy: past the optimization the loop sends
+    /// Under the stress mode `OPTIMIZE_EARLY` `run` is optimized, its every
+    /// float operation a node of its copy: past the optimization the loop sends
     /// nothing through a cell, calls no leaf and never leaves its machine
     /// code, and the answers are the interpreter's.
     fn an_optimized_float_loop_sends_nothing(lowering) {
         let (compiled, statistics, last) =
-            run_optimize_stressed(FLOAT_ORBIT, lowering, true, 6);
-        let (interpreted, _, _) = run_optimize_stressed(FLOAT_ORBIT, lowering, false, 6);
+            run_optimized_early(FLOAT_ORBIT, lowering, true, 6);
+        let (interpreted, _, _) = run_optimized_early(FLOAT_ORBIT, lowering, false, 6);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] != 0, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -7652,9 +7673,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.float-rows-as-leaf
     fn a_float_node_s_trap_deoptimizes_exactly(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(FLOATS_TURNING_INTO_STRINGS, lowering, true, 3);
+            run_optimized_early(FLOATS_TURNING_INTO_STRINGS, lowering, true, 3);
         let (interpreted, _, _) =
-            run_optimize_stressed(FLOATS_TURNING_INTO_STRINGS, lowering, false, 3);
+            run_optimized_early(FLOATS_TURNING_INTO_STRINGS, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] > 2000, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -7703,8 +7724,8 @@ ns_runtime::for_each_lowering! {
     fn an_array_new_node_s_trap_deoptimizes_exactly(lowering) {
         for (turned, least) in [(300, 1500 * 10 + 500 * 300), (-1, 1500 * 10 + 500 * 1000)] {
             let source = array_sizes_turning_into(turned);
-            let (compiled, statistics, _) = run_optimize_stressed(&source, lowering, true, 3);
-            let (interpreted, _, _) = run_optimize_stressed(&source, lowering, false, 3);
+            let (compiled, statistics, _) = run_optimized_early(&source, lowering, true, 3);
+            let (interpreted, _, _) = run_optimized_early(&source, lowering, false, 3);
             assert_eq!(compiled, interpreted, "turned into {turned}");
             assert!(interpreted[0] >= least, "turned into {turned}: {interpreted:?}");
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -7749,9 +7770,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.row-stub-as-leaf
     fn a_site_that_declined_the_inline_allocation_takes_no_trap(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
+            run_optimized_early(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
         let (interpreted, _, _) =
-            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
+            run_optimized_early(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert_eq!(interpreted[0], 1000 * 300 + 1000 * 10);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -7765,7 +7786,7 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `source`'s `run` sent six times under the optimize stress mode, with
+/// `source`'s `run` sent six times under the stress mode `OPTIMIZE_EARLY`, with
 /// eden's scavenge threshold a few dozen objects, and again with eden as
 /// it is: asserts that the answers are the interpreter's, and that the
 /// full edens -- one every few dozen allocations of the loop -- found the
@@ -7779,19 +7800,19 @@ ns_runtime::for_each_lowering! {
 fn assert_eden_full_traps_nothing(source: &str) -> i64 {
     let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
     let (interpreted, _, _) =
-        run_optimize_stressed_configured(source, Lowering::Optimized, false, 6, small_eden);
+        run_optimized_early_configured(source, Lowering::Optimized, false, 6, small_eden);
     for exits in [false, true] {
         let configure = |interpreter: &mut Interpreter| {
             small_eden(interpreter);
             interpreter.set_every_safepoint_exits(exits);
         };
         let (compiled, statistics, last) =
-            run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, configure);
+            run_optimized_early_configured(source, Lowering::Optimized, true, 6, configure);
         assert_eq!(compiled, interpreted);
         if a_stress_mode_is_on() {
             continue;
         }
-        let (_, roomy, _) = run_optimize_stressed(source, Lowering::Optimized, true, 6);
+        let (_, roomy, _) = run_optimized_early(source, Lowering::Optimized, true, 6);
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
         assert_eq!((roomy.eden_full_exits, roomy.stands), (0, 0), "{roomy:?}");
         assert_eq!(
@@ -7843,16 +7864,11 @@ fn an_optimized_array_new_with_eden_full_takes_no_trap() {
 #[test]
 fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
     let scavenging = |interpreter: &mut Interpreter| {
-        interpreter.set_stress_scavenge(true);
+        interpreter.set_stress_collect_nursery(true);
         interpreter.set_every_safepoint_exits(true);
     };
-    let (compiled, statistics, _) = run_optimize_stressed_configured(
-        ARRAYS_ALLOCATED,
-        Lowering::Optimized,
-        true,
-        3,
-        scavenging,
-    );
+    let (compiled, statistics, _) =
+        run_optimized_early_configured(ARRAYS_ALLOCATED, Lowering::Optimized, true, 3, scavenging);
     assert_eq!(compiled, vec![1999 * 2000 / 2 + 3 * 2000; 3]);
     if !a_stress_mode_is_on() {
         assert!(statistics.poll_reentries > 0, "{statistics:?}");
@@ -7907,9 +7923,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.raw-area
     fn a_trap_at_a_block_s_end_stores_its_floats_raw(lowering) {
         let (compiled, _, _) =
-            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
+            run_optimized_early(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
         let (interpreted, _, _) =
-            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
+            run_optimized_early(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
         assert_eq!(compiled, interpreted);
         assert_eq!(interpreted, vec![257; 4]);
     }
@@ -8069,8 +8085,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.row-stub-as-leaf
     fn an_array_new_node_of_its_own_class_goes_to_the_leaf(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
-        let (interpreted, _, _) = run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
+            run_optimized_early(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
+        let (interpreted, _, _) = run_optimized_early(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] > 2000, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -9730,7 +9746,7 @@ const POINTS_LEAVING: &str = indoc! {"
 fn points_leaving_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(POINTS_LEAVING, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -9752,12 +9768,12 @@ ns_runtime::for_each_lowering! {
     /// written with its kind, reads as the interpreter's.
     // spec: vm.machine.frame-records-kind
     fn an_exit_in_a_compiled_initializer_materializes_its_frames(lowering) {
-        // The suspension stress mode suspends the frames below a
+        // The stress mode `SUSPEND_FRAMES` suspends the frames below a
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on: it would not name the
         // initializers' and the factory's frames this pins.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND").is_some_and(|value| !value.is_empty() && value != "0") {
+        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES").is_some_and(|value| !value.is_empty() && value != "0") {
             return;
         }
         let (compiled, statistics) = points_leaving_stack(lowering, true);
@@ -9870,7 +9886,7 @@ fn builtins_and_refusals(lowering: Lowering, jit: bool) -> ([i64; 3], JitStatist
     let source = builtins_and_refusals_source();
     let (mut interpreter, class) = load_with(&source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     interpreter.set_jit_counting(jit);
     let platform = interpreter.platform();
     let instance = expect_ok(interpreter.instantiate(&class, &[platform]), "instantiate");
@@ -10366,7 +10382,7 @@ const LOOP_OF_EXEMPT_BLOCKS: &str = indoc! {"
 #[test]
 fn an_exit_inside_an_exempt_closure_call_materializes_it_exempt() {
     let (mut interpreter, class) = load_with(LOOP_OF_EXEMPT_BLOCKS, Lowering::Reference);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let depth = interpreter.enter(|mutator| mutator.heap().counted_depth());
     let before = interpreter.jit_statistics();
@@ -10377,7 +10393,7 @@ fn an_exit_inside_an_exempt_closure_call_materializes_it_exempt() {
         depth,
         "the exempt frames left the count as they found it"
     );
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     assert!(
@@ -10766,8 +10782,8 @@ ns_runtime::for_each_lowering! {
 /// `Later` keeps and runs once its creator has returned, its frame
 /// divorced; each reaching a temporary and an argument. `sumShifted:` has
 /// a loop of its own around the `do:` it inlines, so that its running
-/// frame switches into the copy that eliminates the blocks: the zone
-/// stress mode frees every copy no frame runs within a few safepoints,
+/// frame switches into the copy that eliminates the blocks: the stress mode
+/// `COMPACT_CODE` frees every copy no frame runs within a few safepoints,
 /// before another call could enter it.
 const OUTER_LOCALS: &str = indoc! {"
     class Subject = Object new (
@@ -10891,11 +10907,11 @@ ns_runtime::for_each_lowering! {
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
-    let exiting = |interpreter: &mut Interpreter| interpreter.set_deopt_stress(true);
+    let exiting = |interpreter: &mut Interpreter| interpreter.set_stress_force_deopts(true);
     let (compiled, statistics, _) =
-        run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, true, 6, exiting);
+        run_optimized_early_configured(OUTER_LOCALS, Lowering::Optimized, true, 6, exiting);
     let (interpreted, _, _) =
-        run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
+        run_optimized_early_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
     assert_eq!(compiled, interpreted);
     assert!(statistics.materialized_blocks > 0, "{statistics:?}");
 }
@@ -10935,8 +10951,8 @@ ns_runtime::for_each_lowering! {
         let reifies = interpreter.jit_body_reifies(&class, MethodSide::Instance, selector);
         let twin = interpreter.jit_twin_offset(&class, MethodSide::Instance, selector);
         // The reference lowering inlines no conditional: its `ifTrue:` is a
-        // send of a real closure, which every activation makes. The zone
-        // stress mode may have freed `fib:`'s code by the end of the run.
+        // send of a real closure, which every activation makes. The stress mode
+        // `COMPACT_CODE` may have freed `fib:`'s code by the end of the run.
         if lowering == Lowering::Optimized {
             assert_eq!(twin, None, "no transfer compiled its twin");
             assert_eq!(statistics.compiled_twins, 0);
@@ -11380,7 +11396,7 @@ ns_runtime::for_each_lowering! {
         let run = |jit: bool| {
             let (mut interpreter, class) = load_with(OUTER_LOCALS, lowering);
             interpreter.set_jit_enabled(jit);
-            interpreter.set_stress_suspend(true);
+            interpreter.set_stress_suspend_frames(true);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
             let suspensions = interpreter.stress_suspensions();
             let mut answer = 0;
@@ -11940,16 +11956,16 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The zone stress mode compacts at the safepoints its schedule picks,
-    /// freeing every body no activation runs, and the program still
+    /// The stress mode `COMPACT_CODE` compacts at the safepoints its schedule
+    /// picks, freeing every body no activation runs, and the program still
     /// answers what it answers without it: the mode the goldens run under
-    /// (`NS_NEXT_STRESS_ZONE`) does what it says.
+    /// (`NS_NEXT_STRESS_COMPACT_CODE`) does what it says.
     #[cfg(debug_assertions)]
     // spec: vm.machine.frame-names-body-by-code
-    fn the_zone_stress_mode_frees_and_moves_bodies(lowering) {
+    fn the_stress_mode_compact_code_frees_and_moves_bodies(lowering) {
         let source = hot_in_turn(20);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress_compact_code(true);
         let (answer, done) = run_measured(&mut interpreter, &class);
         let expected: i64 = (1..=20).map(|index: i64| 100 * index).sum();
         assert_eq!(answer, expected, "the interpreter's");
@@ -11970,7 +11986,7 @@ ns_runtime::for_each_lowering! {
         // that the first send leaves `spin` uncompiled and its second
         // entry compiles it right after `a`.
         let (mut interpreter, class) = load_with(MOVING, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress_compact_code(true);
         interpreter.set_jit_compile_at_back_jump(u32::MAX);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let before = interpreter.jit_statistics();
@@ -12132,10 +12148,10 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 4);
         // The reference lowering's body exits at once and is never
-        // installed. The zone stress mode compacts, and may have freed the
-        // body before the edit and compiled it no more.
+        // installed. The stress mode `COMPACT_CODE` compacts, and may have
+        // freed the body before the edit and compiled it no more.
         if lowering == Lowering::Optimized {
-            if !the_zone_stress_mode_is_on() {
+            if !the_stress_mode_compact_code_is_on() {
                 assert!(compiled, "`answer` was compiled");
                 assert_eq!(done.zone_compactions, 0, "without a compaction");
             }
@@ -12890,8 +12906,8 @@ ns_runtime::for_each_lowering! {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
         }
         let run = Symbol::intern("run");
-        // Counted from before the edit: the collect stress mode may slide
-        // the ranges inside it, before `collect_now`.
+        // Counted from before the edit: the stress mode `COLLECT_HEAP` may
+        // slide the ranges inside it, before `collect_now`.
         let slides = interpreter.cache_statistics().site_slides;
         expect_ok(
             interpreter.send(&subject, Symbol::intern("editVictim"), &[]),
@@ -12908,16 +12924,17 @@ ns_runtime::for_each_lowering! {
             panic!("after the slide: {message}");
         }
         // The reference lowering's sends run uncached, so its families take
-        // no range and nothing slides; its body exits at once. The zone
-        // stress mode frees and compiles bodies at its own safepoints.
-        if lowering == Lowering::Optimized && !the_zone_stress_mode_is_on() {
+        // no range and nothing slides; its body exits at once. The stress mode
+        // `COMPACT_CODE` frees and compiles bodies at its own safepoints.
+        if lowering == Lowering::Optimized && !the_stress_mode_compact_code_is_on() {
             assert!(compiled.is_some(), "`run` was compiled");
             assert!(slid, "the collection slid the ranges");
             assert_eq!(kept, compiled, "its machine code stays");
             assert!(ran.machine_entries > 0, "`run` runs in it at once: {ran:?}");
             assert_eq!(ran.compiled_bodies, 0, "nothing is compiled: {ran:?}");
-            // The caches stress mode vacates every cell at each safepoint.
-            if std::env::var_os("NS_NEXT_STRESS_CACHES").is_none() {
+            // The stress mode `CLEAR_CACHES` vacates every cell at each
+            // safepoint.
+            if std::env::var_os("NS_NEXT_STRESS_CLEAR_CACHES").is_none() {
                 assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
             }
         }
@@ -14463,9 +14480,9 @@ ns_runtime::for_each_lowering! {
             .live_objects
             .saturating_sub(objects);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt stress mode forces the copy out at its interrupt
+        // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") {
+        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") {
             return;
         }
         assert_eq!(done.materialized_blocks, 0, "{done:?}");
@@ -14523,9 +14540,9 @@ ns_runtime::for_each_lowering! {
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 7000);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt stress mode forces the copy out at its interrupt
+        // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") {
+        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") {
             return;
         }
         assert_eq!(done.cuts, 0, "{done:?}");
@@ -14590,9 +14607,9 @@ ns_runtime::for_each_lowering! {
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 9900);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt and invalidate stress modes force the copy out at its
-        // interrupt points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") || the_stress_mode_is_on("INVALIDATE") {
+        // The stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` force the
+        // copy out at its interrupt points, which the counts below would see.
+        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") || the_stress_mode_is_on("DISCARD_OPTIMIZED") {
             return;
         }
         assert_eq!(done.optimized_exits, 0, "{done:?}");
@@ -14657,7 +14674,7 @@ ns_runtime::for_each_lowering! {
     /// reads and writes of `count` are its home's register, and its `^`
     /// its home's return -- no exit makes a block, and 100 passes allocate
     /// none of the 200 closures, over a run no collection interrupts.
-    /// Under the deopt stress mode the copy leaves inside the inlined
+    /// Under the stress mode `FORCE_DEOPTS` the copy leaves inside the inlined
     /// blocks, whose closures the exits make, retaining their home's
     /// registers, and the interpreter's answer stands either way.
     fn a_fallback_block_reaching_its_home_by_reference_is_eliminated(lowering) {
@@ -14685,23 +14702,23 @@ ns_runtime::for_each_lowering! {
             .live_objects
             .saturating_sub(objects);
         let done = since(interpreter.jit_statistics(), before);
-        if pinned && !the_stress_mode_is_on("DEOPT") {
+        if pinned && !the_stress_mode_is_on("FORCE_DEOPTS") {
             assert_eq!(done.materialized_blocks, 0, "{done:?}");
             assert_eq!(done.optimized_exits, 0, "{done:?}");
             assert_eq!(collected(&interpreter), collections, "no collection lowered the count");
             assert!(allocated < 100, "{allocated} objects for 200 closures");
         }
 
-        // Run first with nothing optimized, so that the copies the deopt
-        // stress mode compiles afterwards read full caches and eliminate
+        // Run first with nothing optimized, so that the copies the stress mode
+        // `FORCE_DEOPTS` compiles afterwards read full caches and eliminate
         // the blocks: a copy compiled from empty ones would be left at its
         // forced exits before its speculations ever trapped.
         let (mut deoptimized, class) =
             load_with(A_FALLBACK_BLOCK_WRITES_ITS_HOME_S_LOCAL, lowering);
-        deoptimized.set_jit_stress(true);
+        deoptimized.set_stress_compile_early(true);
         let subject = expect_ok(deoptimized.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
-        deoptimized.set_deopt_stress(true);
+        deoptimized.set_stress_force_deopts(true);
         let before = deoptimized.jit_statistics();
         for _ in 0..5 {
             assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
@@ -14767,8 +14784,8 @@ ns_runtime::for_each_lowering! {
     /// `weigh:` is never optimized on its own. Pinned under the optimized
     /// lowering alone, whose caches give the plan its receivers, and under
     /// no stress mode that changes which copy runs when
-    /// (`pins_the_tiers`): the optimize stress mode requests every body at
-    /// its first spend, and the others free or compile again what the
+    /// (`pins_the_tiers`): the stress mode `OPTIMIZE_EARLY` requests every body
+    /// at its first spend, and the others free or compile again what the
     /// walk chose.
     fn a_small_hot_callee_requests_its_caller_s_optimization(lowering) {
         let (mut interpreter, class, subject) = walking(A_SMALL_HOT_CALLEE, lowering);
@@ -16046,26 +16063,25 @@ ns_runtime::for_each_lowering! {
 
 ns_runtime::for_each_lowering! {
     /// A frame that left its optimized code at a poll goes back into it
-    /// after a compaction of the code zone moved the code: under the zone
-    /// stress mode, which compacts the zone at its safepoints and every
-    /// other time spares the bodies that have optimized code, sliding
-    /// them, every poll of `run:`'s loop is made to leave -- the mode holds
-    /// the safepoint request -- and the frame goes back in at the poll's
-    /// entry looked up afresh in the moved copy, answering the
-    /// interpreter's sum. Debug builds only, where the zone stress mode
-    /// exists.
+    /// after a compaction of the code zone moved the code: under the stress
+    /// mode `COMPACT_CODE`, which compacts the zone at its safepoints and every
+    /// other time spares the bodies that have optimized code, sliding them,
+    /// every poll of `run:`'s loop is made to leave -- the mode holds the
+    /// safepoint request -- and the frame goes back in at the poll's entry
+    /// looked up afresh in the moved copy, answering the interpreter's sum.
+    /// Debug builds only, where the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.back-into-optimized-code
     fn a_poll_re_enters_moved_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_every_safepoint_exits(true);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress_compact_code(true);
         let compactions = interpreter.stress_zone_compactions();
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 60), twice_the_sum_to(60));
         let done = since(interpreter.jit_statistics(), before);
         let compactions = interpreter.stress_zone_compactions() - compactions;
-        interpreter.set_stress_zone(false);
+        interpreter.set_stress_compact_code(false);
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 10100);
         if !pinned || a_stress_mode_is_on() {
             return;
@@ -16077,25 +16093,24 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the suspend stress mode, which suspends every activation of
-    /// the run into its frame at its safepoints, a frame that left its
-    /// optimized code at a poll cannot go back in, its stack rebuilt:
-    /// before the suspension the block the copy eliminated is made in the
-    /// frame it is live in, and every scope goes on from its frame in
-    /// baseline code or the interpreter, reading the block -- `nil`
-    /// otherwise, which `value:` would not understand -- and answering the
-    /// interpreter's sum. Debug builds only, where the suspend stress mode
-    /// exists.
+    /// Under the stress mode `SUSPEND_FRAMES`, which suspends every activation
+    /// of the run into its frame at its safepoints, a frame that left its
+    /// optimized code at a poll cannot go back in, its stack rebuilt: before
+    /// the suspension the block the copy eliminated is made in the frame it is
+    /// live in, and every scope goes on from its frame in baseline code or the
+    /// interpreter, reading the block -- `nil` otherwise, which `value:` would
+    /// not understand -- and answering the interpreter's sum. Debug builds
+    /// only, where the stress mode `SUSPEND_FRAMES` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.observers-after-exit
-    fn the_suspend_stress_mode_deoptimizes_at_a_poll(lowering) {
+    fn the_stress_mode_suspend_frames_deoptimizes_at_a_poll(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
-        interpreter.set_stress_suspend(true);
+        interpreter.set_stress_suspend_frames(true);
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 300), twice_the_sum_to(300));
         let done = since(interpreter.jit_statistics(), before);
         let suspensions = interpreter.stress_suspensions();
-        interpreter.set_stress_suspend(false);
+        interpreter.set_stress_suspend_frames(false);
         if !pinned || a_stress_mode_is_on() {
             return;
         }
@@ -16148,8 +16163,8 @@ ns_runtime::for_each_lowering! {
     /// slot `index` the loop stores, which crosses the back edge bound to
     /// a scratch register alone, whose frame word the collector's pre-pass
     /// drops, is read past the poll by no code but its own stores, and is
-    /// `nil` at the poll's entry -- and under the deopt stress mode its
-    /// forced exits at the polls go on in baseline code. Both answer the
+    /// `nil` at the poll's entry -- and under the stress mode `FORCE_DEOPTS`
+    /// its forced exits at the polls go on in baseline code. Both answer the
     /// interpreter's. Debug builds only, where a test sets the scavenge
     /// threshold.
     #[cfg(debug_assertions)]
@@ -16173,7 +16188,7 @@ ns_runtime::for_each_lowering! {
             39_999
         );
         let done = since(interpreter.jit_statistics(), before);
-        interpreter.set_deopt_stress(true);
+        interpreter.set_stress_force_deopts(true);
         for _ in 0..3 {
             assert_eq!(
                 send_integer(&mut interpreter, &subject, "run:", 2_000),
@@ -16309,7 +16324,7 @@ const CONSTANTS_AND_FUTURES: &str = indoc! {"
 fn constants_and_futures(lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(CONSTANTS_AND_FUTURES, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }
@@ -16451,7 +16466,7 @@ const SYMBOLS_AND_STRINGS: &str = indoc! {"
 fn run_compared(source: &str, lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress_compile_early(jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }

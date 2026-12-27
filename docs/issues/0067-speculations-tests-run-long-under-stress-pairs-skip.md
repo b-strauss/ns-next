@@ -12,13 +12,15 @@ related: [68]
 ### What to do
 
 - `a_caller_whose_callees_keep_requesting_optimization_is_not_abandoned` takes
-  about 95 to 150 s under INVALIDATE and the pairs of ZONE with OPTIMIZE or
-  DEOPT, and `counting_loop` 72 to 97 s under the ZONE pairs.
-- `a_hot_loop_requests_its_body_s_optimization` skips its pin under INVALIDATE
-  in both lowerings, where only the reference lowering re-requests.
+  about 95 to 150 s under DISCARD_OPTIMIZED and the pairs of COMPACT_CODE with
+  OPTIMIZE_EARLY or FORCE_DEOPTS, and `counting_loop` 72 to 97 s under the
+  COMPACT_CODE pairs.
+- `a_hot_loop_requests_its_body_s_optimization` skips its pin under
+  DISCARD_OPTIMIZED in both lowerings, where only the reference lowering
+  re-requests.
 - `a_compaction_remaps_the_dispatching_rows` cannot fail on its own, the check
-  being `verify_dispatching_rows` after every compaction under the zone stress
-  mode.
+  being `verify_dispatching_rows` after every compaction under the stress mode
+  `COMPACT_CODE`.
 
 ### Where
 

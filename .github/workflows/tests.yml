@@ -289,27 +289,27 @@ jobs:
       matrix:
         # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
         run:
-          - MOVES
-          - CACHES
-          - COLLECT
-          - SCAVENGE
-          - WIDE
-          - SUSPEND
-          - JIT
-          - EXIT
-          - ZONE
-          - OPTIMIZE
-          - DEOPT
-          - INVALIDATE
-          - PAUSE
-          - BREAKPOINTS
-          - STEP
-          - INSTALL
-          - SWITCH
-          - LEAVE
+          - MOVE_OBJECTS
+          - CLEAR_CACHES
+          - COLLECT_HEAP
+          - COLLECT_NURSERY
+          - WIDEN_INSTRUCTIONS
+          - SUSPEND_FRAMES
+          - COMPILE_EARLY
+          - EXIT_LOOPS
+          - COMPACT_CODE
+          - OPTIMIZE_EARLY
+          - FORCE_DEOPTS
+          - DISCARD_OPTIMIZED
+          - PAUSE_DEBUGGER
+          - PATCH_STATEMENTS
+          - STEP_DEBUGGER
+          - VERIFY_CACHES
+          - REENTER_LOOPS
+          - LEAVE_CALLERS
           - NO_JIT
     runs-on: ubuntu-latest
-    # About three times the longest run's measured length: COLLECT took
+    # About three times the longest run's measured length: COLLECT_HEAP took
     # 18 minutes (PR #25), and a slower runner took over 30.
     timeout-minutes: 55
     defaults:
@@ -334,7 +334,7 @@ jobs:
       matrix:
         # `xtask/src/main.rs`'s STRESS_PAIRS.
         pair:
-          - ZONE and INVALIDATE
+          - COMPACT_CODE and DISCARD_OPTIMIZED
     runs-on: ubuntu-latest
     # Estimated, not measured here: the goldens take 930 s of processor
     # time on the development machine (2026-12-27), so about ten minutes on

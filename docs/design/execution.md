@@ -842,14 +842,14 @@ which `run_from_host` debug-asserts; "No re-entry from Rust" below), so a
 suspended frame whose `sender` is nil returns to the host, and nothing lies
 below the run's floor that a sender walk would miss.
 
-**The suspend stress mode runs every program through it.** With
-`NS_NEXT_STRESS_SUSPEND` set to anything but empty or `0`, a debug build
-keeps the safepoint flag set, and at the safepoints its schedule picks --
-paced by the traced size as the collect stress mode is (`Pacing::STANDARD`,
+**The stress mode `SUSPEND_FRAMES` runs every program through it.** With
+`NS_NEXT_STRESS_SUSPEND_FRAMES` set to anything but empty or `0`, a debug build
+keeps the safepoint flag set, and at the safepoints its schedule picks -- paced
+by the traced size as the stress mode `COLLECT_HEAP` is (`Pacing::STANDARD`,
 `StressSchedule`, `interpreter/safepoint.rs`; [memory.md](memory.md), "The
-move stress mode") -- `Interpreter::safepoint` suspends every activation of
-the run, from the run's floor up, and resumes the top one at once, so that
-the loop always runs on a stack frame. It takes its turn after the other
+stress mode `MOVE_OBJECTS`") -- `Interpreter::safepoint` suspends every
+activation of the run, from the run's floor up, and resumes the top one at once,
+so that the loop always runs on a stack frame. It takes its turn after the other
 stress modes, which leave the stack as they find it. The safepoint answers
 whether it rebuilt the stack, and `vm::run` then reads its `FrameRegisters`
 again from the top frame; for that the stretch writes the running
@@ -999,17 +999,17 @@ occupancy reaches its limit, checked by an allocation that goes old and after
 every scavenge ([memory.md](memory.md), "Generations"); an attached
 debugger's agent sets it from its own thread, for a pause or a command it
 queued ([debugger.md](debugger.md), "The debugging API at the safepoint");
-and the debug-build stress modes that work at the safepoint -- the move,
-cache, collect, scavenge, suspend, zone and pause modes -- hold it set while
-they are on. The flag is a word of bits, one per kind of request, and the
-poll tests the whole word ("Polls and the depth check" below). The stretch
-also writes the running activation's `program_counter` into its stack frame
-as it leaves, so that a suspension at the safepoint finds it;
-`Interpreter::safepoint` answers a `SafepointOutcome`: `Rebuilt` when the
-suspend stress mode rebuilt the stack, and `run` then reads its
-`FrameRegisters` afresh from the top frame ("Suspending and resuming"
-above), and `Terminate` when the debugger terminated the run, which `run`
-ends through the unwinder from the top activation
+and the debug-build stress modes that work at the safepoint -- `MOVE_OBJECTS`,
+`CLEAR_CACHES`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES`,
+`COMPACT_CODE` and `PAUSE_DEBUGGER` -- hold it set while they are on. The flag
+is a word of bits, one per kind of request, and the poll tests the whole word
+("Polls and the depth check" below). The stretch also writes the running
+activation's `program_counter` into its stack frame as it leaves, so that a
+suspension at the safepoint finds it; `Interpreter::safepoint` answers a
+`SafepointOutcome`: `Rebuilt` when the stress mode `SUSPEND_FRAMES` rebuilt the
+stack, and `run` then reads its `FrameRegisters` afresh from the top frame
+("Suspending and resuming" above), and `Terminate` when the debugger terminated
+the run, which `run` ends through the unwinder from the top activation
 (`vm::terminate_at_safepoint`). That is sound
 because of what `run` carries across the safepoint
 (`r[vm.handle.nothing-carried-across-safepoint]`), which the compiler holds
@@ -1349,7 +1349,7 @@ lowering and 136 s under the reference lowering one after another (timed
 on 2026-10-01); run one by one in parallel, the whole
 `--profile benchmarks-verify` run takes about 47 s, the longest single run
 Havlak's under the reference lowering (2026-10-14). Under the stress modes
-the gate took 37 minutes with them (MOVES, 2026-10-01).
+the gate took 37 minutes with them (MOVE_OBJECTS, 2026-10-01).
 `.config/nextest.toml`'s default profile leaves them out, so neither the
 per-commit gate nor a stress run reaches them. They run on demand, when
 benchmarking, and on a pull request that changes the runtime, in the CI, in
@@ -3449,10 +3449,10 @@ includes it.
 
 The suite (`cargo test --workspace`, debug build, test binaries already built)
 takes 12.7 s, measured at 682 tests, against 12.5 s for 662 before the step. Under
-`NS_NEXT_STRESS_MOVES=1` it takes 190.2 s: almost half of that is
-`crates/ns-runtime/tests/trampoline.rs`'s depth-limit test, and most of the
-rest the CLI tests that spawn `ns-next` per fixture or golden
-([memory.md](memory.md), "The move stress mode").
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` it takes 190.2 s: almost half of that is
+`crates/ns-runtime/tests/trampoline.rs`'s depth-limit test, and most of the rest
+the CLI tests that spawn `ns-next` per fixture or golden
+([memory.md](memory.md), "The stress mode `MOVE_OBJECTS`").
 
 ### What 2c moved
 
@@ -3600,9 +3600,9 @@ overlapping its parent's — `bench_loop.ns` +0.1%, `bench_send.ns` −0.3%,
 as `#[inline(always)]` asks.
 
 The suite (`cargo test --workspace`, debug build, test binaries already
-built) takes 13.1 s at 691 tests, and 190.3 s under `NS_NEXT_STRESS_MOVES=1`,
-where 2b left 12.7 s and 190.2 s ([memory.md](memory.md), "The move stress
-mode").
+built) takes 13.1 s at 691 tests, and 190.3 s under
+`NS_NEXT_STRESS_MOVE_OBJECTS=1`, where 2b left 12.7 s and 190.2 s
+([memory.md](memory.md), "The stress mode `MOVE_OBJECTS`").
 
 ### What spec-conformant lookup moved
 
@@ -3812,7 +3812,8 @@ path, and their measurement closes the finding ("What the inline caches
 moved" below).
 
 The suite (`cargo test --workspace`, debug build, test binaries already
-built) takes 12.7 s at 710 tests, and 189.9 s under `NS_NEXT_STRESS_MOVES=1`.
+built) takes 12.7 s at 710 tests, and 189.9 s under
+`NS_NEXT_STRESS_MOVE_OBJECTS=1`.
 
 ### What primitives as method-table entries moved
 
@@ -4077,9 +4078,9 @@ hit reads a second, separately allocated vector where the 24-byte entry
 already holds the pointer. The side tables also grow with every genuine miss,
 not with distinct methods, so a megamorphic site cycling through more
 receiver shapes than the global cache holds grows them without bound until an
-invalidation — a regime none of the seven sources reaches, and one the cache
-stress mode cannot show, since it empties the tables at every safepoint. The user
-decided to keep the 24-byte entry.
+invalidation — a regime none of the seven sources reaches, and one the stress
+mode `CLEAR_CACHES` cannot show, since it empties the tables at every safepoint.
+The user decided to keep the 24-byte entry.
 
 **What the caches hold** (`--cache-statistics`, a release build of
 `706981a`). An entry is 24 bytes, a polymorphic block 96, a global-cache
@@ -4111,8 +4112,8 @@ allows, and a codegen-only change — the attribution binary — moved both by
 less than 1%, every group overlapping start's. That closes the finding.
 
 The suite (`cargo test --workspace`, debug build) passes under both stress
-modes: about 3 min 9 s under `NS_NEXT_STRESS_MOVES=1` and about 1 min 5 s
-under `NS_NEXT_STRESS_CACHES=1`, which invalidates at every safepoint but
+modes: about 3 min 9 s under `NS_NEXT_STRESS_MOVE_OBJECTS=1` and about 1 min 5 s
+under `NS_NEXT_STRESS_CLEAR_CACHES=1`, which invalidates at every safepoint but
 moves nothing.
 
 ### What the step before 3c moved
@@ -4628,7 +4629,7 @@ compacts by sliding each arena's live slots to the front, truncates and
 shrinks the arena with hysteresis, and rewrites every handle through a flat
 forwarding table; the canonical symbol table becomes weak; a trigger compares
 an arena's length against a limit in `push_object` and `reify` and requests a
-collection at the next safepoint; and `NS_NEXT_STRESS_COLLECT` collects at
+collection at the next safepoint; and `NS_NEXT_STRESS_COLLECT_HEAP` collects at
 every safepoint as a third gate. `bench --collector-statistics` reports the
 counts and pauses the way `--cache-statistics` reports the caches. This is
 what ends the arena's never-reclaim interim ([memory.md](memory.md), "The
@@ -7498,7 +7499,7 @@ the change runs, and a later growth of the collector's code can move those
 functions again
 ([issue 251](../issues/0251-send-and-return-functions-move-with-collector-code.md)).
 
-Under `NS_NEXT_STRESS_SCAVENGE`, which scavenges at nearly every
+Under `NS_NEXT_STRESS_COLLECT_NURSERY`, which scavenges at nearly every
 safepoint, the walk costs about what the scavenge's own trace of the
 stack does: an optimized build with debug assertions runs a 99,000-frame
 probe that allocates on the way down and up in 127 ms against
@@ -9136,7 +9137,7 @@ pooled by geometric mean, in milliseconds. Between the two trees lies
 road step 9's first stage ("The optimizing JIT"): the graph,
 linear scan, the emitters, the metadata, the budget baseline code
 spends, the synchronous compile installed at a safepoint, and the
-optimize and deopt stress modes.
+stress modes `OPTIMIZE_EARLY` and `FORCE_DEOPTS`.
 
 | Program | master (ms) | master's builds | `55b4124c` (ms) | builds | vs master | separated |
 |---|---|---|---|---|---|---|
@@ -9319,7 +9320,7 @@ iterations above (every process runs one more, discarded, run):
 | `bench_newarg` | 5 | 0.181 | 8 | 0 |
 | `bench_do` | 3 | 0.232 | 1 | 0 |
 
-No optimized exit is forced outside the deopt stress mode. The compile
+No optimized exit is forced outside the stress mode `FORCE_DEOPTS`. The compile
 time is small against every long program -- CD's 13.8 ms is the largest,
 0.1% -- and is what Json and RichardsTon80 pay at eight iterations.
 
@@ -12181,9 +12182,9 @@ brand"). The safepoint is tested where it always was -- every switch to
 another activation and every backward jump, the latter in the one
 `jump_to!` macro every jumping arm goes through -- as a compare of the
 heap's flag, and only when it is set does the stretch leave its entry. Under
-the move, cache, collection, scavenge and suspend stress modes it is set
-at every safepoint their schedule picks, so the
-suite still meets every handle held across one.
+the stress modes `MOVE_OBJECTS`, `CLEAR_CACHES`, `COLLECT_HEAP`,
+`COLLECT_NURSERY` and `SUSPEND_FRAMES` it is set at every safepoint their
+schedule picks, so the suite still meets every handle held across one.
 
 **No per-instruction answer.** A straight-line arm writes its register,
 advances the program counter and `continue`s. A jump sets the program
@@ -12242,7 +12243,7 @@ out-of-line arms among them. No `unsafe`.
 
 **What pins it.** The semantics are the suite's: every golden under both
 lowerings, the image round trips, the corpus, and the stress modes,
-of which the move and the collection modes catch a handle held across a
+of which `MOVE_OBJECTS` and `COLLECT_HEAP` catch a handle held across a
 safepoint because the stretch still leaves its entry there. `heap.rs`'s unit tests pin that a stale
 `RegisterBase` panics in a debug build and that one survives a deeper push.
 What it moved is measured in "What the loop over locals moved" above.
@@ -12551,8 +12552,8 @@ took -- the compiler's own order ([compiler.md](compiler.md), "Safepoints and
 call-site identity").
 
 **The wide forms run under a stress mode** (2026-10-02):
-`NS_NEXT_STRESS_WIDE=1`, debug builds only like the move, cache,
-collection and scavenge modes and read once per process
+`NS_NEXT_STRESS_WIDEN_INSTRUCTIONS=1`, debug builds only like `MOVE_OBJECTS`,
+`CLEAR_CACHES`, `COLLECT_HEAP` and `COLLECT_NURSERY` and read once per process
 (`interpreter/safepoint.rs`), makes `CodeBuilder::new` encode every
 instruction in a wide form, so that the whole golden suite runs through the
 `Wide` arm and the four wide send forms. It is one of the end-of-batch
@@ -13089,7 +13090,7 @@ poll of optimized code is deoptimized on demand in every JIT build: the
 exit writes the inlined scopes' headers, but a poll's exit defers the
 blocks the copy eliminated, and `jit::deoptimize_stopped_at_poll` makes
 them during the safepoint, for the debugger's stop and termination and
-the suspend stress mode, before anything reads or rebuilds the stack;
+the stress mode `SUSPEND_FRAMES`, before anything reads or rebuilds the stack;
 otherwise they are made after it, when the frame cannot go back in
 (`resumed_at_poll` calling `deoptimize_at_poll`) ([debugger.md](debugger.md),
 "The stop").
@@ -13635,7 +13636,7 @@ prologue, the loop's head at a back jump -- and the run loop, where
 every frame the exit left is an activation, walks up the stack for the
 frame to request (`jit::find_recompilee`, "Inlining", "The recompilee
 walk" below), records its request and requests a safepoint, the frame going
-on interpreted. Under the optimize stress mode, whose budgets are armed
+on interpreted. Under the stress mode `OPTIMIZE_EARLY`, whose budgets are armed
 at 0, the leaf records the spending frame's own request and the code
 goes on. Optimized code spends no budget. The spend is not fused with
 the back edge's poll, which would delay a safepoint by up to a budget
@@ -13997,104 +13998,95 @@ the exits (`JitSlot::decay_exits`); a version never decays. An exit of
 baseline code abandons the body as before, its optimized code with it,
 and raises no version.
 **An exit that says nothing of the code counts against neither
-budget**: the deopt stress mode's forced exits; the debugger's exits --
-one at a slot a breakpoint patched, and a non-local return the cut
-declined because a frame it would pop runs a method a method breakpoint
-names (`JitState::cut_declined_for_a_method_exit`) -- which say nothing
-of the code and, counted, would abandon a body stopped at often; and a push a callee's
-prologue refused at the depth limit word while a real safepoint request
-stands -- the request lowered the word to 0, and it is often the
-optimization request of a callee whose budget just ran out, so that,
-counted, it would abandon a hot caller of callees optimized one after
-another. The prologue's refusal names itself in the exit
-(`stubs::REFUSED_AT_THE_BOUND`) and `resumption_after_exit` reads
-whether a real request stands (`Heap::real_safepoint_requested`); the
-interpreter's push at the safepoint decides the depth limit, and a
-refusal at the word with no request standing is a real overflow and
-counts, as a stub's refusal and one past the stack's room do. Nor does
-a call the miss leaf refuses because its callee is counting its entries
--- never compiled, or freed by a compaction -- while the zone has room
-to compile it: the interpreter's push counts the callee's entry, and an
-entry to come compiles it, while counted, under the zone stress mode,
-whose compactions free every callee between two calls of its caller,
-every call of a loop spent the caller's budget and abandoned it. The
-miss leaf notes the refusal (`jit::note_call_refused`), which
-`resumption_after_exit` takes. A refusal for a callee whose compile the
-exhausted zone holds still counts, as one for a callee compiled here
-against another feedback base does: neither is compiled at the next
-entries, so a hot caller would exit at every call, and its abandonment
-stops that and gives the exhausted zone room back.
-The code zone frees optimized code whenever it frees its baseline body,
-and with it; a compaction moves each copy on its own and judges the pair
-by its more used copy, since the cells and the row raise the optimized
-code's usage (`jit/zone.rs`). A compaction that frees a live body clears
-its budget row (`Heap::forget_optimization_budget`), which its next
-compile arms afresh
-([issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md)).
-`--jit-statistics` prints the tier's counters: requests, bodies
-optimized and customized copies, the compile time, optimized exits, of
-them the deopt stress mode's forced exits and the traps, abandoned
-optimized bodies, copies made not entrant, keys refused for good,
-copies invalidated and, under `--jit-statistics` alone, which makes
-machine code count, the calls a dispatching entry entered a copy by.
+budget**: `FORCE_DEOPTS`'s forced exits; the debugger's exits -- one at a slot a
+breakpoint patched, and a non-local return the cut declined because a frame it
+would pop runs a method a method breakpoint names
+(`JitState::cut_declined_for_a_method_exit`) -- which say nothing of the code
+and, counted, would abandon a body stopped at often; and a push a callee's
+prologue refused at the depth limit word while a real safepoint request stands
+-- the request lowered the word to 0, and it is often the optimization request
+of a callee whose budget just ran out, so that, counted, it would abandon a hot
+caller of callees optimized one after another. The prologue's refusal names
+itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and `resumption_after_exit`
+reads whether a real request stands (`Heap::real_safepoint_requested`); the
+interpreter's push at the safepoint decides the depth limit, and a refusal at
+the word with no request standing is a real overflow and counts, as a stub's
+refusal and one past the stack's room do. Nor does a call the miss leaf refuses
+because its callee is counting its entries -- never compiled, or freed by a
+compaction -- while the zone has room to compile it: the interpreter's push
+counts the callee's entry, and an entry to come compiles it, while counted,
+under the stress mode `COMPACT_CODE`, whose compactions free every callee
+between two calls of its caller, every call of a loop spent the caller's budget
+and abandoned it. The miss leaf notes the refusal (`jit::note_call_refused`),
+which `resumption_after_exit` takes. A refusal for a callee whose compile the
+exhausted zone holds still counts, as one for a callee compiled here against
+another feedback base does: neither is compiled at the next entries, so a hot
+caller would exit at every call, and its abandonment stops that and gives the
+exhausted zone room back. The code zone frees optimized code whenever it frees
+its baseline body, and with it; a compaction moves each copy on its own and
+judges the pair by its more used copy, since the cells and the row raise the
+optimized code's usage (`jit/zone.rs`). A compaction that frees a live body
+clears its budget row (`Heap::forget_optimization_budget`), which its next
+compile arms afresh ([issue
+332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md)).
+`--jit-statistics` prints the tier's counters: requests, bodies optimized and
+customized copies, the compile time, optimized exits, of them `FORCE_DEOPTS`'s
+forced exits and the traps, abandoned optimized bodies, copies made not entrant,
+keys refused for good, copies invalidated and, under `--jit-statistics` alone,
+which makes machine code count, the calls a dispatching entry entered a copy by.
 
 ### Verification
 
 Two stress modes, debug builds only, run in the `stress` group over the
 suite and `run-corpus` ([README.md](README.md), "Gates").
-`NS_NEXT_STRESS_OPTIMIZE` compiles every body to baseline code at its
-first entry or interpreted backward jump and arms its budget at 0, so
-that its first spend requests its optimization, which the next
-safepoint compiles -- V8's `stress_maglev`. Under it the back-off after
-an abandonment or a trap is void: the budget times 4 to the version is
-still 0 (`optimization_budget_after`), while the versions still climb
-to the last. `NS_NEXT_STRESS_DEOPT`, which implies it,
-makes optimized code leave at an interrupt point after its write-back
-and before its template, exactly where the template's own exits leave
-(`MacroAssembler::count_down_to_deoptimize`): every point subtracts one
-from a machine word (`MachineWord::DeoptCountdown`), and the one that
-brings it to zero exits; each safepoint sets the countdown to one of
-the Fibonacci numbers up to 987 (`DEOPTIMIZATION_ROTATION`), small
-ones for every point of a short stretch and large ones for points deep
-in a long one, and a forced exit holds the safepoint that sets the next
--- V8's `deopt_every_n_times`, HotSpot's `DeoptimizeALot`. The number is
-drawn by a xorshift sequence from a fixed seed, set afresh whenever the
-mode is turned on (`DEOPTIMIZATION_SEED`), so that a run's forced exits
-reproduce and every number recurs; walked in a fixed order, the
-rotation's period locked in step with an activation spanning a multiple
-of its safepoints -- `sweep:` of
-`the_deopt_stress_forces_exits_deep_in_a_long_optimized_activation`
-spans 600 under the zone and optimize stress modes together -- which
-then began at the same countdown every time and was never forced where
-the others fell. A forced exit
-counts against no exit budget. Beside the other stress modes, a mode
-that holds the safepoint request -- the moves, caches, collect,
-scavenge, suspend and zone modes (`hold_safepoints_for_stress`) --
-makes an activation's optimized code leave at every back edge's poll,
-and the frame goes back in there, past the poll's test, unless the
-safepoint's own work forbids it -- the suspend mode's rebuild of the
-stack, a full collection of the collect mode that frees the copy -- or
-no room is left, where it goes on in
-baseline code (`poll_deoptimizations`), among the refusals of
-"Inlining", "Back into optimized code at a poll". A compaction of the
-zone mode keeps the copy, since every body an activation runs keeps
-its copies, and the frame goes back into it where it now lies. The zone stress mode's compactions alternate:
-every other one keeps every body that has optimized code and slides it
-with the rest, so that a callee's optimized code, installed while the
-callee still ran its baseline code, is moved, run where it now lies and
-then freed and compiled again. Every golden under
-`goldens/runtime/optimizer/` optimizes its hot body in a plain run --
-sends, a closure, a non-local return, an overflow, allocation, an
-exception through the frame, the depth limit, a mixin applied twice and
-a write in an exiting arm of a loop, the speculation's eight
-("Speculation", "Verification" below) and inlining's ("Inlining",
-"Verification" below) -- and a debug build also runs each
-as `golden::optimizer::<name>` under the optimize stress mode
-([README.md](README.md), "The goldens"). Beside the verifiers above,
-every pass has its own tests over hand-written bodies and over every
-body of `goldens/runtime/jit/` (`optimizing::corpus_of_bodies`), and
-`crates/ns-runtime/tests/jit.rs` pins the trigger, the install, the
-entries, abandonment and the zone's handling of optimized code.
+`NS_NEXT_STRESS_OPTIMIZE_EARLY` compiles every body to baseline code at its
+first entry or interpreted backward jump and arms its budget at 0, so that its
+first spend requests its optimization, which the next safepoint compiles -- V8's
+`stress_maglev`. Under it the back-off after an abandonment or a trap is void:
+the budget times 4 to the version is still 0 (`optimization_budget_after`),
+while the versions still climb to the last. `NS_NEXT_STRESS_FORCE_DEOPTS`, which
+implies it, makes optimized code leave at an interrupt point after its
+write-back and before its template, exactly where the template's own exits leave
+(`MacroAssembler::count_down_to_deoptimize`): every point subtracts one from a
+machine word (`MachineWord::DeoptCountdown`), and the one that brings it to zero
+exits; each safepoint sets the countdown to one of the Fibonacci numbers up to
+987 (`DEOPTIMIZATION_ROTATION`), small ones for every point of a short stretch
+and large ones for points deep in a long one, and a forced exit holds the
+safepoint that sets the next -- V8's `deopt_every_n_times`, HotSpot's
+`DeoptimizeALot`. The number is drawn by a xorshift sequence from a fixed seed,
+set afresh whenever the mode is turned on (`DEOPTIMIZATION_SEED`), so that a
+run's forced exits reproduce and every number recurs; walked in a fixed order,
+the rotation's period locked in step with an activation spanning a multiple of
+its safepoints -- `sweep:` of
+`force_deopts_forces_exits_deep_in_a_long_optimized_activation` spans 600 under
+the stress modes `COMPACT_CODE` and `OPTIMIZE_EARLY` together -- which then
+began at the same countdown every time and was never forced where the others
+fell. A forced exit counts against no exit budget. Beside the other stress
+modes, a mode that holds the safepoint request -- `MOVE_OBJECTS`,
+`CLEAR_CACHES`, `COLLECT_HEAP`, `COLLECT_NURSERY`, `SUSPEND_FRAMES` and
+`COMPACT_CODE` (`hold_safepoints_for_stress`) -- makes an activation's optimized
+code leave at every back edge's poll, and the frame goes back in there, past the
+poll's test, unless the safepoint's own work forbids it -- `SUSPEND_FRAMES`'s
+rebuild of the stack, a full collection of `COLLECT_HEAP` that frees the copy --
+or no room is left, where it goes on in baseline code (`poll_deoptimizations`),
+among the refusals of "Inlining", "Back into optimized code at a poll". A
+compaction of `COMPACT_CODE` keeps the copy, since every body an activation runs
+keeps its copies, and the frame goes back into it where it now lies.
+`COMPACT_CODE`'s compactions alternate: every other one keeps every body that
+has optimized code and slides it with the rest, so that a callee's optimized
+code, installed while the callee still ran its baseline code, is moved, run
+where it now lies and then freed and compiled again. Every golden under
+`goldens/runtime/optimizer/` optimizes its hot body in a plain run -- sends, a
+closure, a non-local return, an overflow, allocation, an exception through the
+frame, the depth limit, a mixin applied twice and a write in an exiting arm of a
+loop, the speculation's eight ("Speculation", "Verification" below) and
+inlining's ("Inlining", "Verification" below) -- and a debug build also runs
+each as `golden::optimizer::<name>` under the stress mode `OPTIMIZE_EARLY`
+([README.md](README.md), "The goldens"). Beside the verifiers above, every pass
+has its own tests over hand-written bodies and over every body of
+`goldens/runtime/jit/` (`optimizing::corpus_of_bodies`), and
+`crates/ns-runtime/tests/jit.rs` pins the trigger, the install, the entries,
+abandonment and the zone's handling of optimized code.
 
 ## Speculation
 
@@ -14478,8 +14470,8 @@ between runs, or as an interpreted module build or install resolves it again, an
 each first has the compiled frames below made the interpreter's
 (`held::settle`), so
 no compiled frame stands and every frame goes on in its baseline code. A
-collection that reclaims an application id, the retirement of a copy and the
-invalidate stress mode's round may find frames standing: they only unlink a copy
+collection that reclaims an application id, the retirement of a copy and
+`DISCARD_OPTIMIZED`'s round may find frames standing: they only unlink a copy
 one of them stands in, which is reclaimed once none does ("The code zone"), and
 the frame leaves it when its callee returns ("Code is left at the return"). No
 frame is converted while anything is freed, even one that stands for several
@@ -14491,15 +14483,15 @@ armed at the longest wait the freed copies' versions earned, so that the next
 copy waits for feedback gathered since. The caches go on being flushed whole
 ([dispatch.md](dispatch.md), "Invalidation"). Each copy an invalidation frees is
 traced in the category `deoptimize` with its cause -- an edit, a bulk forward, a
-reclaimed id, a breakpoint, a debugger attached or gone, or the invalidate
-stress mode's round ([developer-tool.md](developer-tool.md), "Stage 1:
+reclaimed id, a breakpoint, a debugger attached or gone, or
+`DISCARD_OPTIMIZED`'s round ([developer-tool.md](developer-tool.md), "Stage 1:
 tracing").
 
 ### Verification
 
-`NS_NEXT_STRESS_INVALIDATE`, a debug build's, implies the optimize
-stress mode and counts optimized code's interrupt points on the deopt
-stress mode's countdown: at the tenth since the last round
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED`, a debug build's, implies the stress mode
+`OPTIMIZE_EARLY` and counts optimized code's interrupt points on
+`FORCE_DEOPTS`'s countdown: at the tenth since the last round
 (`STRESS_INVALIDATION_POINTS`) it leaves for a safepoint, which frees
 the copies of every body (`invalidate_optimized_for_stress`) before it
 installs what was requested since, so that every freed copy has run a
@@ -14513,23 +14505,21 @@ eleven ([README.md](README.md), "Gates").
 
 The speculation's goldens under `goldens/runtime/optimizer/` each pin
 an outcome at a speculation's failure, under both lowerings and the
-optimize stress mode: types changing in a loop, an overflow and a
-non-Boolean after warm-up, a branch never run taken late, a mixin
-applied twice, a private method on two receivers, a `super` send, and
-an edit installed from a callee of an optimized frame below on the
-stack. `crates/ns-runtime/tests/jit.rs` pins the copies per key and
-per level, a block's one copy, the dispatching entry for a `super`, a
-private and an interpreted send, past the rows too, a compaction of
-the rows, a trap per speculation, the settling within the last version,
-the refusal for good and the other keys it leaves armed, a copy's
-first trap where another copy trapped no repeat, the invalidation by
-an edit, by a reclaimed id and under the stress mode, and a copy whose
-key lives keeping what it relied on across a full collection.
-A debug build checks after every compaction and slide that each
+stress mode `OPTIMIZE_EARLY`: types changing in a loop, an overflow and a
+non-Boolean after warm-up, a branch never run taken late, a mixin applied twice,
+a private method on two receivers, a `super` send, and an edit installed from a
+callee of an optimized frame below on the stack.
+`crates/ns-runtime/tests/jit.rs` pins the copies per key and per level, a
+block's one copy, the dispatching entry for a `super`, a private and an
+interpreted send, past the rows too, a compaction of the rows, a trap per
+speculation, the settling within the last version, the refusal for good and the
+other keys it leaves armed, a copy's first trap where another copy trapped no
+repeat, the invalidation by an edit, by a reclaimed id and under the stress
+mode, and a copy whose key lives keeping what it relied on across a full
+collection. A debug build checks after every compaction and slide that each
 body's dispatching words and block hold exactly its copies' rows
-(`verify_dispatching_rows`), which the zone stress mode's compactions
-run at every safepoint: `a_compaction_remaps_the_dispatching_rows`
-cannot fail on its own.
+(`verify_dispatching_rows`), which `COMPACT_CODE`'s compactions run at every
+safepoint: `a_compaction_remaps_the_dispatching_rows` cannot fail on its own.
 
 ## Inlining
 
@@ -15143,8 +15133,8 @@ the scopes are folded back into the physical frame
 enters the poll's entry as the copy now lies, past the poll's test, so that a
 request still standing costs a turn of the loop. Otherwise its blocks are made
 and every scope goes on in baseline code, as after any exit
-(`deoptimize_at_poll`); the suspend stress mode, the one rebuild of the stack,
-deoptimizes a stopped frame before it suspends
+(`deoptimize_at_poll`); the stress mode `SUSPEND_FRAMES`, the one rebuild of the
+stack, deoptimizes a stopped frame before it suspends
 (`jit::deoptimize_stopped_at_poll`), as the debugger's stop does before the
 agent reads the stack and its termination before the unwind pops the frame
 ([debugger.md](debugger.md), "The stop"), and a forced exit at a poll is
@@ -15237,9 +15227,9 @@ again for a try a wait later (`rearm_for_switch`), or sooner where a
 collection's exit arms it (below), traced as `osr-optimized-refused` with its
 reason and counted in the profile as `optimized-switch-refused`
 ([developer-tool.md](developer-tool.md), "The events and their lines", "The
-profile"). `NS_NEXT_STRESS_SWITCH` arms the row at 0 again after every run-out
-of a body with a copy, so that a frame tries the switch at every backward jump
-it takes in baseline code.
+profile"). `NS_NEXT_STRESS_REENTER_LOOPS` arms the row at 0 again after every
+run-out of a body with a copy, so that a frame tries the switch at every
+backward jump it takes in baseline code.
 
 **A safepoint's exit arms the row too** (`arm_for_switch_back`). Where the
 frames do not stand through what is asked for ("Frames stand through a
@@ -15506,7 +15496,7 @@ one, takes no such frame (`EntryFacts::refused`): the frame holds the
 closure, which the code would not read. The check (`switch_refusal`)
 refuses where a fact does not hold, by its kind
 (`OptimizedSwitchRefusal`), and checks the room the copy's frame needs
-as the poll's re-entry does. The switch stress mode enters every copy
+as the poll's re-entry does. The stress mode `REENTER_LOOPS` enters every copy
 wherever a frame can, so that every golden runs its copies from the
 middle of their loops.
 
@@ -15753,10 +15743,10 @@ place, so that a stress mode sees the trees a plain run does and a change
 to one body changes only the trees that hold it. The replay checks
 every scope's words at every interrupt point, the header bindings
 among them, and each poll's entry. Every stress mode runs every golden
-in the `stress` group; `NS_NEXT_STRESS_DEOPT` exits inside inlined
-scopes, `NS_NEXT_STRESS_INVALIDATE` frees copies with frames inlining
-below, `NS_NEXT_STRESS_ZONE` moves copies under frames that stand, and
-`NS_NEXT_STRESS_LEAVE` has the frames that stand leave at their returns.
+in the `stress` group; `NS_NEXT_STRESS_FORCE_DEOPTS` exits inside inlined
+scopes, `NS_NEXT_STRESS_DISCARD_OPTIMIZED` frees copies with frames inlining
+below, `NS_NEXT_STRESS_COMPACT_CODE` moves copies under frames that stand, and
+`NS_NEXT_STRESS_LEAVE_CALLERS` has the frames that stand leave at their returns.
 `--jit-statistics` prints the stage's counters: sites and scopes
 inlined, type-case arms, blocks eliminated and made, inlined frames
 written by exits, budget exits and recompilees above, and the polls'
@@ -16315,13 +16305,14 @@ compile on its own thread would check, comes with that thread
 
 ### Verification
 
-Built: `NS_NEXT_STRESS_OPTIMIZE` and `NS_NEXT_STRESS_DEOPT` ("The
-optimizing tier's foundation", "Verification"), `NS_NEXT_STRESS_INVALIDATE`
-("Speculation", "Verification") and `NS_NEXT_STRESS_LEAVE` ("Code is left at the
-return"), with the graph's and the allocation's verifiers, the replay of every
-inlined scope's words and of each poll's entry, and the optimizer's goldens
-("Inlining", "Verification"); a stress mode joins the gate table when it is
-built. The verification the later stages bring is in their issues.
+Built: `NS_NEXT_STRESS_OPTIMIZE_EARLY` and `NS_NEXT_STRESS_FORCE_DEOPTS` ("The
+optimizing tier's foundation", "Verification"),
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED` ("Speculation", "Verification") and
+`NS_NEXT_STRESS_LEAVE_CALLERS` ("Code is left at the return"), with the graph's
+and the allocation's verifiers, the replay of every inlined scope's words and of
+each poll's entry, and the optimizer's goldens ("Inlining", "Verification"); a
+stress mode joins the gate table when it is built. The verification the later
+stages bring is in their issues.
 
 Open: [issue 403](../issues/0403-no-stress-mode-switches-at-the-first-back-jump.md),
 no stress mode switches into optimized code at the first back jump.
@@ -16339,8 +16330,8 @@ fourth and the eleventh their form:
    tier's foundation" above): the graph, linear scan, the emitters, the
    metadata, the synchronous compile on a snapshot, the installation at
    a safepoint, the budget with the triggering body as recompilee, the
-   verifiers, `NS_NEXT_STRESS_OPTIMIZE` and `NS_NEXT_STRESS_DEOPT`. Its
-   code sends what baseline code sends, keeping values in registers
+   verifiers, `NS_NEXT_STRESS_OPTIMIZE_EARLY` and `NS_NEXT_STRESS_FORCE_DEOPTS`.
+   Its code sends what baseline code sends, keeping values in registers
    between interrupt points, the feedback read as layout only; it
    measured what register allocation alone moves ("What the optimizing
    tier's foundation moved", against "What a register cache would
@@ -16349,7 +16340,7 @@ fourth and the eleventh their form:
    method bodies, guards and traps at arithmetic, conditionals and sites
    never executed, the feedback's groundwork without counting, the rules
    against deoptimization loops with abandonment as a version, the
-   invalidation per application, `NS_NEXT_STRESS_INVALIDATE`; sends keep
+   invalidation per application, `NS_NEXT_STRESS_DISCARD_OPTIMIZED`; sends keep
    their cells. It measured what customization and traps move ("What
    speculation moved").
 3. **Inlining**, built ("Inlining" above): the snapshot tree and the
@@ -16371,7 +16362,7 @@ fourth and the eleventh their form:
 6. **On-stack replacement into optimized code**, built ("On-stack
    replacement into optimized code" above): the normal copy entered at
    a poll's entry by a frame that never left it, after the check of the
-   facts the compile derived, the switch stress mode, and the refusal
+   facts the compile derived, the stress mode `REENTER_LOOPS`, and the refusal
    traced and profiled.
 7. **Counting at polymorphic and megamorphic sites**
    ([issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md)).
@@ -16797,7 +16788,7 @@ such a register under the same note (`description::RetainedRegisters`).
 Built (`jit/leaving.rs`, `standing::leave`; `r[vm.machine.leaving-frames]`). A
 copy is given up under a frame that stands in it where a retirement for its
 traps, a collection that reclaims an id its key or its dependencies name, or
-the invalidate stress mode's round frees it (`InstalledBody::given_up`). Its
+`DISCARD_OPTIMIZED`'s round frees it (`InstalledBody::given_up`). Its
 code no longer says what the program does, so the frame runs no instruction of
 it again. An install, a bulk forward and a breakpoint free copies too, but only
 once every frame that stands was made the interpreter's. Code that is freed for other reasons -- a baseline body
@@ -16846,17 +16837,19 @@ return into Rust finds none, since each record's frame returns through the stub.
 The unwinder, an abandoned run and the host's end have the frames written before
 they pop them, and the record goes with that. A record holds no word of the program: what the frame keeps
 lies in the frame, where the description at the original address says, and the
-collections, the move stress mode and the bulk forward's exit find it there.
+collections, the stress mode `MOVE_OBJECTS` and the bulk forward's exit find it
+there.
 
 **No frame goes round.** A frame that left goes on in baseline code, whose next
 copy it enters by the switch at a loop's head, under the version and the waits
 every retirement raises ("Speculation").
 
-**The leave stress mode** (`NS_NEXT_STRESS_LEAVE`, `set_stress_leave`) implies
-the optimize stress mode and, at the safepoints its schedule picks, records
-every standing frame of optimized code but the innermost as though its copy had
-been given up, so that every program returns into the stub. Its schedule is
-paced by the traced size and the words of the stack that stands.
+**The stress mode `LEAVE_CALLERS`** (`NS_NEXT_STRESS_LEAVE_CALLERS`,
+`set_stress_leave_callers`) implies the stress mode `OPTIMIZE_EARLY` and, at the
+safepoints its schedule picks, records every standing frame of optimized code
+but the innermost as though its copy had been given up, so that every program
+returns into the stub. Its schedule is paced by the traced size and the words of
+the stack that stands.
 
 `JitStatistics` counts the copies freed under frames
 (`copies_freed_under_frames`), the compactions under frames
@@ -18056,7 +18049,7 @@ the baseline JIT's foundation moved" that of the first two.
     the decay no longer reaches, is not carried over. A compaction that
     slides a body's machine code keeps its count (`JitSlot::relocated`):
     the code is the same, only where it lies changed, so how often the
-    zone fills never resets the budget. The JIT stress mode
+    zone fills never resets the budget. The stress mode `COMPILE_EARLY`
     never abandons a body (`resumption_after_exit`), so it never revives
     one either.
 
@@ -18082,11 +18075,11 @@ the baseline JIT's foundation moved" that of the first two.
   so a debug build's dead-register read inside a leaf ends the process
   rather than failing one test.
 - **Three stress modes** run every golden through machine code: under
-  `NS_NEXT_STRESS_JIT` every body is compiled at its first entry and
+  `NS_NEXT_STRESS_COMPILE_EARLY` every body is compiled at its first entry and
   entered even when its machine code exits at once, under
-  `NS_NEXT_STRESS_EXIT` every poll takes its exit as if a safepoint were
-  requested, and under `NS_NEXT_STRESS_ZONE` the zone is compacted at the
-  safepoints a schedule picks, every body no activation runs freed
+  `NS_NEXT_STRESS_EXIT_LOOPS` every poll takes its exit as if a safepoint were
+  requested, and under `NS_NEXT_STRESS_COMPACT_CODE` the zone is compacted at
+  the safepoints a schedule picks, every body no activation runs freed
   ([README.md](README.md), "Gates"); two more run it through optimized
   code ("The optimizing tier's foundation", "Verification").
   `crates/ns-runtime/tests/jit.rs` pins the trigger, the zone's identity,
@@ -18689,8 +18682,8 @@ at compiled pushes and the miss leaf's stack use untested;
 three comments of the JIT's third stage say less or other than the code;
 [issue 43](../issues/0043-the-stress-verification-of-every-cell-makes-the.md),
 the stress verification of every cell makes the slowest golden 32%
-slower under the scavenge stress mode;
-[issue 44](../issues/0044-the-jits-third-stage-left-four-trivial-cleanups.md),
+slower under the stress mode `COLLECT_NURSERY`; [issue
+44](../issues/0044-the-jits-third-stage-left-four-trivial-cleanups.md),
 the JIT's third stage left four trivial cleanups;
 [issue 45](../issues/0045-the-jits-third-stage-left-four-smaller-costs.md),
 the JIT's third stage left four smaller costs;
@@ -19993,7 +19986,7 @@ that make everything that grows reclaimable (plan
   9. clear the request, and the exhaustion once enough is free; a debug
      build then checks every cell against its entry
      (`InlineCaches::verify_cells`) and every machine entry row against
-     the bodies' starts, so that the zone stress mode checks the
+     the bodies' starts, so that the stress mode `COMPACT_CODE` checks the
      remapping at every compaction it makes.
 
   A body is position-independent: stubs and leaves are reached through the
@@ -20023,17 +20016,15 @@ that make everything that grows reclaimable (plan
   the bytes the compactions moved (`JitStatistics::zone_compactions`,
   `freed_bodies`, `moved_bytes`), and `Interpreter::table_sizes` the
   bytes, bodies and return sites the zone holds.
-- **A stress mode** (`NS_NEXT_STRESS_ZONE`, debug builds) compacts at
+- **A stress mode** (`NS_NEXT_STRESS_COMPACT_CODE`, debug builds) compacts at
   the safepoints its schedule picks (`StressSchedule`, paced by
-  `Pacing::STANDARD` on what a compaction walks -- the cells, the
-  bodies and the stack -- rather than the traced size, no program
-  within its floor:
-  [memory.md](memory.md), "The move stress mode"), freeing every body
-  that is not active (`zone::Freeing::EveryInactiveBody`) -- every
-  other one keeping each
-  body that has optimized code, which it slides with the rest -- so
-  every golden runs with its bodies freed, compiled again and moved;
-  like the exit stress mode, it forces the JIT on.
+  `Pacing::STANDARD` on what a compaction walks -- the cells, the bodies and the
+  stack -- rather than the traced size, no program within its floor:
+  [memory.md](memory.md), "The stress mode `MOVE_OBJECTS`"), freeing every body
+  that is not active (`zone::Freeing::EveryInactiveBody`) -- every other one
+  keeping each body that has optimized code, which it slides with the rest -- so
+  every golden runs with its bodies freed, compiled again and moved; like the
+  stress mode `EXIT_LOOPS`, it forces the JIT on.
 
 Open: [issue 11](../issues/0011-the-code-zones-default-size-of-16-mib.md),
 the code zone's default size of 16 MiB is a first guess;

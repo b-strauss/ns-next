@@ -214,8 +214,8 @@ pub(crate) fn referrers(
     // frame's variable holds -- which keep a returned frame object they
     // reach among the referrers.
     let mut frames_held: Vec<Root> = Vec::new();
-    // A frame of the stack suspended into its frame object -- the suspend
-    // stress mode suspends them at a safepoint -- is a frame of the stack
+    // A frame of the stack suspended into its frame object -- the stress mode
+    // `SUSPEND_FRAMES` suspends them at a safepoint -- is a frame of the stack
     // all the same, read as the variables view reads it: whether the
     // stack was suspended is the implementation's, and the answer is the
     // same either way.

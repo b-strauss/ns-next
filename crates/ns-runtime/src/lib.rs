@@ -45,6 +45,7 @@ pub mod resolver;
 pub mod shipped_code;
 #[cfg(test)]
 mod spec_tables;
+mod stress;
 pub mod symbol;
 pub mod tool_names;
 pub(crate) mod trace;
@@ -128,6 +129,9 @@ pub use mixin::{DispatchId, DispatchIds, Mixin, MixinApplication};
 /// platform-dependent code without depending on the memory layer.
 pub use ns_memory::reach;
 pub use resolver::{resolve, resolve_for_editor, root_class_is_value};
+#[cfg(debug_assertions)]
+pub use stress::STRESS_MODES;
+pub use stress::unknown_stress_variable_refusal;
 pub use symbol::Symbol;
 pub use trace_events::{
     Printing, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter,

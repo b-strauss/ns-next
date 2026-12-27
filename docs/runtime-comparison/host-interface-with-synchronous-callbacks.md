@@ -127,7 +127,7 @@ As the first decisions of the feature's design:
 7. Tests: each failure mode of the triage as a golden with a test host
    -- an exception in a callback, a non-local return across one,
    nesting past the bound, a callback during a collection under the
-   collect and move stress modes.
+   stress modes `COLLECT_HEAP` and `MOVE_OBJECTS`.
 
 ## Open questions
 

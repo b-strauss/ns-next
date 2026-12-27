@@ -406,8 +406,7 @@ pub struct JitStatistics {
     pub cuts: u64,
     /// Compactions of the code zone (`jit::zone`): at a safepoint after a
     /// compile found no room, an exhausted zone held enough compiles, or a
-    /// full collection freed a quarter of the zone; or the zone stress
-    /// mode's.
+    /// full collection freed a quarter of the zone; or `COMPACT_CODE`'s.
     pub zone_compactions: u64,
     /// Bodies whose machine code was freed: dead or no longer named by
     /// their slots, at a full collection or a compaction; abandoned; or
@@ -508,9 +507,9 @@ pub struct JitStatistics {
     /// Frames returned to (`resumed`) of a body with optimized code, which
     /// go on in its baseline code: one of `resumed_entries`.
     pub optimized_bodies_resumed: u64,
-    /// Exits of optimized code the deopt stress mode forced at an
-    /// interrupt point, and the invalidate stress mode at the last point
-    /// of its countdown: of `optimized_exits`.
+    /// Exits of optimized code the stress mode `FORCE_DEOPTS` forced at an
+    /// interrupt point, and the stress mode `DISCARD_OPTIMIZED` at the last
+    /// point of its countdown: of `optimized_exits`.
     pub forced_exits: u64,
     /// The largest countdown a forced exit came at: how many interrupt
     /// points optimized code had passed since the safepoint that set it,
@@ -537,7 +536,7 @@ pub struct JitStatistics {
     /// (`forget_freed_copies`), every copy whose recorded dependencies an
     /// install or a reclaim changed (`CopyDependencies`), every
     /// copy at a bulk forward
-    /// (`invalidate_all_optimized`), and those the invalidate stress mode's
+    /// (`invalidate_all_optimized`), and those `DISCARD_OPTIMIZED`'s
     /// rounds free (`invalidate_optimized_for_stress`). Neither a trap nor
     /// an exit: no version is raised for them.
     pub invalidated_copies: u64,
@@ -2090,14 +2089,15 @@ pub(crate) struct JitState {
     counting: bool,
     statistics: JitStatistics,
     /// Whether a body exiting at once is installed all the same, so
-    /// that a test fills a zone, or compiles a body anew, and the JIT
-    /// stress mode runs the entry stub and the exit on every push, whatever
+    /// that a test fills a zone, or compiles a body anew, and the stress mode
+    /// `COMPILE_EARLY` runs the entry stub and the exit on every push, whatever
     /// the body's code.
     install_bodies_exiting_at_once: bool,
     /// Whether `MakeFuture` lowers to an exit in the bodies compiled from
     /// now on (`set_futures_exit`).
     futures_exit: bool,
-    /// The entry that compiles a body: its first under the JIT stress mode.
+    /// The entry that compiles a body: its first under the stress mode
+    /// `COMPILE_EARLY`.
     compile_at_entry: u32,
     /// The interpreted backward jump that compiles a body
     /// (`COMPILE_AT_BACK_JUMP`, but in a test that sets another).
@@ -2147,7 +2147,7 @@ pub(crate) struct JitState {
     #[cfg(ns_jit)]
     pub(crate) every_safepoint_exits: bool,
     /// Whether a test has every safepoint of the run loop free every
-    /// optimized copy before it collects, as the invalidate stress mode's
+    /// optimized copy before it collects, as `DISCARD_OPTIMIZED`'s
     /// rounds do.
     #[cfg(all(test, ns_jit))]
     pub(crate) copies_freed_at_safepoints: bool,
@@ -2349,35 +2349,36 @@ pub(crate) struct JitState {
     budget_words_to_point: Vec<u32>,
     /// The budget a body's row is armed with: `OPTIMIZATION_BUDGET`, but
     /// in a test that sets another (`set_optimization_budget`), and 0
-    /// under the optimize stress mode, whatever was set.
+    /// under the stress mode `OPTIMIZE_EARLY`, whatever was set.
     optimization_budget: i64,
     /// The budget set for a body's row, which `optimization_budget` arms
-    /// with but under the optimize stress mode.
+    /// with but under the stress mode `OPTIMIZE_EARLY`.
     budget_set: i64,
-    /// Whether the optimize stress mode is on (`NS_NEXT_STRESS_OPTIMIZE`,
-    /// `set_optimize_stress`): every body's budget armed at 0, so that
-    /// its first spend requests its optimization, and every body compiled
-    /// to baseline code at its first entry and its first interpreted
-    /// backward jump.
-    optimize_stress: bool,
-    /// Whether the deopt stress mode is on (`NS_NEXT_STRESS_DEOPT`,
-    /// `set_deopt_stress`), which implies the optimize stress mode:
-    /// optimized code compiled meanwhile counts its interrupt points down
-    /// to a forced exit (`MachineWord::DeoptCountdown`).
-    deopt_stress: bool,
-    /// Whether the invalidate stress mode is on (`NS_NEXT_STRESS_INVALIDATE`,
-    /// `set_invalidate_stress`), which implies the optimize stress mode:
-    /// once optimized code has passed `STRESS_INVALIDATION_POINTS`
-    /// interrupt points, it leaves for a safepoint, which frees every
-    /// body's copies but those of the bodies backing off
-    /// (`invalidate_optimized_for_stress`).
-    invalidate_stress: bool,
-    /// Whether the switch stress mode is on (`NS_NEXT_STRESS_SWITCH`,
-    /// `set_switch_stress`), which implies the optimize stress mode: the
-    /// budget of a body with a copy installed is kept armed at 0, so that
-    /// every frame of its baseline code leaves at its next backward jump
-    /// for a switch into the copy.
-    switch_stress: bool,
+    /// Whether the stress mode `OPTIMIZE_EARLY` is on
+    /// (`NS_NEXT_STRESS_OPTIMIZE_EARLY`, `set_stress_optimize_early`): every
+    /// body's budget armed at 0, so that its first spend requests its
+    /// optimization, and every body compiled to baseline code at its first
+    /// entry and its first interpreted backward jump.
+    stress_optimize_early: bool,
+    /// Whether the stress mode `FORCE_DEOPTS` is on
+    /// (`NS_NEXT_STRESS_FORCE_DEOPTS`, `set_stress_force_deopts`), which
+    /// implies the stress mode `OPTIMIZE_EARLY`: optimized code compiled
+    /// meanwhile counts its interrupt points down to a forced exit
+    /// (`MachineWord::DeoptCountdown`).
+    stress_force_deopts: bool,
+    /// Whether the stress mode `DISCARD_OPTIMIZED` is on
+    /// (`NS_NEXT_STRESS_DISCARD_OPTIMIZED`, `set_stress_discard_optimized`),
+    /// which implies the stress mode `OPTIMIZE_EARLY`: once optimized code has
+    /// passed `STRESS_INVALIDATION_POINTS` interrupt points, it leaves for a
+    /// safepoint, which frees every body's copies but those of the bodies
+    /// backing off (`invalidate_optimized_for_stress`).
+    stress_discard_optimized: bool,
+    /// Whether the stress mode `REENTER_LOOPS` is on
+    /// (`NS_NEXT_STRESS_REENTER_LOOPS`, `set_stress_reenter_loops`), which
+    /// implies the stress mode `OPTIMIZE_EARLY`: the budget of a body with a
+    /// copy installed is kept armed at 0, so that every frame of its baseline
+    /// code leaves at its next backward jump for a switch into the copy.
+    stress_reenter_loops: bool,
     /// Whether the budget leaf's last run-out asked for a switch into an
     /// optimized copy (`budget_spent`): read and cleared by the exit it
     /// takes (`resumption_after_exit`).
@@ -2396,7 +2397,7 @@ pub(crate) struct JitState {
     /// below which no switch looks for a copy: the frames there are a
     /// run's further out, which this run never returns into.
     run_floor: StackPosition,
-    /// Each body's back-off under the invalidate stress mode, by its
+    /// Each body's back-off under the stress mode `DISCARD_OPTIMIZED`, by its
     /// address, checked against the `Weak` it holds.
     #[cfg(ns_jit)]
     stress_back_offs: IdentityMap<usize, StressBackOff>,
@@ -2454,150 +2455,150 @@ pub(crate) struct JitState {
     optimized_copies: Option<crate::heap::optimized_copies::OptimizedCopies>,
 }
 
-/// Whether `NS_NEXT_STRESS_JIT` asks for the JIT stress mode: set, and
-/// neither empty nor `0`. Debug builds only, like the other stress modes;
-/// read once per process. It forces the JIT on where it is available,
-/// compiles every body at its first entry and installs a body whose
+/// Whether `NS_NEXT_STRESS_COMPILE_EARLY` asks for the stress mode
+/// `COMPILE_EARLY`: set, and neither empty nor `0`. Debug builds only, like the
+/// other stress modes; read once per process. It forces the JIT on where it is
+/// available, compiles every body at its first entry and installs a body whose
 /// machine code exits at once, so that every program runs
 /// the entry stub, the exit and the resumption on every push rather than
 /// the interpreter alone (`docs/design/README.md`, "Gates").
-fn stress_jit_from_env() -> bool {
+fn stress_compile_early_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_JIT")
+            std::env::var_os("NS_NEXT_STRESS_COMPILE_EARLY")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_EXIT` asks for the exit stress mode: set, and
-/// neither empty nor `0`. Debug builds only; read once per process. Every
-/// poll the machine code passes then takes its exit, as if a safepoint
+/// Whether `NS_NEXT_STRESS_EXIT_LOOPS` asks for the stress mode `EXIT_LOOPS`:
+/// set, and neither empty nor `0`. Debug builds only; read once per process.
+/// Every poll the machine code passes then takes its exit, as if a safepoint
 /// were requested: so far every backward jump machine code takes. It
 /// forces the JIT on where it is available.
-pub(crate) fn stress_exit_from_env() -> bool {
+pub(crate) fn stress_exit_loops_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_EXIT")
+            std::env::var_os("NS_NEXT_STRESS_EXIT_LOOPS")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_ZONE` asks for the zone stress mode: set, and
-/// neither empty nor `0`. Debug builds only; read once per process. The
-/// interpreter's safepoint then compacts the code zone at the safepoints
-/// its schedule picks, freeing every body no activation runs
-/// (`Interpreter::safepoint`); like the exit stress mode, it forces the
+/// Whether `NS_NEXT_STRESS_COMPACT_CODE` asks for the stress mode
+/// `COMPACT_CODE`: set, and neither empty nor `0`. Debug builds only; read once
+/// per process. The interpreter's safepoint then compacts the code zone at the
+/// safepoints its schedule picks, freeing every body no activation runs
+/// (`Interpreter::safepoint`); like the stress mode `EXIT_LOOPS`, it forces the
 /// JIT on where it is available.
-pub(crate) fn stress_zone_from_env() -> bool {
+pub(crate) fn stress_compact_code_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_ZONE")
+            std::env::var_os("NS_NEXT_STRESS_COMPACT_CODE")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_OPTIMIZE` asks for the optimize stress mode:
-/// set, and neither empty nor `0`, or the deopt, the invalidate, the switch
-/// or the leave stress mode, which imply it. Debug builds only; read once
-/// per process. Every body is then optimized as early as it can be: compiled to baseline code
-/// at its first entry or interpreted backward jump, its budget armed at 0,
-/// so that its first spend requests its optimization, which the next
-/// safepoint compiles -- V8's `stress_maglev` (`docs/design/execution.md`,
-/// "The optimizing tier's foundation", "Verification"). It forces the JIT
-/// on where it is available.
-pub(crate) fn stress_optimize_from_env() -> bool {
+/// Whether `NS_NEXT_STRESS_OPTIMIZE_EARLY` asks for the stress mode
+/// `OPTIMIZE_EARLY`: set, and neither empty nor `0`, or the stress mode
+/// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS` or `LEAVE_CALLERS`,
+/// which imply it. Debug builds only; read once per process. Every body is then
+/// optimized as early as it can be: compiled to baseline code at its first
+/// entry or interpreted backward jump, its budget armed at 0, so that its first
+/// spend requests its optimization, which the next safepoint compiles -- V8's
+/// `stress_maglev` (`docs/design/execution.md`, "The optimizing tier's
+/// foundation", "Verification"). It forces the JIT on where it is available.
+pub(crate) fn stress_optimize_early_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    stress_deopt_from_env()
-        || stress_invalidate_from_env()
-        || stress_switch_from_env()
-        || stress_leave_from_env()
+    stress_force_deopts_from_env()
+        || stress_discard_optimized_from_env()
+        || stress_reenter_loops_from_env()
+        || stress_leave_callers_from_env()
         || (cfg!(debug_assertions)
             && *REQUESTED.get_or_init(|| {
                 crate::reach::record(crate::reach::Reach::Runtime);
-                std::env::var_os("NS_NEXT_STRESS_OPTIMIZE")
+                std::env::var_os("NS_NEXT_STRESS_OPTIMIZE_EARLY")
                     .is_some_and(|value| !value.is_empty() && value != "0")
             }))
 }
 
-/// Whether `NS_NEXT_STRESS_LEAVE` asks for the leave stress mode: set, and
-/// neither empty nor `0`. Debug builds only; read once per process. It implies
-/// the optimize stress mode, and every frame of optimized code that stands
-/// through a safepoint its schedule picks leaves the code once its callee
-/// returns, as one whose copy was given up does (`leaving`;
-/// `docs/design/execution.md`, "Code is left at the return").
-pub(crate) fn stress_leave_from_env() -> bool {
+/// Whether `NS_NEXT_STRESS_LEAVE_CALLERS` asks for the stress mode
+/// `LEAVE_CALLERS`: set, and neither empty nor `0`. Debug builds only; read
+/// once per process. It implies the stress mode `OPTIMIZE_EARLY`, and every
+/// frame of optimized code that stands through a safepoint its schedule picks
+/// leaves the code once its callee returns, as one whose copy was given up does
+/// (`leaving`; `docs/design/execution.md`, "Code is left at the return").
+pub(crate) fn stress_leave_callers_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_LEAVE")
+            std::env::var_os("NS_NEXT_STRESS_LEAVE_CALLERS")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_SWITCH` asks for the switch stress mode: set,
-/// and neither empty nor `0`. Debug builds only; read once per process. It
-/// implies the optimize stress mode, and keeps the budget of every body
-/// with an optimized copy installed armed at 0, so that every backward
-/// jump its baseline code makes leaves it for the interpreter, whose next
-/// backward jump switches the frame into the copy wherever the copy's
-/// facts allow (`switch_into_optimized`; `docs/design/execution.md`,
+/// Whether `NS_NEXT_STRESS_REENTER_LOOPS` asks for the stress mode
+/// `REENTER_LOOPS`: set, and neither empty nor `0`. Debug builds only; read
+/// once per process. It implies the stress mode `OPTIMIZE_EARLY`, and keeps the
+/// budget of every body with an optimized copy installed armed at 0, so that
+/// every backward jump its baseline code makes leaves it for the interpreter,
+/// whose next backward jump switches the frame into the copy wherever the
+/// copy's facts allow (`switch_into_optimized`; `docs/design/execution.md`,
 /// "On-stack replacement into optimized code").
-pub(crate) fn stress_switch_from_env() -> bool {
+pub(crate) fn stress_reenter_loops_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_SWITCH")
+            std::env::var_os("NS_NEXT_STRESS_REENTER_LOOPS")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_DEOPT` asks for the deopt stress mode: set, and
-/// neither empty nor `0`. Debug builds only; read once per process. It
-/// implies the optimize stress mode, and optimized code leaves at every
-/// n-th interrupt point it passes, n drawn from
+/// Whether `NS_NEXT_STRESS_FORCE_DEOPTS` asks for the stress mode
+/// `FORCE_DEOPTS`: set, and neither empty nor `0`. Debug builds only; read once
+/// per process. It implies the stress mode `OPTIMIZE_EARLY`, and optimized code
+/// leaves at every n-th interrupt point it passes, n drawn from
 /// `DEOPTIMIZATION_ROTATION` afresh at every safepoint, so that every
 /// point is met -- V8's `deopt_every_n_times`, HotSpot's `DeoptimizeALot`
 /// (`docs/design/execution.md`, "The optimizing tier's foundation",
 /// "Verification").
-pub(crate) fn stress_deopt_from_env() -> bool {
+pub(crate) fn stress_force_deopts_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_DEOPT")
+            std::env::var_os("NS_NEXT_STRESS_FORCE_DEOPTS")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
-/// Whether `NS_NEXT_STRESS_INVALIDATE` asks for the invalidate stress
-/// mode: set, and neither empty nor `0`. Debug builds only; read once per
-/// process. It implies the optimize stress mode, and optimized code counts
-/// its interrupt points: at the `STRESS_INVALIDATION_POINTS`th since the
-/// last round it leaves for a safepoint, which frees the copies of every
-/// body but those backing off (`invalidate_optimized_for_stress`) before
+/// Whether `NS_NEXT_STRESS_DISCARD_OPTIMIZED` asks for the stress mode
+/// `DISCARD_OPTIMIZED`: set, and neither empty nor `0`. Debug builds only; read
+/// once per process. It implies the stress mode `OPTIMIZE_EARLY`, and optimized
+/// code counts its interrupt points: at the `STRESS_INVALIDATION_POINTS`th
+/// since the last round it leaves for a safepoint, which frees the copies of
+/// every body but those backing off (`invalidate_optimized_for_stress`) before
 /// it installs what was requested since, so that every copy freed has had
 /// a stretch to run, and its body is optimized afresh at its next run-out
 /// (`docs/design/execution.md`, "Speculation", "Verification").
-pub(crate) fn stress_invalidate_from_env() -> bool {
+pub(crate) fn stress_discard_optimized_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *REQUESTED.get_or_init(|| {
             crate::reach::record(crate::reach::Reach::Runtime);
-            std::env::var_os("NS_NEXT_STRESS_INVALIDATE")
+            std::env::var_os("NS_NEXT_STRESS_DISCARD_OPTIMIZED")
                 .is_some_and(|value| !value.is_empty() && value != "0")
         })
 }
 
 /// The interrupt points optimized code passes between two rounds of the
-/// invalidate stress mode (`JitState::arm_invalidation_count`): enough
+/// stress mode `DISCARD_OPTIMIZED` (`JitState::arm_invalidation_count`): enough
 /// that the copies installed since the last round run past their entry
 /// before they are freed, few enough that a program whose optimized code
 /// runs at all -- a golden's few sends -- meets a round, as a hundred did
@@ -2605,7 +2606,7 @@ pub(crate) fn stress_invalidate_from_env() -> bool {
 /// (`StressBackOff`).
 const STRESS_INVALIDATION_POINTS: u64 = 10;
 
-/// The most rounds of the invalidate stress mode one body sits out
+/// The most rounds of the stress mode `DISCARD_OPTIMIZED` one body sits out
 /// between two invalidations of its copies, as a power of two
 /// (`StressBackOff`): a body freed at a round sits out the next one, then
 /// two, then four, up to 2 to this power, as an abandoned body's revival
@@ -2616,7 +2617,7 @@ const STRESS_INVALIDATION_POINTS: u64 = 10;
 /// invalidated now and then in a long run.
 const MAXIMUM_STRESS_BACK_OFF_DOUBLINGS: u32 = 10;
 
-/// One body's back-off under the invalidate stress mode
+/// One body's back-off under the stress mode `DISCARD_OPTIMIZED`
 /// (`MAXIMUM_STRESS_BACK_OFF_DOUBLINGS`): how many times a round freed its
 /// copies, and how many rounds it has sat out since the last.
 #[cfg(ns_jit)]
@@ -2651,7 +2652,7 @@ impl StressBackOff {
     }
 }
 
-/// The countdowns the deopt stress mode's safepoints draw from
+/// The countdowns `FORCE_DEOPTS`'s safepoints draw from
 /// (`MachineWord::DeoptCountdown`), the Fibonacci numbers up to 987:
 /// small ones, so that the exit falls on every point of a short stretch
 /// of optimized code, and large ones, so that it falls deep in a long
@@ -2685,10 +2686,12 @@ impl JitState {
     /// `layout`, unless `NS_NEXT_NO_JIT=1` turns the JIT off.
     pub(crate) fn new_in(layout: &crate::heap::layout::Layout) -> JitState {
         crate::reach::record(crate::reach::Reach::Runtime);
-        let stress_jit = stress_jit_from_env();
-        let optimize_stress = stress_optimize_from_env();
-        let stress =
-            stress_jit || stress_exit_from_env() || stress_zone_from_env() || optimize_stress;
+        let stress_compile_early = stress_compile_early_from_env();
+        let stress_optimize_early = stress_optimize_early_from_env();
+        let stress = stress_compile_early
+            || stress_exit_loops_from_env()
+            || stress_compact_code_from_env()
+            || stress_optimize_early;
         let wanted = stress || std::env::var_os("NS_NEXT_NO_JIT").is_none_or(|value| value != "1");
         let (zone, unavailable) = if wanted {
             wanted_zone(layout, DEFAULT_ZONE_BYTES)
@@ -2707,14 +2710,14 @@ impl JitState {
             body_lookup: BodyLookup::default(),
             counting: false,
             statistics: JitStatistics::default(),
-            install_bodies_exiting_at_once: stress_jit,
+            install_bodies_exiting_at_once: stress_compile_early,
             futures_exit: false,
-            compile_at_entry: if stress_jit || optimize_stress {
+            compile_at_entry: if stress_compile_early || stress_optimize_early {
                 1
             } else {
                 COMPILE_AT_ENTRY
             },
-            compile_at_back_jump: if optimize_stress {
+            compile_at_back_jump: if stress_optimize_early {
                 1
             } else {
                 COMPILE_AT_BACK_JUMP
@@ -2797,16 +2800,16 @@ impl JitState {
             optimization_requests: Vec::new(),
             parked_for_recompilees: Vec::new(),
             budget_words_to_point: Vec::new(),
-            optimization_budget: if optimize_stress {
+            optimization_budget: if stress_optimize_early {
                 0
             } else {
                 OPTIMIZATION_BUDGET
             },
             budget_set: OPTIMIZATION_BUDGET,
-            optimize_stress,
-            deopt_stress: stress_deopt_from_env(),
-            invalidate_stress: stress_invalidate_from_env(),
-            switch_stress: stress_switch_from_env(),
+            stress_optimize_early,
+            stress_force_deopts: stress_force_deopts_from_env(),
+            stress_discard_optimized: stress_discard_optimized_from_env(),
+            stress_reenter_loops: stress_reenter_loops_from_env(),
             switch_exit: false,
             replaced_wait: None,
             switch_enabled: true,
@@ -3014,24 +3017,28 @@ impl JitState {
     }
 
     /// Sets the budget every body's row is armed with from now on
-    /// (`OPTIMIZATION_BUDGET` otherwise) -- but 0 while the optimize
-    /// stress mode is on -- and answers the budget armed.
+    /// (`OPTIMIZATION_BUDGET` otherwise) -- but 0 while the stress mode
+    /// `OPTIMIZE_EARLY` is on -- and answers the budget armed.
     pub(crate) fn set_optimization_budget(&mut self, budget: i64) -> i64 {
         self.budget_set = budget;
-        self.optimization_budget = if self.optimize_stress { 0 } else { budget };
+        self.optimization_budget = if self.stress_optimize_early {
+            0
+        } else {
+            budget
+        };
         self.optimization_budget
     }
 
-    /// Turns the optimize stress mode on or off for this state, as
-    /// `NS_NEXT_STRESS_OPTIMIZE` does at its creation, answering the
-    /// budget every row is armed with from now on; turning it off turns
-    /// the deopt and the invalidate stress modes off too, which imply it.
-    /// Set before the code it is meant for runs.
-    pub(crate) fn set_optimize_stress(&mut self, stress: bool) -> i64 {
-        self.optimize_stress = stress;
-        self.deopt_stress = self.deopt_stress && stress;
-        self.invalidate_stress = self.invalidate_stress && stress;
-        self.switch_stress = self.switch_stress && stress;
+    /// Turns the stress mode `OPTIMIZE_EARLY` on or off for this state, as
+    /// `NS_NEXT_STRESS_OPTIMIZE_EARLY` does at its creation, answering the
+    /// budget every row is armed with from now on; turning it off turns the
+    /// stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` off too, which imply
+    /// it. Set before the code it is meant for runs.
+    pub(crate) fn set_stress_optimize_early(&mut self, stress: bool) -> i64 {
+        self.stress_optimize_early = stress;
+        self.stress_force_deopts = self.stress_force_deopts && stress;
+        self.stress_discard_optimized = self.stress_discard_optimized && stress;
+        self.stress_reenter_loops = self.stress_reenter_loops && stress;
         self.compile_at_entry = if stress || self.install_bodies_exiting_at_once {
             1
         } else {
@@ -3041,51 +3048,51 @@ impl JitState {
         self.set_optimization_budget(self.budget_set)
     }
 
-    /// Turns the deopt stress mode on or off for this state, as
-    /// `NS_NEXT_STRESS_DEOPT` does at its creation: on, with the optimize
-    /// stress mode and the countdown drawn from its seed; off, the
-    /// optimize stress mode left as it is. Optimized code compiled before
-    /// keeps its points uncounted. Answers the budget every row is armed
+    /// Turns the stress mode `FORCE_DEOPTS` on or off for this state, as
+    /// `NS_NEXT_STRESS_FORCE_DEOPTS` does at its creation: on, with the stress
+    /// mode `OPTIMIZE_EARLY` and the countdown drawn from its seed; off, the
+    /// stress mode `OPTIMIZE_EARLY` left as it is. Optimized code compiled
+    /// before keeps its points uncounted. Answers the budget every row is armed
     /// with from now on.
-    pub(crate) fn set_deopt_stress(&mut self, stress: bool) -> i64 {
+    pub(crate) fn set_stress_force_deopts(&mut self, stress: bool) -> i64 {
         let budget = if stress {
-            self.set_optimize_stress(true)
+            self.set_stress_optimize_early(true)
         } else {
             self.optimization_budget
         };
-        self.deopt_stress = stress;
+        self.stress_force_deopts = stress;
         self.deoptimization_draw = DEOPTIMIZATION_SEED;
         self.rotate_deoptimization_countdown();
         self.arm_invalidation_count();
         budget
     }
 
-    /// Turns the invalidate stress mode on or off for this state, as
-    /// `NS_NEXT_STRESS_INVALIDATE` does at its creation: on, with the
-    /// optimize stress mode; off, the optimize stress mode left as it is.
-    /// Answers the budget every row is armed with from now on.
-    pub(crate) fn set_invalidate_stress(&mut self, stress: bool) -> i64 {
+    /// Turns the stress mode `DISCARD_OPTIMIZED` on or off for this state, as
+    /// `NS_NEXT_STRESS_DISCARD_OPTIMIZED` does at its creation: on, with the
+    /// stress mode `OPTIMIZE_EARLY`; off, the stress mode `OPTIMIZE_EARLY` left
+    /// as it is. Answers the budget every row is armed with from now on.
+    pub(crate) fn set_stress_discard_optimized(&mut self, stress: bool) -> i64 {
         let budget = if stress {
-            self.set_optimize_stress(true)
+            self.set_stress_optimize_early(true)
         } else {
             self.optimization_budget
         };
-        self.invalidate_stress = stress;
+        self.stress_discard_optimized = stress;
         self.arm_invalidation_count();
         budget
     }
 
-    /// Turns the switch stress mode on or off for this state, as
-    /// `NS_NEXT_STRESS_SWITCH` does at its creation: on, with the optimize
-    /// stress mode; off, the optimize stress mode left as it is. Answers
-    /// the budget every row is armed with from now on.
-    pub(crate) fn set_switch_stress(&mut self, stress: bool) -> i64 {
+    /// Turns the stress mode `REENTER_LOOPS` on or off for this state, as
+    /// `NS_NEXT_STRESS_REENTER_LOOPS` does at its creation: on, with the stress
+    /// mode `OPTIMIZE_EARLY`; off, the stress mode `OPTIMIZE_EARLY` left as it
+    /// is. Answers the budget every row is armed with from now on.
+    pub(crate) fn set_stress_reenter_loops(&mut self, stress: bool) -> i64 {
         let budget = if stress {
-            self.set_optimize_stress(true)
+            self.set_stress_optimize_early(true)
         } else {
             self.optimization_budget
         };
-        self.switch_stress = stress;
+        self.stress_reenter_loops = stress;
         budget
     }
 
@@ -3101,27 +3108,26 @@ impl JitState {
         std::mem::replace(&mut self.run_floor, floor)
     }
 
-    /// Whether the invalidate stress mode is on, under which optimized code
-    /// leaves for a round of invalidation at every
+    /// Whether the stress mode `DISCARD_OPTIMIZED` is on, under which optimized
+    /// code leaves for a round of invalidation at every
     /// `STRESS_INVALIDATION_POINTS`th interrupt point it passes.
-    pub(crate) fn invalidate_stress(&self) -> bool {
-        self.invalidate_stress
+    pub(crate) fn stress_discard_optimized(&self) -> bool {
+        self.stress_discard_optimized
     }
 
-    /// Whether the invalidate stress mode's safepoint runs a round now:
-    /// once the code compiled under the mode has spent the countdown the
-    /// last round armed (`arm_invalidation_count`), whose last point left
-    /// for this safepoint (`take_forced_exit`) -- or, under the deopt
-    /// stress mode too, which sets the countdown at every safepoint, once
-    /// it passed any point since the last. So every copy freed has had the
-    /// chance to run: a round at every safepoint a run-out requests would
-    /// free each copy before a frame entered it, and every body would ask
-    /// for its copy again at its next spend, compiling at every safepoint
-    /// for ever.
+    /// Whether `DISCARD_OPTIMIZED`'s safepoint runs a round now: once the code
+    /// compiled under the mode has spent the countdown the last round armed
+    /// (`arm_invalidation_count`), whose last point left for this safepoint
+    /// (`take_forced_exit`) -- or, under the stress mode `FORCE_DEOPTS` too,
+    /// which sets the countdown at every safepoint, once it passed any point
+    /// since the last. So every copy freed has had the chance to run: a round
+    /// at every safepoint a run-out requests would free each copy before a
+    /// frame entered it, and every body would ask for its copy again at its
+    /// next spend, compiling at every safepoint for ever.
     pub(crate) fn invalidation_due_for_stress(&self) -> bool {
         use crate::heap::machine_words::MachineWord;
         let countdown = self.machine_words.get(MachineWord::DeoptCountdown);
-        if self.deopt_stress {
+        if self.stress_force_deopts {
             return countdown != self.deoptimization_countdown;
         }
         // Spent: at zero, or past it -- `take_forced_exit` sets it to
@@ -3130,7 +3136,7 @@ impl JitState {
     }
 
     /// Whether the safepoint compiled frames stand through is to give copies
-    /// up of its own accord: the invalidate stress mode's round, and what a
+    /// up of its own accord: `DISCARD_OPTIMIZED`'s round, and what a
     /// test asked for.
     #[cfg(ns_jit)]
     pub(crate) fn gives_copies_up_at_this_safepoint(&self) -> bool {
@@ -3142,26 +3148,25 @@ impl JitState {
         if self.copies_freed_at_safepoints {
             return true;
         }
-        self.invalidate_stress && self.invalidation_due_for_stress()
+        self.stress_discard_optimized && self.invalidation_due_for_stress()
     }
 
-    /// Under the invalidate stress mode alone, arms the countdown at
-    /// `STRESS_INVALIDATION_POINTS`, so that the point that spends it
-    /// leaves for the next round (`take_forced_exit`): at the mode's start
-    /// and after each round. Under the deopt stress mode too, its
-    /// safepoints set the countdown themselves
-    /// (`rotate_deoptimization_countdown`), and every one that follows a
-    /// point passed runs a round.
+    /// Under the stress mode `DISCARD_OPTIMIZED` alone, arms the countdown at
+    /// `STRESS_INVALIDATION_POINTS`, so that the point that spends it leaves
+    /// for the next round (`take_forced_exit`): at the mode's start and after
+    /// each round. Under the stress mode `FORCE_DEOPTS` too, its safepoints set
+    /// the countdown themselves (`rotate_deoptimization_countdown`), and every
+    /// one that follows a point passed runs a round.
     pub(crate) fn arm_invalidation_count(&mut self) {
         use crate::heap::machine_words::MachineWord;
-        if self.invalidate_stress && !self.deopt_stress {
+        if self.stress_discard_optimized && !self.stress_force_deopts {
             self.deoptimization_countdown = STRESS_INVALIDATION_POINTS;
             self.machine_words
                 .set(MachineWord::DeoptCountdown, STRESS_INVALIDATION_POINTS);
         }
     }
 
-    /// Whether the invalidate stress mode's round frees `code`'s copies,
+    /// Whether `DISCARD_OPTIMIZED`'s round frees `code`'s copies,
     /// counting the round in its back-off (`StressBackOff`).
     #[cfg(ns_jit)]
     fn stress_round_frees(&mut self, code: &Rc<CompiledCode>) -> bool {
@@ -3195,16 +3200,16 @@ impl JitState {
         self.customized.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// Whether the optimize stress mode is on, under which a body's budget
-    /// is never raised for its feedback to settle: it runs out at once.
-    pub(crate) fn optimize_stress(&self) -> bool {
-        self.optimize_stress
+    /// Whether the stress mode `OPTIMIZE_EARLY` is on, under which a body's
+    /// budget is never raised for its feedback to settle: it runs out at once.
+    pub(crate) fn stress_optimize_early(&self) -> bool {
+        self.stress_optimize_early
     }
 
-    /// Starts the deopt and the invalidate stress modes' countdowns afresh,
-    /// as turning them on does, without changing whether they are on: at
-    /// the boot's end, so that a program's forced exits and rounds are
-    /// counted from its own first safepoint, whatever the boot passed
+    /// Starts `FORCE_DEOPTS`'s and `DISCARD_OPTIMIZED`'s countdowns afresh, as
+    /// turning them on does, without changing whether they are on: at the
+    /// boot's end, so that a program's forced exits and rounds are counted from
+    /// its own first safepoint, whatever the boot passed
     /// (`Interpreter::restart_stress_schedules`).
     #[cfg(debug_assertions)]
     pub(crate) fn restart_stress_countdowns(&mut self) {
@@ -3213,15 +3218,15 @@ impl JitState {
         self.arm_invalidation_count();
     }
 
-    /// Under the deopt stress mode, sets the countdown to the next value
-    /// drawn from `DEOPTIMIZATION_ROTATION` by a xorshift sequence from
+    /// Under the stress mode `FORCE_DEOPTS`, sets the countdown to the next
+    /// value drawn from `DEOPTIMIZATION_ROTATION` by a xorshift sequence from
     /// `DEOPTIMIZATION_SEED`, whose period of 2^64 - 1 draws every value
     /// again and again: what the run loop's safepoint does, so that of
     /// the points passed until the next safepoint the one the countdown
     /// names leaves. Nothing outside the mode.
     pub(crate) fn rotate_deoptimization_countdown(&mut self) {
         use crate::heap::machine_words::MachineWord;
-        if !self.deopt_stress {
+        if !self.stress_force_deopts {
             return;
         }
         let mut draw = self.deoptimization_draw;
@@ -3237,19 +3242,19 @@ impl JitState {
             .set(MachineWord::DeoptCountdown, countdown);
     }
 
-    /// Whether the exit just taken was the deopt or the invalidate stress
-    /// mode's own: the countdown at zero, which only the point that
-    /// brought it there, and exited at once, leaves it at, since the
-    /// safepoint sets it afresh to at least 1. The countdown is then spent
-    /// past zero, so that no later exit is taken for one, and the
-    /// safepoint request held, so that the stretch the exit goes on in
-    /// leaves for the safepoint that sets the next countdown -- under the
-    /// invalidate stress mode, the one that runs its round
+    /// Whether the exit just taken was `FORCE_DEOPTS`'s or
+    /// `DISCARD_OPTIMIZED`'s own: the countdown at zero, which only the point
+    /// that brought it there, and exited at once, leaves it at, since the
+    /// safepoint sets it afresh to at least 1. The countdown is then spent past
+    /// zero, so that no later exit is taken for one, and the safepoint request
+    /// held, so that the stretch the exit goes on in leaves for the safepoint
+    /// that sets the next countdown -- under the stress mode
+    /// `DISCARD_OPTIMIZED`, the one that runs its round
     /// (`invalidation_due_for_stress`).
     #[cfg(ns_jit)]
     fn take_forced_exit(&mut self, heap: &mut crate::heap::Heap) -> bool {
         use crate::heap::machine_words::MachineWord;
-        let counting = self.deopt_stress || self.invalidate_stress;
+        let counting = self.stress_force_deopts || self.stress_discard_optimized;
         if !counting || self.machine_words.get(MachineWord::DeoptCountdown) != 0 {
             return false;
         }
@@ -3264,14 +3269,14 @@ impl JitState {
         true
     }
 
-    /// Turns the JIT stress mode on or off for this state, as
-    /// `NS_NEXT_STRESS_JIT` does at its creation: every body compiled at
-    /// its first entry, and one whose machine code exits at once
+    /// Turns the stress mode `COMPILE_EARLY` on or off for this state, as
+    /// `NS_NEXT_STRESS_COMPILE_EARLY` does at its creation: every body compiled
+    /// at its first entry, and one whose machine code exits at once
     /// installed and entered all the same. Set before the code it is meant
     /// for runs.
     pub(crate) fn set_stress(&mut self, stress: bool) {
         self.install_bodies_exiting_at_once = stress;
-        self.compile_at_entry = if stress || self.optimize_stress {
+        self.compile_at_entry = if stress || self.stress_optimize_early {
             1
         } else {
             COMPILE_AT_ENTRY
@@ -4188,10 +4193,10 @@ impl JitState {
             budget_words_to_point: Vec::new(),
             optimization_budget: OPTIMIZATION_BUDGET,
             budget_set: OPTIMIZATION_BUDGET,
-            optimize_stress: false,
-            deopt_stress: false,
-            invalidate_stress: false,
-            switch_stress: false,
+            stress_optimize_early: false,
+            stress_force_deopts: false,
+            stress_discard_optimized: false,
+            stress_reenter_loops: false,
             switch_exit: false,
             replaced_wait: None,
             switch_enabled: true,
@@ -5644,8 +5649,9 @@ impl JitState {
     /// nmethod by `ZoneSweeper::nmethod_task`, `vm/runtime/sweeper.cpp:218`).
     /// A body that always exits is so compiled at most once per two of
     /// them; the pace is allocation's, and a run that allocates nothing
-    /// revives by entries instead. The JIT stress mode never abandons a body
-    /// (`resumption_after_exit`), so it never revives one either.
+    /// revives by entries instead. The stress mode `COMPILE_EARLY` never
+    /// abandons a body (`resumption_after_exit`), so it never revives one
+    /// either.
     pub(crate) fn decay_exits(&mut self) -> bool {
         for (index, body) in self.bodies.iter().enumerate() {
             // Only the body its slot names, so that each slot's count is
@@ -6875,9 +6881,9 @@ fn point_budget_word(
 /// install's: the wait goes on, and the arming is made again for the
 /// activation it was meant for.
 ///
-/// Under the optimize stress mode, whose budgets are armed at 0 so that
+/// Under the stress mode `OPTIMIZE_EARLY`, whose budgets are armed at 0 so that
 /// each body's first spend requests that body's optimization
-/// (`JitState::set_optimize_stress`), a run-out says nothing of how often
+/// (`JitState::set_stress_optimize_early`), a run-out says nothing of how often
 /// anything ran, so that no walk could find a better recompilee: the
 /// leaf requests the spending frame's own, as the walk answering it
 /// would, and the code goes on, its feedback filling as it would without
@@ -7008,10 +7014,12 @@ pub(crate) fn budget_spent(
             rearm_without_switch(mutator, &code);
             false
         }
-        // Under the switch stress mode the run-out leaves for the exit,
-        // which switches the frame where a caller's copy inlined its body
+        // Under the stress mode `REENTER_LOOPS` the run-out leaves for the
+        // exit, which switches the frame where a caller's copy inlined its body
         // and asks for the optimization otherwise.
-        Due::Optimize if mutator.jit.optimize_stress() && !mutator.jit.switch_stress => {
+        Due::Optimize
+            if mutator.jit.stress_optimize_early() && !mutator.jit.stress_reenter_loops =>
+        {
             let cause = RequestCause {
                 spent_by: &code,
                 walk_end: RecompileWalkEnd::NotWalked,
@@ -7277,11 +7285,11 @@ fn reified_beyond_its_copy<'gc>(
 /// a copy (`switch_into_optimized`): the plain wait, never a stress mode's
 /// 0, so that a frame a copy's facts refuse tries again a budget later, or
 /// sooner where a collection's exit arms it (`arm_for_switch_back`) -- but
-/// 0 under the switch stress mode, so that every backward jump of its
+/// 0 under the stress mode `REENTER_LOOPS`, so that every backward jump of its
 /// baseline code tries.
 #[cfg(ns_jit)]
 fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
-    let armed = if mutator.jit.switch_stress {
+    let armed = if mutator.jit.stress_reenter_loops {
         0
     } else {
         mutator.jit.budget_set
@@ -7294,7 +7302,7 @@ fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// body's entry, or with the switch off -- as before a copy could
 /// be switched into: the next run-out is another frame's, perhaps of
 /// another key, which has its own copy to ask for, so that under the
-/// optimize stress mode it is at once.
+/// stress mode `OPTIMIZE_EARLY` it is at once.
 #[cfg(ns_jit)]
 fn rearm_without_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     rearm_optimization_budget(mutator, code, 0);
@@ -7517,7 +7525,7 @@ fn request(mutator: &mut Mutator<'_>, request: OptimizationRequest, cause: Reque
 /// What led to an optimization request, for the trace: the body whose
 /// budget ran out, and why the walk up the stack from its frame stopped
 /// at the recompilee (`find_recompilee`), `NotWalked` for a request no
-/// walk decided -- the optimize stress mode's, a test's.
+/// walk decided -- `OPTIMIZE_EARLY`'s, a test's.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy)]
 struct RequestCause<'code> {
@@ -7815,10 +7823,10 @@ pub(crate) const LEAST_HOME_CALLS: i64 = 4;
 /// would read as calls. A body with a loop of its own runs out its own
 /// budget on its calls and back edges, and is optimized at its own
 /// run-out, inlining the block if its plan does; the rule holds under
-/// every budget. A budget of nothing, the optimize stress mode's, says
-/// nothing of calls: a home without a loop is taken as called often
-/// there, as before the rule, and one with a loop is refused, its own
-/// next spend running out its budget.
+/// every budget. A budget of nothing, `OPTIMIZE_EARLY`'s, says nothing of
+/// calls: a home without a loop is taken as called often there, as before the
+/// rule, and one with a loop is refused, its own next spend running out its
+/// budget.
 #[cfg(ns_jit)]
 fn called_repeatedly(heap: &Heap<'_>, code: &Rc<CompiledCode>) -> bool {
     let instructions = code.instructions();
@@ -8289,11 +8297,12 @@ fn optimize(
         ..settings
     };
     macro_assembler.set_annotating(settings.annotate);
-    // Under the invalidate stress mode the countdown's last point leaves
-    // for the safepoint that runs its round (`invalidation_due_for_stress`).
-    // The entry is a point of the countdown under both: a copy whose
-    // callees are all inlined has no other on a path without a loop.
-    let countdown = mutator.jit.deopt_stress || mutator.jit.invalidate_stress;
+    // Under the stress mode `DISCARD_OPTIMIZED` the countdown's last point
+    // leaves for the safepoint that runs its round
+    // (`invalidation_due_for_stress`). The entry is a point of the countdown
+    // under both: a copy whose callees are all inlined has no other on a path
+    // without a loop.
+    let countdown = mutator.jit.stress_force_deopts || mutator.jit.stress_discard_optimized;
     macro_assembler.set_deoptimize_by_countdown(countdown);
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
@@ -8759,8 +8768,9 @@ fn install_optimized(
         code: assembled,
         map: ProgramCounterMap::new(Vec::new(), returns),
         // Not asked of optimized code: its baseline code was installed,
-        // so it does not exit at once either (or the JIT stress mode
-        // installs every body), and it exits where the baseline does.
+        // so it does not exit at once either (or the stress mode
+        // `COMPILE_EARLY` installs every body), and it exits where the baseline
+        // does.
         exits_at_once: false,
         reifies,
         words,
@@ -8978,11 +8988,10 @@ pub(crate) fn frames_go_on(_mutator: &mut Mutator<'_>) -> Resumption {
 /// there, and no leaf reifies one -- the collector's pre-pass and trace
 /// read a `nil` as any other word, and what at a safepoint reads the
 /// stack or rebuilds it -- a debugger's stop, its termination, the
-/// suspend stress mode -- makes the blocks first, the frame going on in
-/// baseline code (`deoptimize_stopped_at_poll`).
-/// The copy is named by its body and key and by its installation, never
-/// by an address, so that a compaction that moved it, or a freeing that
-/// took it, meanwhile is found.
+/// stress mode `SUSPEND_FRAMES` -- makes the blocks first, the frame going on
+/// in baseline code (`deoptimize_stopped_at_poll`). The copy is named by its
+/// body and key and by its installation, never by an address, so that a
+/// compaction that moved it, or a freeing that took it, meanwhile is found.
 #[cfg_attr(
     not(ns_jit),
     expect(dead_code, reason = "no frame stops in optimized code without a JIT")
@@ -10964,11 +10973,10 @@ fn resumption_after_exit(
     // The frame of the copy the exit left, when the innermost frame is an
     // inlined scope of it.
     let physical = mutator.jit.exited_physical.take();
-    // The deopt stress mode's forced exits count against no budget, as
-    // the exit stress mode's forced polls do not: they say nothing of the
-    // code, and counted they would abandon every optimized body within a
-    // few dozen of its points, under a mode that optimizes it again at
-    // once.
+    // `FORCE_DEOPTS`'s forced exits count against no budget, as `EXIT_LOOPS`'s
+    // forced polls do not: they say nothing of the code, and counted they would
+    // abandon every optimized body within a few dozen of its points, under a
+    // mode that optimizes it again at once.
     let forced = optimized && mutator.jit.take_forced_exit(&mut mutator.heap);
     if optimized {
         mutator.jit.statistics.optimized_exits += 1;
@@ -11359,10 +11367,10 @@ fn declined_stub(
 /// What beside an exit itself decides whether it counts against an exit
 /// budget (`exit_counts`): whether the debugger made it -- at a slot a
 /// breakpoint patched, or a non-local return the cut declined for a
-/// method breakpoint's exit -- whether a real safepoint request stands, whether the deopt
-/// stress mode forced it, whether the miss leaf refused the call for a
-/// callee with no machine code yet, and whether the JIT stress mode
-/// installs every body whatever it exits at.
+/// method breakpoint's exit -- whether a real safepoint request stands, whether
+/// the stress mode `FORCE_DEOPTS` forced it, whether the miss leaf refused the
+/// call for a callee with no machine code yet, and whether the stress mode
+/// `COMPILE_EARLY` installs every body whatever it exits at.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, Default)]
 struct ExitCircumstances {
@@ -12015,7 +12023,7 @@ fn rearm_after_dropped_requests(
 /// Frees every optimized copy there is, customized or not: what a bulk
 /// forward (`elementsOf:forwardIdentityToElementsOf:ifFail:`) does, since
 /// a forwarded object may be the receiver a copy was verified for or
-/// reached through any of its slots; the invalidate stress mode's rounds
+/// reached through any of its slots; `DISCARD_OPTIMIZED`'s rounds
 /// free the same, but for the bodies backing off
 /// (`invalidate_optimized_for_stress`). Freed at once, as
 /// `invalidate_applications` frees: the forward is a mirror leaf run
@@ -12034,7 +12042,7 @@ pub(crate) fn invalidate_all_optimized(mutator: &mut Mutator<'_>, cause: Invalid
     mutator.reclaim_unlinked();
 }
 
-/// The invalidate stress mode's round (`NS_NEXT_STRESS_INVALIDATE`), at
+/// `DISCARD_OPTIMIZED`'s round (`NS_NEXT_STRESS_DISCARD_OPTIMIZED`), at
 /// the run loop's safepoint once optimized code has spent the countdown
 /// (`JitState::invalidation_due_for_stress`), before what was requested
 /// since the last one is installed: frees every body's copies as
@@ -12047,7 +12055,7 @@ pub(crate) fn invalidate_optimized_for_stress(mutator: &mut Mutator<'_>) {
     if mutator.jit.copies_freed_at_safepoints {
         invalidate_all_optimized(mutator, InvalidationCause::Stress);
     }
-    if !mutator.jit.invalidate_stress() || !mutator.jit.invalidation_due_for_stress() {
+    if !mutator.jit.stress_discard_optimized() || !mutator.jit.invalidation_due_for_stress() {
         return;
     }
     let mut entries = Vec::new();
@@ -12731,11 +12739,7 @@ mod tests {
         use super::optimization_budget_after;
         assert_eq!(optimization_budget_after(240_000, 0), 240_000);
         assert_eq!(optimization_budget_after(240_000, 2), 3_840_000);
-        assert_eq!(
-            optimization_budget_after(0, 4),
-            0,
-            "the optimize stress mode's"
-        );
+        assert_eq!(optimization_budget_after(0, 4), 0, "OPTIMIZE_EARLY's");
         assert_eq!(
             optimization_budget_after(i64::MAX / 2, 3),
             i64::MAX,
@@ -12942,20 +12946,21 @@ mod tests {
             ))
         }
 
-        /// An interpreter with the JIT on and the optimize stress mode off,
-        /// whatever the environment says, for the tests that pin the
+        /// An interpreter with the JIT on and the stress mode `OPTIMIZE_EARLY`
+        /// off, whatever the environment says, for the tests that pin the
         /// budget's own arithmetic and the second entry's compile, both of
         /// which the mode overrides by design: what the boot did under it
         /// -- its requests and their optimizations -- forgotten, so that
         /// the counts are the test's own.
         fn pinning_the_budget() -> Interpreter {
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint stress mode patched is neither optimized
-            // nor inlined, and its baseline code exits at every statement.
+            // A body the stress mode `PATCH_STATEMENTS` patched is neither
+            // optimized nor inlined, and its baseline code exits at every
+            // statement.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_patch_statements(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_optimize_stress(false);
+            interpreter.set_stress_optimize_early(false);
             interpreter.enter(|mutator| {
                 mutator.jit.optimization_requests.clear();
                 mutator.jit.statistics = super::super::JitStatistics::default();
@@ -13515,8 +13520,8 @@ mod tests {
         /// it, whatever the depth -- nor one refused for the inlined scopes
         /// of optimized code, nor a call refused for an uncompiled callee,
         /// nor a forced exit, nor an exit the debugger made, nor any
-        /// exit under the JIT stress mode; and never a poll, a trap or a
-        /// budget's run-out.
+        /// exit under the stress mode `COMPILE_EARLY`; and never a poll, a trap
+        /// or a budget's run-out.
         #[test]
         fn only_exits_that_say_something_of_the_code_count() {
             use crate::jit::stubs::MachineExit;
@@ -14492,15 +14497,15 @@ mod tests {
         /// the copies a run made before the test reads them.
         fn a_stress_mode_frees_copies() -> bool {
             [
-                "ZONE",
-                "COLLECT",
-                "SCAVENGE",
-                "MOVES",
-                "SUSPEND",
-                "EXIT",
-                "CACHES",
-                "INVALIDATE",
-                "LEAVE",
+                "COMPACT_CODE",
+                "COLLECT_HEAP",
+                "COLLECT_NURSERY",
+                "MOVE_OBJECTS",
+                "SUSPEND_FRAMES",
+                "EXIT_LOOPS",
+                "CLEAR_CACHES",
+                "DISCARD_OPTIMIZED",
+                "LEAVE_CALLERS",
             ]
             .iter()
             .any(|mode| {
@@ -14542,22 +14547,23 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint stress mode patched is neither optimized
-            // nor inlined, and its baseline code exits at every statement.
+            // A body the stress mode `PATCH_STATEMENTS` patched is neither
+            // optimized nor inlined, and its baseline code exits at every
+            // statement.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_breakpoints(false);
-            // The step stress mode is off for the same reason: a body a step's
-            // one-shot breakpoints patched loses its machine code and every
-            // copy that inlined it.
+            interpreter.set_stress_patch_statements(false);
+            // The stress mode `STEP_DEBUGGER` is off for the same reason: a
+            // body a step's one-shot breakpoints patched loses its machine code
+            // and every copy that inlined it.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_step_debugger(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            // The switch stress mode leaves the frames here for the exit's walk,
-            // which optimizes their callers in their stead: the copies this
-            // test reads are the optimize stress mode's own.
-            interpreter.set_switch_stress(false);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_optimize_early(true);
+            // The stress mode `REENTER_LOOPS` leaves the frames here for the
+            // exit's walk, which optimizes their callers in their stead: the
+            // copies this test reads are `OPTIMIZE_EARLY`'s own.
+            interpreter.set_stress_reenter_loops(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -14663,22 +14669,23 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint stress mode patched is neither optimized
-            // nor inlined, and its baseline code exits at every statement.
+            // A body the stress mode `PATCH_STATEMENTS` patched is neither
+            // optimized nor inlined, and its baseline code exits at every
+            // statement.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_breakpoints(false);
-            // The step stress mode is off for the same reason: a body a step's
-            // one-shot breakpoints patched loses its machine code and every
-            // copy that inlined it.
+            interpreter.set_stress_patch_statements(false);
+            // The stress mode `STEP_DEBUGGER` is off for the same reason: a
+            // body a step's one-shot breakpoints patched loses its machine code
+            // and every copy that inlined it.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_step_debugger(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            // The switch stress mode leaves the frames here for the exit's walk,
-            // which optimizes their callers in their stead: the copies this
-            // test reads are the optimize stress mode's own.
-            interpreter.set_switch_stress(false);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_optimize_early(true);
+            // The stress mode `REENTER_LOOPS` leaves the frames here for the
+            // exit's walk, which optimizes their callers in their stead: the
+            // copies this test reads are `OPTIMIZE_EARLY`'s own.
+            interpreter.set_stress_reenter_loops(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -14741,20 +14748,20 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint or the step stress mode patched is
-            // neither optimized nor inlined.
+            // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER`
+            // patched is neither optimized nor inlined.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_breakpoints(false);
-                interpreter.set_stress_step(false);
+                interpreter.set_stress_patch_statements(false);
+                interpreter.set_stress_step_debugger(false);
             }
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            // The switch stress mode leaves the frames here for the exit's walk,
-            // which optimizes their callers in their stead: the copies this
-            // test reads are the optimize stress mode's own.
-            interpreter.set_switch_stress(false);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_optimize_early(true);
+            // The stress mode `REENTER_LOOPS` leaves the frames here for the
+            // exit's walk, which optimizes their callers in their stead: the
+            // copies this test reads are `OPTIMIZE_EARLY`'s own.
+            interpreter.set_stress_reenter_loops(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -14885,17 +14892,18 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint stress mode patched is neither optimized
-            // nor inlined, and its baseline code exits at every statement.
+            // A body the stress mode `PATCH_STATEMENTS` patched is neither
+            // optimized nor inlined, and its baseline code exits at every
+            // statement.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_breakpoints(false);
+            interpreter.set_stress_patch_statements(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            // The switch stress mode leaves the frames here for the exit's walk,
-            // which optimizes their callers in their stead: the copies this
-            // test reads are the optimize stress mode's own.
-            interpreter.set_switch_stress(false);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_optimize_early(true);
+            // The stress mode `REENTER_LOOPS` leaves the frames here for the
+            // exit's walk, which optimizes their callers in their stead: the
+            // copies this test reads are `OPTIMIZE_EARLY`'s own.
+            interpreter.set_stress_reenter_loops(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -15209,7 +15217,7 @@ mod tests {
         /// bytes, the base address and the positions it was installed
         /// with. The run loop's safepoint flushes before it compacts, so
         /// only a body compiled in a leaf waits that long, and the test
-        /// makes the order itself, by the zone stress mode's compaction,
+        /// makes the order itself, by `COMPACT_CODE`'s compaction,
         /// which frees every body no activation runs and exists only with
         /// debug assertions.
         #[cfg(debug_assertions)]
@@ -15642,15 +15650,16 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
-            // A body the breakpoint stress mode patched is neither optimized
-            // nor inlined, and its baseline code exits at every statement.
+            // A body the stress mode `PATCH_STATEMENTS` patched is neither
+            // optimized nor inlined, and its baseline code exits at every
+            // statement.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_breakpoints(false);
-            // The step stress mode is off for the same reason: a body a step's
-            // one-shot breakpoints patched loses its machine code and every
-            // copy that inlined it.
+            interpreter.set_stress_patch_statements(false);
+            // The stress mode `STEP_DEBUGGER` is off for the same reason: a
+            // body a step's one-shot breakpoints patched loses its machine code
+            // and every copy that inlined it.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_step_debugger(false);
             let class = interpreter.load_module(&resolved);
             let subject = match interpreter.instantiate(&class, &[]) {
                 Ok(subject) => subject,
@@ -16008,20 +16017,20 @@ mod tests {
         /// themselves what is compiled, collected, freed or stopped, for a
         /// test that counts what its own program does.
         fn unstressed(interpreter: &mut Interpreter) {
-            interpreter.set_jit_stress(false);
-            interpreter.set_optimize_stress(false);
-            interpreter.set_deopt_stress(false);
-            interpreter.set_invalidate_stress(false);
+            interpreter.set_stress_compile_early(false);
+            interpreter.set_stress_optimize_early(false);
+            interpreter.set_stress_force_deopts(false);
+            interpreter.set_stress_discard_optimized(false);
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_caches(false);
-                interpreter.set_stress_zone(false);
-                interpreter.set_stress_scavenge(false);
-                interpreter.set_stress_collect(false);
-                interpreter.set_stress_moves(false);
-                interpreter.set_stress_suspend(false);
-                interpreter.set_stress_pause(false);
-                interpreter.set_stress_leave(false);
+                interpreter.set_stress_clear_caches(false);
+                interpreter.set_stress_compact_code(false);
+                interpreter.set_stress_collect_nursery(false);
+                interpreter.set_stress_collect_heap(false);
+                interpreter.set_stress_move_objects(false);
+                interpreter.set_stress_suspend_frames(false);
+                interpreter.set_stress_pause_debugger(false);
+                interpreter.set_stress_leave_callers(false);
             }
         }
 
@@ -16127,7 +16136,7 @@ mod tests {
                 unstressed(&mut interpreter);
                 interpreter.set_every_safepoint_exits(true);
                 interpreter.set_jit_enabled(true);
-                interpreter.set_optimize_stress(true);
+                interpreter.set_stress_optimize_early(true);
                 interpreter.set_scavenge_threshold(4 << 10);
                 for _ in 0..3 {
                     over_a_run(&mut interpreter, &subject);

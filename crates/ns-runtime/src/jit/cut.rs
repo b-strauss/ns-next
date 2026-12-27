@@ -243,8 +243,8 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
     }
     // A method a method breakpoint names reports its exit by an unwind,
     // which only the interpreter's unwinder makes. Its entry's patch makes
-    // its body exit at once, but the JIT stress mode installs such a body
-    // all the same, and an on-stack replacement at a loop's head runs it
+    // its body exit at once, but the stress mode `COMPILE_EARLY` installs such
+    // a body all the same, and an on-stack replacement at a loop's head runs it
     // as the stretch's entry frame, the home this walk would return from
     // when its own block returns non-locally.
     if mutator.breakpoints.reports_exits_of(&caller.code) {

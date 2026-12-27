@@ -390,7 +390,7 @@ fn role_of(snapshot: &Snapshot) -> BodyRole {
 }
 
 /// `tree` compiled with an exit counted down to at every interrupt point
-/// and at the entry, as the deopt stress mode compiles, so that every
+/// and at the entry, as the stress mode `FORCE_DEOPTS` compiles, so that every
 /// point has an exit; `None` where the compile is refused.
 fn compiled(tree: &SnapshotTree, abi: Abi, speculation: Speculation) -> Option<OptimizedBody> {
     let mut macro_assembler = MacroAssembler::new(abi);
@@ -749,14 +749,15 @@ fn an_installed_copy_carries_its_descriptions() {
     let resolved = crate::resolve(module, CALLS.into(), SourceOrigin::File("calls.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // A body the breakpoint or step stress mode patched is not optimized.
+    // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched is
+    // not optimized.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
     }
     interpreter.set_jit_enabled(true);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_optimize_early(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));
     for _ in 0..3 {

@@ -570,9 +570,9 @@ pub(crate) fn leave_given_up(mutator: &mut Mutator<'_>) {
 }
 
 /// Has every held frame in a copy given up leave it once its callee returns,
-/// or `all` of optimized code, as the leave stress mode asks. One walk over
-/// the frames of each stretch some of which are still to be told so, and a
-/// step for each body a held frame stands in.
+/// or `all` of optimized code, as the stress mode `LEAVE_CALLERS` asks. One
+/// walk over the frames of each stretch some of which are still to be told so,
+/// and a step for each body a held frame stands in.
 pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
     let standing_in = bodies(mutator);
     let mut untold = Vec::new();

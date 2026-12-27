@@ -235,14 +235,14 @@ fn ns_next_without_a_code_zone() -> Command {
     command
         .env("NS_NEXT_SIMULATE_UNSUPPORTED_ZONE", "1")
         .env_remove("NS_NEXT_NO_JIT")
-        .env_remove("NS_NEXT_STRESS_JIT")
-        .env_remove("NS_NEXT_STRESS_EXIT")
-        .env_remove("NS_NEXT_STRESS_ZONE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE")
-        .env_remove("NS_NEXT_STRESS_DEOPT")
-        .env_remove("NS_NEXT_STRESS_INVALIDATE")
-        .env_remove("NS_NEXT_STRESS_SWITCH")
-        .env_remove("NS_NEXT_STRESS_LEAVE");
+        .env_remove("NS_NEXT_STRESS_COMPILE_EARLY")
+        .env_remove("NS_NEXT_STRESS_EXIT_LOOPS")
+        .env_remove("NS_NEXT_STRESS_COMPACT_CODE")
+        .env_remove("NS_NEXT_STRESS_OPTIMIZE_EARLY")
+        .env_remove("NS_NEXT_STRESS_FORCE_DEOPTS")
+        .env_remove("NS_NEXT_STRESS_DISCARD_OPTIMIZED")
+        .env_remove("NS_NEXT_STRESS_REENTER_LOOPS")
+        .env_remove("NS_NEXT_STRESS_LEAVE_CALLERS");
     command
 }
 
@@ -491,28 +491,53 @@ fn plain_run(program: &std::path::Path) -> Command {
     let mut command = ns_next();
     command.arg("run").arg(program).env_remove("NS_NEXT_NO_JIT");
     for mode in [
-        "MOVES",
-        "COLLECT",
-        "SCAVENGE",
-        "SUSPEND",
-        "ZONE",
-        "JIT",
-        "EXIT",
-        "OPTIMIZE",
-        "DEOPT",
-        "CACHES",
-        "INVALIDATE",
-        "WIDE",
-        "PAUSE",
-        "BREAKPOINTS",
-        "STEP",
-        "INSTALL",
-        "SWITCH",
-        "LEAVE",
+        "MOVE_OBJECTS",
+        "COLLECT_HEAP",
+        "COLLECT_NURSERY",
+        "SUSPEND_FRAMES",
+        "COMPACT_CODE",
+        "COMPILE_EARLY",
+        "EXIT_LOOPS",
+        "OPTIMIZE_EARLY",
+        "FORCE_DEOPTS",
+        "CLEAR_CACHES",
+        "DISCARD_OPTIMIZED",
+        "WIDEN_INSTRUCTIONS",
+        "PAUSE_DEBUGGER",
+        "PATCH_STATEMENTS",
+        "STEP_DEBUGGER",
+        "VERIFY_CACHES",
+        "REENTER_LOOPS",
+        "LEAVE_CALLERS",
     ] {
         command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
     }
     command
+}
+
+/// A misspelt or renamed stress variable is refused rather than ignored,
+/// whatever its value, before the program runs: a run that switched on
+/// nothing would stay green and say it had tested a mode.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stress_variable_no_mode_has_is_refused() {
+    let directory = ScratchDirectory::new("an-unknown-stress-variable");
+    let program = directory.join("Demo.ns");
+    std::fs::write(&program, A_HOT_METHOD).unwrap();
+    for value in ["1", "0", ""] {
+        let output = plain_run(&program)
+            .env("NS_NEXT_STRESS_MOVES", value)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "`{value}`: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert_eq!(stderr.lines().count(), 1, "one message: {stderr}");
+        assert!(stderr.contains("NS_NEXT_STRESS_MOVES"), "{stderr}");
+        for mode in ns_runtime::STRESS_MODES {
+            assert!(stderr.contains(mode), "{mode} is named: {stderr}");
+        }
+    }
 }
 
 /// The `jit: ` line's counts before each of `labels`, of a run of
@@ -754,24 +779,24 @@ fn benchmark_collector_statistics_reports_to_stderr() {
         .arg("1")
         .arg("--collector-statistics")
         // The trigger under test is the plain run's; a stress mode collects or moves on its own schedule.
-        .env_remove("NS_NEXT_STRESS_MOVES")
-        .env_remove("NS_NEXT_STRESS_CACHES")
-        .env_remove("NS_NEXT_STRESS_COLLECT")
-        .env_remove("NS_NEXT_STRESS_SCAVENGE")
-        .env_remove("NS_NEXT_STRESS_WIDE")
-        .env_remove("NS_NEXT_STRESS_SUSPEND")
-        .env_remove("NS_NEXT_STRESS_JIT")
-        .env_remove("NS_NEXT_STRESS_EXIT")
-        .env_remove("NS_NEXT_STRESS_ZONE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE")
-        .env_remove("NS_NEXT_STRESS_DEOPT")
-        .env_remove("NS_NEXT_STRESS_INVALIDATE")
-        .env_remove("NS_NEXT_STRESS_PAUSE")
-        .env_remove("NS_NEXT_STRESS_BREAKPOINTS")
-        .env_remove("NS_NEXT_STRESS_STEP")
-        .env_remove("NS_NEXT_STRESS_INSTALL")
-        .env_remove("NS_NEXT_STRESS_SWITCH")
-        .env_remove("NS_NEXT_STRESS_LEAVE")
+        .env_remove("NS_NEXT_STRESS_MOVE_OBJECTS")
+        .env_remove("NS_NEXT_STRESS_CLEAR_CACHES")
+        .env_remove("NS_NEXT_STRESS_COLLECT_HEAP")
+        .env_remove("NS_NEXT_STRESS_COLLECT_NURSERY")
+        .env_remove("NS_NEXT_STRESS_WIDEN_INSTRUCTIONS")
+        .env_remove("NS_NEXT_STRESS_SUSPEND_FRAMES")
+        .env_remove("NS_NEXT_STRESS_COMPILE_EARLY")
+        .env_remove("NS_NEXT_STRESS_EXIT_LOOPS")
+        .env_remove("NS_NEXT_STRESS_COMPACT_CODE")
+        .env_remove("NS_NEXT_STRESS_OPTIMIZE_EARLY")
+        .env_remove("NS_NEXT_STRESS_FORCE_DEOPTS")
+        .env_remove("NS_NEXT_STRESS_DISCARD_OPTIMIZED")
+        .env_remove("NS_NEXT_STRESS_PAUSE_DEBUGGER")
+        .env_remove("NS_NEXT_STRESS_PATCH_STATEMENTS")
+        .env_remove("NS_NEXT_STRESS_STEP_DEBUGGER")
+        .env_remove("NS_NEXT_STRESS_VERIFY_CACHES")
+        .env_remove("NS_NEXT_STRESS_REENTER_LOOPS")
+        .env_remove("NS_NEXT_STRESS_LEAVE_CALLERS")
         // Interpreted, so that the block `bump:` makes is allocated: the
         // optimized copy `main:args:` switches into eliminates it.
         .env("NS_NEXT_NO_JIT", "1")

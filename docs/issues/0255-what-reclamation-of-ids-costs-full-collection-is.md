@@ -23,8 +23,9 @@ None of it was measured in a release build.
 
 ### Proposal or hypotheses
 
-A release measurement of a collection-heavy program (`NS_NEXT_STRESS_COLLECT` is
-a debug-only stress mode, not a measure) decides whether any of it shows.
+A release measurement of a collection-heavy program
+(`NS_NEXT_STRESS_COLLECT_HEAP` is a debug-only stress mode, not a measure)
+decides whether any of it shows.
 
 ### Where
 

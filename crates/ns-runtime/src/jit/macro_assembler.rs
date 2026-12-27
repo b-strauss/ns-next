@@ -1061,7 +1061,7 @@ pub(crate) struct MacroAssembler {
     program_counter: u32,
     cold_paths: Vec<ColdPath>,
     /// Whether a poll takes its exit unconditionally, as under
-    /// `NS_NEXT_STRESS_EXIT`: a safepoint is always requested.
+    /// `NS_NEXT_STRESS_EXIT_LOOPS`: a safepoint is always requested.
     exit_at_every_poll: bool,
     /// Whether optimized code gives no poll an entry, for a test
     /// (`set_refuse_poll_entries`).
@@ -1074,12 +1074,13 @@ pub(crate) struct MacroAssembler {
     unlisted_words: Option<UnlistedWords>,
     /// Whether optimized code counts its interrupt points down to a
     /// forced exit (`count_down_to_deoptimize`), as under
-    /// `NS_NEXT_STRESS_DEOPT` -- and under `NS_NEXT_STRESS_INVALIDATE`,
-    /// whose forced exit leaves for the safepoint that runs its round.
+    /// `NS_NEXT_STRESS_FORCE_DEOPTS` -- and under
+    /// `NS_NEXT_STRESS_DISCARD_OPTIMIZED`, whose forced exit leaves for the
+    /// safepoint that runs its round.
     deoptimize_by_countdown: bool,
     /// Whether optimized code's push entry is an interrupt point of the
     /// countdown too (`count_down_at_entry`), as under
-    /// `NS_NEXT_STRESS_DEOPT` and `NS_NEXT_STRESS_INVALIDATE`.
+    /// `NS_NEXT_STRESS_FORCE_DEOPTS` and `NS_NEXT_STRESS_DISCARD_OPTIMIZED`.
     count_down_at_entry: bool,
     /// Whether a back edge counts itself (`count_back_edge`).
     count_back_edges: bool,
@@ -1203,7 +1204,7 @@ impl MacroAssembler {
             #[cfg(debug_assertions)]
             program_counter: 0,
             cold_paths: Vec::new(),
-            exit_at_every_poll: super::stress_exit_from_env(),
+            exit_at_every_poll: super::stress_exit_loops_from_env(),
             #[cfg(test)]
             refuse_poll_entries: false,
             #[cfg(test)]
@@ -1597,7 +1598,7 @@ impl MacroAssembler {
     }
 
     /// Makes every poll emitted from now on exit at once (`true`) or only
-    /// on a requested safepoint, whatever `NS_NEXT_STRESS_EXIT` says.
+    /// on a requested safepoint, whatever `NS_NEXT_STRESS_EXIT_LOOPS` says.
     #[cfg(test)]
     pub(crate) fn set_exit_at_every_poll(&mut self, exit_at_every_poll: bool) {
         self.exit_at_every_poll = exit_at_every_poll;
@@ -1661,16 +1662,17 @@ impl MacroAssembler {
     }
 
     /// Makes every interrupt point of the optimized code emitted from now
-    /// on count down to a forced exit (`true`), as under the deopt stress
-    /// mode, or emits nothing for the count (`count_down_to_deoptimize`).
+    /// on count down to a forced exit (`true`), as under the stress mode
+    /// `FORCE_DEOPTS`, or emits nothing for the count
+    /// (`count_down_to_deoptimize`).
     pub(crate) fn set_deoptimize_by_countdown(&mut self, deoptimize_by_countdown: bool) {
         self.deoptimize_by_countdown = deoptimize_by_countdown;
     }
 
     /// Makes the entry of the optimized code emitted from now on an
-    /// interrupt point of the countdown (`true`), as under the deopt and
-    /// the invalidate stress modes, whose countdown would otherwise never
-    /// move in a copy without a send or a loop -- one whose every callee
+    /// interrupt point of the countdown (`true`), as under the stress modes
+    /// `FORCE_DEOPTS` and `DISCARD_OPTIMIZED`, whose countdown would otherwise
+    /// never move in a copy without a send or a loop -- one whose every callee
     /// is inlined -- or emits nothing there
     /// (`count_down_at_entry`). Effective only with the countdown on
     /// (`set_deoptimize_by_countdown`).
@@ -6161,8 +6163,8 @@ impl MacroAssembler {
     /// the idiom scratch register. The exit is out of line, so a poll that
     /// finds nothing costs two loads, a compare and a branch not taken.
     ///
-    /// Under the exit stress mode the exit is unconditional, so that every
-    /// poll's exit, and the interpreter's resumption after it, run under
+    /// Under the stress mode `EXIT_LOOPS` the exit is unconditional, so that
+    /// every poll's exit, and the interpreter's resumption after it, run under
     /// the whole suite without waiting for a safepoint to be requested.
     pub(crate) fn poll(&mut self, program_counter: u32) {
         if self.exit_at_every_poll {
@@ -6179,8 +6181,8 @@ impl MacroAssembler {
     }
 
     /// A poll whose exit is the caller's: jumps to `requested` when the
-    /// heap's safepoint request is set -- always under the exit stress
-    /// mode, as `poll` exits -- and falls through otherwise, so that
+    /// heap's safepoint request is set -- always under the stress mode
+    /// `EXIT_LOOPS`, as `poll` exits -- and falls through otherwise, so that
     /// optimized code writes back the values it holds on that way alone
     /// before its exit ("A poll writes nothing back", `execution.md`).
     /// Clobbers the flags and the idiom scratch register.
@@ -6192,8 +6194,8 @@ impl MacroAssembler {
         self.jump_if_safepoint_requested(requested);
     }
 
-    /// Under the deopt stress mode, an interrupt point's countdown: one
-    /// taken off `MachineWord::DeoptCountdown`, and the exit that
+    /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown:
+    /// one taken off `MachineWord::DeoptCountdown`, and the exit that
     /// re-executes the instruction at `program_counter`, out of line, when
     /// that brought it to zero, so that the frame -- written back, as at
     /// every interrupt point -- goes on interpreted there as at any of the
@@ -6212,19 +6214,20 @@ impl MacroAssembler {
         });
     }
 
-    /// Under the deopt and the invalidate stress modes, the countdown at
-    /// optimized code's entry, where the frame is the interpreter's word for word and
-    /// nothing is held in a register: its exit runs the body's first
-    /// instruction, at `program_counter`, in the interpreter. Emits nothing
-    /// outside the mode. Clobbers the flags and the idiom scratch register.
+    /// Under the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED`, the
+    /// countdown at optimized code's entry, where the frame is the
+    /// interpreter's word for word and nothing is held in a register: its exit
+    /// runs the body's first instruction, at `program_counter`, in the
+    /// interpreter. Emits nothing outside the mode. Clobbers the flags and the
+    /// idiom scratch register.
     pub(crate) fn count_down_at_entry(&mut self, program_counter: u32) {
         if self.count_down_at_entry {
             self.count_down_to_deoptimize(program_counter);
         }
     }
 
-    /// Under the deopt stress mode, an interrupt point's countdown whose
-    /// exit is the caller's: a jump to `exhausted` when the count reached
+    /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown
+    /// whose exit is the caller's: a jump to `exhausted` when the count reached
     /// zero, as `count_down_to_deoptimize` exits; nothing outside the
     /// mode. A back edge's poll goes to its own exit, the one way out of
     /// it. Clobbers the flags and the idiom scratch register.

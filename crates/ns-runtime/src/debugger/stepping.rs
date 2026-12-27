@@ -123,8 +123,8 @@ pub(crate) enum StepAction {
 }
 
 /// A frame the step names: a running activation, or one suspended into
-/// its frame object -- by the suspend stress mode, or a sender an image
-/// decoded -- by its key among the step's suspended frames, until it is
+/// its frame object -- by the stress mode `SUSPEND_FRAMES`, or a sender an
+/// image decoded -- by its key among the step's suspended frames, until it is
 /// resumed as an activation of its own (`resumed`); or a frame popped
 /// otherwise than by a return to its caller, which no running activation
 /// is (`popped`).
@@ -201,7 +201,7 @@ pub(crate) struct Stepping {
     /// The frame on top when the step's frame left and an error was about
     /// to be signalled (`frame_left` with no frame to go on in): the
     /// exception's machinery runs above it until the handler search
-    /// reports, which replaces the step. For the step stress mode's check.
+    /// reports, which replaces the step. For `STEP_DEBUGGER`'s check.
     #[cfg(debug_assertions)]
     waiting_on: Option<ActivationReference>,
     /// Whether the step stands for a pause a host run started with
@@ -1632,7 +1632,7 @@ pub(crate) fn method_left(mutator: &mut Mutator<'_>, ids: Vec<BreakpointId>, lea
 /// reached: the step could never stop. The same holds of the frame whose
 /// send a step out of a block leaves (`Stepping::after_send`), which
 /// stays on the stack until it fetches its one-shot after the send, or
-/// is renamed as it leaves otherwise. For the step stress mode's check as
+/// is renamed as it leaves otherwise. For `STEP_DEBUGGER`'s check as
 /// it ends a step itself.
 #[cfg(debug_assertions)]
 pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
@@ -1661,7 +1661,7 @@ pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
 /// the error was raised is still running, and is not the top, so frames
 /// of the search lie above it. A waiting step whose frame went back to
 /// the top, or away, without a report replacing the step is one whose
-/// report never came. For the step stress mode's check as it ends a step
+/// report never came. For `STEP_DEBUGGER`'s check as it ends a step
 /// itself.
 #[cfg(debug_assertions)]
 pub(crate) fn still_waiting_for_a_handler(mutator: &Mutator<'_>) -> bool {
@@ -2342,7 +2342,7 @@ pub(crate) struct RecordedCall {
     pub(crate) origin: Option<BodyOrigin>,
 }
 
-/// The suspend stress mode is about to suspend every activation of the
+/// The stress mode `SUSPEND_FRAMES` is about to suspend every activation of the
 /// run at `floor` or above into its frame: each the step names is held as
 /// that frame from here on, which suspending it makes anyway, so that the
 /// step follows it to the activation it is resumed as (`resumed`).

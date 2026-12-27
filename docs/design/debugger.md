@@ -9,207 +9,184 @@
 > and live registers, and the fields and elements of the values those
 > answer, then continues or terminates the run; the request word the poll
 > reads is a set of bits in atomic machine words, which the agent arms
-> from its own thread; and the pause stress mode stops every program at
-> the safepoints its schedule picks and reads its whole stack. Stage 2 is
-> built too -- the metadata ("Compiling the metadata again"): both
-> lowerers collect a body's statement starts, its sends with their
-> receiver and selector spans and its named variables when the debugger
-> compiles the body's declaration again from its module's current text,
-> kept per body only when the body compiled again is alike; a stopped
-> frame shows its name, the statement and the send it stands at, and its
-> named variables over its whole lexical chain, and the oracle holds every
-> body of every golden and of the shipped modules to compiling again
-> alike. Stage 3 is built as well -- breakpoints and stepping: a line
-> breakpoint, set by its module and an offset into its text, pending until
-> its module is built and set again on the bodies an install replaces,
-> patches its statement's slots in place and stops the interpreter there
-> ("Stopping at and going past a breakpoint", "A breakpoint names a source
-> position"); a patch frees the body's machine code and every optimized
-> copy that inlined it, the baseline lowers a patched slot as an exit and
-> the optimizing tier leaves a patched body alone, and a method's fast
-> path is off while a breakpoint stands in its body ("Where the original
-> lives", "A breakpoint in a method with a fast path"); step over, step
-> into and step out stop at the stepping frame's next statement start, in
-> a frame it pushes and at its caller's return point, by one-shot
-> breakpoints for the stepping frame and a request bit a step into holds
-> until the next push, and report the value of the last call ("Step over
-> in recursion and blocks", "Step into's held request", "The return value
-> of the last call"); a step out taken in a block a send took, inlined or
-> not, leaves that whole send (decision 17); a step whose frame an unwind
-> pops, or whose frame returns otherwise than to its caller's send, goes
-> on as a step into from the frame the program goes on in, the next host
-> run's first statement when the frame returns to the host (decision 17);
-> a step into an instantiation stops in the factory's frame, at the
-> class header's factory pattern, a step over or into there goes on to
-> the first statement of the initializer it pushes, a step into a
-> superclass clause or a `<:` clause's message stops at the entry of the
-> initializer it enters, at that class's header, `Object`'s never, every
-> initializer's statements are stepped in the order they run, and a step
-> on its way out passes over the factory to its caller (decision 12); and
-> no step lands in a frame the step filters filter, by default the shipped
-> modules' -- a stop it would make there goes on as a step into from the
-> first unfiltered frame below, and a step into's request outlasts the
-> pushes of filtered bodies (decision 16); run to
-> cursor stops at a position resolved as a line breakpoint is, in any
-> activation, once (decision 3); and a method breakpoint stops at its
-> method's entry and before each of its returns, and reports an exit an
-> unwind makes where the program goes on ("Method breakpoints"); and
-> exception breakpoints stop an uncaught exception before its
-> `defaultAction` runs, a caught one before its handler runs, each
-> filtered by class, and an uncaught `halt`, which goes on resumed with
-> nil, the stack trace marking the frames above the first one below the
-> exception's machinery hidden, and the handler search reports the handler
-> it found to a step in progress ("Exceptions"); and the breakpoint stress
-> mode patches every statement start of every body it finds running at a
-> safepoint with a breakpoint that never stops ("The breakpoint stress
-> mode"); and the step stress mode stops every program at the safepoints
-> its schedule picks and takes a burst of steps from there, reading the
-> stack at every stop ("The step stress mode"). Stage 4 is built too --
-> the debugger in the IDE: `ns-next run` and `load` take `--debug`, which
-> listens on 127.0.0.1 behind a token, and `--debug-connect`, which
-> connects to a client that listens, and the DAP agent in `ns-cli` speaks
-> the session over the remote's two halves -- line breakpoints with block
-> variants and hit conditions, which the VM counts, function and exception
-> breakpoints, steps by line or statement, run to cursor, pause, terminate
-> and disconnect, and a stop's stack, variables and sources, a module's
-> text asked of the VM by revision ("Launching, the start and the end",
-> "Hit counts and temporary breakpoints"); the language server answers a
-> module's breakable lines before any session runs, from
-> `Interpreter::breakable_statements` ("A breakpoint names a source
-> position"); and the plugin debugs a Newspeak run configuration in
-> IntelliJ's debugger over a DAP client of its own, with line, method and
-> exception breakpoints ("The JetBrains plugin"). An attached debugger
-> with its defaults costs a running program nothing measurable ("What
-> stage 4 moved"). The VM evaluates an expression in a stopped frame,
-> with a depth reserve of its own, and a pause aborts it
-> ("Evaluation"), evaluates the editor's hover checked, refusing it
-> where it would change anything the program can see ("Evaluation",
-> "Checked"), and sets a stopped frame's variable, refusing one a
-> block may already hold a copy of ("Writing a frame", "Assigning a
-> captured variable"), and decides a breakpoint's condition and a
-> logpoint's message, each an evaluation in the frame that reached it
-> ("Hit counts and temporary breakpoints"), and restarts a stopped frame
-> or forces it to return, through the one unwinder ("Restart frame and
-> force return"); the DAP agent evaluates, sets variables, marks
-> objects, passes conditions and logpoints on, smart-steps into a chosen
-> target, restarts frames, forces returns, answers the memory view and
-> marks the shipped frames for folding ("Launching, the start and the
-> end"); `ns-next mcp`, a Model Context Protocol server, lets an
-> agent such as Claude debug a program through its tools, each stop
-> answered as a summary in text, several numbered sessions served at
-> once, and answers a traced session's trace file through four tools
-> of its own ("The MCP server"); and the plugin
-> evaluates in the Evaluate dialog, its watches and its hovers, sets
-> values, sends conditions and log expressions, smart-steps, resets
-> frames, forces returns, marks objects, shows the memory view and folds
-> the shipped frames as library frames ("The JetBrains plugin"); none
-> of it adds to the hot path of a program run without a debugger ("What
-> stage 5 moved"). Everything else is decided and not built: hot swap
-> ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)), edit-and-continue
-> ([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)) and
-> `ActivationMirror`
-> ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
-> (stage 6) ("The order of building it"). The
-> design rests on nineteen decisions, eighteen made with the user, nine
-> on 2026-11-10, stage 2's six and stage 3's two on 2026-11-12 and the
-> MCP server's sessions on 2026-11-22, and one, the claim of the MCP
-> server's files, in that batch's plan ("The decisions"), on the
-> mechanisms they imply, stage 4's questions among them, decided on
-> 2026-11-14 ("The mechanisms"), and leaves the
-> questions in "Open questions" to be decided. It builds on groundwork
-> that exists: reified activations and the activation stack, suspension
-> into frames, the statement→program-counter table, stable call-site
-> numbers, retained source, the unwinder's frame targets, the JIT's
-> materialization and invalidation, the safepoint poll, and the
-> MirrorBuilder's atomic install, each described in the document for its
-> own aspect ("What exists").
-> **Code:** the VM's side is `crates/ns-runtime/src/debugger/` (`mod.rs`:
-> `Interpreter::attach_debugger`, `serve_debugger`, the service between
-> runs, the stop, a module's text by revision, the arming lock `Arming`,
-> the pause stress mode's `StressReader`, the step stress mode's
-> `StepReader` and `StepStress`; `evaluation.rs`: an expression compiled
-> in a stopped frame, pushed and its end, a variable set and the
-> marks' labels; `conditions.rs`: a breakpoint's condition and a
-> logpoint's message decided at the safepoint; `memory.rs`: the memory
-> view's counts, instances and referrers; `unwinding.rs`: a frame
-> restarted or forced to return, the unwind the stop starts and the step
-> it begins; `breakpoints.rs`: the breakpoint table,
-> line breakpoints, the one-shots, the hit counts and the breakpoint
-> stress mode's patches; `stepping.rs`: the step in progress,
-> `Stepping`; `exceptions.rs`: the exception breakpoints, decided by the
-> handler search's two mirror rows (`builtins/activation.rs`), and the
-> first frame an exception's stop shows; `remote.rs`: `DebugRemote`, its
-> halves `DebugControl` and `DebugEvents`, `Command`, `Event` and the
-> descriptions that cross to the agent's thread; `stack.rs`: the stack
-> trace, a frame's body found by its declaration (`origin_of`) and its
-> variables; `values.rs`: the values a stop holds, `StopValues`;
-> `metadata/`: the tables (`mod.rs`: `BodyMetadata`,
+> from its own thread; and the stress mode `PAUSE_DEBUGGER` stops every program
+> at the safepoints its schedule picks and reads its whole stack. Stage 2 is
+> built too -- the metadata ("Compiling the metadata again"): both lowerers
+> collect a body's statement starts, its sends with their receiver and selector
+> spans and its named variables when the debugger compiles the body's
+> declaration again from its module's current text, kept per body only when the
+> body compiled again is alike; a stopped frame shows its name, the statement
+> and the send it stands at, and its named variables over its whole lexical
+> chain, and the oracle holds every body of every golden and of the shipped
+> modules to compiling again alike. Stage 3 is built as well -- breakpoints and
+> stepping: a line breakpoint, set by its module and an offset into its text,
+> pending until its module is built and set again on the bodies an install
+> replaces, patches its statement's slots in place and stops the interpreter
+> there ("Stopping at and going past a breakpoint", "A breakpoint names a source
+> position"); a patch frees the body's machine code and every optimized copy
+> that inlined it, the baseline lowers a patched slot as an exit and the
+> optimizing tier leaves a patched body alone, and a method's fast path is off
+> while a breakpoint stands in its body ("Where the original lives", "A
+> breakpoint in a method with a fast path"); step over, step into and step out
+> stop at the stepping frame's next statement start, in a frame it pushes and at
+> its caller's return point, by one-shot breakpoints for the stepping frame and
+> a request bit a step into holds until the next push, and report the value of
+> the last call ("Step over in recursion and blocks", "Step into's held
+> request", "The return value of the last call"); a step out taken in a block a
+> send took, inlined or not, leaves that whole send (decision 17); a step whose
+> frame an unwind pops, or whose frame returns otherwise than to its caller's
+> send, goes on as a step into from the frame the program goes on in, the next
+> host run's first statement when the frame returns to the host (decision 17); a
+> step into an instantiation stops in the factory's frame, at the class header's
+> factory pattern, a step over or into there goes on to the first statement of
+> the initializer it pushes, a step into a superclass clause or a `<:` clause's
+> message stops at the entry of the initializer it enters, at that class's
+> header, `Object`'s never, every initializer's statements are stepped in the
+> order they run, and a step on its way out passes over the factory to its
+> caller (decision 12); and no step lands in a frame the step filters filter, by
+> default the shipped modules' -- a stop it would make there goes on as a step
+> into from the first unfiltered frame below, and a step into's request outlasts
+> the pushes of filtered bodies (decision 16); run to cursor stops at a position
+> resolved as a line breakpoint is, in any activation, once (decision 3); and a
+> method breakpoint stops at its method's entry and before each of its returns,
+> and reports an exit an unwind makes where the program goes on ("Method
+> breakpoints"); and exception breakpoints stop an uncaught exception before its
+> `defaultAction` runs, a caught one before its handler runs, each filtered by
+> class, and an uncaught `halt`, which goes on resumed with nil, the stack trace
+> marking the frames above the first one below the exception's machinery hidden,
+> and the handler search reports the handler it found to a step in progress
+> ("Exceptions"); and the stress mode `PATCH_STATEMENTS` patches every statement
+> start of every body it finds running at a safepoint with a breakpoint that
+> never stops ("The stress mode `PATCH_STATEMENTS`"); and the stress mode
+> `STEP_DEBUGGER` stops every program at the safepoints its schedule picks and
+> takes a burst of steps from there, reading the stack at every stop ("The
+> stress mode `STEP_DEBUGGER`"). Stage 4 is built too -- the debugger in the
+> IDE: `ns-next run` and `load` take `--debug`, which listens on 127.0.0.1
+> behind a token, and `--debug-connect`, which connects to a client that
+> listens, and the DAP agent in `ns-cli` speaks the session over the remote's
+> two halves -- line breakpoints with block variants and hit conditions, which
+> the VM counts, function and exception breakpoints, steps by line or statement,
+> run to cursor, pause, terminate and disconnect, and a stop's stack, variables
+> and sources, a module's text asked of the VM by revision ("Launching, the
+> start and the end", "Hit counts and temporary breakpoints"); the language
+> server answers a module's breakable lines before any session runs, from
+> `Interpreter::breakable_statements` ("A breakpoint names a source position");
+> and the plugin debugs a Newspeak run configuration in IntelliJ's debugger over
+> a DAP client of its own, with line, method and exception breakpoints ("The
+> JetBrains plugin"). An attached debugger with its defaults costs a running
+> program nothing measurable ("What stage 4 moved"). The VM evaluates an
+> expression in a stopped frame, with a depth reserve of its own, and a pause
+> aborts it ("Evaluation"), evaluates the editor's hover checked, refusing it
+> where it would change anything the program can see ("Evaluation", "Checked"),
+> and sets a stopped frame's variable, refusing one a block may already hold a
+> copy of ("Writing a frame", "Assigning a captured variable"), and decides a
+> breakpoint's condition and a logpoint's message, each an evaluation in the
+> frame that reached it ("Hit counts and temporary breakpoints"), and restarts a
+> stopped frame or forces it to return, through the one unwinder ("Restart frame
+> and force return"); the DAP agent evaluates, sets variables, marks objects,
+> passes conditions and logpoints on, smart-steps into a chosen target, restarts
+> frames, forces returns, answers the memory view and marks the shipped frames
+> for folding ("Launching, the start and the end"); `ns-next mcp`, a Model
+> Context Protocol server, lets an agent such as Claude debug a program through
+> its tools, each stop answered as a summary in text, several numbered sessions
+> served at once, and answers a traced session's trace file through four tools
+> of its own ("The MCP server"); and the plugin evaluates in the Evaluate
+> dialog, its watches and its hovers, sets values, sends conditions and log
+> expressions, smart-steps, resets frames, forces returns, marks objects, shows
+> the memory view and folds the shipped frames as library frames ("The JetBrains
+> plugin"); none of it adds to the hot path of a program run without a debugger
+> ("What stage 5 moved"). Everything else is decided and not built: hot swap
+> ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)),
+> edit-and-continue ([issue
+> 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)) and
+> `ActivationMirror` ([issue
+> 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)) (stage 6)
+> ("The order of building it"). The design rests on nineteen decisions, eighteen
+> made with the user, nine on 2026-11-10, stage 2's six and stage 3's two on
+> 2026-11-12 and the MCP server's sessions on 2026-11-22, and one, the claim of
+> the MCP server's files, in that batch's plan ("The decisions"), on the
+> mechanisms they imply, stage 4's questions among them, decided on 2026-11-14
+> ("The mechanisms"), and leaves the questions in "Open questions" to be
+> decided. It builds on groundwork that exists: reified activations and the
+> activation stack, suspension into frames, the statement→program-counter table,
+> stable call-site numbers, retained source, the unwinder's frame targets, the
+> JIT's materialization and invalidation, the safepoint poll, and the
+> MirrorBuilder's atomic install, each described in the document for its own
+> aspect ("What exists"). **Code:** the VM's side is
+> `crates/ns-runtime/src/debugger/` (`mod.rs`: `Interpreter::attach_debugger`,
+> `serve_debugger`, the service between runs, the stop, a module's text by
+> revision, the arming lock `Arming`, `PAUSE_DEBUGGER`'s `StressReader`,
+> `STEP_DEBUGGER`'s `StepReader` and `StepStress`; `evaluation.rs`: an
+> expression compiled in a stopped frame, pushed and its end, a variable set and
+> the marks' labels; `conditions.rs`: a breakpoint's condition and a logpoint's
+> message decided at the safepoint; `memory.rs`: the memory view's counts,
+> instances and referrers; `unwinding.rs`: a frame restarted or forced to
+> return, the unwind the stop starts and the step it begins; `breakpoints.rs`:
+> the breakpoint table, line breakpoints, the one-shots, the hit counts and
+> `PATCH_STATEMENTS`'s patches; `stepping.rs`: the step in progress, `Stepping`;
+> `exceptions.rs`: the exception breakpoints, decided by the handler search's
+> two mirror rows (`builtins/activation.rs`), and the first frame an exception's
+> stop shows; `remote.rs`: `DebugRemote`, its halves `DebugControl` and
+> `DebugEvents`, `Command`, `Event` and the descriptions that cross to the
+> agent's thread; `stack.rs`: the stack trace, a frame's body found by its
+> declaration (`origin_of`) and its variables; `values.rs`: the values a stop
+> holds, `StopValues`; `metadata/`: the tables (`mod.rs`: `BodyMetadata`,
 > `MetadataCollector`), a declaration's level compiled again and paired
 > (`again.rs`), a module's breakable statements without loading it
 > (`breakable.rs`), the cache (`cache.rs`) and the oracle,
-> `Interpreter::check_debug_metadata` (`check.rs`)), the collection in
-> both lowerers (`compiler/lower.rs`, `compiler/reference.rs`, the
-> `collector` parameter of the entry points in `compiler/mod.rs`),
-> the evaluated expression parsed, resolved and compiled
-> (`ns_syntax::parse_code_body`, `resolver::resolve_evaluation`,
-> `compiler/evaluation.rs`), `Mutator::mixin_level`
-> (`interpreter/instantiate.rs`),
+> `Interpreter::check_debug_metadata` (`check.rs`)), the collection in both
+> lowerers (`compiler/lower.rs`, `compiler/reference.rs`, the `collector`
+> parameter of the entry points in `compiler/mod.rs`), the evaluated expression
+> parsed, resolved and compiled (`ns_syntax::parse_code_body`,
+> `resolver::resolve_evaluation`, `compiler/evaluation.rs`),
+> `Mutator::mixin_level` (`interpreter/instantiate.rs`),
 > `bytecode::compiles_alike`, the cache cleared at an install
 > (`interpreter/install.rs`), the selector spans
-> (`ns_syntax::ast::MessageSend::selector_spans`), the request word's
-> bits in `heap.rs` (`REAL_REQUEST`, `STRESS_HOLD`, `DEBUGGER_PAUSE`,
-> `DEBUGGER_COMMANDS`, `DEBUGGER_STEP`, `DEBUGGER_STOP`,
-> `LOWERS_DEPTH_LIMIT`, `Heap::synchronize_depth_limit`,
-> `Heap::clear_debugger_bits`), `heap/machine_words.rs` (the machine
-> words as atomics in place), `interpreter/safepoint.rs`
-> (`Interpreter::safepoint`, which serves the debugger first,
-> `SafepointOutcome`, the pause stress mode's schedule), `vm.rs`
+> (`ns_syntax::ast::MessageSend::selector_spans`), the request word's bits in
+> `heap.rs` (`REAL_REQUEST`, `STRESS_HOLD`, `DEBUGGER_PAUSE`,
+> `DEBUGGER_COMMANDS`, `DEBUGGER_STEP`, `DEBUGGER_STOP`, `LOWERS_DEPTH_LIMIT`,
+> `Heap::synchronize_depth_limit`, `Heap::clear_debugger_bits`),
+> `heap/machine_words.rs` (the machine words as atomics in place),
+> `interpreter/safepoint.rs` (`Interpreter::safepoint`, which serves the
+> debugger first, `SafepointOutcome`, `PAUSE_DEBUGGER`'s schedule), `vm.rs`
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
-> (`deoptimize_stopped_at_poll`, in every JIT build); the patchable
-> slots and their originals (`bytecode/compact.rs`,
-> `EncodedBody::patch_all`, `restore_all`, `original`; `CompiledCode::patch_all`,
-> `is_patched` in `bytecode.rs`), the run loop's `Breakpoint` arm and
-> its decision (`vm.rs`; `interpreter/breakpoint.rs`: `reached`, the hit
-> counts, the method breakpoints' exits and the reports of a frame left
-> otherwise, `frame_left`), the unwinder's reports
-> (`interpreter/unwind.rs`, `Mutator::pop_for_unwind`), the fast path
-> switched off (`mixin.rs`, `MixinMethod::switch_fast_path`), the
+> (`deoptimize_stopped_at_poll`, in every JIT build); the patchable slots and
+> their originals (`bytecode/compact.rs`, `EncodedBody::patch_all`,
+> `restore_all`, `original`; `CompiledCode::patch_all`, `is_patched` in
+> `bytecode.rs`), the run loop's `Breakpoint` arm and its decision (`vm.rs`;
+> `interpreter/breakpoint.rs`: `reached`, the hit counts, the method
+> breakpoints' exits and the reports of a frame left otherwise, `frame_left`),
+> the unwinder's reports (`interpreter/unwind.rs`, `Mutator::pop_for_unwind`),
+> the fast path switched off (`mixin.rs`, `MixinMethod::switch_fast_path`), the
 > machine code a patch frees and the patched index lowered as an exit
-> (`jit::free_for_patch`, `jit/baseline.rs`, `jit/optimizing/`,
-> `jit/cut.rs`), and the handler search's two rows, a leaf and an exit
-> (`Kernel.ns`, `builtins/activation.rs`). The DAP agent is
-> `crates/ns-cli/src/debug/` (`mod.rs`, its start and the event pump;
-> `wire.rs`; `connection.rs`, the connection and its writer thread;
-> `agent.rs`, `host.rs`, `protocol.rs`, `stopped.rs`, `sources.rs`,
-> `breakpoints.rs`, `stepping.rs`, `evaluation.rs`), the MCP server
-> `crates/ns-cli/src/mcp/`, its token drawn by `ns-memory`'s
-> `random.rs` and its lines and columns counted by `ns-tooling`'s
-> `lines.rs`; the breakable
-> lines are `crates/ns-analyzer/src/breakable.rs`; and the plugin's
-> debugger is
-> `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/debugger/`
-> (its DAP client in `dap/`). The tests are in
-> `crates/ns-runtime/tests/debugger.rs`,
+> (`jit::free_for_patch`, `jit/baseline.rs`, `jit/optimizing/`, `jit/cut.rs`),
+> and the handler search's two rows, a leaf and an exit (`Kernel.ns`,
+> `builtins/activation.rs`). The DAP agent is `crates/ns-cli/src/debug/`
+> (`mod.rs`, its start and the event pump; `wire.rs`; `connection.rs`, the
+> connection and its writer thread; `agent.rs`, `host.rs`, `protocol.rs`,
+> `stopped.rs`, `sources.rs`, `breakpoints.rs`, `stepping.rs`, `evaluation.rs`),
+> the MCP server `crates/ns-cli/src/mcp/`, its token drawn by `ns-memory`'s
+> `random.rs` and its lines and columns counted by `ns-tooling`'s `lines.rs`;
+> the breakable lines are `crates/ns-analyzer/src/breakable.rs`; and the
+> plugin's debugger is
+> `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/debugger/` (its
+> DAP client in `dap/`). The tests are in `crates/ns-runtime/tests/debugger.rs`,
 > `tests/debugger_checked_evaluation.rs` (a hover's checked evaluation),
-> `tests/stress.rs` (the pause,
-> breakpoint and step stress modes), `debugger/metadata/tests.rs`, the
-> oracle's runners `crates/ns-cli/tests/debug_metadata.rs` and
-> `golden_round_trips.rs`, the agent's
-> `crates/ns-cli/tests/debug_adapter.rs`, the MCP server's
-> `crates/ns-cli/tests/mcp.rs`, and the plugin's
-> `DapSessionTest`, `NewspeakDebugProcessTest` and
-> `NewspeakBreakpointTypesTest` ("Testing and gates"). The groundwork is
-> in `crates/ns-runtime/src/bytecode.rs`
-> (`CompiledCode::statement_program_counter`, `CallSite`),
-> `bytecode/compact.rs` (`EncodedBody`), `bytecode/leftovers.rs`,
-> `vm.rs` (the run loop, its safepoint, `resume_caller`,
-> `send_destination`), `types.rs` (`Continuation`, `SourceOrigin`),
-> `interpreter/unwind.rs`, `interpreter/install.rs`,
-> `jit/materialize.rs`, `jit/mod.rs` (`abandon`,
-> `invalidate_applications`, `CopyDependencies`),
-> `core-library/Kernel.ns` (the exceptions) and
-> `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/run/`
-> (the run configurations).
+> `tests/stress.rs` (the stress modes `PAUSE_DEBUGGER`, `PATCH_STATEMENTS` and
+> `STEP_DEBUGGER`), `debugger/metadata/tests.rs`, the oracle's runners
+> `crates/ns-cli/tests/debug_metadata.rs` and `golden_round_trips.rs`, the
+> agent's `crates/ns-cli/tests/debug_adapter.rs`, the MCP server's
+> `crates/ns-cli/tests/mcp.rs`, and the plugin's `DapSessionTest`,
+> `NewspeakDebugProcessTest` and `NewspeakBreakpointTypesTest` ("Testing and
+> gates"). The groundwork is in `crates/ns-runtime/src/bytecode.rs`
+> (`CompiledCode::statement_program_counter`, `CallSite`), `bytecode/compact.rs`
+> (`EncodedBody`), `bytecode/leftovers.rs`, `vm.rs` (the run loop, its
+> safepoint, `resume_caller`, `send_destination`), `types.rs` (`Continuation`,
+> `SourceOrigin`), `interpreter/unwind.rs`, `interpreter/install.rs`,
+> `jit/materialize.rs`, `jit/mod.rs` (`abandon`, `invalidate_applications`,
+> `CopyDependencies`), `core-library/Kernel.ns` (the exceptions) and
+> `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/run/` (the run
+> configurations).
 
 This document is the debugger's: what it has to do, how the VM supports it,
 the protocol between `ns-next` and an IDE, and the JetBrains plugin's side.
@@ -337,7 +314,7 @@ debugging API at the safepoint". What it and the later stages build on:
   (`metadata::poll_restores`) and never looking at the frame's compiled
   mark; `jit::deoptimize_stopped_at_poll`, in every JIT build, makes the
   deferred blocks and sends the frame on in baseline code instead, which
-  the debugger's stop and termination and the suspend stress mode call
+  the debugger's stop and termination and the stress mode `SUSPEND_FRAMES` call
   during the safepoint ([execution.md](execution.md), "Back into optimized
   code at a poll"; "The stop" below).
   Freeing a body's machine code is safe for frames stopped in it,
@@ -360,7 +337,7 @@ debugging API at the safepoint". What it and the later stages build on:
   safepoint stores the running activation's `program_counter` (`vm.rs`).
   `Interpreter::safepoint` serves an attached debugger first and answers
   a `SafepointOutcome` (`interpreter/safepoint.rs`): `Unchanged`;
-  `Rebuilt` when the suspend stress mode rebuilt the stack, so that the
+  `Rebuilt` when the stress mode `SUSPEND_FRAMES` rebuilt the stack, so that the
   loop reads its state again, never in a release build; `Terminate`
   when the debugger terminated the run, in every build; and `Unwind`
   when it restarts a frame or forces one to return ("Restart frame and
@@ -419,12 +396,12 @@ frame restarted or forced to return, smart step into and the memory
 view. It lives in
 `crates/ns-runtime/src/debugger/` and is reached through
 `Interpreter::attach_debugger`; its clients are the test suite
-(`crates/ns-runtime/tests/debugger.rs`), the pause, breakpoint and step
-stress modes, and the DAP agent in `ns-cli` ("Launching, the start and
-the end"). A program stops for a pause, at a line breakpoint, a run
-to cursor's target or a method breakpoint's entry or exit ("Stopping at
-and going past a breakpoint", "Method breakpoints"), where a step arrives
-("Step over in recursion and blocks"), and at an exception an exception
+(`crates/ns-runtime/tests/debugger.rs`), the stress modes `PAUSE_DEBUGGER`,
+`PATCH_STATEMENTS` and `STEP_DEBUGGER`, and the DAP agent in `ns-cli`
+("Launching, the start and the end"). A program stops for a pause, at a line
+breakpoint, a run to cursor's target or a method breakpoint's entry or exit
+("Stopping at and going past a breakpoint", "Method breakpoints"), where a step
+arrives ("Step over in recursion and blocks"), and at an exception an exception
 breakpoint takes ("Exceptions"); at a stop an expression is evaluated in
 a stopped frame, and may write its variables ("Evaluation"), a variable
 is set, and a frame restarted or forced to return ("Writing a frame",
@@ -450,10 +427,10 @@ read them:
 It holds until the end of the run in which the debugger went, a detach
 included, since a block an evaluation made may still read a frame of that
 run; then the same happens the other way round. A stress mode never
-switches it on, the step and pause modes included, so their stops read
-frames with dropped variables. An evaluation the pause mode runs keeps every
-variable while it runs, since its block reads the stopped frame by reference
-and no body says so (`Heap::set_evaluation_runs`).
+switches it on, `STEP_DEBUGGER` and `PAUSE_DEBUGGER` included, so their stops
+read frames with dropped variables. An evaluation `PAUSE_DEBUGGER` runs keeps
+every variable while it runs, since its block reads the stopped frame by
+reference and no body says so (`Heap::set_evaluation_runs`).
 
 A debugger attached in the middle of a run finds what collections before
 dropped: such a variable is not available. A frame that lacks an argument, a
@@ -737,7 +714,7 @@ The request word (`MachineWord::SafepointRequested`) is a set of bits
   scavenge's, a full code zone's (`Heap::request_safepoint`);
 - `STRESS_HOLD` (bit 1) -- a stress mode's hold
   (`Heap::set_safepoint_requested`, and `Heap::hold_safepoint_request`
-  for the deopt stress mode);
+  for the stress mode `FORCE_DEOPTS`);
 - `DEBUGGER_PAUSE` (bit 2) -- the agent's pause;
 - `DEBUGGER_COMMANDS` (bit 3) -- the agent queued a command;
 - `DEBUGGER_STEP` (bit 4) -- a step into's request, held until the next
@@ -830,8 +807,8 @@ stop the run for another remote's debugger, or for none
 ### Serving at the safepoint
 
 `Interpreter::safepoint` (`interpreter/safepoint.rs`) calls
-`Interpreter::serve_debugger` first, before the pause stress mode, the
-optimizing tier's install, the other stress modes, the code zone's
+`Interpreter::serve_debugger` first, before the stress mode `PAUSE_DEBUGGER`,
+the optimizing tier's install, the other stress modes, the code zone's
 compaction and a pending collection: a safepoint whose service raised
 another request returns before it clears the request, and a pause served
 after that point would wait for a later safepoint
@@ -1033,7 +1010,7 @@ a pause racing a stop stops twice.
 ### Continuing and terminating
 
 `Continue` answers `Continued` and returns into the safepoint, which goes
-on with the pause stress mode, the other stress modes and a pending
+on with the stress mode `PAUSE_DEBUGGER`, the other stress modes and a pending
 collection, and clears the VM's request; the run loop goes on from the
 frame the stretch left, a frame the stop deoptimized in baseline code.
 
@@ -1084,9 +1061,9 @@ its next safepoint, and an evaluation running at a stop, which may never
 end, is aborted there ("Evaluation", "Aborting"). Then `detach_debugger`
 makes no attachment current and clears every debugger bit under one hold
 of the arming lock, removes every breakpoint, each slot given its original
-back but one the breakpoint stress mode patched too, which keeps that
-patch ("The breakpoint stress mode"), ends a step in progress and puts the
-step filters and the exception breakpoints back to their default, then
+back but one the stress mode `PATCH_STATEMENTS` patched too, which keeps that
+patch ("The stress mode `PATCH_STATEMENTS`"), ends a step in progress and puts
+the step filters and the exception breakpoints back to their default, then
 drops the debugger. A stopped program goes on as after a `Continue`, and a
 running one is never stopped again
 (`a_dropped_remote_lets_the_program_finish`,
@@ -1109,17 +1086,16 @@ through each sender down to the run's floor
 (`Heap::lies_above`): the activations below belong to the host's
 sends that started this run, which the stop does not show. Not every
 frame of the run is on the activation stack: a suspension
-(`Heap::suspend_activations`, which the suspend stress mode makes at the
-safepoints its schedule picks; [execution.md](execution.md),
-"Activations") moves every activation of the run into its frame object
-and resumes the top one, whose stack frame then returns to the suspended
-frame (`ScopeCursor::sender`, `heap/walk.rs`) rather than to the one below.
-From the activation whose sender is suspended the walk goes on through the
-senders the suspended frames name (`Heap::frame_sender`) until one names
-none. That chain stays within the run: only the run's own safepoint
-suspends, only its activations at its floor or above, and the lowest of
-them names no sender, since it returns below the floor. A suspended frame
-is held for the stop as a `Root` of its frame object
+(`Heap::suspend_activations`, which the stress mode `SUSPEND_FRAMES` makes at
+the safepoints its schedule picks; [execution.md](execution.md), "Activations")
+moves every activation of the run into its frame object and resumes the top one,
+whose stack frame then returns to the suspended frame (`ScopeCursor::sender`,
+`heap/walk.rs`) rather than to the one below. From the activation whose sender
+is suspended the walk goes on through the senders the suspended frames name
+(`Heap::frame_sender`) until one names none. That chain stays within the run:
+only the run's own safepoint suspends, only its activations at its floor or
+above, and the lowest of them names no sender, since it returns below the floor.
+A suspended frame is held for the stop as a `Root` of its frame object
 (`stack::StackFrame::Suspended`) and read from it: its kind, its code, the
 program counter it stores (`Heap::frame_stored_program_counter`), its
 receiver and its registers (`Heap::frame_local`;
@@ -1463,7 +1439,7 @@ share the lists and neither the other's judgement.
   a body neither lowering pairs -- a superseded version an edit changed,
   a body past the limits -- is compiled twice.
 - **The cache** (`metadata::Cache`, `Mutator::debug_metadata`, on the
-  mutator so that the pause stress mode, which runs with no debugger
+  mutator so that the stress mode `PAUSE_DEBUGGER`, which runs with no debugger
   attached, reads through it too) keeps each body's metadata, or `None`
   for a body that pairs with none, keyed by the body's address, for every
   body of the level compiled, so that the other frames of the level
@@ -1670,113 +1646,104 @@ value can be held past its stop only by a mark;
 a stop stashes a new `Root` for every mention of a value, and value ids
 wrap after 2^32.
 
-### The pause stress mode
+### The stress mode `PAUSE_DEBUGGER`
 
-The pause stress mode (`NS_NEXT_STRESS_PAUSE`, debug builds, one of the
-`stress` gate's eighteen modes; `Interpreter::set_stress_pause` for a
-test, `Interpreter::stress_pauses` the count of its stops) stops the run
-at the safepoints its schedule picks -- paced as the collect and suspend
-modes are (`Pacing::STANDARD`, `StressSchedule`,
-`interpreter/safepoint.rs`), but fed the traced size plus eight times the
-stack's words (`size_with_stack`, `PAUSE_STACK_WEIGHT`), since a stop reads
-every frame and the cost of a stop grows with the stack: measured at 70 to
-180 ns per stack word in a debug build, several times a move's cost per
-traced unit, a golden recursing to the depth limit spends 99% of its run
-in the stops, so that the weight makes a deep stack's stops five to
-eight times rarer than counting a stack word once did, while a shallow
-program's, which cost little, are paced by its heap -- exactly as a pause
-does: right after the
-debugger is served, before anything else at the safepoint changes the
-stack or the heap, a frame its optimized code's poll left deoptimized
-first. No debugger need be attached: the stop takes its commands from a
-`CommandSource`, the attached debugger's channels or the mode's reader
-(`debugger::StressReader`), which asks for the stack trace, the variables
-of every frame and the first eight children of every value a variable has,
-evaluates the first eight named variables of the top frame that have a
-value or are shown as not available, then continues; a refusal is the
-stop misreading its own stack, and panics. The stack trace and the
-variables are read through the metadata
-as an agent's are, so every frame's body is found by its declaration and
-compiled again on the first stop in it, and its name, its location and
-its named variables, the outer chain of a block included, are read at
-real stops; a variable not available has no value to ask children of.
-Each evaluation (`Command::Evaluate`, the variable's name as the
-expression; "Evaluation") must answer the value the variables view
-showed -- its class, its label, its child count and whether its children
-are elements, since a stop hands out a fresh id for every value it
-describes -- or, for a variable the view showed as not available, be
-refused with exactly `"<name> is not available here"`, or be refused for
-a reason the stopped frame gives, a frame without metadata, a stack
-without room for the push or a stop during the debugger's termination;
-any other answer panics, naming the variable, the frame and both
-answers. The top frame is
-evaluated only when it is no shipped one, which refuses every evaluation,
-and only at a stop made while no evaluation runs or waits for its stop,
-no step is in progress and no breakpoint's token waits for its frame's
-fetch, since evaluations do not nest, a step would take the
-evaluation's push for its own, and the suspend stress mode follows a
-token only to the top frame it resumes, which under an evaluation is not
-the token's (`Breakpoints::waits_for_a_fetch`;
-`a_stress_pause_beside_suspensions_leaves_a_token_to_its_frame`). The stop is kept for the
-evaluation as the attached debugger's is, in `Interpreter::stress_stop`
-instead of the `Debugger`, the safepoint answering
-`SafepointOutcome::Rebuilt` so that the run loop reads the evaluation's
-frame; while it runs, a safepoint serves the commands an attached
-debugger queued and leaves its pause for later, since the debugger never
-sees the stress stop. Each body, name and variable table is compiled
-once (`evaluation::StressCompilations`): an evaluation's block is a body
-of its own, which takes a code id as it is pushed, so that compiling the
-same name at every stop would grow the code id table to its limit and
-make collections no program makes without the mode, which the goldens'
-table check refuses. The table the frame shows at the stop -- each
-variable's name, place, assignability and availability -- is part of the
-key, since it is all the resolution and the lowering read of the frame
-and differs between stops of one body: an inlined block's temporary is
-in scope over its block alone, shadows another of its name, lives in its
-register in a split block's first copy and in its vector in the second,
-and is available only as the frame stands
-(`the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it`).
-A kept compilation is taken before the body's class chain is read
-(`metadata::again::declaration_chain`), which compares the module's
-whole text with the text its kept chain was read from: read at every
-stop, before the chain was kept it parsed a long module for each
-evaluation, nearly all of a stressed run's time.
-While the mode is on it holds the stress bit
-(`hold_safepoints_for_stress`), so that every poll comes to the
-safepoint. A stop that falls due where a collection is asked for reads the
-stack and evaluates nothing: an evaluation keeps every variable ("Every
-variable is kept"), and the collection would keep what it drops without the
-mode. Every
-golden and the corpus run under it, so reading a stopped
-stack and evaluating its top frame's variables are shown never to change
-a program's outcome nor to read a register the leftover analysis calls
-dead, which a debug build refuses -- a variable table that named a dead
-register included;
-`the_pause_stress_mode_keeps_outcomes` (`tests/stress.rs`) holds a program
-to its outcome under both lowerings with the mode on and off.
-
-### The breakpoint stress mode
-
-The breakpoint stress mode (`NS_NEXT_STRESS_BREAKPOINTS`, debug builds,
+The stress mode `PAUSE_DEBUGGER` (`NS_NEXT_STRESS_PAUSE_DEBUGGER`, debug builds,
 one of the `stress` gate's eighteen modes;
-`Interpreter::set_stress_breakpoints` for a test,
-`Interpreter::stress_breakpoint_hits` the count of the patches gone past
-since it was switched on) runs every program through the `Breakpoint` arm
-at the statements of every body it finds running at a safepoint, which is
-every body whose first entry is interpreted (below). No debugger need be
-attached. At every safepoint, right after the pause and the step stress
-modes' stops, `breakpoints::patch_running_for_stress` walks the running
-activations from the top and patches every statement start of each body it
-has not resolved yet -- the first instruction of every statement its
-metadata names, an inlined block's included -- with a breakpoint of its
-own kind (`PatchKind::Stress`), which never stops: the arm counts the hit
-and executes the original through its ordinary arm, as for a slot nothing
-stops at. The walk stops at the first body it resolved before, which keeps
-a deep recursion's safepoints from walking its whole stack. A body without
-metadata -- an image's without source -- is resolved to no slot. The
-patches change through `settle`, so a patched body loses its machine code
-and is compiled again with an exit at every statement start, and is never
-optimized nor inlined; under the JIT the mode thus runs every exit at a
+`Interpreter::set_stress_pause_debugger` for a test,
+`Interpreter::stress_pauses` the count of its stops) stops the run at the
+safepoints its schedule picks -- paced as `COLLECT_HEAP` and `SUSPEND_FRAMES`
+are (`Pacing::STANDARD`, `StressSchedule`, `interpreter/safepoint.rs`), but fed
+the traced size plus eight times the stack's words (`size_with_stack`,
+`PAUSE_STACK_WEIGHT`), since a stop reads every frame and the cost of a stop
+grows with the stack: measured at 70 to 180 ns per stack word in a debug build,
+several times a move's cost per traced unit, a golden recursing to the depth
+limit spends 99% of its run in the stops, so that the weight makes a deep
+stack's stops five to eight times rarer than counting a stack word once did,
+while a shallow program's, which cost little, are paced by its heap -- exactly
+as a pause does: right after the debugger is served, before anything else at the
+safepoint changes the stack or the heap, a frame its optimized code's poll left
+deoptimized first. No debugger need be attached: the stop takes its commands
+from a `CommandSource`, the attached debugger's channels or the mode's reader
+(`debugger::StressReader`), which asks for the stack trace, the variables of
+every frame and the first eight children of every value a variable has,
+evaluates the first eight named variables of the top frame that have a value or
+are shown as not available, then continues; a refusal is the stop misreading its
+own stack, and panics. The stack trace and the variables are read through the
+metadata as an agent's are, so every frame's body is found by its declaration
+and compiled again on the first stop in it, and its name, its location and its
+named variables, the outer chain of a block included, are read at real stops; a
+variable not available has no value to ask children of. Each evaluation
+(`Command::Evaluate`, the variable's name as the expression; "Evaluation") must
+answer the value the variables view showed -- its class, its label, its child
+count and whether its children are elements, since a stop hands out a fresh id
+for every value it describes -- or, for a variable the view showed as not
+available, be refused with exactly `"<name> is not available here"`, or be
+refused for a reason the stopped frame gives, a frame without metadata, a stack
+without room for the push or a stop during the debugger's termination; any other
+answer panics, naming the variable, the frame and both answers. The top frame is
+evaluated only when it is no shipped one, which refuses every evaluation, and
+only at a stop made while no evaluation runs or waits for its stop, no step is
+in progress and no breakpoint's token waits for its frame's fetch, since
+evaluations do not nest, a step would take the evaluation's push for its own,
+and the stress mode `SUSPEND_FRAMES` follows a token only to the top frame it
+resumes, which under an evaluation is not the token's
+(`Breakpoints::waits_for_a_fetch`;
+`a_stress_pause_beside_suspensions_leaves_a_token_to_its_frame`). The stop is
+kept for the evaluation as the attached debugger's is, in
+`Interpreter::stress_stop` instead of the `Debugger`, the safepoint answering
+`SafepointOutcome::Rebuilt` so that the run loop reads the evaluation's frame;
+while it runs, a safepoint serves the commands an attached debugger queued and
+leaves its pause for later, since the debugger never sees the stress stop. Each
+body, name and variable table is compiled once
+(`evaluation::StressCompilations`): an evaluation's block is a body of its own,
+which takes a code id as it is pushed, so that compiling the same name at every
+stop would grow the code id table to its limit and make collections no program
+makes without the mode, which the goldens' table check refuses. The table the
+frame shows at the stop -- each variable's name, place, assignability and
+availability -- is part of the key, since it is all the resolution and the
+lowering read of the frame and differs between stops of one body: an inlined
+block's temporary is in scope over its block alone, shadows another of its name,
+lives in its register in a split block's first copy and in its vector in the
+second, and is available only as the frame stands
+(`the_stress_mode_pause_debugger_reads_a_split_temporary_where_each_stop_holds_it`).
+A kept compilation is taken before the body's class chain is read
+(`metadata::again::declaration_chain`), which compares the module's whole text
+with the text its kept chain was read from: read at every stop, before the chain
+was kept it parsed a long module for each evaluation, nearly all of a stressed
+run's time. While the mode is on it holds the stress bit
+(`hold_safepoints_for_stress`), so that every poll comes to the safepoint. A
+stop that falls due where a collection is asked for reads the stack and
+evaluates nothing: an evaluation keeps every variable ("Every variable is
+kept"), and the collection would keep what it drops without the mode. Every
+golden and the corpus run under it, so reading a stopped stack and evaluating
+its top frame's variables are shown never to change a program's outcome nor to
+read a register the leftover analysis calls dead, which a debug build refuses --
+a variable table that named a dead register included;
+`the_stress_mode_pause_debugger_keeps_outcomes` (`tests/stress.rs`) holds a
+program to its outcome under both lowerings with the mode on and off.
+
+### The stress mode `PATCH_STATEMENTS`
+
+The stress mode `PATCH_STATEMENTS` (`NS_NEXT_STRESS_PATCH_STATEMENTS`, debug
+builds, one of the `stress` gate's eighteen modes;
+`Interpreter::set_stress_patch_statements` for a test,
+`Interpreter::stress_breakpoint_hits` the count of the patches gone past since
+it was switched on) runs every program through the `Breakpoint` arm at the
+statements of every body it finds running at a safepoint, which is every body
+whose first entry is interpreted (below). No debugger need be attached. At every
+safepoint, right after `PAUSE_DEBUGGER`'s and `STEP_DEBUGGER`'s stops,
+`breakpoints::patch_running_for_stress` walks the running activations
+from the top and patches every statement start of each body it has not resolved
+yet -- the first instruction of every statement its metadata names, an inlined
+block's included -- with a breakpoint of its own kind (`PatchKind::Stress`),
+which never stops: the arm counts the hit and executes the original through its
+ordinary arm, as for a slot nothing stops at. The walk stops at the first body
+it resolved before, which keeps a deep recursion's safepoints from walking its
+whole stack. A body without metadata -- an image's without source -- is resolved
+to no slot. The patches change through `settle`, so a patched body loses its
+machine code and is compiled again with an exit at every statement start, and is
+never optimized nor inlined; under the JIT the mode thus runs every exit at a
 patch and every abandonment it leads to.
 
 What brings a body to the walk is its first entry. While the mode is on
@@ -1790,8 +1757,8 @@ real request: it lowers no depth limit (`LOWERS_DEPTH_LIMIT`), so a push
 in machine code never takes it, and an interpreted push that switches
 into a body's machine code is polled only once that code has run. The
 mode therefore misses a body whose first entry is in machine code --
-under the JIT stress mode, which compiles at the first entry, or one a
-body without metadata, whose machine code the mode leaves alone, calls
+under the stress mode `COMPILE_EARLY`, which compiles at the first entry, or one
+a body without metadata, whose machine code the mode leaves alone, calls
 directly -- unless the body is on the stack at a later safepoint above
 every resolved frame, at a poll of its own loop, say; and a method with
 a fast path the send answers without a push is never on the stack at
@@ -1812,37 +1779,35 @@ Every golden and the corpus run under it, under both lowerings, with the
 JIT and with `NS_NEXT_NO_JIT=1`, so that a patched slot at every
 statement start, each executed through the arm, is shown never to change
 a program's outcome: no instruction is read past the fetch of its slot.
-`the_breakpoint_stress_mode_keeps_outcomes` (`tests/stress.rs`) holds a
-program of a loop, blocks, a non-local return out of a `do:`, an
-exception handler and a recursion to its outcome under both lowerings,
-the JIT on and off, the mode on and off. The tests that pin what machine
-code, the optimizing tier or a collection's reclamation does switch the
-mode off, as they switch off the cache stress mode, since a patched body
-is never optimized and the patches keep every body they patched.
+`the_stress_mode_patch_statements_keeps_outcomes` (`tests/stress.rs`) holds a
+program of a loop, blocks, a non-local return out of a `do:`, an exception
+handler and a recursion to its outcome under both lowerings, the JIT on and off,
+the mode on and off. The tests that pin what machine code, the optimizing tier
+or a collection's reclamation does switch the mode off, as they switch off the
+stress mode `CLEAR_CACHES`, since a patched body is never optimized and the
+patches keep every body they patched.
 
-### The step stress mode
+### The stress mode `STEP_DEBUGGER`
 
-The step stress mode (`NS_NEXT_STRESS_STEP`, debug builds, one of the
-`stress` gate's eighteen modes; `Interpreter::set_stress_step` for a
-test, `Interpreter::stress_steps` the count of its steps that stopped,
-`Interpreter::stress_steps_ended` the count of those it ended itself)
-stops the run at the safepoints its schedule picks -- the pause stress
-mode's `StressSchedule`, paced by the traced size with the stack counted
-once more for each step of a burst -- as a pause does,
-and from each such stop takes a burst of sixteen steps
-(`debugger::STEP_STRESS_BURST`): a step into, a step over and a step out
-in turn, the shipped filter switched on before every sixth step and off
-three steps later, so that each action steps with the filter on and
-off. At every stop, the one that begins the burst and each a step makes,
-the mode's reader (`debugger::StepReader`, a `CommandSource` of its own)
-reads the stack, the variables of every frame and the first children of
-every value as the pause stress mode's reader does, then sends the
-burst's next step, or `Continue` once the burst is over. No debugger
-need be attached: a step's stop, which `serve_debugger` makes for an
-attached debugger, takes the mode's reader as its agent when none is,
-and the mode stands aside while one is attached, so that it never steps
-in the debugger's place and every debugger test runs under it as
-without it. The stop refuses no step command -- a step with no frame to
+The stress mode `STEP_DEBUGGER` (`NS_NEXT_STRESS_STEP_DEBUGGER`, debug builds,
+one of the `stress` gate's eighteen modes;
+`Interpreter::set_stress_step_debugger` for a test, `Interpreter::stress_steps`
+the count of its steps that stopped, `Interpreter::stress_steps_ended` the count
+of those it ended itself) stops the run at the safepoints its schedule picks --
+`PAUSE_DEBUGGER`'s `StressSchedule`, paced by the traced size with the stack
+counted once more for each step of a burst -- as a pause does, and from each
+such stop takes a burst of sixteen steps (`debugger::STEP_STRESS_BURST`): a step
+into, a step over and a step out in turn, the shipped filter switched on before
+every sixth step and off three steps later, so that each action steps with the
+filter on and off. At every stop, the one that begins the burst and each a step
+makes, the mode's reader (`debugger::StepReader`, a `CommandSource` of its own)
+reads the stack, the variables of every frame and the first children of every
+value as `PAUSE_DEBUGGER`'s reader does, then sends the burst's next step, or
+`Continue` once the burst is over. No debugger need be attached: a step's stop,
+which `serve_debugger` makes for an attached debugger, takes the mode's reader
+as its agent when none is, and the mode stands aside while one is attached, so
+that it never steps in the debugger's place and every debugger test runs under
+it as without it. The stop refuses no step command -- a step with no frame to
 step in goes on as a `Continue` -- so any refusal is the stop misreading
 its own stack, and panics.
 
@@ -1851,17 +1816,16 @@ Stepping every instruction of a program to its end would make the
 statements, over its sends and out of it, through blocks, unwinds,
 handlers and the shipped frames the filter passes, while the schedule
 spreads the bursts over the whole run. Every stop of a burst reads the
-whole stack, so a burst costs seventeen readings of it where the pause
-stress mode's stop costs one: the schedule is fed the traced size plus
-sixteen times the stack's words (`size_with_stack`, the pause stress
-mode's with eight), which leaves a shallow program's bursts paced about
-as the pause stress mode's stops and makes a deep stack's as much rarer
-as they cost more. The schedule counts every safepoint, a
-step in progress included, and a burst is due only once no step is in
-progress: a step still in progress when the schedule has fallen due
-four times more (`STEP_STRESS_GRACE`), and after 64 safepoints at least
-(`STEP_STRESS_GRACE_SAFEPOINTS`), a floor that keeps the grace from
-shrinking with a heap the collect and scavenge stress modes keep small,
+whole stack, so a burst costs seventeen readings of it where `PAUSE_DEBUGGER`'s
+stop costs one: the schedule is fed the traced size plus sixteen times the
+stack's words (`size_with_stack`, `PAUSE_DEBUGGER`'s with eight), which leaves a
+shallow program's bursts paced about as `PAUSE_DEBUGGER`'s stops and makes a
+deep stack's as much rarer as they cost more. The schedule counts every
+safepoint, a step in progress included, and a burst is due only once no step is
+in progress: a step still in progress when the schedule has fallen due four
+times more (`STEP_STRESS_GRACE`), and after 64 safepoints at least
+(`STEP_STRESS_GRACE_SAFEPOINTS`), a floor that keeps the grace from shrinking
+with a heap the stress modes `COLLECT_HEAP` and `COLLECT_NURSERY` keep small,
 and so the schedule's period with it -- a step out of the run's first
 frame, which stops nowhere before its run ends, or out of a shipped
 `to:do:` looping long, stopped in with the shipped filter off, or out of
@@ -1894,16 +1858,15 @@ report that never came fails it too. The check is made only at a forced
 end: a short run, which ends before its grace is spent, ends its step
 with it unchecked, so a missed report in a short program is caught less
 often than in a long one. The steps it ends are counted apart from
-those that stopped, and `the_step_stress_mode_keeps_outcomes`, which
-runs under every mode of the `stress` gate, requires both many whole
-bursts and the steps that stopped to be at least four times those
-ended. Every golden and the corpus run under it, under both
-lowerings, with the JIT and with `NS_NEXT_NO_JIT=1`, so that the
-steps' one-shot breakpoints, their held request, the reports of a frame
-left otherwise than by a return and the filters are shown never to
-change a program's outcome, and reading the stack at every stop never to
-read a register the leftover analysis calls dead;
-`the_step_stress_mode_keeps_outcomes` (`tests/stress.rs`) holds a
+those that stopped, and `the_stress_mode_step_debugger_keeps_outcomes`, which
+runs under every mode of the `stress` gate, requires both many whole bursts and
+the steps that stopped to be at least four times those ended. Every golden and
+the corpus run under it, under both lowerings, with the JIT and with
+`NS_NEXT_NO_JIT=1`, so that the steps' one-shot breakpoints, their held request,
+the reports of a frame left otherwise than by a return and the filters are shown
+never to change a program's outcome, and reading the stack at every stop never
+to read a register the leftover analysis calls dead;
+`the_stress_mode_step_debugger_keeps_outcomes` (`tests/stress.rs`) holds a
 program of 200 rounds of a recursion, blocks, a non-local return out of
 a `do:`, an exception handler and a deeper recursion to its outcome
 under both lowerings, the JIT on and off, the mode on and off, and
@@ -1913,10 +1876,10 @@ most steps stop.
 
 ### Testing and gates
 
-**Partial:** the tests of stages 1 to 5, the pause stress mode, the
-breakpoint stress mode and the step stress mode exist; the model test of
-the poll words' ordering, the debugger goldens, and stage 6's tests do
-not.
+**Partial:** the tests of stages 1 to 5, the stress mode `PAUSE_DEBUGGER`, the
+stress mode `PATCH_STATEMENTS` and the stress mode `STEP_DEBUGGER` exist; the
+model test of the poll words' ordering, the debugger goldens, and stage 6's
+tests do not.
 
 - **The debugging API's tests** (`crates/ns-runtime/tests/debugger.rs`):
   a pause before the run and from another thread, continue and
@@ -1926,7 +1889,7 @@ not.
   running, a replaced remote's pause and a pause asked before the
   replacement, a `Terminate` sent after its run ended and one queued after
   the one that ended its run, the stack's frames, its suspended senders
-  under the suspend stress mode and their variables, and a frame's
+  under the stress mode `SUSPEND_FRAMES` and their variables, and a frame's
   arguments, an instance's fields and an `Array`'s children paged, a value
   id that does not outlive its stop, a frame index past the stack
   refused, a pause that stops compiled recursion at a poll of baseline
@@ -2093,7 +2056,7 @@ not.
   resolved when the program first asks for it; an install setting the
   breakpoint again on the new body; a patched body keeping its code
   id across a full collection; and a line breakpoint at a slot the
-  breakpoint stress mode patched stopping at every pass, the stress
+  stress mode `PATCH_STATEMENTS` patched stopping at every pass, the stress
   patch at none, the slot still the mode's once the breakpoint is
   removed (debug builds). With the JIT on, under both lowerings: a
   breakpoint in a loop that runs in machine code freeing the code and
@@ -2213,28 +2176,25 @@ not.
   the first unfiltered frame, reporting `inject:into:`'s answer; and a
   step into a send whose callee pushes a chain of filtered frames
   landing in the program's block at its end; a filter changed between
-  two steps deciding afresh; and, under the suspend stress mode, a step
-  over at a block's last statement whose `do:`'s sender is suspended
-  going on from that suspended frame, held as `Holder::Suspended`, to
-  the block's next activation, which a debug build's count of steps
-  going on from a suspended frame pins
-  (`Interpreter::steps_from_suspended_frames`). Of the unwinds a step follows: a step
-  from a block whose non-local return unwinds fifty frames flooding only
-  the home it stops in, and an exception's stop reporting a method
-  breakpoint's pending exit beside the exception. Beside them, a breakpoint at an
-  instruction that meets an unresolved future stopping once, its slot
-  initialized once: only the optimized lowering puts the instruction
-  that meets it first in its statement, since the reference lowering
-  begins every slot initializer's statement with a `Move`. A step over a
-  statement that raises stops in the handler block a handler below
-  takes, the error signalled by a method it sends or raised by its own
-  instruction (a `^` whose home has returned), and a step over a
-  statement whose `on:do:` the stepping frame sends itself stops at its
-  next statement; a step out of the `signal` the VM pushed for an error,
-  which returns once the test hook resumed its default action, stops in
-  the `ensure:` block the run's end runs. Each
-  also passes under every stress mode, the suspend
-  stress mode's suspensions included.
+  two steps deciding afresh; and, under the stress mode `SUSPEND_FRAMES`, a step
+  over at a block's last statement whose `do:`'s sender is suspended going on
+  from that suspended frame, held as `Holder::Suspended`, to the block's next
+  activation, which a debug build's count of steps going on from a suspended
+  frame pins (`Interpreter::steps_from_suspended_frames`). Of the unwinds a step
+  follows: a step from a block whose non-local return unwinds fifty frames
+  flooding only the home it stops in, and an exception's stop reporting a method
+  breakpoint's pending exit beside the exception. Beside them, a breakpoint at
+  an instruction that meets an unresolved future stopping once, its slot
+  initialized once: only the optimized lowering puts the instruction that meets
+  it first in its statement, since the reference lowering begins every slot
+  initializer's statement with a `Move`. A step over a statement that raises
+  stops in the handler block a handler below takes, the error signalled by a
+  method it sends or raised by its own instruction (a `^` whose home has
+  returned), and a step over a statement whose `on:do:` the stepping frame sends
+  itself stops at its next statement; a step out of the `signal` the VM pushed
+  for an error, which returns once the test hook resumed its default action,
+  stops in the `ensure:` block the run's end runs. Each also passes under every
+  stress mode, `SUSPEND_FRAMES`'s suspensions included.
 - **The exception breakpoints' tests** (`tests/debugger.rs`, each under
   both lowerings with the JIT on): an uncaught error stopping before its
   default action, the frames of the machinery hidden and the method that
@@ -2244,8 +2204,8 @@ not.
   off the shipped method; a caught exception not stopping by default,
   and with the caught-exception breakpoint on stopping before its
   handler, which runs once the program goes on, the frame on top the
-  handler block's at its first instruction; under the JIT stress mode,
-  the search in machine code, an uncaught exception stopping at
+  handler block's at its first instruction; under the stress mode
+  `COMPILE_EARLY`, the search in machine code, an uncaught exception stopping at
   `defaultAction`'s first instruction and a caught one at the handler
   block's; an uncaught error the VM raises showing the raising frame
   first, with the shipped filter on and off; the `ensure:` blocks a
@@ -2278,9 +2238,9 @@ not.
   getter's entry and exit; a method breakpoint on a class-side method
   stopping at its entry and at each return, the one in its inlined block
   included; an install setting a method breakpoint again on the new
-  body; and, under the JIT stress mode, a method whose loop's on-stack
-  replacement runs it in machine code reporting the exit its own block's
-  non-local return makes. A step into whose push stops at a statement a
+  body; and, under the stress mode `COMPILE_EARLY`, a method whose loop's
+  on-stack replacement runs it in machine code reporting the exit its own
+  block's non-local return makes. A step into whose push stops at a statement a
   line breakpoint stands at reports the breakpoint. Beside them, under
   the JIT: a copy compiled
   while a callee or a block it would inline is patched calling the
@@ -2368,7 +2328,7 @@ not.
   `cargo xtask mcp` puts, that a copy already there stays and the
   refusal without a build. The plugin's tests cover the stage's actions
   over a scripted agent and the real runtime ("The JetBrains plugin").
-- **The pause stress mode** (above).
+- **The stress mode `PAUSE_DEBUGGER`** (above).
 - **The ordering of the poll words** is held by review, by the threaded
   race test `no_pause_is_lost_to_a_racing_depth_limit_write` (`heap.rs`),
   which runs the agent's two writes against the VM's writes of the limit
@@ -2381,13 +2341,13 @@ not.
   not exist; it needs `loom` as a dev-dependency, to be justified when it
   is built
   ([issue 343](../issues/0343-no-model-test-explores-the-poll-words-ordering.md)).
-- **The breakpoint stress mode** (above) patches every statement start
+- **The stress mode `PATCH_STATEMENTS`** (above) patches every statement start
   of every body it finds running at a safepoint -- every body whose first
   entry is interpreted -- goes on at each, and holds every
   golden's outcome under both lowerings, with the JIT and with
   `NS_NEXT_NO_JIT=1`.
-- **The step stress mode** (above) takes bursts of steps into, over and
-  out, the shipped filter on and off, from the stops its schedule picks,
+- **The stress mode `STEP_DEBUGGER`** (above) takes bursts of steps into, over
+  and out, the shipped filter on and off, from the stops its schedule picks,
   reads the stack at every stop, and holds every golden's outcome under
   both lowerings, with the JIT and with `NS_NEXT_NO_JIT=1`.
 - **The agent's tests** (`crates/ns-cli/tests/debug_adapter.rs`, through
@@ -2455,22 +2415,22 @@ not.
 - **Stage 4's end-of-batch gates** passed on its final tree
   (`80ac0b4f`, 2026-11-14): `images`, `caches`, `benchmarks`,
   `release-checks`, `codegen`, `stress` -- the suite under the fifteen
-  modes and with `NS_NEXT_NO_JIT=1`, 3,235 tests each (WIDE 5,009), and
-  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode
-  -- `linux`, `aarch64`, whose suite took 385.7 s, and
+  modes and with `NS_NEXT_NO_JIT=1`, 3,235 tests each (WIDEN_INSTRUCTIONS
+  5,009), and `run-corpus` "ran 6, failed 0, skipped 205" plain and under each
+  mode -- `linux`, `aarch64`, whose suite took 385.7 s, and
   `plugin-verification`.
 - **Stage 5's end-of-batch gates** passed on its final tree
   (`7ced3c3b`, 2026-11-17): `images`, `caches`, `benchmarks`,
   `release-checks`, `codegen`, `stress` -- the suite under the fifteen
-  modes and with `NS_NEXT_NO_JIT=1`, 3,719 tests each (WIDE 5,514), and
-  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode
-  -- and `plugin-verification`, compatible with each of the six IDEs it
-  checks. Their first run found two defects and three tests the pause
-  stress mode's evaluations broke, fixed before the final tree: the
-  memory view answered a frame the suspend stress mode had suspended as
-  its frame object, and the pause stress mode began an evaluation while
-  a breakpoint's token waited for its frame. The Docker groups `linux`
-  and `aarch64` were not run.
+  modes and with `NS_NEXT_NO_JIT=1`, 3,719 tests each (WIDEN_INSTRUCTIONS
+  5,514), and `run-corpus` "ran 6, failed 0, skipped 205" plain and under each
+  mode -- and `plugin-verification`, compatible with each of the six IDEs it
+  checks. Their first run found two defects and three tests `PAUSE_DEBUGGER`'s
+  evaluations broke, fixed before the final tree: the memory view answered a
+  frame the stress mode `SUSPEND_FRAMES` had suspended as its frame object, and
+  the stress mode `PAUSE_DEBUGGER` began an evaluation while a breakpoint's
+  token waited for its frame. The Docker groups `linux` and `aarch64` were not
+  run.
 - **The `codegen` gate** holds the run loop with the `Cell` slots and
   the `Breakpoint` arm to its budgets: the arm shares the out-of-line arm
   of the simultaneous slot clauses, since an arm of its own grew
@@ -2488,8 +2448,8 @@ the debugger tests' machine-code assertions skip every stress mode;
 [issue 184](../issues/0184-stage-5-of-debugger-tests-assert-too-little.md),
 stage 5 of the debugger's tests assert too little or not at all;
 [issue 284](../issues/0284-debugger-test-runs-close-to-its-event-wait.md),
-a debugger test runs close to its event wait under MOVES;
-[issue 336](../issues/0336-no-dap-test-drives-debug-session-of-loaded.md),
+a debugger test runs close to its event wait under MOVE_OBJECTS; [issue
+336](../issues/0336-no-dap-test-drives-debug-session-of-loaded.md),
 no DAP test drives a debug session of a loaded image;
 [issue 343](../issues/0343-no-model-test-explores-the-poll-words-ordering.md),
 no model test explores the poll words' ordering;
@@ -2522,8 +2482,8 @@ by build; +2.0% and not separated at eight); it stays unexplained, and
 a sweep of zone paddings could look at it.
 
 Not covered: the cold `take_safepoint` path with safepoints actually
-requested, since no program ran with a debugger attached or the pause
-stress mode, so only the poll on the ordinary path is timed; Linux,
+requested, since no program ran with a debugger attached or the stress mode
+`PAUSE_DEBUGGER`, so only the poll on the ordinary path is timed; Linux,
 AArch64 and Windows on ARM; start-up, memory and `ns-next load`; and the
 poll's cost inside machine code beyond what these programs exercise.
 
@@ -2704,9 +2664,9 @@ breakpoints of every kind and the steps with their filters, evaluation,
 writing, restarting and forcing a frame to return, marks and the memory
 view -- and so does its first client, the DAP agent in `ns-cli`
 (`crates/ns-cli/src/debug/`; "Launching, the start and the end"),
-beside the tests and the pause, breakpoint and step stress modes;
-`ActivationMirror` is decided and not built
-([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)).
+beside the tests and the stress modes `PAUSE_DEBUGGER`, `PATCH_STATEMENTS` and
+`STEP_DEBUGGER`; `ActivationMirror` is decided and not built ([issue
+188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)).
 
 Every mechanism -- stopping and going on, the breakpoint instruction, the
 stepping state, reading and writing frames, the metadata,
@@ -3410,10 +3370,10 @@ records no range.
   modules' bodies are checked once by a test of their own, not per golden;
   the `images` gate runs it through `build` and `load`, which checks the
   trial of the optimized lowering and then the reference lowering.
-- The pause stress mode's reader asks for every frame's name, position
-  and named variables through the tables, its outer chain included, so
-  that every golden and the corpus read named variables at real stops,
-  and a debug build refuses a table that names a dead register.
+- `PAUSE_DEBUGGER`'s reader asks for every frame's name, position and named
+  variables through the tables, its outer chain included, so that every golden
+  and the corpus read named variables at real stops, and a debug build refuses a
+  table that names a dead register.
 
 A stress mode of its own that asks for every pushed body's metadata is
 rejected: it covers only the bodies that run, which the oracle covers
@@ -3915,9 +3875,8 @@ method breakpoint's or the run to cursor's; a step's one-shot names
 none, so that a body a step patched first loses its fast path all the
 same when a breakpoint is set into it -- and put back from
 `recognized_fast_path` once the last patch of the body goes, but for
-the breakpoint stress mode's, which never stops and so keeps no send
-from the fast path ("The breakpoint stress mode") --
-after which the table's `settle`
+`PATCH_STATEMENTS`'s, which never stops and so keeps no send from the fast path
+("The stress mode `PATCH_STATEMENTS`") -- after which the table's `settle`
 (`debugger/breakpoints.rs`) vacates the inline caches and their machine
 cells (`InlineCaches::invalidate`) and frees every optimized copy, since
 a copy that inlined a quick method records no code id of it
@@ -3942,11 +3901,11 @@ decides"), so the check would cost every send of every fast-path method.
 
 **Partial:** the stop and the going past are built for every patched
 slot -- a line breakpoint's, a method breakpoint's, a step's and run to
-cursor's one-shots, and the breakpoint stress mode's -- and so are hit
-counts, conditions and logpoints, an evaluation goes past every slot
-uncounted, and a restart and a forced return leave no token; what
-edit-and-continue does with the token is decided with it and not built
-([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)).
+cursor's one-shots, and `PATCH_STATEMENTS`'s -- and so are hit counts,
+conditions and logpoints, an evaluation goes past every slot uncounted, and a
+restart and a forced return leave no token; what edit-and-continue does with the
+token is decided with it and not built ([issue
+9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)).
 
 A slot a breakpoint patched runs its original once
 (`r[vm.compiler.patched-slot-runs-original-once]`). A `Breakpoint` slot
@@ -3991,18 +3950,18 @@ activation's offset is reused after its pop, so the token is consumed or
 dropped at the next `Breakpoint` arm the loop executes -- after a
 `Continue`, the same frame fetching the same slot again, so no pop needs
 to look at it -- and dropped when a run ends, since a termination leaves
-it unexecuted, and when its slot is restored. The suspend stress mode,
-which resumes the stopped frame at another offset, moves it there.
-A restart and a forced return leave none: the stop that starts one goes
-on without paying the token it owes (`Served::Unwind`), since a restart
-does not pop its activation and would otherwise go past the one-shot at
-its first statement, and the step out a forced return begins drops the
-token it sets for the frame on top, which the unwind pops. What
-edit-and-continue does with it is open ([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)). Breakpoints an
-evaluation goes past neither consume nor drop it: the arm decides so
-before it takes the tokens (`Breakpoints::evaluating`), and the stop
-names the top frame afresh once the evaluation is over, the suspend
-stress mode having perhaps resumed it elsewhere meanwhile. A
+it unexecuted, and when its slot is restored. The stress mode `SUSPEND_FRAMES`,
+which resumes the stopped frame at another offset, moves it there. A restart and
+a forced return leave none: the stop that starts one goes on without paying the
+token it owes (`Served::Unwind`), since a restart does not pop its activation
+and would otherwise go past the one-shot at its first statement, and the step
+out a forced return begins drops the token it sets for the frame on top, which
+the unwind pops. What edit-and-continue does with it is open ([issue
+9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)).
+Breakpoints an evaluation goes past neither consume nor drop it: the arm decides
+so before it takes the tokens (`Breakpoints::evaluating`), and the stop names
+the top frame afresh once the evaluation is over, the stress mode
+`SUSPEND_FRAMES` having perhaps resumed it elsewhere meanwhile. A
 `Continuation::Reexecute` runs a caller's instruction again at the same
 index once a future it met is resolved (`vm::reexecute`); when that
 instruction is a patched one, `interpreter::breakpoint::reexecuting` sets
@@ -4190,7 +4149,7 @@ or an exception's stop is made instead -- leaves the frame to fetch the
 slot again with no token, so the table remembers the reach
 (`CountedReach`: the activation, the body and the index, the breakpoints
 counted that did not hold and those that held), consumed or dropped by the
-next `Breakpoint` arm and moved by the suspend stress mode as the token
+next `Breakpoint` arm and moved by the stress mode `SUSPEND_FRAMES` as the token
 is: that fetch counts none of them again, stops for the held ones that
 still stand, and counts only a breakpoint set there since. Without it, a
 breakpoint counted at the reach but not holding, beside one a
@@ -4360,7 +4319,7 @@ block leaves the form that took it, as one taken in its inline copy does
 not flooded, so a step over a `do:` whose argument block contains a
 breakpoint stops only at that breakpoint, as IntelliJ's does.
 
-The suspend stress mode suspends every activation of the run into its
+The stress mode `SUSPEND_FRAMES` suspends every activation of the run into its
 frame object and resumes them one by one at other positions; a frame
 suspended when the step begins, the stepping frame's caller or its
 creator, is the same. The step holds each such frame by its frame
@@ -4843,9 +4802,9 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     first run (`Interpreter::evaluate_again`); only a hover the second run
     refuses for a collection too answers the refusal
     (`a_hover_refused_for_a_scavenge_is_run_again_once`). The stress modes that
-    move objects -- the move, collect and scavenge modes -- leave a checked
-    evaluation's safepoints out of their schedules and come back at the
-    first safepoint after it, so a hover answers under every stress mode
+    move objects -- `MOVE_OBJECTS`, `COLLECT_HEAP` and `COLLECT_NURSERY` --
+    leave a checked evaluation's safepoints out of their schedules and come back
+    at the first safepoint after it, so a hover answers under every stress mode
     as it does plainly.
   - **A refusal.** A refusal ends the evaluation before anything is
     written, as an abort does: the termination's signal, which no handler
@@ -5578,9 +5537,9 @@ and stops every activation of it at its entry and at each of its exits.
   frame object, so that the unwind's arrival there does not report the
   exit again. The cut, which pops compiled frames without the unwinder,
   answers its exit for a frame of such a method (`jit::cut::cut_frame`):
-  the entry's patch makes the body exit at once, but the JIT stress mode
-  installs such a body all the same, and an on-stack replacement at a
-  loop's head then runs it as the stretch's entry frame, the home the
+  the entry's patch makes the body exit at once, but the stress mode
+  `COMPILE_EARLY` installs such a body all the same, and an on-stack replacement
+  at a loop's head then runs it as the stretch's entry frame, the home the
   cut would return from when its own block returns non-locally.
   A pause served after an unwind left such a method, before the step
   that reports the exit stopped, reports `MethodExit` rather than
@@ -7147,8 +7106,8 @@ tables, compiled again on demand and verified, which give a stopped frame
 its name, its place and its named variables ("Reading the stack at a
 stop", "Compiling the metadata again"); stage 3: line breakpoints
 (pending ones included), stepping with its filters, run to cursor, method
-breakpoints and exception breakpoints, and the breakpoint and step stress
-modes ("Where the original lives" to "Step into's held request",
+breakpoints and exception breakpoints, and the stress modes `PATCH_STATEMENTS`
+and `STEP_DEBUGGER` ("Where the original lives" to "Step into's held request",
 "Exceptions", "Method breakpoints", "The return value of the last
 call"); and stage 4: the DAP agent in `ns-cli`, behind `--debug` and
 `--debug-connect` on `run` and `load`, hit counts counted by the VM, the

@@ -321,7 +321,7 @@ fn discarding_everything_returns_to_the_starting_size() {
 /// safepoint, so a missed root kills its object at the earliest possible
 /// moment. The program's answer must not change.
 #[test]
-fn the_collect_stress_mode_does_not_change_an_answer() {
+fn the_stress_mode_collect_heap_does_not_change_an_answer() {
     let source = indoc! {"
         class Sum = Object new () (
           public upTo: count = (
@@ -337,18 +337,18 @@ fn the_collect_stress_mode_does_not_change_an_answer() {
         ) : ()
     "};
     let (mut interpreter, class) = load(source);
-    // A real control even under `NS_NEXT_STRESS_COLLECT=1`, which would
+    // A real control even under `NS_NEXT_STRESS_COLLECT_HEAP=1`, which would
     // otherwise turn the "quiet" run stressed too, ambiently, leaving only
     // the absolute `5050` below to catch a difference rather than the
     // quiet-versus-stressed comparison.
-    interpreter.set_stress_collect(false);
+    interpreter.set_stress_collect_heap(false);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));
     let count = interpreter.stash(Value::small_integer(100));
     let selector = Symbol::intern("upTo:");
 
     let quiet = expect_ok(interpreter.send(&instance, selector, &[count]));
     let quiet_answer = interpreter.enter(|mutator| integer_of(mutator.fetch(&quiet)));
-    interpreter.set_stress_collect(true);
+    interpreter.set_stress_collect_heap(true);
     let count_again = interpreter.stash(Value::small_integer(100));
     let stressed = expect_ok(interpreter.send(&instance, selector, &[count_again]));
     let stressed_answer = interpreter.enter(|mutator| integer_of(mutator.fetch(&stressed)));
@@ -360,7 +360,7 @@ fn the_collect_stress_mode_does_not_change_an_answer() {
     // would still pass everything above.
     assert!(
         interpreter.stress_collections() > 0,
-        "the collect stress mode never collected"
+        "the stress mode COLLECT_HEAP never collected"
     );
 }
 
@@ -409,10 +409,10 @@ const KEEPER: &str = indoc! {"
 #[test]
 fn filling_eden_scavenges_during_the_run() {
     let (mut interpreter, class) = load(CHURN);
-    // The trigger is what this pins; under `NS_NEXT_STRESS_COLLECT=1` a
+    // The trigger is what this pins; under `NS_NEXT_STRESS_COLLECT_HEAP=1` a
     // collection at every safepoint empties the nursery before eden ever
     // reaches its threshold, so no scavenge would run.
-    interpreter.set_stress_collect(false);
+    interpreter.set_stress_collect_heap(false);
     interpreter.set_scavenge_threshold(16 * 1024);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));
     let count = interpreter.stash(Value::small_integer(5000));
@@ -437,10 +437,10 @@ fn filling_eden_scavenges_during_the_run() {
 #[test]
 fn allocating_past_the_limit_collects_during_the_run() {
     let (mut interpreter, class) = load(KEEPER);
-    // The triggers are what this pins; under `NS_NEXT_STRESS_COLLECT=1`
+    // The triggers are what this pins; under `NS_NEXT_STRESS_COLLECT_HEAP=1`
     // the mode's own collections would count without either trigger
     // firing, and empty the nursery before eden ever reaches its threshold.
-    interpreter.set_stress_collect(false);
+    interpreter.set_stress_collect_heap(false);
     // 16 KiB of eden and of old objects: a few hundred closures each, far
     // fewer than the run keeps, so both limits are reached many times over.
     interpreter.set_scavenge_threshold(16 * 1024);
@@ -514,9 +514,9 @@ fn every_kind_of_stored_word_survives_moves_and_collections() {
         ) : ()
     "};
     let (mut interpreter, class) = load(source);
-    interpreter.set_stress_moves(true);
-    interpreter.set_stress_collect(true);
-    interpreter.set_stress_scavenge(true);
+    interpreter.set_stress_move_objects(true);
+    interpreter.set_stress_collect_heap(true);
+    interpreter.set_stress_collect_nursery(true);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));
     let count = interpreter.stash(Value::small_integer(1000));
     let boxes = expect_ok(interpreter.send(&instance, Symbol::intern("build:"), &[count]));
@@ -552,11 +552,11 @@ fn every_kind_of_stored_word_survives_moves_and_collections() {
     assert!(interpreter.moves() > 0, "the stress modes never moved");
     assert!(
         interpreter.stress_collections() > 0,
-        "the collect stress mode never collected"
+        "the stress mode COLLECT_HEAP never collected"
     );
     assert!(
         interpreter.stress_scavenges() > 0,
-        "the scavenge stress mode never scavenged"
+        "the stress mode COLLECT_NURSERY never scavenged"
     );
 }
 
@@ -595,9 +595,10 @@ const METHOD_EDIT_CHURN: &str = indoc! {"
 /// collection floor lies far above what the edits allocate, so that only
 /// a table's growth limit can request a collection.
 fn churn_method_edits(interpreter: &mut Interpreter, class: &Root, count: i64) {
-    // The tables' limits are what this pins; under `NS_NEXT_STRESS_COLLECT=1`
-    // the mode's own collections would keep every table below its limit.
-    interpreter.set_stress_collect(false);
+    // The tables' limits are what this pins; under
+    // `NS_NEXT_STRESS_COLLECT_HEAP=1` the mode's own collections would keep
+    // every table below its limit.
+    interpreter.set_stress_collect_heap(false);
     interpreter.set_collection_floor(1 << 30);
     let platform = interpreter.platform();
     let churn = expect_ok(interpreter.send(class, Symbol::intern("usingPlatform:"), &[platform]));
@@ -613,10 +614,10 @@ fn churn_method_edits(interpreter: &mut Interpreter, class: &Root, count: i64) {
 /// tables' sizes after a collection that follows it.
 fn churn_with_floors(floor: usize, edits: i64) -> (u64, ns_runtime::TableSizes) {
     let (mut interpreter, class) = load(METHOD_EDIT_CHURN);
-    // What the collections reclaim is what this pins: the breakpoint
-    // stress mode's patches keep every body they patched, and its code
-    // id, for as long as the mode is on.
-    interpreter.set_stress_breakpoints(false);
+    // What the collections reclaim is what this pins: `PATCH_STATEMENTS`'s
+    // patches keep every body they patched, and its code id, for as long as the
+    // mode is on.
+    interpreter.set_stress_patch_statements(false);
     interpreter.set_table_floors(ns_runtime::TableFloors::all(floor));
     churn_method_edits(&mut interpreter, &class, edits);
     let table_collections = interpreter.collector_statistics().table_collections;
@@ -735,11 +736,11 @@ const A_PAGE: usize = 64 << 10;
 #[test]
 fn a_deep_recursion_gives_its_stack_pages_back() {
     let (mut interpreter, class) = load(DEEP);
-    // The collections this pins are its own: under the collect stress
-    // mode one made while the recursion unwinds shrinks the stack to a top
-    // that is still high, and the explicit one finds less than the
+    // The collections this pins are its own: under the stress mode
+    // `COLLECT_HEAP` one made while the recursion unwinds shrinks the stack to
+    // a top that is still high, and the explicit one finds less than the
     // threshold above the top it returned to.
-    interpreter.set_stress_collect(false);
+    interpreter.set_stress_collect_heap(false);
     // The band's end, not the damping's ramp, is what this pins.
     interpreter.set_shrink_pairs(ns_runtime::ShrinkPairs {
         damped: false,
@@ -837,13 +838,13 @@ fn only_the_stack_shrinks(damped: bool) -> ns_runtime::ShrinkPairs {
 #[test]
 fn a_sawtooth_of_recursions_does_not_thrash() {
     let (mut interpreter, class) = load(SAWTOOTH);
-    // The collections this pins are one per cycle, at its low point: the
-    // collect stress mode's, at every safepoint of the recursion, are a
+    // The collections this pins are one per cycle, at its low point:
+    // `COLLECT_HEAP`'s, at every safepoint of the recursion, are a
     // collection cycle of their own each.
-    interpreter.set_stress_collect(false);
-    // The stack's own top is what its collections read: the suspend
-    // stress mode would take the recursion's frames off it.
-    interpreter.set_stress_suspend(false);
+    interpreter.set_stress_collect_heap(false);
+    // The stack's own top is what its collections read: the stress mode
+    // `SUSPEND_FRAMES` would take the recursion's frames off it.
+    interpreter.set_stress_suspend_frames(false);
     // Undamped, so that the first cycle shrinks at once: the band is what
     // this pins (`a_shrink_is_damped_over_successive_collections` pins the
     // damping).
@@ -891,15 +892,15 @@ fn a_sawtooth_of_recursions_does_not_thrash() {
     assert_eq!(decommits, 0, "{decommits} decommits after the first");
 }
 
-/// `SAWTOOTH` loaded, its collect stress mode off and only the stack
+/// `SAWTOOTH` loaded, the stress mode `COLLECT_HEAP` off and only the stack
 /// shrinking, damped as by default, and instantiated with the platform;
 /// then one `down:` 75,000 deep, which commits 16 MiB of the stack.
 fn deep_once() -> (Interpreter, Root) {
     let (mut interpreter, class) = load(SAWTOOTH);
-    interpreter.set_stress_collect(false);
-    // The stack's own top is what its collections read: the suspend
-    // stress mode would take the recursion's frames off it.
-    interpreter.set_stress_suspend(false);
+    interpreter.set_stress_collect_heap(false);
+    // The stack's own top is what its collections read: the stress mode
+    // `SUSPEND_FRAMES` would take the recursion's frames off it.
+    interpreter.set_stress_suspend_frames(false);
     interpreter.set_shrink_pairs(only_the_stack_shrinks(true));
     let platform = interpreter.platform();
     let subject =
@@ -999,10 +1000,10 @@ fn a_returning_peak_resets_the_damping() {
 #[test]
 fn a_recurring_peak_beyond_a_doubling_does_not_thrash() {
     let (mut interpreter, class) = load(SAWTOOTH);
-    interpreter.set_stress_collect(false);
-    // The stack's own top is what its collections read: the suspend
-    // stress mode would take the recursion's frames off it.
-    interpreter.set_stress_suspend(false);
+    interpreter.set_stress_collect_heap(false);
+    // The stack's own top is what its collections read: the stress mode
+    // `SUSPEND_FRAMES` would take the recursion's frames off it.
+    interpreter.set_stress_suspend_frames(false);
     interpreter.set_shrink_pairs(only_the_stack_shrinks(true));
     let platform = interpreter.platform();
     let subject =

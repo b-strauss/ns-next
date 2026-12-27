@@ -234,7 +234,7 @@ impl Relocation for ForwardingTable {
     }
 }
 
-/// The move stress mode's relocation: each region's objects shift within
+/// `MOVE_OBJECTS`'s relocation: each region's objects shift within
 /// that region by their own distance, so every offset changes, young stays
 /// young, and a handle the tracer missed both carries an old epoch and
 /// names a different place.

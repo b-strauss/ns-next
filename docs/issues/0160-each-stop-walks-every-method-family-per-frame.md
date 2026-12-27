@@ -13,7 +13,7 @@ origin: "The reviews of the debugger's stage 2, 2026-11-12 (\"none of them a wro
 *Each stop walks every method family per frame*: `stack::origin_of` finds a
 block's member by walking the families of its current class's level, and of each
 version of it an install superseded that the heap still holds when the current
-one holds none, every frame at every stop; the pause stress mode's time is where
+one holds none, every frame at every stop; `PAUSE_DEBUGGER`'s time is where
 it would show.
 
 ### Where

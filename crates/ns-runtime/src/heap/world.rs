@@ -180,7 +180,7 @@ impl World {
                 install_epoch: 0,
                 prepared_install: None,
                 #[cfg(debug_assertions)]
-                stress_install: false,
+                stress_verify_caches: false,
             },
         };
         let machine_words = world.mutator.heap.machine_words_handle();
@@ -241,16 +241,16 @@ impl World {
         self.mutator.jit.compaction_requested()
     }
 
-    /// Sets the deopt stress mode's countdown to the next it draws, at
-    /// the run loop's safepoint (`JitState::rotate_deoptimization_countdown`);
-    /// nothing outside the mode.
+    /// Sets `FORCE_DEOPTS`'s countdown to the next it draws, at the run loop's
+    /// safepoint (`JitState::rotate_deoptimization_countdown`); nothing outside
+    /// the mode.
     pub(crate) fn rotate_deoptimization_countdown(&mut self) {
         self.mutator.jit.rotate_deoptimization_countdown();
     }
 
-    /// The invalidate stress mode's round, when the countdown its
-    /// optimized code spends says one is due
-    /// (`jit::invalidate_optimized_for_stress`). Nothing outside the mode.
+    /// `DISCARD_OPTIMIZED`'s round, when the countdown its optimized code
+    /// spends says one is due (`jit::invalidate_optimized_for_stress`). Nothing
+    /// outside the mode.
     pub(crate) fn invalidate_optimized_for_stress(&mut self) {
         crate::jit::invalidate_optimized_for_stress(&mut self.mutator);
     }
@@ -305,7 +305,7 @@ impl World {
     }
 
     /// Vacates every inline cache for `cause` (`Interpreter::invalidate_caches`,
-    /// and the cache stress mode's safepoint).
+    /// and `CLEAR_CACHES`'s safepoint).
     pub(crate) fn invalidate_caches(&mut self, cause: crate::trace_events::VacateCause) {
         crate::interpreter::inline_cache::vacate_every_cache(&mut self.mutator, cause);
     }
@@ -403,15 +403,15 @@ impl World {
     }
 
     /// Asserts the remembered-set invariant (`Heap::verify_remembered_set`):
-    /// the scavenge stress mode's check before each of its scavenges.
+    /// `COLLECT_NURSERY`'s check before each of its scavenges.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_remembered_set(&self) {
         self.mutator.heap.verify_remembered_set();
     }
 
     /// Asserts that every inline-cache entry's cell agrees with it
-    /// (`InlineCaches::verify_cells`): the scavenge stress mode's check
-    /// beside the remembered set's.
+    /// (`InlineCaches::verify_cells`): `COLLECT_NURSERY`'s check beside the
+    /// remembered set's.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_cells(&self) {
         if let Err(problem) = self
@@ -585,7 +585,7 @@ impl World {
     }
 
     /// Whether every full collection slides the site ranges once any is
-    /// free (`InlineCaches::set_eager_slides`): the collect stress mode's.
+    /// free (`InlineCaches::set_eager_slides`): `COLLECT_HEAP`'s.
     #[cfg(debug_assertions)]
     pub(crate) fn set_eager_slides(&mut self, eager: bool) {
         self.mutator.caches.set_eager_slides(eager);
@@ -631,7 +631,7 @@ mod tests {
 
     /// The immediates' class words name the classes `class_of` answers
     /// after each mover: a scavenge that tenures everything, a full
-    /// collection and the move stress mode's move.
+    /// collection and `MOVE_OBJECTS`'s move.
     // `collect_now` and `scavenge_now` are a debug build's.
     #[cfg(debug_assertions)]
     #[test]

@@ -1,5 +1,5 @@
 ---
-title: "The stress verification of every cell makes the slowest golden 32% slower under the scavenge stress mode"
+title: "The stress verification of every cell makes the slowest golden 32% slower under the stress mode `COLLECT_NURSERY`"
 kind: performance
 areas: [jit, tooling]
 priority: P3
@@ -12,7 +12,7 @@ related: [131]
 ### What is slow or unexplained
 
 A debug build checks every cell against its entry before every
-`NS_NEXT_STRESS_SCAVENGE` scavenge (`InlineCaches::verify_cells`).
+`NS_NEXT_STRESS_COLLECT_NURSERY` scavenge (`InlineCaches::verify_cells`).
 
 ### Measurement
 

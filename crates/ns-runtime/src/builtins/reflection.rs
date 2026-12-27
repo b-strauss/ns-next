@@ -2014,14 +2014,14 @@ mod tests {
     #[cfg(ns_jit)]
     crate::for_each_lowering! {
         /// The bulk forward frees every optimized copy there is: run under
-        /// the optimize stress mode, `swap:` and the `sum`s it sends have
-        /// copies by its third run, every one of which its forward frees,
+        /// the stress mode `OPTIMIZE_EARLY`, `swap:` and the `sum`s it sends
+        /// have copies by its third run, every one of which its forward frees,
         /// the answers unchanged.
         fn the_leaf_invalidates_all_optimized_code(lowering) {
             let (mut interpreter, fixture) = a_forward_fixture(lowering);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
+            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress_optimize_early(true);
             let mirror = the_vm_mirror(&mut interpreter);
             let mut invalidated = 0;
             for _ in 0..4 {
@@ -2039,15 +2039,15 @@ mod tests {
             // A stress mode that frees or recompiles code at its own
             // safepoints may leave the forward nothing to free.
             let freeing_stress = [
-                "MOVES",
-                "CACHES",
-                "COLLECT",
-                "SCAVENGE",
-                "SUSPEND",
-                "EXIT",
-                "ZONE",
-                "BREAKPOINTS",
-                "STEP",
+                "MOVE_OBJECTS",
+                "CLEAR_CACHES",
+                "COLLECT_HEAP",
+                "COLLECT_NURSERY",
+                "SUSPEND_FRAMES",
+                "EXIT_LOOPS",
+                "COMPACT_CODE",
+                "PATCH_STATEMENTS",
+                "STEP_DEBUGGER",
             ]
             .iter()
                 .any(|mode| {
@@ -2199,7 +2199,7 @@ mod tests {
     ) -> ([i64; 2], [u64; 3]) {
         let mut interpreter = Interpreter::bootstrap_with(lowering);
         interpreter.set_jit_enabled(jit);
-        interpreter.set_jit_stress(jit);
+        interpreter.set_stress_compile_early(jit);
         interpreter.set_jit_counting(jit);
         let class = interpreter.load_module(resolved);
         let fixture = expect_ok(interpreter.instantiate(&class, &[]), "Forwarding new");
@@ -2581,7 +2581,7 @@ mod tests {
         fn a_compiled_lazy_getter_whose_receiver_was_forwarded_raises(lowering) {
             let (mut interpreter, fixture) = a_guard_fixture(lowering);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress_compile_early(true);
             let mirror = the_vm_mirror(&mut interpreter);
             let lazy = send(&mut interpreter, &fixture, "aLazy");
             expect_ok(
@@ -2811,7 +2811,7 @@ mod tests {
         /// guarded getter's stub read the `Wide`'s own slot.
         fn a_compiled_private_slot_read_after_its_receiver_was_forwarded_raises(lowering) {
             let (mut interpreter, fixture) = an_accessor_guard_fixture(lowering);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress_compile_early(true);
             let shell = send(&mut interpreter, &fixture, "shell");
             let reader = send(&mut interpreter, &shell, "reader");
             for _ in 0..3 {

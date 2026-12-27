@@ -631,10 +631,11 @@ const LEXICAL_LEAF_IN_A_CALLEE: &str = indoc! {"
     )
 "};
 
-/// Whether the zone stress mode is on, as the JIT reads it: in a debug
-/// build only, where the mode exists (`jit::stress_zone_from_env`).
-fn the_zone_stress_mode_is_on() -> bool {
-    crate::jit::stress_zone_from_env()
+/// Whether the stress mode `COMPACT_CODE` is on, as the JIT reads it: in a
+/// debug build only, where the mode exists
+/// (`jit::stress_compact_code_from_env`).
+fn the_stress_mode_compact_code_is_on() -> bool {
+    crate::jit::stress_compact_code_from_env()
 }
 
 /// What `run_recording` answers: the run's answer, what was recorded, the
@@ -682,37 +683,37 @@ fn run_recording_configured(
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // The runs' feedback is what the compiles read: the cache stress mode
-    // would vacate it at the runs' safepoints.
+    // The runs' feedback is what the compiles read: the stress mode
+    // `CLEAR_CACHES` would vacate it at the runs' safepoints.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
-    // The step stress mode is off for the same reason: a body a step's one-shot
-    // breakpoints patched loses its machine code and every copy that inlined
-    // it.
+    interpreter.set_stress_patch_statements(false);
+    // The stress mode `STEP_DEBUGGER` is off for the same reason: a body a
+    // step's one-shot breakpoints patched loses its machine code and every copy
+    // that inlined it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step(false);
+    interpreter.set_stress_step_debugger(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     configure(&mut interpreter);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     if warmed {
-        // Under the optimize stress mode this run would optimize each body
-        // before its caches hold what the plans of the recorded run read.
-        interpreter.set_optimize_stress(false);
+        // Under the stress mode `OPTIMIZE_EARLY` this run would optimize each
+        // body before its caches hold what the plans of the recorded run read.
+        interpreter.set_stress_optimize_early(false);
         expect_ok(
             interpreter.send(&instance, Symbol::intern("run"), &[]),
             "run",
         );
     }
     if deopt {
-        interpreter.set_deopt_stress(true);
+        interpreter.set_stress_force_deopts(true);
     } else {
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_optimize_early(true);
     }
     let counted_before = interpreter.enter(|mutator| {
         mutator.jit.recorder = Some(Recorder::default());
@@ -768,7 +769,7 @@ fn sum_of_indices(addend: i64) -> i64 {
     (0..3000).map(|index| index + addend).sum()
 }
 
-/// Under the deopt stress mode optimized code leaves at its interrupt
+/// Under the stress mode `FORCE_DEOPTS` optimized code leaves at its interrupt
 /// points, among them the send of `probe:` inside `middle:`'s scope
 /// inlined into `outer:`: there the exit leaves two activations of the
 /// one physical frame, each read as an interpreter's -- `middle:` the
@@ -791,11 +792,11 @@ fn an_exit_inside_an_inlined_callee_leaves_two_interpreted_frames() {
         &[("middle:", "probe:"), ("outer:", "middle:")],
     );
     assert_eq!(answer, sum_of_indices(0));
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others is constant enough that no exit falls inside
     // the inlined scope to observe. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let [(middle, probe_send), (outer, middle_send)] = sends[..] else {
@@ -884,18 +885,18 @@ fn the_exit_writes_the_current_class_of_a_scope_without_a_frame_node() {
     .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_patch_statements(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let run = Symbol::intern("run");
     expect_ok(interpreter.send(&instance, run, &[]), "run");
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_optimize_early(true);
     expect_ok(interpreter.send(&instance, run, &[]), "run");
     expect_ok(
         interpreter.send(&instance, Symbol::intern("useFloats"), &[]),
@@ -958,11 +959,11 @@ fn each_scope_goes_on_in_its_own_baseline_code_after_an_exit() {
         &[("middle:", "probe:"), ("outer:", "middle:")],
     );
     assert_eq!(answer, sum_of_indices(0));
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others is constant enough that no exit falls inside
     // the inlined scope to observe. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let [(_, probe_send), (outer, middle_send)] = sends[..] else {
@@ -1298,17 +1299,17 @@ fn a_leaf_called_from_an_inlined_scope_finds_the_class_wherever_it_comes_from() 
         // Each takes the feedback the inlining reads, or the copies.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_zone(false);
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
+            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress_suspend_frames(false);
         }
-        interpreter.set_deopt_stress(false);
-        interpreter.set_invalidate_stress(false);
+        interpreter.set_stress_force_deopts(false);
+        interpreter.set_stress_discard_optimized(false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress_optimize_early(false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let run = |interpreter: &mut Interpreter| {
@@ -1320,7 +1321,7 @@ fn a_leaf_called_from_an_inlined_scope_finds_the_class_wherever_it_comes_from() 
             assert_eq!(answer, Some(sum_of_indices(1)), "{name}");
         };
         run(&mut interpreter);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_optimize_early(true);
         run(&mut interpreter);
         interpreter.enter(|mutator| {
             mutator.caches.invalidate();
@@ -1580,13 +1581,13 @@ fn a_push_enters_no_copy_whose_inlined_scopes_pass_the_stack_s_end() {
     .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_patch_statements(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outer = Symbol::intern("outer:");
@@ -1606,7 +1607,7 @@ fn a_push_enters_no_copy_whose_inlined_scopes_pass_the_stack_s_end() {
     };
     let sum: i64 = (1..=3000).sum();
     assert_eq!(run(&mut interpreter), Some(sum));
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_optimize_early(true);
     assert_eq!(run(&mut interpreter), Some(sum));
     let stressed = std::env::vars_os().any(|(name, value)| {
         name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
@@ -1693,19 +1694,19 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
-    // The step stress mode is off for the same reason: a body a step's one-shot
-    // breakpoints patched loses its machine code and every copy that inlined
-    // it.
+    interpreter.set_stress_patch_statements(false);
+    // The stress mode `STEP_DEBUGGER` is off for the same reason: a body a
+    // step's one-shot breakpoints patched loses its machine code and every copy
+    // that inlined it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step(false);
+    interpreter.set_stress_step_debugger(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress_optimize_early(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
@@ -1737,11 +1738,11 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
         })
     };
     assert_eq!(run(&mut interpreter), expected);
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others leaves no copy compiled for one receiver to
     // meet the other and trap. Every answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         assert_eq!(run(&mut interpreter), expected);
         assert_eq!(run(&mut interpreter), expected);
         return;
@@ -1895,20 +1896,20 @@ fn subject_of(source: &str, jit: bool) -> (Interpreter, Root, Root) {
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // The runs' feedback is what the compiles read: the cache stress mode
-    // would vacate it at the runs' safepoints.
+    // The runs' feedback is what the compiles read: the stress mode
+    // `CLEAR_CACHES` would vacate it at the runs' safepoints.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint or step stress mode patched is neither
-    // optimized nor inlined.
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched is
+    // neither optimized nor inlined.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
     }
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
-    interpreter.set_optimize_stress(jit);
+    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress_optimize_early(jit);
     let class = interpreter.load_module(&resolved);
     let platform = interpreter.platform();
     let instance = expect_ok(
@@ -2976,9 +2977,9 @@ fn a_declined_allocation_of_an_inlined_scope_is_recorded_at_its_site() {
     };
     // No body is optimized before `new:`'s site holds more classes than a
     // type-case would take.
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress_optimize_early(false);
     assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_optimize_early(true);
     assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
     assert!(!declined(&mut interpreter), "every size was a small one");
     assert_eq!(send_for_integer(&mut interpreter, &instance, "large"), 300);
@@ -3056,28 +3057,28 @@ fn a_setter_arm_stores_through_the_barrier() {
     )
     .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // The run's feedback is what the copy is compiled from: the cache
-    // stress mode would vacate it at the run's safepoints.
+    // The run's feedback is what the copy is compiled from: the stress mode
+    // `CLEAR_CACHES` would vacate it at the run's safepoints.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
-    // The zone stress mode frees every body no activation runs at the
+    interpreter.set_stress_patch_statements(false);
+    // The stress mode `COMPACT_CODE` frees every body no activation runs at the
     // run's safepoints, `store:`'s copy among them, and `run`'s frame,
     // switched into its own copy, which inlined `store:`, never sends
     // `store:` again to have its copy compiled anew: the copy this test
     // reads would be gone.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_zone(false);
+    interpreter.set_stress_compact_code(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimize_stress(true);
-    // The switch stress mode leaves the frames here for the exit's walk,
-    // which optimizes their callers in their stead: the copies this
-    // test reads are the optimize stress mode's own.
-    interpreter.set_switch_stress(false);
+    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress_optimize_early(true);
+    // The stress mode `REENTER_LOOPS` leaves the frames here for the exit's
+    // walk, which optimizes their callers in their stead: the copies this test
+    // reads are `OPTIMIZE_EARLY`'s own.
+    interpreter.set_stress_reenter_loops(false);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
@@ -3244,9 +3245,9 @@ fn a_block_that_runs_at_a_trap_is_its_activation_s_closure() {
         answer, recorder, ..
     } = run_recording_after(A_RUNNING_BLOCK_THAT_TRAPS, (true, false), &[]);
     assert_eq!(answer, 3_000);
-    // The zone stress mode compacts the zone at every safepoint: no exit
-    // falls inside the inlined scopes to observe.
-    if the_zone_stress_mode_is_on() {
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint: no
+    // exit falls inside the inlined scopes to observe.
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     assert!(
@@ -3356,9 +3357,9 @@ fn a_trap_reads_values_from_machine_registers() {
         answer, recorder, ..
     } = run_recording_after(VALUES_IN_REGISTERS_AT_A_TRAP, (true, false), &[]);
     assert_eq!(answer, 3_000);
-    // The zone stress mode compacts the zone at every safepoint: no exit
-    // falls inside the inlined scopes to observe.
-    if the_zone_stress_mode_is_on() {
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint: no
+    // exit falls inside the inlined scopes to observe.
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let inner = Some(Symbol::intern("inner:with:scaled:"));
@@ -3391,11 +3392,11 @@ fn an_eliminated_block_is_one_object_after_an_exit() {
         answer, recorder, ..
     } = run_recording_after(A_BLOCK_IN_TWO_SCOPES, (true, false), &[]);
     assert_eq!(answer, sum_of_indices(0) * 3);
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others is constant enough that no exit falls inside
     // the inlined scope to observe. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     assert!(!recorder.blocks.is_empty(), "an exit made a block");
@@ -3432,11 +3433,11 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
         &[("step:with:", "check:at:with:")],
     );
     assert_eq!(answer, sum_of_indices(0) * 3);
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others is constant enough that no exit falls inside
     // the inlined scope to observe. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let [(step, _)] = sends[..] else {
@@ -3475,11 +3476,11 @@ fn a_block_in_a_frame_below_an_exit_is_made_there() {
         &[("step:with:", "probe:")],
     );
     assert_eq!(answer, sum_of_indices(0) * 2);
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others is constant enough that no exit falls inside
     // the inlined scope to observe. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let [(step, _)] = sends[..] else {
@@ -3564,11 +3565,11 @@ fn a_block_handed_to_a_send_a_type_case_traps_at_is_made_in_its_slot() {
         &[("countOf:", "do:")],
     );
     assert_eq!(answer, 2999 * 3 + 2);
-    // The zone stress mode compacts the zone at every safepoint: every
-    // other compaction spares optimized code and slides it, but the
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint:
+    // every other compaction spares optimized code and slides it, but the
     // freeing at the others leaves no copy compiled for the Arrays to
     // meet the `Pair` and trap. The answer is still the interpreter's.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     let [(count_of, _)] = sends[..] else {
@@ -3641,13 +3642,13 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
-    // A body the breakpoint stress mode patched is neither optimized
+    interpreter.set_stress_clear_caches(false);
+    // A body the stress mode `PATCH_STATEMENTS` patched is neither optimized
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_patch_statements(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let run = |interpreter: &mut Interpreter| {
@@ -3662,7 +3663,7 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     };
     // A run that fills the caches before anything is optimized.
     assert_eq!(run(&mut interpreter), 300_000);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress_optimize_early(true);
     interpreter.set_jit_counting(true);
     let sum_of = interpreter.enter(|mutator| {
         mutator.jit.recorder = Some(Recorder::default());
@@ -3677,19 +3678,25 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     });
     let before = interpreter.jit_statistics();
     assert_eq!(run(&mut interpreter), 300_000);
-    // The zone stress mode compacts the zone at every safepoint, and the
-    // freeing at every other compaction leaves no copy for the way to
-    // trap in; the optimize, deopt, invalidate, switch and leave modes change
-    // which copy runs when, compiling one before the run above filled the caches,
-    // leaving one before it reaches the way, or freeing it. The answer is
-    // still the interpreter's.
-    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH", "LEAVE"]
-        .iter()
-        .any(|mode| {
-            std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-                .is_some_and(|value| !value.is_empty() && value != "0")
-        });
-    if the_zone_stress_mode_is_on() || changes_the_copy {
+    // The stress mode `COMPACT_CODE` compacts the zone at every safepoint, and
+    // the freeing at every other compaction leaves no copy for the way to trap
+    // in; `OPTIMIZE_EARLY`, `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`,
+    // `REENTER_LOOPS` and `LEAVE_CALLERS` change which copy runs when,
+    // compiling one before the run above filled the caches, leaving one before
+    // it reaches the way, or freeing it. The answer is still the interpreter's.
+    let changes_the_copy = [
+        "OPTIMIZE_EARLY",
+        "FORCE_DEOPTS",
+        "DISCARD_OPTIMIZED",
+        "REENTER_LOOPS",
+        "LEAVE_CALLERS",
+    ]
+    .iter()
+    .any(|mode| {
+        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
+            .is_some_and(|value| !value.is_empty() && value != "0")
+    });
+    if the_stress_mode_compact_code_is_on() || changes_the_copy {
         assert_eq!(run(&mut interpreter), 300_000);
         assert_eq!(run(&mut interpreter), 300_000);
         return;
@@ -3919,7 +3926,7 @@ fn the_word_a_scope_notes_its_block_in_is_right_at_every_poll() {
 fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPoll)) {
     let (mut interpreter, _, instance) = subject_of(A_BLOCK_MADE_OR_NOT, true);
     interpreter.set_every_safepoint_exits(true);
-    interpreter.set_switch_stress(true);
+    interpreter.set_stress_reenter_loops(true);
     let run = |interpreter: &mut Interpreter| {
         for (choice, selector) in [
             ("keep", "runLightly"),
@@ -3953,7 +3960,7 @@ fn run_making_a_block_or_not(hook: fn(&mut Mutator<'_>, &crate::jit::StoppedAtPo
     }
     // From here on every frame enters its copy at the entry, and none at the
     // head of a loop, past it.
-    interpreter.set_switch_stress(false);
+    interpreter.set_stress_reenter_loops(false);
     interpreter.enter(|mutator| mutator.jit.before_poll_reentry = Some(hook));
     for _ in 0..2 {
         run(&mut interpreter);
@@ -4042,17 +4049,18 @@ mod polls {
         let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
             .unwrap_or_else(|_| panic!("the module resolves"));
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        // The runs' feedback is what the compiles read: the cache stress mode
-        // would vacate it at the runs' safepoints.
+        // The runs' feedback is what the compiles read: the stress mode
+        // `CLEAR_CACHES` would vacate it at the runs' safepoints.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_caches(false);
-        // A body the breakpoint stress mode patched is neither optimized
-        // nor inlined, and its baseline code exits at every statement.
+        interpreter.set_stress_clear_caches(false);
+        // A body the stress mode `PATCH_STATEMENTS` patched is neither
+        // optimized nor inlined, and its baseline code exits at every
+        // statement.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_patch_statements(false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress_optimize_early(true);
         // What becomes of a frame that left its code at a poll is asked here;
         // a scavenge would let it stand.
         interpreter.set_every_safepoint_exits(true);
@@ -4380,7 +4388,7 @@ mod polls {
 
     /// A frame going back into its optimized code at a poll finds the heap
     /// objects it holds in machine registers across the poll where the
-    /// scavenge moved them: under the scavenge stress mode, which
+    /// scavenge moved them: under the stress mode `COLLECT_NURSERY`, which
     /// scavenges at every safepoint, an object a frame word the poll's
     /// entry loads a machine register from named lay elsewhere when the
     /// frame went back in than when it left, every turn finds `current`
@@ -4399,7 +4407,10 @@ mod polls {
             (A_MOVED_OBJECT_ACROSS_A_POLL, 300),
             200,
             None,
-            (|_| {}, |interpreter| interpreter.set_stress_scavenge(true)),
+            (
+                |_| {},
+                |interpreter| interpreter.set_stress_collect_nursery(true),
+            ),
         );
         assert_eq!(answer, 3 * 200);
         if a_stress_mode_is_on() {
@@ -4447,8 +4458,8 @@ mod polls {
     /// A poll's entry writes a value the code holds back into a frame word
     /// the collector's pre-pass drops, where the code after the poll reads
     /// it -- a clean binding of a register the frame no longer needs at
-    /// the loop's head -- and the frame that goes back in there after the
-    /// scavenge stress mode's scavenges answers the interpreter's count.
+    /// the loop's head -- and the frame that goes back in there after
+    /// `COLLECT_NURSERY`'s scavenges answers the interpreter's count.
     // spec: vm.machine.back-into-optimized-code
     #[test]
     fn a_poll_s_entry_writes_back_what_the_collector_nilled() {
@@ -4461,7 +4472,10 @@ mod polls {
             (A_LOOP_HEADED_BY_AN_INLINED_SEND, 199),
             2_000,
             None,
-            (|_| {}, |interpreter| interpreter.set_stress_scavenge(true)),
+            (
+                |_| {},
+                |interpreter| interpreter.set_stress_collect_nursery(true),
+            ),
         );
         assert_eq!(answer, 3_999);
         if a_stress_mode_is_on() {
@@ -5360,7 +5374,7 @@ mod polls {
         ] {
             let (mut interpreter, _, instance) = subject_of(A_VARIABLE_NOTHING_READS_ON, true);
             interpreter.set_every_safepoint_exits(true);
-            interpreter.set_switch_stress(true);
+            interpreter.set_stress_reenter_loops(true);
             for _ in 0..6 {
                 assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 1);
             }
@@ -5488,7 +5502,7 @@ mod polls {
         );
         let (mut interpreter, _, instance) = subject_of(&instantiated, true);
         interpreter.set_every_safepoint_exits(true);
-        interpreter.set_switch_stress(true);
+        interpreter.set_stress_reenter_loops(true);
         for _ in 0..6 {
             assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 6);
         }
@@ -5517,9 +5531,9 @@ mod polls {
     }
 
     /// A frame goes back into its optimized code at the poll it left after
-    /// a compaction of the code zone moved the copy: under the zone stress
-    /// mode, which compacts the zone at every safepoint and every other
-    /// time spares the bodies with optimized code, sliding them, a frame
+    /// a compaction of the code zone moved the copy: under the stress mode
+    /// `COMPACT_CODE`, which compacts the zone at every safepoint and every
+    /// other time spares the bodies with optimized code, sliding them, a frame
     /// went back in at a copy that starts elsewhere than where it left it,
     /// the poll's entry looked up afresh, and the sum is the interpreter's.
     #[test]
@@ -5533,7 +5547,10 @@ mod polls {
             (AN_ALLOCATING_INLINED_LOOP, 10100),
             100,
             None,
-            (|_| {}, |interpreter| interpreter.set_stress_zone(true)),
+            (
+                |_| {},
+                |interpreter| interpreter.set_stress_compact_code(true),
+            ),
         );
         assert_eq!(answer, 100 * 101);
         if a_stress_mode_is_on() {
@@ -5613,10 +5630,11 @@ mod polls {
         }
     }
 
-    /// Ends the optimize stress mode, whose rows run out at once anyway,
-    /// for the JIT's own budget, which no loop of the measured run spends.
+    /// Ends the stress mode `OPTIMIZE_EARLY`, whose rows run out at once
+    /// anyway, for the JIT's own budget, which no loop of the measured run
+    /// spends.
     fn spend_a_plain_budget(interpreter: &mut Interpreter) {
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress_optimize_early(false);
         interpreter.set_optimization_budget(240_000);
     }
 
@@ -5753,11 +5771,11 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     )
     .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
+    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress_step_debugger(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     // A scavenge's exit is one of those that arm.
     interpreter.set_every_safepoint_exits(true);
     interpreter.set_optimization_budget(5_000);
@@ -6000,11 +6018,11 @@ mod leftover_armings {
             let resolved = crate::resolve(module, source.into(), origin)
                 .unwrap_or_else(|_| panic!("the module resolves"));
             let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress_compile_early(true);
             // A scavenge's exit is one of those that arm.
             interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(budget);
@@ -6452,9 +6470,9 @@ fn a_reified_frame_whose_copy_makes_no_block_is_sent_to_it_once() {
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
     }
     interpreter.set_jit_enabled(true);
     interpreter.set_optimization_budget(5_000);
@@ -6549,8 +6567,8 @@ fn a_marked_frame_enters_the_copy_at_its_loop() {
             let mut interpreter = Interpreter::bootstrap_with(lowering);
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_breakpoints(false);
-                interpreter.set_stress_step(false);
+                interpreter.set_stress_patch_statements(false);
+                interpreter.set_stress_step_debugger(false);
             }
             interpreter.set_jit_enabled(jit);
             interpreter.set_optimization_budget(5_000);
@@ -6613,13 +6631,13 @@ fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
     let resolved = crate::resolve(module, SUMMING.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    // Under the suspend stress mode the run compiles no body at all, so no
-    // optimizing compile could fail; the test is about the refusal.
+    // Under the stress mode `SUSPEND_FRAMES` the run compiles no body at all,
+    // so no optimizing compile could fail; the test is about the refusal.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_suspend(false);
+        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress_suspend_frames(false);
     }
     interpreter.set_jit_enabled(true);
     interpreter.set_optimization_budget(5_000);
@@ -6709,11 +6727,11 @@ fn a_reified_frame_waits_where_its_copy_takes_none() {
     )
     .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
+    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress_step_debugger(false);
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress_compile_early(true);
     interpreter.set_optimization_budget(5_000);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -7177,11 +7195,11 @@ mod trapped_frames {
             let resolved = crate::resolve(module, LOOPS.into(), origin)
                 .unwrap_or_else(|_| panic!("the module resolves"));
             let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
+            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress_step_debugger(false);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress_compile_early(true);
             // A scavenge's exit is one of those that arm.
             interpreter.set_every_safepoint_exits(true);
             interpreter.set_optimization_budget(5_000);
@@ -8059,7 +8077,7 @@ fn a_header_word_no_description_lists_is_read_by_no_one() {
             interpreter.enter(|mutator| mutator.jit.fill_unlisted_words = true);
         }
         if filled.is_some() {
-            interpreter.set_switch_stress(true);
+            interpreter.set_stress_reenter_loops(true);
         }
         let mut answers = Vec::new();
         for _ in 0..3 {
@@ -8295,9 +8313,9 @@ fn the_walk_finds_every_frame_of_a_stretch() {
     assert!(met.of_every_kind > 0, "{met:?}");
 }
 
-/// Under the deopt stress mode optimized code leaves at its interrupt points,
-/// so that stretches begin wherever a frame goes on: at a push and at an
-/// interpreter's call, in a scope an exit rebuilt from an inlined one, and
+/// Under the stress mode `FORCE_DEOPTS` optimized code leaves at its interrupt
+/// points, so that stretches begin wherever a frame goes on: at a push and at
+/// an interpreter's call, in a scope an exit rebuilt from an inlined one, and
 /// in a block that a closure stub shifted when it called it. Every walk
 /// still ends at the frame its stretch began at.
 // spec: vm.machine.observers-after-exit
@@ -8307,9 +8325,9 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     let met = check_walks(&recorder);
     let after_a_run = every_call_recorded((true, true));
     check_walks(&after_a_run);
-    // The zone stress mode's compactions at every safepoint leave too few
+    // `COMPACT_CODE`'s compactions at every safepoint leave too few
     // compiled frames in a stretch.
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     assert!(met.entered_by_call > 0, "{met:?}");
@@ -8327,8 +8345,8 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
         });
         begins.count()
     };
-    // Few stretches do, and where the invalidate stress mode frees the copies
-    // that inline, only those of a run whose caches are filled already.
+    // Few stretches do, and where the stress mode `DISCARD_OPTIMIZED` frees the
+    // copies that inline, only those of a run whose caches are filled already.
     assert!(begin_in_an_inlined_scope(&recorder) + begin_in_an_inlined_scope(&after_a_run) > 0);
 }
 
@@ -8406,15 +8424,15 @@ fn a_walk_asks_the_return_table_once_a_frame_at_every_depth() {
         // In baseline code throughout: a scope inlined on the way would
         // leave the cut to the unwinder.
         let (mut interpreter, _, instance) = subject_of(&source, true);
-        interpreter.set_deopt_stress(false);
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress_force_deopts(false);
+        interpreter.set_stress_optimize_early(false);
         interpreter.set_optimization_budget(i64::MAX);
         // A collection or a compaction at a poll on the way down ends the
         // stretch there, so that no cut passes the whole depth.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_collect(false);
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress_collect_heap(false);
+            interpreter.set_stress_compact_code(false);
         }
         let answer = send_for_integer(&mut interpreter, &instance, "run");
         assert_eq!(answer, 20 * (100 + depth));
@@ -8476,15 +8494,15 @@ const TO_A_DEPTH_UNINLINED: &str = indoc! {"
 fn a_cut_through_optimized_callers_asks_the_return_table_once_a_frame() {
     let source = TO_A_DEPTH_UNINLINED.replace("HEAVY", &["0"; 60].join(". "));
     let (mut interpreter, _, instance) = subject_of(&source, true);
-    interpreter.set_deopt_stress(false);
+    interpreter.set_stress_force_deopts(false);
     // A collection, a compaction or an invalidation throws the optimized
     // copies out, or ends the stretch at a poll on the way down.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_collect(false);
-        interpreter.set_stress_zone(false);
+        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress_compact_code(false);
     }
-    interpreter.set_invalidate_stress(false);
+    interpreter.set_stress_discard_optimized(false);
     let answer = send_for_integer(&mut interpreter, &instance, "run");
     assert_eq!(answer, 200 * 100);
     let recorder = interpreter
@@ -8584,9 +8602,9 @@ fn a_collection_accepts_a_passed_level_s_initializer_on_slots_it_takes_nothing_o
     for (source, each) in [(A_PASSED_LEVEL, 3), (A_PASSED_LEVEL_OF_THREE_ARGUMENTS, 10)] {
         for optimize in [false, true] {
             let (mut interpreter, _, instance) = subject_of(source, true);
-            interpreter.set_optimize_stress(optimize);
+            interpreter.set_stress_optimize_early(optimize);
             #[cfg(debug_assertions)]
-            interpreter.set_stress_collect(true);
+            interpreter.set_stress_collect_heap(true);
             let answer = send_for_integer(&mut interpreter, &instance, "run");
             assert_eq!(answer, 210 * each + 209 * 210 / 2, "optimized: {optimize}");
         }

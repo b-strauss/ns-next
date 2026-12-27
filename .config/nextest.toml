@@ -106,17 +106,17 @@ default-filter = "(binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchma
 # depends on `ns-runtime`, is left to the list below. It starts the tests
 # that ended alone in a measured run (2026-11-13) first, so that they
 # overlap the rest, and the generated number differentials, which ran
-# for over ten minutes under the collect and the zone stress modes at the
-# end of a pull request's 30-minute job (2026-12-09). The gate runs it through the profiles `cargo xtask
-# nextest-config` appends to this file in `target/xtask/nextest.toml`
-# (`xtask/src/unreached.rs`): every mode but WIDE without the tests
-# `xtask/unreached-tests.txt` lists, measured to make no interpreter and
-# read no runtime switch, and WIDE, which changes what the compiler
-# builds, without those of them that compile nothing; every mode but WIDE
-# also without `ns-cli`'s `debug_metadata`, which boots an interpreter but
-# runs no program. The Docker groups run the profile `platform` it
-# generates from `default` the same way, without the listed tests that
-# reach no platform-dependent code.
+# for over ten minutes under the stress modes COLLECT_HEAP and COMPACT_CODE at
+# the end of a pull request's 30-minute job (2026-12-09). The gate runs it
+# through the profiles `cargo xtask nextest-config` appends to this file in
+# `target/xtask/nextest.toml` (`xtask/src/unreached.rs`): every mode but
+# WIDEN_INSTRUCTIONS without the tests `xtask/unreached-tests.txt` lists,
+# measured to make no interpreter and read no runtime switch, and
+# WIDEN_INSTRUCTIONS, which changes what the compiler builds, without those of
+# them that compile nothing; every mode but WIDEN_INSTRUCTIONS also without
+# `ns-cli`'s `debug_metadata`, which boots an interpreter but runs no program.
+# The Docker groups run the profile `platform` it generates from `default` the
+# same way, without the listed tests that reach no platform-dependent code.
 [profile.stress]
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/)) and not (package(ns-syntax) | package(ns-assembler) | package(ns-memory))"
 

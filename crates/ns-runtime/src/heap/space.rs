@@ -37,8 +37,8 @@ pub(in crate::heap) const EDEN_START: usize = 2 * SURVIVOR_BYTES;
 /// table's chunks never straddle the two generations.
 pub(in crate::heap) const NURSERY_END: usize = EDEN_START + EDEN_BYTES;
 
-/// What every nursery region keeps free past what it fills: the move
-/// stress mode shifts a region's objects by up to `8 * (2 + 30)` bytes
+/// What every nursery region keeps free past what it fills: the stress mode
+/// `MOVE_OBJECTS` shifts a region's objects by up to `8 * (2 + 30)` bytes
 /// within it, and the room for that must exist before the shift is asked.
 pub(in crate::heap) const REGION_SLACK: usize = 8 * 33;
 
@@ -54,13 +54,13 @@ pub(in crate::heap) fn is_young(offset: NonZeroU64) -> bool {
 pub(in crate::heap) enum RegionName {
     /// The survivor space holding the last scavenge's survivors. A release
     /// build reaches it through `occupied` and `future_survivor`, never by
-    /// name: only the move stress mode, which places each region's objects
-    /// itself, and the tests name it.
+    /// name: only the stress mode `MOVE_OBJECTS`, which places each region's
+    /// objects itself, and the tests name it.
     #[cfg_attr(
         not(any(debug_assertions, test)),
         expect(
             dead_code,
-            reason = "named only by the debug-only move stress mode and the tests"
+            reason = "named only by the debug-only stress mode MOVE_OBJECTS and the tests"
         )
     )]
     PastSurvivor,
@@ -70,8 +70,8 @@ pub(in crate::heap) enum RegionName {
 
 /// One region of the space, in byte offsets: its first possible object at
 /// `base`, its objects from `start` to `top` (`start` is `base` except
-/// after the move stress mode shifted them up), and its last byte before
-/// `end` -- for the old space, the end of the reservation.
+/// after the stress mode `MOVE_OBJECTS` shifted them up), and its last byte
+/// before `end` -- for the old space, the end of the reservation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::heap) struct Region {
     pub(in crate::heap) base: usize,
@@ -138,8 +138,8 @@ pub(in crate::heap) struct Space {
     /// scavenge's survivors, the other is empty outside a scavenge.
     survivors: [Region; 2],
     past: usize,
-    /// Where eden's objects begin: `EDEN_START`, except after the move
-    /// stress mode shifted them up. Eden's top is the reservation's bump
+    /// Where eden's objects begin: `EDEN_START`, except after the stress mode
+    /// `MOVE_OBJECTS` shifted them up. Eden's top is the reservation's bump
     /// cursor, never a second copy of it.
     eden_start: usize,
     /// Eden's occupied bytes at which an allocation asks for a scavenge,
@@ -287,8 +287,8 @@ impl Space {
     /// the threshold, so that an allocation reaching the threshold always
     /// takes the cold path, which asks for the scavenge
     /// (`Heap::allocate_block`) -- never past `REGION_SLACK` short of
-    /// eden's end, which the move stress mode needs. With no threshold,
-    /// the limit is eden's start, which no bump fits under.
+    /// eden's end, which the stress mode `MOVE_OBJECTS` needs. With no
+    /// threshold, the limit is eden's start, which no bump fits under.
     fn place_eden_top(&mut self, top: usize) {
         let limit = match self.young_threshold {
             Some(threshold) => self

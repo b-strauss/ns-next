@@ -795,13 +795,13 @@ pub(crate) mod tests {
             .expect("resolve");
         let mut interpreter = Interpreter::bootstrap();
         interpreter.set_jit_enabled(true);
-        // Off whatever the environment says: a body the breakpoint or step
-        // stress mode patched loses its machine code at every statement,
-        // and the run would list none to compare.
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, and the run would list none to compare.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_patch_statements(false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress_step_debugger(false);
         let listings = Rc::new(RefCell::new(Vec::new()));
         interpreter.set_trace(
             TraceSettings {

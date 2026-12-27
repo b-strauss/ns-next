@@ -26,8 +26,8 @@ pub enum Reach {
     /// how the runtime runs -- a stress switch other than the wide
     /// encoding's, or `NS_NEXT_NO_JIT`.
     Runtime,
-    /// The compiler's encoding: `NS_NEXT_STRESS_WIDE` read, which every
-    /// body the compiler builds asks.
+    /// The compiler's encoding: `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` read, which
+    /// every body the compiler builds asks.
     Compiler,
     /// Code that answers differently by platform: the memory layer's calls
     /// into the system, the JIT's host convention, and the host's paths

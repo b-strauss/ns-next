@@ -171,27 +171,28 @@ stages. Its first stage, the foundation without speculation, is built
 baseline code spends, a snapshot compiled at the safepoint into an SSA graph, a
 linear scan that keeps values in machine registers between interrupt points and
 writes them back before each, the code emitted through the baseline's templates
-and installed beside its baseline code, abandonment, and the optimize and deopt
-stress modes; measured -1.45% on the geometric mean against `master` ("What the
-optimizing tier's foundation moved"). Its second stage, speculation, is built
-(2026-11-06 and 2026-11-07; "Speculation"): a method body's copies per receiver
-application and entered application, reached by receiver-guarded cells, the push
-and a dispatching entry for `super`, private lexical and interpreted sends; own
-slots at fixed offsets; guards that trap at arithmetic, conditionals and sites
-never executed; versions against deoptimization loops, an abandonment one too,
-the last compiled without traps; the invalidation of copies by an edit, a bulk
-forward and a reclaimed id, what a copy whose key lives relied on kept across a
-full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on the
-geometric mean against `master` ("What speculation moved"). Its third stage,
-inlining, is built (2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of
-snapshots of the body and its callees, by frequency under limits measured;
-type-cases of up to four inlined callees in the cache's order; accessors, quick
-methods, `==`, `class`, `SmallInteger` operations and indexed access as nodes;
-every inlined scope at the interpreter's position in the physical frame; blocks
-compiled with their home and eliminated where nothing lets them escape, made by
-the exit that finds them live; the recompilee found by walking up the stack; a
-frame that left at a poll gone back into its optimized code there; and a copy
-freed when anything it inlined changes; measured -34.0% on the geometric mean
+and installed beside its baseline code, abandonment, and the stress modes
+`OPTIMIZE_EARLY` and `FORCE_DEOPTS`; measured -1.45% on the geometric mean
+against `master` ("What the optimizing tier's foundation moved"). Its second
+stage, speculation, is built (2026-11-06 and 2026-11-07; "Speculation"): a
+method body's copies per receiver application and entered application, reached
+by receiver-guarded cells, the push and a dispatching entry for `super`, private
+lexical and interpreted sends; own slots at fixed offsets; guards that trap at
+arithmetic, conditionals and sites never executed; versions against
+deoptimization loops, an abandonment one too, the last compiled without traps;
+the invalidation of copies by an edit, a bulk forward and a reclaimed id, what a
+copy whose key lives relied on kept across a full collection, and
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED`; measured -3.17% on the geometric mean
+against `master` ("What speculation moved"). Its third stage, inlining, is built
+(2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of snapshots of the
+body and its callees, by frequency under limits measured; type-cases of up to
+four inlined callees in the cache's order; accessors, quick methods, `==`,
+`class`, `SmallInteger` operations and indexed access as nodes; every inlined
+scope at the interpreter's position in the physical frame; blocks compiled with
+their home and eliminated where nothing lets them escape, made by the exit that
+finds them live; the recompilee found by walking up the stack; a frame that left
+at a poll gone back into its optimized code there; and a copy freed when
+anything it inlined changes; measured -34.0% on the geometric mean
 against `master` ("What inlining moved"). Beside it, `Float` in machine code is
 built (2026-11-09; "Floats in machine code"): `Float`'s arithmetic, orderings,
 `=`, `sqrt`, sign, class tests, roundings and `asInteger` and a `SmallInteger`'s
