@@ -972,6 +972,17 @@ crate::for_each_lowering! {
     }
 }
 
+thread_local! {
+    /// How many copies this thread compiled that say they may make a block of
+    /// their own scope and make none (`optimizing::graph::Graph::reifying`).
+    static BLOCKS_CUT_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Records the compile of a copy whose blocks a fold cut off.
+pub(crate) fn record_blocks_cut_off() {
+    BLOCKS_CUT_OFF.set(BLOCKS_CUT_OFF.get() + 1);
+}
+
 /// `probe:` divides an integer, sends to the quotient and makes a block it
 /// keeps. The graph computes the `/` as a `Float`'s, whose check of the
 /// argument leaves the code, so that the send to the quotient, which has only
@@ -1005,8 +1016,12 @@ crate::for_each_lowering! {
     /// as one that may make them, and the program answers what it would.
     // spec: vm.machine.reify-only-in-twin
     fn a_copy_whose_blocks_a_fold_cut_off_compiles_as_one_that_may_make_them(lowering) {
+        BLOCKS_CUT_OFF.set(0);
         let mut subject = Subject::new(A_BLOCK_PAST_A_QUOTIENT, lowering, true);
         // Two of six quotients are whole.
         subject.warm("run:", 70, 100);
+        if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+            assert!(BLOCKS_CUT_OFF.get() > 0, "no copy's blocks were cut off");
+        }
     }
 }

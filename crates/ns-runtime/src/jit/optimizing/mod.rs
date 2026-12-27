@@ -282,6 +282,10 @@ fn compile_planned(
     let mut graph = build::build_inlined_copy(tree, plan, speculation)?;
     body.reifies = graph.reifying;
     represent::choose_representations(&mut graph, speculation);
+    #[cfg(all(test, debug_assertions))]
+    if graph.reifying && !graph.makes_own_block().0 {
+        crate::jit::standing_tests::record_blocks_cut_off();
+    }
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
     // the trace reports are all read off it, so that none of them can
