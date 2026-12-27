@@ -145,7 +145,7 @@ Newspeak modules, kept as a non-regression gate for the parser; the six on
 `cargo xtask` runs the repository's own tasks (`xtask/`). Each gate group is
 one call; several groups also run in one call, one after another, and the
 first that fails stops it. `CLAUDE.md`, "The gates", says when each runs.
-The commit gate also runs on GitHub Actions, on Linux x64, Windows x64 and
+The whole commit gate runs on GitHub Actions, on Linux x64, Windows x64 and
 macOS on Apple silicon, at every push to `master` and every pull request
 (`.github/workflows/tests.yml`), and the stress modes run nightly on Linux
 x64, macOS on Apple silicon and Windows x64, under both lowerings, one
@@ -153,9 +153,12 @@ job a mode and one without the JIT (`.github/workflows/stress.yml`).
 
 ```bash
 # every commit: cargo fmt --all, clippy warning-free, the suite with every
-# golden under both lowerings, the doctests, the specification's book, the
-# parser corpus and the plugin's check
+# golden under both lowerings, the doctests and the specification's book;
+# the analyzer's and the parser's tests, the converted goldens, the parser
+# corpus and the plugin's check where a changed file calls for them
 cargo xtask gates commit
+# the same with nothing left out, as GitHub runs it
+cargo xtask gates commit-full
 # a commit touching crates/ns-analyzer: the hints' behaviour oracle and
 # the incremental entry's shapes
 cargo xtask gates analyzer
@@ -198,7 +201,7 @@ cargo xtask shipped-code --check
 cargo xtask codegen .temp/stage2
 # one step of a group, by its label, as the CI runs each: format, lint,
 # suite, doctests, "spec book", "corpus parse", plugin, ...
-cargo xtask gates commit --only lint
+cargo xtask gates commit-full --only lint
 # one stress mode alone, on every thread, as the nightly workflow runs each
 cargo xtask gates stress --only "stress MOVE_OBJECTS"
 # check the specification's book -- rule identifiers, chapters, the tests'

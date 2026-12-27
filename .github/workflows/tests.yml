@@ -1,5 +1,6 @@
-# Runs the commit gate (`cargo xtask gates commit`; CLAUDE.md, "The
-# gates") on Linux x64, Linux on AArch64, where the AArch64 JIT runs
+# Runs the whole commit gate (`cargo xtask gates commit-full`; CLAUDE.md,
+# "The gates"), of which the development machine runs what a commit can
+# break, on Linux x64, Linux on AArch64, where the AArch64 JIT runs
 # natively, and Windows x64 at every push to master and every pull request
 # -- on macOS on Apple silicon only by hand, since GitHub's macOS runners
 # were too often not to be had (decided with the user on 2026-12-26) --
@@ -165,7 +166,7 @@ jobs:
       # built, so that a run reports every check, not only the first failure.
       - name: Format
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit --only format
+        run: cargo xtask gates commit-full --only format
 
       # Formatting rewrites the sources in place; a diff means a commit
       # that was not formatted.
@@ -175,7 +176,7 @@ jobs:
 
       - name: Shipped code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only "shipped code"
+        run: cargo xtask gates commit-full --only "shipped code"
 
       - name: Save the shipped code
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
@@ -186,41 +187,41 @@ jobs:
 
       - name: Lint
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only lint
+        run: cargo xtask gates commit-full --only lint
 
       # The workspace type-checked without debug assertions, where code
       # under `cfg(not(debug_assertions))` compiles, on every platform as
       # the lint, since what compiles differs by platform.
       - name: Release type check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only "release type check"
+        run: cargo xtask gates commit-full --only "release type check"
 
       - name: Suite
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # The default profile, run past a failure (`.config/nextest.toml`).
         env:
           NEXTEST_PROFILE: ci
-        run: cargo xtask gates commit --only suite
+        run: cargo xtask gates commit-full --only suite
 
       - name: Doctests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only doctests
+        run: cargo xtask gates commit-full --only doctests
 
       - name: Specification
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit --only "spec book"
+        run: cargo xtask gates commit-full --only "spec book"
 
       - name: Issues
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit --only issues
+        run: cargo xtask gates commit-full --only issues
 
       - name: Corpus parse
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
-        run: cargo xtask gates commit --only "corpus parse"
+        run: cargo xtask gates commit-full --only "corpus parse"
 
       - name: Plugin
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only plugin
+        run: cargo xtask gates commit-full --only plugin
 
   # What a pull request changed: the runtime -- a path under one of
   # `.github/runtime-paths.txt`'s prefixes -- or the plugin. It fails

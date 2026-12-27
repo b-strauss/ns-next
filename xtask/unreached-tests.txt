@@ -2632,6 +2632,18 @@ xtask::bin/xtask codegen::tests::a_wide_load_over_narrow_stores_is_counted
 xtask::bin/xtask codegen::tests::every_budget_names_a_function_once
 xtask::bin/xtask codegen::tests::every_narrow_write_to_the_stack_is_a_store
 xtask::bin/xtask codegen::tests::the_listing_gives_each_function_its_size
+xtask::bin/xtask commit_choice::tests::a_change_of_a_part_or_of_what_it_reads_runs_it
+xtask::bin/xtask commit_choice::tests::a_change_of_several_files_runs_what_each_reaches
+xtask::bin/xtask commit_choice::tests::a_change_of_the_runtime_leaves_every_chosen_part_to_github
+xtask::bin/xtask commit_choice::tests::a_costly_test_is_covered_by_one_that_runs
+xtask::bin/xtask commit_choice::tests::a_costly_test_that_is_gone_is_named
+xtask::bin/xtask commit_choice::tests::a_part_no_changed_file_reaches_is_named_so
+xtask::bin/xtask commit_choice::tests::a_setting_the_tasks_and_an_unknown_path_run_everything
+xtask::bin/xtask commit_choice::tests::every_row_decides_for_a_tracked_file
+xtask::bin/xtask commit_choice::tests::no_change_and_no_answer_run_everything
+xtask::bin/xtask commit_choice::tests::the_changed_files_are_gits_against_the_head
+xtask::bin/xtask commit_choice::tests::the_suite_leaves_out_the_parts_not_run_and_the_costly_tests
+xtask::bin/xtask commit_choice::tests::what_a_part_reads_runs_it
 xtask::bin/xtask generated_programs::tests::the_code_bodies_are_read_in_each_dialect
 xtask::bin/xtask generated_programs::tests::the_expected_files_count_programs_near_misses_and_framed_sequences
 xtask::bin/xtask generated_texts::tests::the_plugins_build_reads_every_variable_the_gate_sets
@@ -2802,6 +2814,7 @@ xtask::bin/xtask tests::an_unknown_part_is_refused
 xtask::bin/xtask tests::every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_widen_instructions_checks_the_metadata
 xtask::bin/xtask tests::half_a_stress_run_partitions_the_suite
 xtask::bin/xtask tests::no_step_rebuilds_the_running_xtask
+xtask::bin/xtask tests::only_a_chosen_step_runs_it_unasked_of_the_choice
 xtask::bin/xtask tests::only_a_part_of_its_own_keeps_that_part
 xtask::bin/xtask tests::only_a_step_the_groups_lack_is_refused_naming_theirs
 xtask::bin/xtask tests::only_formatting_runs_without_the_shipped_code
@@ -2820,6 +2833,8 @@ xtask::bin/xtask tests::the_end_of_batch_runs_no_docker_group
 xtask::bin/xtask tests::the_end_of_batch_runs_the_runtime_gates_and_the_stress_runs
 xtask::bin/xtask tests::the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs
 xtask::bin/xtask tests::the_lean_sources_group_leaves_out_the_long_and_the_generated_inputs_alone
+xtask::bin/xtask tests::the_local_commit_group_chooses_from_the_whole_one
+xtask::bin/xtask tests::the_local_suite_builds_and_is_refused_from_an_archive
 xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_out
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
@@ -2829,6 +2844,7 @@ xtask::bin/xtask tests::the_stress_suites_share_the_threads_by_their_lengths
 xtask::bin/xtask tests::the_stress_workflows_run_every_pair
 xtask::bin/xtask tests::the_stress_workflows_run_every_stress_run
 xtask::bin/xtask tests::the_usage_names_every_group
+xtask::bin/xtask tests::the_workflows_run_the_whole_commit_gate
 xtask::bin/xtask tests::without_formatting_the_shipped_code_runs_first
 xtask::bin/xtask unreached::tests::a_generated_profile_narrows_its_parents_filter
 xtask::bin/xtask unreached::tests::a_listed_test_that_did_not_run_is_dead

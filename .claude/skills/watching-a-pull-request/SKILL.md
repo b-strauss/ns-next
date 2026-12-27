@@ -67,7 +67,10 @@ user's word.
 
 While a pull request is open and stress runs run locally on its branch,
 the committed state is pushed too, without asking, so that the CI runs
-them beside the local ones (decided with the user 2026-12-26):
+beside the work what the machine does not: locally run the lean `commit`
+group and the one to three stress modes that fit the change, in the CI
+the whole gate and every mode (decided with the user 2026-12-26 and
+2026-12-27):
 
 1. Commit first; what is not committed is not pushed.
 2. Bring the description up to date (next section), then `git push`, a
@@ -119,8 +122,10 @@ For every other failure:
    reported it.
 3. **Fix it on the pull request's branch**, by the repository's rules:
    `superpowers:systematic-debugging` for anything not obvious; the
-   gates `CLAUDE.md`'s table names for what the fix changes, the commit
-   gate at least; a commit of its own, conventional (`fix:`, `test:`,
+   gates `CLAUDE.md`'s table names for what the fix changes, the `commit`
+   group at least, and the failed step itself, by its name (`cargo xtask
+   gates commit-full --only <step>`), since the local group may leave it
+   out; a commit of its own, conventional (`fix:`, `test:`,
    `chore:`), with the attribution trailer. A failure only the CI's
    platform shows (Linux on x64 or AArch64, macOS) and the local machine
    cannot reproduce is fixed from the log and the code; say so.

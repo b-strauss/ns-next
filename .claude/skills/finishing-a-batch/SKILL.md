@@ -8,9 +8,10 @@ description: Use when a stretch of ns-next work is about to be handed back, merg
 ## Overview
 
 The per-commit gates in `CLAUDE.md` do not finish a batch. A batch is
-finished when every check of its pull request has passed -- the CI runs
-the gates of the end of a batch there, the development machine none of
-them -- and a fresh session, with no conversation history, could continue
+finished when every check of its pull request has passed -- locally run
+only the lean `commit` group and the one to three stress modes that fit a
+change, the CI runs the whole gate and all the rest beside the work --
+and a fresh session, with no conversation history, could continue
 from the repository alone -- every decision and finding in it, every
 open piece of work an issue under `docs/issues/`, named by the design
 section of its mechanism. Until both hold, the work is in progress.
@@ -21,9 +22,9 @@ Create a todo for each item.
 
 1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
    "The gates" against `git diff --stat master...HEAD` (or the batch's
-   commits): every pull request that changes more than Markdown the commit
-   gate on Linux on x64 and AArch64 and on Windows, and one that changes the
-   JIT, the memory layer or the assembler once by hand on macOS before the
+   commits): every pull request that changes more than Markdown the whole
+   commit gate (`commit-full`) on Linux on x64 and AArch64 and on Windows,
+   and one that changes the JIT, the memory layer or the assembler once by hand on macOS before the
    merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites
    archived once, every stress run under the optimized lowering a job,

@@ -8,10 +8,11 @@
 //! or in another, given as `<tree>`, so that an older commit exported
 //! there can be checked against the same budgets. Written in Rust rather than
 //! a shell script so that it runs alike on every platform and can grow the
-//! logic a script would make fragile -- choosing the groups from what a
-//! change touched, for one. `unreached-tests` measures which tests no
-//! stress mode and no platform reaches, and `nextest-config` writes the
-//! profiles that leave them out (`unreached.rs`). `mcp` copies the
+//! logic a script would make fragile -- choosing what the group `commit`
+//! runs from the files a commit changes, for one (`commit_choice.rs`).
+//! `unreached-tests` measures which tests no stress mode and no platform
+//! reaches, and `nextest-config` writes the profiles that leave them out
+//! (`unreached.rs`). `mcp` copies the
 //! debug build to `target/mcp/`, which `.mcp.json` starts the repository's
 //! MCP server from, so that the server never locks the build (`mcp.rs`).
 //! `spec` checks the specification's book (`docs/spec/`) and the tests'
@@ -24,6 +25,7 @@
 
 mod archive;
 mod codegen;
+mod commit_choice;
 mod generated_programs;
 mod generated_texts;
 mod grammar_blocks;
@@ -39,6 +41,7 @@ mod spec;
 mod syntax_differential;
 mod unreached;
 
+use commit_choice::{Choice, GatePart};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -57,7 +60,8 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask grammar-blocks
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
-  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
+  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, and, of ns-analyzer's and ns-syntax's tests, the converted goldens, parse-corpus and the plugin's check, what the files changed against HEAD can break; the costly runtime tests are left out, and each part left out is named
+  commit-full          the commit group with nothing left out, as the CI runs it
   analyzer             the hints' behaviour oracle and the incremental entry's shapes (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -763,6 +767,12 @@ enum Part {
     /// record checked against the list of unreached tests
     /// (`unreached.rs`).
     RecordedSuite,
+    /// The same without the tests the changed files choose to leave out
+    /// and the costly ones (`commit_choice.rs`).
+    ChosenSuite,
+    /// A step that runs where a changed file reaches its part of the gate
+    /// (`commit_choice.rs`), or where `--only` names it.
+    Chosen(GatePart, Step),
     /// The suite under the stress runs named, each a mode or a part of one,
     /// and without the JIT if `NO_JIT` is among them, at once
     /// (`stress_suite_runs`): each ends in a long tail of a few depth-limit
@@ -850,60 +860,83 @@ fn shipped_code_step() -> Step {
     )
 }
 
+/// The commit gate's parts: what `commit` and `commit-full` share, around
+/// the three in which they differ.
+fn commit_gate(suite: Part, corpus_parse: Part, plugin: Part) -> Vec<Part> {
+    vec![
+        Part::Steps(vec![Step::cargo("format", &["fmt", "--all"])]),
+        Part::ShippedCode,
+        Part::Steps(vec![Step::cargo(
+            "lint",
+            &[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )]),
+        // Code under `cfg(not(debug_assertions))` compiles in no debug
+        // build, so a type check without debug assertions catches the
+        // release-only error the suite cannot: 3 s after a Rust edit,
+        // 0.2 s warm, where clippy in that profile took 3.7 and 1.1 s.
+        Part::Steps(vec![Step::cargo(
+            "release type check",
+            &[
+                "check",
+                "--workspace",
+                "--all-targets",
+                "--profile",
+                "release-checks",
+            ],
+        )]),
+        suite,
+        Part::Steps(vec![Step::cargo(
+            "doctests",
+            &["test", "--workspace", "--doc"],
+        )]),
+        Part::Spec,
+        Part::Issues,
+        corpus_parse,
+        plugin,
+    ]
+}
+
+/// Every module of `corpus/modules` parsed.
+fn corpus_parse_step() -> Step {
+    Step::cargo(
+        "corpus parse",
+        &[
+            "run",
+            "-p",
+            "ns-analyzer",
+            "--",
+            "parse-corpus",
+            "corpus/modules",
+        ],
+    )
+}
+
+/// The plugin's `check`.
+fn plugin_step() -> Step {
+    Step::gradle("plugin", &["-p", "editors/jetbrains", "check"])
+}
+
 /// The parts of `group`, or `None` for a name that is no group.
 fn group(name: &str) -> Option<Vec<Part>> {
     let steps = |steps: Vec<Step>| vec![Part::Steps(steps)];
     Some(match name {
-        "commit" => vec![
-            Part::Steps(vec![Step::cargo("format", &["fmt", "--all"])]),
-            Part::ShippedCode,
-            Part::Steps(vec![Step::cargo(
-                "lint",
-                &[
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-            )]),
-            // Code under `cfg(not(debug_assertions))` compiles in no debug
-            // build, so a type check without debug assertions catches the
-            // release-only error the suite cannot: 3 s after a Rust edit,
-            // 0.2 s warm, where clippy in that profile took 3.7 and 1.1 s.
-            Part::Steps(vec![Step::cargo(
-                "release type check",
-                &[
-                    "check",
-                    "--workspace",
-                    "--all-targets",
-                    "--profile",
-                    "release-checks",
-                ],
-            )]),
+        "commit" => commit_gate(
+            Part::ChosenSuite,
+            Part::Chosen(GatePart::CorpusParse, corpus_parse_step()),
+            Part::Chosen(GatePart::Plugin, plugin_step()),
+        ),
+        "commit-full" => commit_gate(
             Part::RecordedSuite,
-            Part::Steps(vec![Step::cargo(
-                "doctests",
-                &["test", "--workspace", "--doc"],
-            )]),
-            Part::Spec,
-            Part::Issues,
-            Part::Steps(vec![
-                Step::cargo(
-                    "corpus parse",
-                    &[
-                        "run",
-                        "-p",
-                        "ns-analyzer",
-                        "--",
-                        "parse-corpus",
-                        "corpus/modules",
-                    ],
-                ),
-                Step::gradle("plugin", &["-p", "editors/jetbrains", "check"]),
-            ]),
-        ],
+            Part::Steps(vec![corpus_parse_step()]),
+            Part::Steps(vec![plugin_step()]),
+        ),
         "analyzer" => steps(vec![Step::cargo(
             "hints oracle and incremental shapes",
             &["nextest", "run", "-p", "ns-analyzer", "--profile", "hints"],
@@ -1252,13 +1285,25 @@ fn main() -> ExitCode {
     }
     let from_an_archive = archive_file.is_some();
     let mut times = Vec::new();
+    let mut choice = None;
     for part in &parts {
         let outcome = match part {
             Part::ShippedCode => run_shipped_code(&root, &mut times),
             Part::Steps(steps) => steps
                 .iter()
                 .try_for_each(|step| run(step, &root, &mut times)),
-            Part::RecordedSuite => run_recorded_suite(&root, &mut times),
+            Part::RecordedSuite => run_recorded_suite(&root, None, &mut times),
+            Part::ChosenSuite => {
+                let choice = chosen(&mut choice, &root);
+                run_recorded_suite(&root, Some(choice), &mut times)
+            }
+            Part::Chosen(gate_part, step) => {
+                if chosen(&mut choice, &root).runs(*gate_part) {
+                    run(step, &root, &mut times)
+                } else {
+                    Ok(())
+                }
+            }
             Part::StressSuites(names, lowerings) => {
                 run_stress_suites(&root, names, *lowerings, from_an_archive, &mut times)
             }
@@ -1283,8 +1328,21 @@ fn main() -> ExitCode {
         }
     }
     report(&times);
+    if let Some(choice) = &choice {
+        println!("\n{}", choice.describe());
+    }
     println!("\nevery gate passed");
     ExitCode::SUCCESS
+}
+
+/// What the changed files choose, read once a call and at the first part
+/// that asks: formatting, which can change a file, has run by then.
+fn chosen<'choice>(choice: &'choice mut Option<Choice>, root: &Path) -> &'choice Choice {
+    choice.get_or_insert_with(|| {
+        let choice = Choice::of_working_tree(root);
+        println!("\n{}", choice.describe());
+        choice
+    })
 }
 
 /// A task's exit: success, or the failure named on stderr.
@@ -1304,10 +1362,12 @@ fn report_outcome(outcome: Result<(), String>) -> ExitCode {
 const RUNTIME_VARIABLES: [&str; 2] = ["NS_NEXT_STRESS_", "NS_NEXT_NO_JIT"];
 
 /// The default profile's suite run with the reach record on, into
-/// `RECORD_DIRECTORY` emptied first; the record it left.
+/// `RECORD_DIRECTORY` emptied first; the record it left. With a `filter`,
+/// the tests that nextest filterset selects of them.
 fn recorded_suite(
     root: &Path,
     label: &str,
+    filter: Option<&str>,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<unreached::Reaches, String> {
     let directory = root.join(unreached::RECORD_DIRECTORY);
@@ -1318,6 +1378,8 @@ fn recorded_suite(
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
     let mut step = Step::cargo(label, &["nextest", "run", "--workspace"]);
+    step.arguments
+        .extend(filter_arguments(filter).map(str::to_string));
     step.environment.push((
         ns_runtime::reach::VARIABLE.to_string(),
         directory.display().to_string(),
@@ -1344,8 +1406,14 @@ fn recorded_suite(
     unreached::read_record(&directory)
 }
 
-/// The tests of the default profile, as `nextest list` names them.
-fn default_tests(root: &Path) -> Result<Vec<unreached::TestId>, String> {
+/// The arguments that narrow a nextest call to `filter`.
+fn filter_arguments(filter: Option<&str>) -> impl Iterator<Item = &str> {
+    filter.into_iter().flat_map(|filter| ["-E", filter])
+}
+
+/// The tests of the default profile that `filter` selects, as `nextest
+/// list` names them.
+fn default_tests(root: &Path, filter: Option<&str>) -> Result<Vec<unreached::TestId>, String> {
     let output = Command::new(cargo())
         .args([
             "nextest",
@@ -1357,6 +1425,7 @@ fn default_tests(root: &Path) -> Result<Vec<unreached::TestId>, String> {
             "--color",
             "never",
         ])
+        .args(filter_arguments(filter))
         .current_dir(root)
         .stderr(Stdio::inherit())
         .output()
@@ -1371,15 +1440,23 @@ fn default_tests(root: &Path) -> Result<Vec<unreached::TestId>, String> {
         .collect())
 }
 
-/// The commit group's suite: the default profile with the reach record
+/// The commit gate's suite: the default profile with the reach record
 /// on, then the record held to the list of unreached tests, so that no
 /// gate leaves out a test a change made reachable: the sentinel over the
 /// tests that run a program, every listed test reaching no more than the
 /// list says, and no listed test missing from the run; the tests a
 /// measurement would add to the list are only named.
-fn run_recorded_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
-    let record = recorded_suite(root, "suite", times)?;
-    let tests = default_tests(root)?;
+///
+/// With a `choice`, the tests it leaves in. Which listed or costly test was
+/// renamed or removed only the whole suite can tell.
+fn run_recorded_suite(
+    root: &Path,
+    choice: Option<&Choice>,
+    times: &mut Vec<(String, Duration)>,
+) -> Result<(), String> {
+    let filter = choice.map(Choice::suite_filter);
+    let record = recorded_suite(root, "suite", filter.as_deref(), times)?;
+    let tests = default_tests(root, filter.as_deref())?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
     })?;
@@ -1405,7 +1482,18 @@ fn run_recorded_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Resul
     // byte ranges by files whose line ends Windows checks out as CRLF: there
     // a listed test that did not run may never have existed, so only
     // Windows tells it from one renamed or removed.
-    let dead = if cfg!(windows) {
+    let whole_on_windows = cfg!(windows) && choice.is_none();
+    if whole_on_windows {
+        let missing = commit_choice::missing_costly_tests(&tests);
+        if !missing.is_empty() {
+            return Err(format!(
+                "COSTLY_TESTS in xtask/src/commit_choice.rs names tests that did not run, \
+                 renamed or removed:\n  {}",
+                missing.join("\n  ")
+            ));
+        }
+    }
+    let dead = if whole_on_windows {
         unreached::dead(&listed, &tests)
     } else {
         Vec::new()
@@ -1441,8 +1529,8 @@ fn run_recorded_suite(root: &Path, times: &mut Vec<(String, Duration)>) -> Resul
 fn unreached_tests(root: &Path) -> Result<(), String> {
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
-    let record = recorded_suite(root, "the suite, recorded", &mut times)?;
-    let tests = default_tests(root)?;
+    let record = recorded_suite(root, "the suite, recorded", None, &mut times)?;
+    let tests = default_tests(root, None)?;
     unreached::sentinel(&tests, &record, |path| {
         unreached::golden_exits_with_zero(root, path)
     })?;
@@ -1481,8 +1569,8 @@ fn unreached_tests(root: &Path) -> Result<(), String> {
 
 /// The gates build and test against the embedded shipped code, so it runs
 /// once per call: right after `cargo fmt --all` when the run includes
-/// `commit` (a group listed before `commit` then sees the artifact as it
-/// was before formatting), else before the first group.
+/// `commit` or `commit-full` (a group listed before it then sees the
+/// artifact as it was before formatting), else before the first group.
 fn place_shipped_code(parts: &mut Vec<Part>) {
     let mut placed = false;
     parts.retain(|part| *part != Part::ShippedCode || !std::mem::replace(&mut placed, true));
@@ -1498,7 +1586,8 @@ fn place_shipped_code(parts: &mut Vec<Part>) {
 fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
-        Part::RecordedSuite => vec!["suite".to_string()],
+        Part::RecordedSuite | Part::ChosenSuite => vec!["suite".to_string()],
+        Part::Chosen(_, step) => vec![step.label.clone()],
         Part::StressSuites(names, _) => std::iter::once("stress suites".to_string())
             .chain(
                 names
@@ -1526,7 +1615,8 @@ fn part_labels(part: &Part) -> Vec<String> {
 /// shipped code, which every gate call runs first, so that one step of a
 /// group runs as it would in the whole group -- a CI job's step each --
 /// but for formatting, which builds nothing and runs before it in the
-/// group. Refused, naming the labels there are, when no part has it.
+/// group. A step the changed files would choose runs whatever changed.
+/// Refused, naming the labels there are, when no part has it.
 fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
     let labels: Vec<String> = parts.iter().flat_map(part_labels).collect();
     if !labels.iter().any(|known| known == label) {
@@ -1546,6 +1636,7 @@ fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
                     .collect();
                 (!kept.is_empty()).then_some(Part::Steps(kept))
             }
+            Part::Chosen(_, step) => (step.label == label).then(|| Part::Steps(vec![step])),
             Part::StressSuites(names, lowerings) if label != "stress suites" => names
                 .iter()
                 .flat_map(|name| stress_run_and_parts(name))
@@ -1699,6 +1790,8 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
             | Part::ExtractArchive(_)
             | Part::Issues => converted.push(part),
             Part::RecordedSuite
+            | Part::ChosenSuite
+            | Part::Chosen(..)
             | Part::Codegen
             | Part::Spec
             | Part::GrammarBlocks
@@ -2011,6 +2104,8 @@ mod tests {
             .filter_map(|part| match part {
                 Part::Steps(steps) => Some(steps.iter().map(|step| step.label.as_str())),
                 Part::RecordedSuite
+                | Part::ChosenSuite
+                | Part::Chosen(..)
                 | Part::StressSuites(..)
                 | Part::GoldensUnderPair(..)
                 | Part::ShippedCode
@@ -2152,7 +2247,7 @@ mod tests {
 
     #[test]
     fn only_a_part_of_its_own_keeps_that_part() {
-        let mut parts = group("commit").expect("a group");
+        let mut parts = group("commit-full").expect("a group");
         place_shipped_code(&mut parts);
         let kept = only(parts, "suite").expect("a part of the group");
         assert_eq!(kept, [Part::ShippedCode, Part::RecordedSuite]);
@@ -2871,6 +2966,95 @@ mod tests {
         }
     }
 
+    /// `commit` has the steps of `commit-full` in its order, and three of
+    /// them run what the changed files choose.
+    #[test]
+    fn the_local_commit_group_chooses_from_the_whole_one() {
+        let whole = group("commit-full").expect("a group");
+        let local = group("commit").expect("a group");
+        assert_eq!(labels_of(&local), labels_of(&whole));
+        assert!(whole.contains(&Part::RecordedSuite));
+        assert!(local.contains(&Part::ChosenSuite));
+        assert!(!local.contains(&Part::RecordedSuite));
+        let chosen = |parts: &[Part]| -> Vec<(GatePart, String)> {
+            parts
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Chosen(gate_part, step) => Some((*gate_part, step.label.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            chosen(&local),
+            [
+                (GatePart::CorpusParse, "corpus parse".to_string()),
+                (GatePart::Plugin, "plugin".to_string())
+            ]
+        );
+        assert_eq!(chosen(&whole), []);
+    }
+
+    /// A step asked for by its name runs, whatever changed.
+    #[test]
+    fn only_a_chosen_step_runs_it_unasked_of_the_choice() {
+        for label in ["corpus parse", "plugin"] {
+            let kept = only(group("commit").expect("a group"), label).expect("a step");
+            assert!(
+                matches!(&kept[..], [Part::ShippedCode, Part::Steps(steps)] if steps.len() == 1),
+                "{label}: {kept:?}"
+            );
+            assert_eq!(
+                kept,
+                only(group("commit-full").expect("a group"), label).expect("a step"),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_local_suite_builds_and_is_refused_from_an_archive() {
+        for (part, label) in [("suite", "suite"), ("plugin", "plugin")] {
+            let parts: Vec<Part> = group("commit")
+                .expect("a group")
+                .into_iter()
+                .filter(|kept| part_labels(kept).contains(&part.to_string()))
+                .collect();
+            let refusal = from_archive(parts, Path::new("suites.tar.zst"), Path::new("."))
+                .expect_err("a step that builds");
+            assert!(refusal.contains(label), "{refusal}");
+        }
+    }
+
+    /// GitHub runs what the local gate leaves out, so no workflow may call
+    /// the local group, and the test workflow runs every step of the whole
+    /// one.
+    #[test]
+    fn the_workflows_run_the_whole_commit_gate() {
+        let workflows = repository_root().join(".github/workflows");
+        let mut run = Vec::new();
+        for entry in std::fs::read_dir(workflows).expect("the workflows") {
+            let path = entry.expect("an entry").path();
+            let text = std::fs::read_to_string(&path).expect("a workflow");
+            for line in text.lines() {
+                let Some((_, call)) = line.split_once("cargo xtask gates ") else {
+                    continue;
+                };
+                assert!(
+                    !call.split_whitespace().any(|word| word == "commit"),
+                    "{}: {line}",
+                    path.display()
+                );
+                if let Some(step) = call.strip_prefix("commit-full --only ") {
+                    run.push(step.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        for label in labels_of(&group("commit-full").expect("a group")) {
+            assert!(run.contains(&label), "{label}: {run:?}");
+        }
+    }
+
     /// The commit group runs the suite with the reach record checked, in
     /// the place of the plain suite.
     #[test]
@@ -2891,7 +3075,7 @@ mod tests {
     /// xtask again does so in a target directory of its own.
     #[test]
     fn no_step_rebuilds_the_running_xtask() {
-        let parts = group("commit").expect("a group");
+        let parts = group("commit-full").expect("a group");
         assert!(
             parts.contains(&Part::Spec),
             "the book is built in this process"

@@ -39,11 +39,13 @@ below that applies:
    automatically; never report or stop while any background work of its
    own is still running.
 4. **Gates.** The rows of `CLAUDE.md`'s table "The gates" this task runs,
-   named: `cargo xtask gates commit` before every commit that changes more
-   than Markdown, `analyzer` and `memory` where their paths change, and --
-   only where the brief says so, since the CI runs them -- the runtime's
-   end gates (`release-checks`, `codegen`, `images`, `caches`, each stress
-   run as `cargo xtask gates stress --only "stress <MODE>"`). A subagent
+   named: `cargo xtask gates commit`, the lean local gate, before every
+   commit that changes more than Markdown, `analyzer` and `memory` where
+   their paths change, and for a change of the runtime the one to three
+   stress modes that fit it, named in the brief (`cargo xtask gates stress
+   --only "stress <MODE>"`). The rest -- `commit-full`, `release-checks`,
+   `codegen`, `images`, `caches`, the other stress modes -- runs in the CI
+   beside the work, and locally only where the brief says so. A subagent
    that copies the whole list from `CLAUDE.md` runs them per commit. A
    focused test run claimed as CI-equivalent -- above all under a stress
    mode -- follows `cargo xtask shipped-code` on the current sources, or is

@@ -474,7 +474,29 @@ regression. Which gate runs when -- every commit, a commit touching a given
 part, a pull request that changes the runtime or the plugin, every night
 -- is the table "The gates" in `CLAUDE.md`, the one place it is kept: the
 development machine runs the commit gate and the small targeted groups,
-the CI everything else (below, "The gates in the CI"). The suite is every
+the CI everything else (below, "The gates in the CI").
+
+The commit gate is two groups. `commit-full` is the whole of it, which the
+CI runs. `commit`, the development machine's, has its steps and leaves out
+what a commit cannot break or the user left to GitHub (decided with the
+user on 2026-12-27, since the whole gate cost each commit minutes that
+said nothing about it). `xtask/src/commit_choice.rs` chooses from the files
+git says changed against `HEAD`, untracked ones included and a renamed one
+under both names: its table names, for each path, which of five parts it
+reaches -- the tests of ns-analyzer, those of ns-syntax, the converted
+goldens, the corpus parse, the plugin's `check` -- and which of them a
+change of the runtime reaches but leaves to GitHub. A path the table does
+not name, a clean tree and a git that does not answer run all five, so that
+a missing row costs time and never a check. The runtime's tests and the
+goldens always run, but for `COSTLY_TESTS` in the same module: tests of
+many seconds, most of them walks over every golden's bodies or generated
+programs, each named with its length and with the tests of its subject that
+stay. A subject's only test stays, however long. The group says what it
+left out and why; `--only <step>` runs a step whatever changed. Whether a
+listed test still exists only the whole suite can say, so that check of the
+two lists is `commit-full`'s.
+
+The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
 the compiler's output and the image format. The commit gate's step
 `release type check` type-checks the workspace in the profile
@@ -674,9 +696,9 @@ batch can be skipped by hand -- `release-checks`, run only locally, was
 once, and a broken build reached `master`.
 
 - **Every push and pull request** (`.github/workflows/tests.yml`): the
-  commit gate on Linux x64, Linux on AArch64 (`ubuntu-24.04-arm`), where
-  the AArch64 JIT runs natively, and Windows x64, a step
-  of the job's log for each xtask step (`--only`); formatting, the
+  whole commit gate (`commit-full`) on Linux x64, Linux on AArch64
+  (`ubuntu-24.04-arm`), where the AArch64 JIT runs natively, and Windows
+  x64, a step of the job's log for each xtask step (`--only`); formatting, the
   specification's book and the corpus's parse ask the platform nothing
   and run on Linux x64 alone, while the lint, the suite, the doctests and the
   plugin's tests compile or run code a platform decides and run on each.
@@ -831,7 +853,7 @@ memory reserved, never on the run loop's path, and nothing in a release
 build; a marker is written under a temporary name and renamed into
 place, so that a killed process leaves none half-written; after
 `runtime`, which decides alone, a process writes no further marker, so that most tests leave one file and the record costs the
-`commit` group's suite no measurable time.
+commit gate's suite no measurable time.
 
 `cargo xtask unreached-tests` runs the default profile's suite with the
 record on and writes `xtask/unreached-tests.txt`: every test that recorded
@@ -844,9 +866,10 @@ each inheriting its parent's overrides and narrowing its filter:
 WIDEN_INSTRUCTIONS), `stress-widen-instructions-reached` (`stress` without the
 listed tests that do not reach the compiler) and `platform` (`default` without
 the listed tests that reach no platform-dependent code, for `linux` and
-`aarch64`, which write it in the container). The `commit` group runs its suite
+`aarch64`, which write it in the container). The commit gate runs its suite
 with the record on and fails, naming them, when a listed test now reaches more
-than the list says or did not run (a renamed or removed test's entry), and
+than the list says or, in `commit-full`, did not run (a renamed or removed
+test's entry), and
 when a golden trial of a program that runs to status 0 recorded no
 `runtime` -- the sentinel that the record still sees the child `ns-next`;
 it names, without failing, the tests that reach nothing but are not

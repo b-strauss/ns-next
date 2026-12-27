@@ -1,4 +1,5 @@
-# The default profile is the per-commit gate: what every change can break.
+# The default profile is the commit gate's suite, whole in the CI; which of
+# it a commit runs locally `xtask/src/commit_choice.rs` chooses.
 # The rest of the suite runs in profiles of its own, each when its gate
 # runs (`CLAUDE.md`, "The gates"):
 #
