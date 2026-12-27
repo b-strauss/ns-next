@@ -1526,6 +1526,7 @@ ns-runtime stress::schedule::tests::a_seed_repeats_every_draw
 ns-runtime stress::schedule::tests::a_seed_spreads_the_waits_and_keeps_their_density
 ns-runtime stress::schedule::tests::the_floor_and_the_budget_pace_apart
 ns-runtime stress::schedule::tests::the_heap_s_modes_share_the_firings_by_their_weights
+ns-runtime stress::schedule::tests::the_shared_schedule_is_the_environments_again_once_no_host_mode_is_on
 ns-runtime stress::schedule::tests::the_zone_schedule_is_paced_by_what_a_compaction_walks
 ns-runtime stress::schedule::tests::thin_pacing_is_dense_for_the_first_2_000_firings
 ns-runtime stress::schedule::tests::two_schedules_of_a_seed_wait_apart
@@ -1648,6 +1649,7 @@ ns-runtime::reach_wiring every_recording_reader_records
 ns-runtime::reach_wiring every_run_of_the_loop_records_the_program
 ns-runtime::reach_wiring every_switch_read_stands_in_a_reader_the_record_covers
 ns-runtime::reach_wiring the_scan_finds_a_read_in_a_function_but_not_in_a_test_module
+ns-runtime::reach_wiring the_scan_finds_the_loop_under_another_name
 ns-runtime::resolver a_class_side_may_not_declare_a_keyword_factory_selector
 ns-runtime::resolver a_class_side_may_not_declare_the_default_factory_selector
 ns-runtime::resolver a_class_side_may_not_declare_the_factory_selector

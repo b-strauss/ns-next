@@ -1817,9 +1817,12 @@ impl Interpreter {
 impl Mutator<'_> {
     /// Tells the reach record that a program runs, unless the core library's
     /// boot does (`crate::reach`): at every host run, and in this crate's
-    /// unit tests also at every entry into machine code and every safepoint,
-    /// where the stress modes act and which only those tests reach without a
-    /// run.
+    /// unit tests also at every entry into machine code through
+    /// `jit::enter_block` and every safepoint, where the stress modes act and
+    /// which only those tests reach without a run. Machine code a test runs on
+    /// a frame of its own making, with no interpreter behind it
+    /// (`jit::stubs::testing`), records nothing: of the modes only
+    /// `EXIT_LOOPS` reaches it, through what the macro assembler emits.
     pub(crate) fn record_program(&self) {
         if !self.booting {
             crate::reach::record(crate::reach::Reach::Program);

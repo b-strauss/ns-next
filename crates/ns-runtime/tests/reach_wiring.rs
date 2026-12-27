@@ -366,11 +366,97 @@ const HOST_RUN: (&str, &str) = (
     "fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult",
 );
 
+/// The lines of `lines` that name `vm.rs`'s `run` other than by calling it as
+/// `vm::run(`: a `use` of it, alone, in braces -- over several lines too -- or
+/// by `*`, the function taken as a value, or the module under another name. A
+/// call by any of these would escape the scan for `vm::run(`.
+fn other_names_of_the_loop(lines: &[(usize, &str)]) -> Vec<usize> {
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    for (number, line) in lines {
+        starts.push((text.len(), *number));
+        text.push_str(code_of(line));
+        text.push('\n');
+    }
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let names_run = |part: &str| {
+        part.split(|character| !is_word(character))
+            .any(|word| word == "run")
+    };
+    let mut found = Vec::new();
+    for (position, _) in text.match_indices("vm") {
+        if text[..position].chars().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let rest = &text[position + 2..];
+        let names_it = match rest.strip_prefix("::") {
+            Some(path) if path.starts_with('{') => {
+                let end = path.find(';').unwrap_or(path.len());
+                names_run(&path[..end]) || path[..end].contains('*') || path[..end].contains("self")
+            }
+            Some(path) if path.starts_with('*') => true,
+            Some(path) => {
+                let end = path
+                    .find(|character| !is_word(character))
+                    .unwrap_or(path.len());
+                &path[..end] == "run" && !path[end..].starts_with('(')
+            }
+            None => rest.starts_with(" as "),
+        };
+        if names_it {
+            let line = starts.partition_point(|(start, _)| *start <= position) - 1;
+            found.push(starts[line].1);
+        }
+    }
+    found
+}
+
+#[test]
+fn the_scan_finds_the_loop_under_another_name() {
+    let found = |text: &str| {
+        let lines: Vec<(usize, &str)> = text
+            .lines()
+            .zip(1..)
+            .map(|(line, number)| (number, line))
+            .collect();
+        other_names_of_the_loop(&lines)
+    };
+    for text in [
+        "use crate::vm::run;",
+        "use crate::vm::run as run_loop;",
+        "use crate::vm::{Plain, run};",
+        "use crate::vm::{\n    Plain,\n    run,\n};",
+        "use crate::vm::{self as machine};",
+        "use crate::vm::*;",
+        "use crate::vm as machine;",
+        "let enter = crate::vm::run;",
+    ] {
+        assert_eq!(found(text), [1], "{text}");
+    }
+    for text in [
+        "let result = crate::vm::run(self, activation);",
+        "use crate::vm::{Checked, Plain, RunMode};",
+        "use crate::vm::future_of;",
+        "crate::vm::run_checked;",
+        "// use crate::vm::run;",
+        "ns_vm::run;",
+    ] {
+        assert!(found(text).is_empty(), "{text}");
+    }
+}
+
 #[test]
 fn every_run_of_the_loop_records_the_program() {
     let sources = workspace_sources();
     let mut entered_at = Vec::new();
     for source in &sources {
+        let renamed = other_names_of_the_loop(&lines_outside_test_modules(&source.text));
+        assert!(
+            renamed.is_empty(),
+            "{}:{renamed:?} names the run loop otherwise than by calling `vm::run`, which \
+             this scan would not see run",
+            source.name
+        );
         for (number, function, line) in lines_with_their_function(source) {
             if code_of(line).contains("vm::run(") {
                 assert!(

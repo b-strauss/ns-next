@@ -14989,6 +14989,31 @@ mod tests {
             });
         }
 
+        /// Machine code entered without a run is a program to the reach
+        /// record (`Mutator::record_program`).
+        #[cfg(debug_assertions)]
+        #[test]
+        fn an_entry_by_hand_reaches_the_program() {
+            use crate::reach::{Reach, is_recorded};
+
+            let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
+            interpreter.set_jit_enabled(true);
+            interpreter.enter(|mutator| {
+                let code = body();
+                enter_twice(&mut mutator.jit, &code);
+                let activation = push_factory(mutator, &code);
+                mutator.heap.activation_set_program_counter(activation, 1);
+                let register_base = mutator.heap.activation_register_base(activation);
+                assert!(!is_recorded(Reach::Program));
+                assert!(matches!(
+                    crate::jit::resumed(mutator, activation, &code, register_base, 0),
+                    crate::jit::Resumption::Returned { .. }
+                ));
+                assert!(is_recorded(Reach::Program));
+                mutator.heap.pop_returned();
+            });
+        }
+
         /// Pushes a factory's activation of `code`, as the run loop pushes
         /// one: a top-level activation is never entered in machine code.
         fn push_factory(

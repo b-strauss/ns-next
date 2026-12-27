@@ -822,4 +822,39 @@ mod tests {
             "the collection the scavenge asked for was served too"
         );
     }
+
+    /// The modes act at a safepoint, so one a test serves without a run is a
+    /// program to the reach record (`Mutator::record_program`).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_safepoint_served_by_hand_reaches_the_program() {
+        use crate::reach::{Reach, is_recorded};
+
+        let mut interpreter = crate::Interpreter::bootstrap();
+        for mode in crate::StressMode::ALL {
+            // The two decided per process make no safepoint do more.
+            if !matches!(
+                mode,
+                crate::StressMode::ExitLoops | crate::StressMode::WidenInstructions
+            ) {
+                interpreter.set_stress(mode, false);
+            }
+        }
+        assert!(!is_recorded(Reach::Program));
+        let _ = interpreter.safepoint(super::StackPosition::OUTERMOST);
+        assert!(is_recorded(Reach::Program));
+    }
+
+    /// The safepoint compiled frames stand through is one too, whether or not
+    /// any stands.
+    #[cfg(all(ns_jit, debug_assertions))]
+    #[test]
+    fn a_safepoint_under_standing_frames_reaches_the_program() {
+        use crate::reach::{Reach, is_recorded};
+
+        let mut interpreter = crate::Interpreter::bootstrap();
+        assert!(!is_recorded(Reach::Program));
+        assert!(!interpreter.serve_under_standing_frames());
+        assert!(is_recorded(Reach::Program));
+    }
 }

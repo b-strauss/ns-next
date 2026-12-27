@@ -859,10 +859,13 @@ says is running (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`, which a child
 (`Interpreter::run_from_host`, the one way into the run loop: a send, an
 instantiation, a loaded image's run, one a decision alone finishes
 included; and in `ns-runtime`'s unit tests, which reach both without a run, at
-an entry into machine code and at a safepoint), `compiler` when it reads
-WIDEN_INSTRUCTIONS, which every body the compiler builds asks, and `platform` when it calls into the system
-through the memory layer (a reservation, the page size, the code zone, the
-native stack) or reaches the other code that differs by platform: the
+an entry into machine code through `jit::enter_block` and at a safepoint, but
+not where a test runs machine code on a frame of its own making through
+`jit::stubs::testing`, with no interpreter behind it, which of the modes
+EXIT_LOOPS alone reaches, through what the macro assembler emits), `compiler`
+when it reads WIDEN_INSTRUCTIONS, which every body the compiler builds asks,
+and `platform` when it calls into the system through the memory layer (a
+reservation, the page size, the code zone, the native stack) or reaches the other code that differs by platform: the
 JIT's register roles (`Roles::of_abi`, which every machine code built takes,
 mostly the host convention's), whether the build has a JIT, a project's
 paths (`ns-cli`'s `project.rs`:
