@@ -3439,7 +3439,8 @@ r[vm.machine.safepoint-request-bits]
 The safepoint request word is a set of independent bits, each set by an
 atomic or and cleared by an atomic and only by the party that served it,
 so no writer erases another's; the safepoint clears only its own request
-and the stress hold, the depth limit word machine code's prologue
+and the stress hold, which it sets again while a stress mode that holds
+it is on, the depth limit word machine code's prologue
 compares with is zero exactly while a bit that lowers it is set and
 otherwise the limit in force -- an evaluation's reserve added only while
 it runs -- every write of the request or the limit followed by a

@@ -1464,7 +1464,7 @@ impl Interpreter {
                 mutator.heap.activation_stack_words(),
             )
         });
-        let Some(stress) = &mut self.stress_step else {
+        let Some(stress) = &mut self.stress.step else {
             return;
         };
         if stepping {
@@ -1518,7 +1518,7 @@ impl Interpreter {
     /// a debug build, the step stress mode.
     pub(crate) fn has_agent(&self) -> bool {
         #[cfg(debug_assertions)]
-        if self.stress_step.is_some() {
+        if self.stress.step.is_some() {
             return true;
         }
         self.debugger.is_some()
@@ -1529,7 +1529,7 @@ impl Interpreter {
     /// is attached, so that it never steps in the debugger's place.
     fn step_agent(&mut self) -> CommandSource {
         #[cfg(debug_assertions)]
-        if let (None, Some(stress)) = (&self.debugger, &mut self.stress_step) {
+        if let (None, Some(stress)) = (&self.debugger, &mut self.stress.step) {
             return CommandSource::Stepper(stress.reader(true));
         }
         CommandSource::Remote

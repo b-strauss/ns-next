@@ -27,6 +27,8 @@ pub(crate) mod safepoint;
 pub(crate) mod sends;
 pub(crate) mod shipped_world;
 mod slots;
+#[cfg(all(test, debug_assertions))]
+mod stress_hold_tests;
 pub(crate) mod unwind;
 pub(crate) mod value_class;
 
@@ -692,64 +694,10 @@ pub struct Interpreter {
     /// Nothing the loop calls can start another -- no decision, native or
     /// continuation runs code from Rust -- and a debug build checks that.
     running: bool,
-    /// The stress mode's schedule, when it is on (`NS_NEXT_STRESS_MOVES`, or
-    /// `set_stress_moves`). Debug builds only.
-    #[cfg(debug_assertions)]
-    stress: Option<safepoint::StressMoves>,
-    /// Whether the cache stress mode is on (`NS_NEXT_STRESS_CACHES`, or
-    /// `set_stress_caches`): every safepoint invalidates every inline cache.
+    /// The stress modes that act at the run loop's safepoint.
     /// Debug builds only.
     #[cfg(debug_assertions)]
-    stress_caches: bool,
-    /// The collect stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_COLLECT`, or `set_stress_collect`): a full
-    /// collection at the safepoints its schedule picks, paced like the move
-    /// stress mode since a collection's cost is proportional to the traced
-    /// size too (`docs/design/memory.md`, "The gates the collector needs").
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_collect: Option<safepoint::StressSchedule>,
-    /// The scavenge stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_SCAVENGE`, or `set_stress_scavenge`): a check of the
-    /// remembered set and a scavenge at the safepoints its schedule picks,
-    /// paced like the collect stress mode since the check walks the old
-    /// space. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_scavenge: Option<safepoint::StressSchedule>,
-    /// The suspend stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_SUSPEND`, or `set_stress_suspend`): every
-    /// activation of the run suspended into its frame and the top one
-    /// resumed at the safepoints its schedule picks, so that every program
-    /// runs on from frames as a deoptimized one will. Paced like the
-    /// collect stress mode, since suspending walks the whole run's stack.
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_suspend: Option<safepoint::StressSchedule>,
-    /// The zone stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_ZONE`, or `set_stress_zone`): the code zone
-    /// compacted at the safepoints its schedule picks, every body no
-    /// activation runs freed, so that every program runs with its bodies
-    /// freed, compiled again and moved (`jit::zone`). Paced like the
-    /// collect stress mode, since a compaction walks the stack and every
-    /// cell. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_zone: Option<safepoint::StressSchedule>,
-    /// The leave stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_LEAVE`, or `set_stress_leave`): every frame of
-    /// optimized code that stands through a safepoint its schedule picks
-    /// leaves that code once its callee returns, though nothing freed it
-    /// (`jit::leaving`). Paced like the collect stress mode, since each walks
-    /// the stretch. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_leave: Option<safepoint::StressSchedule>,
-    /// The pause stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_PAUSE`, or `set_stress_pause`): the run stopped as
-    /// for a debugger's pause at the safepoints its schedule picks, its
-    /// whole stack and every value one level deep read, and continued
-    /// (`debugger::StressReader`). Paced like the collect stress mode,
-    /// since a stop reads the whole run's stack. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_pause: Option<safepoint::StressSchedule>,
+    pub(crate) stress: safepoint::StressModes,
     /// How many of its stops found a collection asked for
     /// (`stress_pauses_ahead_of_a_collection`).
     #[cfg(debug_assertions)]
@@ -765,22 +713,6 @@ pub struct Interpreter {
     /// (`debugger::evaluation::StressCompilations`). Debug builds only.
     #[cfg(debug_assertions)]
     pub(crate) stress_compilations: crate::debugger::evaluation::StressCompilations,
-    /// Whether the breakpoint stress mode is on
-    /// (`NS_NEXT_STRESS_BREAKPOINTS`, or `set_stress_breakpoints`): at
-    /// every safepoint, every statement start of each running body not
-    /// patched yet is patched with a breakpoint that never stops
-    /// (`debugger::breakpoints::patch_running_for_stress`). Not paced: a
-    /// body is resolved once, and the walk stops at the first resolved
-    /// before. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_breakpoints: bool,
-    /// The step stress mode's state, when it is on
-    /// (`NS_NEXT_STRESS_STEP`, or `set_stress_step`): at the safepoints
-    /// its schedule picks, the run stopped and a burst of steps taken from
-    /// there, the stack read at every stop (`debugger::StepStress`).
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    pub(crate) stress_step: Option<crate::debugger::StepStress>,
     /// How many times the cache stress mode has invalidated the caches since
     /// it was turned on, for a test to pin that it actually ran
     /// (`cache_invalidations`). Debug builds only.
@@ -855,32 +787,25 @@ impl Interpreter {
             world: crate::heap::World::new(lowering, path),
             running: false,
             #[cfg(debug_assertions)]
-            stress: safepoint::StressMoves::from_env(),
-            #[cfg(debug_assertions)]
-            stress_caches: safepoint::stress_caches_from_env(),
-            #[cfg(debug_assertions)]
-            stress_collect: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT"),
-            #[cfg(debug_assertions)]
-            stress_scavenge: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SCAVENGE")
-                .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
-            #[cfg(debug_assertions)]
-            stress_suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
-            #[cfg(debug_assertions)]
-            stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
-            #[cfg(debug_assertions)]
-            stress_leave: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE"),
-            #[cfg(debug_assertions)]
-            stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
+            stress: safepoint::StressModes {
+                moves: safepoint::StressMoves::from_env(),
+                caches: safepoint::stress_caches_from_env(),
+                collect: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT"),
+                scavenge: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SCAVENGE")
+                    .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
+                suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
+                zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
+                leave: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE"),
+                pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
+                breakpoints: safepoint::stress_breakpoints_from_env(),
+                step: crate::debugger::StepStress::from_env(),
+            },
             #[cfg(debug_assertions)]
             pauses_ahead_of_a_collection: 0,
             #[cfg(debug_assertions)]
             stress_stop: None,
             #[cfg(debug_assertions)]
             stress_compilations: crate::debugger::evaluation::StressCompilations::default(),
-            #[cfg(debug_assertions)]
-            stress_breakpoints: safepoint::stress_breakpoints_from_env(),
-            #[cfg(debug_assertions)]
-            stress_step: crate::debugger::StepStress::from_env(),
             #[cfg(debug_assertions)]
             cache_invalidations: 0,
             #[cfg(debug_assertions)]
@@ -896,7 +821,7 @@ impl Interpreter {
             // The collect stress mode slides the site ranges at every
             // collection that finds one free, so that its collections
             // exercise every slide (`InlineCaches::plan_slide`).
-            let eager_slides = interpreter.stress_collect.is_some();
+            let eager_slides = interpreter.stress.collect.is_some();
             interpreter.world.set_eager_slides(eager_slides);
             interpreter.shrink_pairs_for_stress();
             // A fixture run small enough that every insert contends for the
@@ -2018,7 +1943,7 @@ impl Interpreter {
     /// `NS_NEXT_STRESS_CACHES` says. For tests. Keeps the safepoint request
     /// set while any other stress mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_caches(&mut self, enabled: bool) {
-        self.stress_caches = enabled;
+        self.stress.caches = enabled;
         self.hold_safepoints_for_stress();
     }
 

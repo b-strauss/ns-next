@@ -62,6 +62,133 @@ pub(crate) enum SafepointOutcome {
     Refused { rebuilt: bool },
 }
 
+/// The stress modes that act at the run loop's safepoint, each on or off.
+/// The JIT's own modes are held by its state (`jit::JitState`), and the
+/// install and the wide stress mode act elsewhere.
+///
+/// Every question about all of them is asked of this type and answered by
+/// taking it apart field by field, so that a mode added here has to be
+/// answered for before anything compiles: one nobody asked about would act
+/// up to the first safepoint served and never again, under a suite that
+/// stays green. Debug builds only.
+#[cfg(debug_assertions)]
+pub(crate) struct StressModes {
+    /// The move stress mode's schedule, when it is on (`NS_NEXT_STRESS_MOVES`, or
+    /// `set_stress_moves`).
+    pub(crate) moves: Option<StressMoves>,
+    /// Whether the cache stress mode is on (`NS_NEXT_STRESS_CACHES`, or
+    /// `set_stress_caches`): every safepoint invalidates every inline cache.
+    ///
+    pub(crate) caches: bool,
+    /// The collect stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_COLLECT`, or `set_stress_collect`): a full
+    /// collection at the safepoints its schedule picks, paced like the move
+    /// stress mode since a collection's cost is proportional to the traced
+    /// size too (`docs/design/memory.md`, "The gates the collector needs").
+    ///
+    pub(crate) collect: Option<StressSchedule>,
+    /// The scavenge stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_SCAVENGE`, or `set_stress_scavenge`): a check of the
+    /// remembered set and a scavenge at the safepoints its schedule picks,
+    /// paced like the collect stress mode since the check walks the old
+    /// space.
+    pub(crate) scavenge: Option<StressSchedule>,
+    /// The suspend stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_SUSPEND`, or `set_stress_suspend`): every
+    /// activation of the run suspended into its frame and the top one
+    /// resumed at the safepoints its schedule picks, so that every program
+    /// runs on from frames as a deoptimized one will. Paced like the
+    /// collect stress mode, since suspending walks the whole run's stack.
+    ///
+    pub(crate) suspend: Option<StressSchedule>,
+    /// The zone stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_ZONE`, or `set_stress_zone`): the code zone
+    /// compacted at the safepoints its schedule picks, every body no
+    /// activation runs freed, so that every program runs with its bodies
+    /// freed, compiled again and moved (`jit::zone`). Paced like the
+    /// collect stress mode, since a compaction walks the stack and every
+    /// cell.
+    pub(crate) zone: Option<StressSchedule>,
+    /// The leave stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_LEAVE`, or `set_stress_leave`): every frame of
+    /// optimized code that stands through a safepoint its schedule picks
+    /// leaves that code once its callee returns, though nothing freed it
+    /// (`jit::leaving`). Paced like the collect stress mode, since each walks
+    /// the stretch.
+    pub(crate) leave: Option<StressSchedule>,
+    /// The pause stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_PAUSE`, or `set_stress_pause`): the run stopped as
+    /// for a debugger's pause at the safepoints its schedule picks, its
+    /// whole stack and every value one level deep read, and continued
+    /// (`debugger::StressReader`). Paced like the collect stress mode,
+    /// since a stop reads the whole run's stack.
+    pub(crate) pause: Option<StressSchedule>,
+    /// Whether the breakpoint stress mode is on
+    /// (`NS_NEXT_STRESS_BREAKPOINTS`, or `set_stress_breakpoints`): at
+    /// every safepoint, every statement start of each running body not
+    /// patched yet is patched with a breakpoint that never stops
+    /// (`debugger::breakpoints::patch_running_for_stress`). Not paced: a
+    /// body is resolved once, and the walk stops at the first resolved
+    /// before.
+    pub(crate) breakpoints: bool,
+    /// The step stress mode's state, when it is on
+    /// (`NS_NEXT_STRESS_STEP`, or `set_stress_step`): at the safepoints
+    /// its schedule picks, the run stopped and a burst of steps taken from
+    /// there, the stack read at every stop (`debugger::StepStress`).
+    ///
+    pub(crate) step: Option<crate::debugger::StepStress>,
+}
+
+#[cfg(debug_assertions)]
+impl StressModes {
+    /// Whether a mode is on, each of which holds the safepoint request so
+    /// that every safepoint is taken.
+    fn hold_safepoints(&self) -> bool {
+        let StressModes {
+            moves,
+            caches,
+            collect,
+            scavenge,
+            suspend,
+            zone,
+            leave,
+            pause,
+            breakpoints,
+            step,
+        } = self;
+        moves.is_some()
+            || *caches
+            || collect.is_some()
+            || scavenge.is_some()
+            || suspend.is_some()
+            || zone.is_some()
+            || leave.is_some()
+            || pause.is_some()
+            || *breakpoints
+            || step.is_some()
+    }
+
+    /// Whether a mode is on that does more at a safepoint than collect,
+    /// move objects or code, or free code, and so needs every frame to be
+    /// the interpreter's there.
+    #[cfg(ns_jit)]
+    fn need_the_interpreters_frames(&self) -> bool {
+        let StressModes {
+            moves: _,
+            caches,
+            collect: _,
+            scavenge: _,
+            suspend,
+            zone: _,
+            leave: _,
+            pause,
+            breakpoints,
+            step,
+        } = self;
+        *caches || suspend.is_some() || pause.is_some() || *breakpoints || step.is_some()
+    }
+}
+
 /// What the stress modes do at one safepoint that compiled frames stand
 /// through.
 #[cfg(all(ns_jit, debug_assertions))]
@@ -281,14 +408,8 @@ impl Interpreter {
         if !more {
             self.world.clear_safepoint_request();
             #[cfg(debug_assertions)]
-            if self.stress.is_some()
-                || self.stress_collect.is_some()
-                || self.stress_scavenge.is_some()
-                || self.stress_zone.is_some()
-                || self.stress_leave.is_some()
-            {
-                self.world.set_safepoint_requested(true);
-            }
+            self.world
+                .set_safepoint_requested(self.stress.hold_safepoints());
         }
         self.flush_trace();
         true
@@ -311,19 +432,29 @@ impl Interpreter {
         let due = |stress: &mut Option<StressSchedule>, size| {
             stress.as_mut().is_some_and(|stress| stress.due(size))
         };
+        // Under the others no compiled frame stands
+        // (`StressModes::need_the_interpreters_frames`).
+        let StressModes {
+            moves,
+            caches: _,
+            collect,
+            scavenge,
+            suspend: _,
+            zone,
+            leave,
+            pause: _,
+            breakpoints: _,
+            step: _,
+        } = &mut self.stress;
         StressTurns {
-            moves: self
-                .stress
-                .as_mut()
-                .is_some_and(|stress| stress.due(traced_size)),
-            collects: due(&mut self.stress_collect, traced_size),
-            scavenges: due(&mut self.stress_scavenge, traced_size),
-            compacts: due(&mut self.stress_zone, zone_size).then(|| {
-                self.stress_zone
-                    .as_ref()
+            moves: moves.as_mut().is_some_and(|stress| stress.due(traced_size)),
+            collects: due(collect, traced_size),
+            scavenges: due(scavenge, traced_size),
+            compacts: due(zone, zone_size).then(|| {
+                zone.as_ref()
                     .is_some_and(|stress| stress.fired.is_multiple_of(2))
             }),
-            leaves: due(&mut self.stress_leave, traced_size),
+            leaves: due(leave, traced_size),
         }
     }
 
@@ -363,8 +494,6 @@ impl Interpreter {
         let checked = self.enter(|mutator| mutator.breakpoints.checked_marks().is_some());
         #[cfg(not(debug_assertions))]
         let _ = floor;
-        #[cfg(debug_assertions)]
-        let mut stressed = false;
         // Whether the pause stress mode's stop pushed an evaluation, whose
         // frame the loop reads as it reads a debugger's.
         #[cfg(debug_assertions)]
@@ -382,7 +511,7 @@ impl Interpreter {
         #[cfg(debug_assertions)]
         {
             let traced_size = self.world.traced_size();
-            if self.stress_pause.is_some() {
+            if self.stress.pause.is_some() {
                 // A stop reads every frame of the stack: its schedule is fed
                 // the stack's words beside the traced size.
                 let stack_words = self.enter(|mutator| mutator.heap.activation_stack_words());
@@ -394,29 +523,25 @@ impl Interpreter {
                 let collects = self.world.collection_requested() || self.world.scavenge_requested();
                 if !at_stress_evaluation
                     && self
-                        .stress_pause
+                        .stress
+                        .pause
                         .as_mut()
                         .is_some_and(|stress| stress.due(paced_size))
                 {
                     self.pauses_ahead_of_a_collection += usize::from(collects);
                     stress_evaluates = self.stop_for_stress(floor, !collects);
                 }
-                stressed = true;
             }
             // The step stress mode's stop, which begins a burst of steps,
             // where the pause stress mode's stops.
-            if self.stress_step.is_some() {
-                if !at_stress_evaluation && !stress_evaluates {
-                    self.step_for_stress(floor, traced_size);
-                }
-                stressed = true;
+            if self.stress.step.is_some() && !at_stress_evaluation && !stress_evaluates {
+                self.step_for_stress(floor, traced_size);
             }
             // The breakpoint stress mode's patches, next, before an
             // optimization or a stress mode below compiles or moves code:
             // what they find is the patched bodies' machine code freed.
-            if self.stress_breakpoints {
+            if self.stress.breakpoints {
                 self.enter(crate::debugger::breakpoints::patch_running_for_stress);
-                stressed = true;
             }
         }
         // The debugger rebuilds the stack when a step stops in a factory
@@ -457,36 +582,35 @@ impl Interpreter {
         self.world.rotate_deoptimization_countdown();
         #[cfg(debug_assertions)]
         {
-            if self.stress_caches {
+            if self.stress.caches {
                 self.world
                     .invalidate_caches(crate::trace_events::VacateCause::Stress);
                 self.cache_invalidations += 1;
-                stressed = true;
             }
-            if let Some(stress) = &mut self.stress {
-                if !checked && stress.due(self.world.traced_size()) {
-                    self.world.move_everything();
-                }
-                stressed = true;
+            if let Some(stress) = &mut self.stress.moves
+                && !checked
+                && stress.due(self.world.traced_size())
+            {
+                self.world.move_everything();
             }
-            if let Some(stress) = &mut self.stress_collect {
-                if !checked && stress.due(self.world.traced_size()) {
-                    self.world.collect();
-                }
-                stressed = true;
+            if let Some(stress) = &mut self.stress.collect
+                && !checked
+                && stress.due(self.world.traced_size())
+            {
+                self.world.collect();
             }
             // At a checked evaluation's safepoint the scavenge stress mode
             // neither scavenges nor verifies the remembered set and the
             // cells: a store of the evaluation's that missed the barrier is
             // found at the first unchecked safepoint after it, which the
             // evaluation's end comes back to.
-            if let Some(stress) = &mut self.stress_scavenge {
-                if !checked && stress.due(self.world.traced_size()) {
-                    self.world.verify_remembered_set();
-                    self.world.verify_cells();
-                    self.world.scavenge(false);
-                }
-                stressed = true;
+            if let Some(stress) = &mut self.stress.scavenge
+                && !checked
+                && stress.due(self.world.traced_size())
+            {
+                self.world.verify_remembered_set();
+                self.world.verify_cells();
+                self.world.scavenge(false);
             }
             // The zone stress mode's compaction, which frees every body no
             // activation runs -- every other one sparing each body that has
@@ -500,52 +624,44 @@ impl Interpreter {
                 self.world.code_zone_work(),
                 self.enter(|mutator| mutator.heap.activation_stack_words()),
             );
-            if let Some(due) = self.stress_zone.as_mut().map(|stress| {
-                let due = stress.due(zone_size);
-                (due, stress.fired % 2 == 0)
-            }) {
-                if let (true, spare_optimized) = due {
-                    self.enter(|mutator| mutator.compact_code_zone_for_stress(spare_optimized));
-                }
-                stressed = true;
+            if let Some(stress) = &mut self.stress.zone
+                && stress.due(zone_size)
+            {
+                let spare_optimized = stress.fired.is_multiple_of(2);
+                self.enter(|mutator| mutator.compact_code_zone_for_stress(spare_optimized));
             }
             // After the other five, which leave the stack as they find it:
             // whatever this rebuilds is what the loop reads back, so the
             // floor it suspends from is the run's and nothing below it.
             let traced_size = self.world.traced_size();
-            if let Some(due) = self
-                .stress_suspend
-                .as_mut()
-                .map(|stress| stress.due(traced_size))
+            if let Some(stress) = &mut self.stress.suspend
+                && stress.due(traced_size)
             {
-                if due {
-                    // A frame a poll's light exit left goes on in
-                    // baseline code, its blocks made while every frame is
-                    // where the exit left it: no frame is after this.
-                    self.enter(crate::jit::deoptimize_stopped_at_poll);
-                    rebuilt |= self.enter(|mutator| {
-                        let running = mutator.heap.top_activation();
-                        // A step follows the frames it names to where
-                        // they are resumed.
-                        crate::debugger::stepping::suspending(mutator, floor);
-                        match mutator.heap.suspend_activations(floor) {
-                            Some(top) => {
-                                mutator.resume_frame(top);
-                                // A breakpoint's token, and a reach whose
-                                // stop was not made, follow the frame they
-                                // name to where it was resumed.
-                                if let (Some(running), Some(resumed)) =
-                                    (running, mutator.heap.top_activation())
-                                {
-                                    mutator.breakpoints.move_past_once(running, resumed);
-                                }
-                                true
+                // A frame a poll's light exit left goes on in
+                // baseline code, its blocks made while every frame is
+                // where the exit left it: no frame is after this.
+                self.enter(crate::jit::deoptimize_stopped_at_poll);
+                rebuilt |= self.enter(|mutator| {
+                    let running = mutator.heap.top_activation();
+                    // A step follows the frames it names to where
+                    // they are resumed.
+                    crate::debugger::stepping::suspending(mutator, floor);
+                    match mutator.heap.suspend_activations(floor) {
+                        Some(top) => {
+                            mutator.resume_frame(top);
+                            // A breakpoint's token, and a reach whose
+                            // stop was not made, follow the frame they
+                            // name to where it was resumed.
+                            if let (Some(running), Some(resumed)) =
+                                (running, mutator.heap.top_activation())
+                            {
+                                mutator.breakpoints.move_past_once(running, resumed);
                             }
-                            None => false,
+                            true
                         }
-                    });
-                }
-                stressed = true;
+                        None => false,
+                    }
+                });
             }
         }
         // A compile found the code zone full: compacted before a
@@ -577,15 +693,15 @@ impl Interpreter {
         {
             return rebuilt.into();
         }
-        // The request served, a stress mode holds it again, as its own.
+        // The request served, every stress mode that is on holds it again,
+        // as its own, asked here and never noted by the mode above.
         // The hold is a bit beside the VM's request, so the request is
         // cleared first: holding alone would leave it, and the depth limit
         // it lowers, standing.
         self.world.clear_safepoint_request();
         #[cfg(debug_assertions)]
-        if stressed {
-            self.world.set_safepoint_requested(true);
-        }
+        self.world
+            .set_safepoint_requested(self.stress.hold_safepoints());
         rebuilt.into()
     }
 }
@@ -931,12 +1047,7 @@ impl Interpreter {
         {
             let refused = self.every_safepoint_exits;
             #[cfg(debug_assertions)]
-            let refused = refused
-                || self.stress_caches
-                || self.stress_suspend.is_some()
-                || self.stress_pause.is_some()
-                || self.stress_breakpoints
-                || self.stress_step.is_some();
+            let refused = refused || self.stress.need_the_interpreters_frames();
             self.enter(|mutator| mutator.jit.every_safepoint_exits = refused);
         }
     }
@@ -994,17 +1105,8 @@ impl Interpreter {
     /// serves each of them, and the depth limit stays lowered while any
     /// of them stands (`Heap::synchronize_depth_limit`).
     pub(super) fn hold_safepoints_for_stress(&mut self) {
-        let enabled = self.stress.is_some()
-            || self.stress_caches
-            || self.stress_collect.is_some()
-            || self.stress_scavenge.is_some()
-            || self.stress_suspend.is_some()
-            || self.stress_zone.is_some()
-            || self.stress_leave.is_some()
-            || self.stress_pause.is_some()
-            || self.stress_breakpoints
-            || self.stress_step.is_some();
-        self.world.set_safepoint_requested(enabled);
+        self.world
+            .set_safepoint_requested(self.stress.hold_safepoints());
         self.compiled_frames_stand_unless_refused();
     }
 
@@ -1022,27 +1124,34 @@ impl Interpreter {
     /// compiled the source (`docs/design/core-library.md`, "The embedded
     /// shipped code").
     pub(super) fn restart_stress_schedules(&mut self) {
-        if let Some(stress) = &mut self.stress {
+        // The cache and the breakpoint stress modes have no schedule; their
+        // counts are below.
+        let StressModes {
+            moves,
+            caches: _,
+            collect,
+            scavenge,
+            suspend,
+            zone,
+            leave,
+            pause,
+            breakpoints: _,
+            step,
+        } = &mut self.stress;
+        if let Some(stress) = moves {
             *stress = StressMoves::default();
         }
-        for schedule in [
-            &mut self.stress_collect,
-            &mut self.stress_scavenge,
-            &mut self.stress_suspend,
-            &mut self.stress_zone,
-            &mut self.stress_leave,
-            &mut self.stress_pause,
-        ]
-        .into_iter()
-        .flatten()
+        for schedule in [collect, scavenge, suspend, zone, leave, pause]
+            .into_iter()
+            .flatten()
         {
             *schedule = StressSchedule::paced(schedule.pacing);
         }
-        if self.stress_step.is_some() {
+        if step.is_some() {
             if self.debugger.is_none() {
                 self.enter(crate::debugger::stepping::end);
             }
-            self.stress_step = Some(crate::debugger::StepStress::default());
+            self.stress.step = Some(crate::debugger::StepStress::default());
         }
         self.cache_invalidations = 0;
         self.enter(|mutator| {
@@ -1055,7 +1164,7 @@ impl Interpreter {
     /// `NS_NEXT_STRESS_MOVES` says. For tests. Keeps the safepoint request
     /// set while any other stress mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_moves(&mut self, enabled: bool) {
-        self.stress = enabled.then(StressMoves::default);
+        self.stress.moves = enabled.then(StressMoves::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1064,7 +1173,7 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_collect(&mut self, enabled: bool) {
-        self.stress_collect = enabled.then(StressSchedule::default);
+        self.stress.collect = enabled.then(StressSchedule::default);
         self.world.set_eager_slides(enabled);
         self.shrink_pairs_for_stress();
         self.hold_safepoints_for_stress();
@@ -1079,7 +1188,7 @@ impl Interpreter {
     /// (`heap::limits::Shrink`). Otherwise the default pairs. Turning
     /// either mode on or off sets the pairs afresh, over any a test set.
     pub(super) fn shrink_pairs_for_stress(&mut self) {
-        let pairs = if self.stress_collect.is_some() || self.stress_zone.is_some() {
+        let pairs = if self.stress.collect.is_some() || self.stress.zone.is_some() {
             let page = ns_memory::Reservation::page_size();
             let one_page = crate::Shrink {
                 threshold: page,
@@ -1105,7 +1214,7 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_scavenge(&mut self, enabled: bool) {
-        self.stress_scavenge = enabled.then(|| StressSchedule::paced(Pacing::HEAP_WALK));
+        self.stress.scavenge = enabled.then(|| StressSchedule::paced(Pacing::HEAP_WALK));
         self.hold_safepoints_for_stress();
     }
 
@@ -1114,7 +1223,7 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_suspend(&mut self, enabled: bool) {
-        self.stress_suspend = enabled.then(StressSchedule::default);
+        self.stress.suspend = enabled.then(StressSchedule::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1124,7 +1233,7 @@ impl Interpreter {
     /// For tests. Keeps the safepoint request set while any other stress
     /// mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_zone(&mut self, enabled: bool) {
-        self.stress_zone = enabled.then(StressSchedule::default);
+        self.stress.zone = enabled.then(StressSchedule::default);
         self.shrink_pairs_for_stress();
         self.hold_safepoints_for_stress();
     }
@@ -1140,7 +1249,7 @@ impl Interpreter {
         if enabled {
             self.set_optimize_stress(true);
         }
-        self.stress_leave = enabled.then(StressSchedule::default);
+        self.stress.leave = enabled.then(StressSchedule::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1150,7 +1259,7 @@ impl Interpreter {
     /// read, and continued. For tests. Keeps the safepoint request set
     /// while any other stress mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_pause(&mut self, enabled: bool) {
-        self.stress_pause = enabled.then(StressSchedule::default);
+        self.stress.pause = enabled.then(StressSchedule::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1186,10 +1295,10 @@ impl Interpreter {
     /// back. For tests. Keeps the safepoint request set while any other
     /// stress mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_breakpoints(&mut self, enabled: bool) {
-        if self.stress_breakpoints && !enabled {
+        if self.stress.breakpoints && !enabled {
             self.enter(crate::debugger::breakpoints::end_stress);
         }
-        self.stress_breakpoints = enabled;
+        self.stress.breakpoints = enabled;
         self.hold_safepoints_for_stress();
     }
 
@@ -1201,17 +1310,17 @@ impl Interpreter {
     /// Keeps the safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_step(&mut self, enabled: bool) {
-        if self.stress_step.is_some() && !enabled && self.debugger.is_none() {
+        if self.stress.step.is_some() && !enabled && self.debugger.is_none() {
             self.enter(crate::debugger::stepping::end);
         }
-        self.stress_step = enabled.then(crate::debugger::StepStress::default);
+        self.stress.step = enabled.then(crate::debugger::StepStress::default);
         self.hold_safepoints_for_stress();
     }
 
     /// How many of the step stress mode's steps have stopped since it was
     /// switched on or the boot ended; 0 while it is off.
     pub fn stress_steps(&self) -> usize {
-        self.stress_step.as_ref().map_or(0, |stress| stress.stopped)
+        self.stress.step.as_ref().map_or(0, |stress| stress.stopped)
     }
 
     /// The steps of each of the step stress mode's bursts
@@ -1225,7 +1334,7 @@ impl Interpreter {
     /// progress several periods of its schedule after a burst fell due,
     /// since it was switched on or the boot ended; 0 while it is off.
     pub fn stress_steps_ended(&self) -> usize {
-        self.stress_step.as_ref().map_or(0, |stress| stress.ended)
+        self.stress.step.as_ref().map_or(0, |stress| stress.ended)
     }
 
     /// How many times a `Breakpoint` arm went past a slot the breakpoint
@@ -1245,7 +1354,7 @@ impl Interpreter {
     /// How many times the pause stress mode has stopped the run since it
     /// was turned on or the boot ended; 0 while it is off.
     pub fn stress_pauses(&self) -> usize {
-        self.stress_pause.as_ref().map_or(0, |stress| stress.fired)
+        self.stress.pause.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many of the pause stress mode's stops came where a collection
@@ -1258,14 +1367,14 @@ impl Interpreter {
     /// turned on or the boot ended; 0 while it is off. A compaction a full
     /// zone asked for never advances this.
     pub fn stress_zone_compactions(&self) -> usize {
-        self.stress_zone.as_ref().map_or(0, |stress| stress.fired)
+        self.stress.zone.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many safepoints the leave stress mode has had the frames that
     /// stood through leave at since it was turned on or the boot ended; 0
     /// while it is off.
     pub fn stress_leaves(&self) -> usize {
-        self.stress_leave.as_ref().map_or(0, |stress| stress.fired)
+        self.stress.leave.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many times this interpreter's heap has moved everything -- a
@@ -1291,7 +1400,10 @@ impl Interpreter {
     /// For tests: with `moves`, it pins that a heap within the budget moves
     /// at every safepoint.
     pub fn stress_safepoints(&self) -> usize {
-        self.stress.as_ref().map_or(0, |stress| stress.safepoints)
+        self.stress
+            .moves
+            .as_ref()
+            .map_or(0, |stress| stress.safepoints)
     }
 
     /// How many collections the collect stress mode has actually caused
@@ -1300,7 +1412,8 @@ impl Interpreter {
     /// test pins against to show the mode did something, rather than
     /// merely being a schedule that never fires.
     pub fn stress_collections(&self) -> usize {
-        self.stress_collect
+        self.stress
+            .collect
             .as_ref()
             .map_or(0, |stress| stress.fired)
     }
@@ -1310,7 +1423,8 @@ impl Interpreter {
     /// remembered set; 0 while it is off. An ordinary scavenge never
     /// advances this.
     pub fn stress_scavenges(&self) -> usize {
-        self.stress_scavenge
+        self.stress
+            .scavenge
             .as_ref()
             .map_or(0, |stress| stress.fired)
     }
@@ -1319,7 +1433,8 @@ impl Interpreter {
     /// activation of the run and resumed the top one since it was turned
     /// on or the boot ended; 0 while it is off.
     pub fn stress_suspensions(&self) -> usize {
-        self.stress_suspend
+        self.stress
+            .suspend
             .as_ref()
             .map_or(0, |stress| stress.fired)
     }

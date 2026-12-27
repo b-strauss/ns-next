@@ -95,13 +95,13 @@ default-filter = "test(/^golden_with_a_two_entry_global_cache::/)"
 default-filter = "(binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmarks\\//)) | binary(incremental_shapes)"
 
 # The suite under a stress mode or without the JIT (`cargo xtask gates
-# stress`, which runs eighteen of them at once, so the gate's time is the
+# stress`, which runs nineteen of them at once, so the gate's time is the
 # work of all of them, plus the tail of the slowest tests where a mode makes
 # a few of them run for minutes;
 # `docs/issues/0131-stress-gate-takes-about-561-s-on-development.md`). It
 # leaves out the crates that cannot reach the runtime --
 # `ns-syntax` and `ns-assembler`, which depend on no crate of the
-# workspace -- so that no new test there runs eighteen times at once, and
+# workspace -- so that no new test there runs nineteen times at once, and
 # `ns-memory`, the platform layer, which reads no switch; `xtask`, which
 # depends on `ns-runtime`, is left to the list below. It starts the tests
 # that ended alone in a measured run (2026-11-13) first, so that they
