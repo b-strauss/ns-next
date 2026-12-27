@@ -1,4 +1,5 @@
 rules = ["semantics.number.exact", "vm.machine.registers-held-between-frame-nodes", "vm.machine.inlined-scope-current-class"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 550
 1: 37

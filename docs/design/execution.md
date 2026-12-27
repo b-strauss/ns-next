@@ -14081,7 +14081,8 @@ closure, a non-local return, an overflow, allocation, an exception through the
 frame, the depth limit, a mixin applied twice and a write in an exiting arm of a
 loop, the speculation's eight ("Speculation", "Verification" below) and
 inlining's ("Inlining", "Verification" below) -- and a debug build also runs
-each as `golden::optimizer::<name>` under the stress mode `OPTIMIZE_EARLY`
+each as `golden::stress::OPTIMIZE_EARLY::<path>` under that stress mode, and
+some under others they name
 ([README.md](README.md), "The goldens"). Beside the verifiers above, every pass
 has its own tests over hand-written bodies and over every body of
 `goldens/runtime/jit/` (`optimizing::corpus_of_bodies`), and

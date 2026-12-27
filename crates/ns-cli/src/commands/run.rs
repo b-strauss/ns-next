@@ -25,9 +25,8 @@ pub(crate) struct TraceOptions<'text> {
 /// refusals do.
 const REFUSED_OPTION: u8 = 2;
 
-/// Reports `refusal` of a trace option and answers the status it exits
-/// with.
-fn refuse_trace(refusal: &str) -> ExitCode {
+/// Reports `refusal` of an option and answers the status it exits with.
+fn refuse_option(refusal: &str) -> ExitCode {
     report_line!("error: {refusal}");
     ExitCode::from(REFUSED_OPTION)
 }
@@ -47,25 +46,31 @@ pub(crate) fn execute(
     cache_statistics: bool,
     collector_statistics: bool,
     jit_statistics: bool,
+    stress_statistics: bool,
     trace_options: TraceOptions<'_>,
     script: Option<&str>,
     debug: Option<DebugOptions>,
     program_arguments: &[String],
 ) -> ExitCode {
+    if stress_statistics && !cfg!(debug_assertions) {
+        return refuse_option(
+            "--stress-statistics: only a build with debug assertions has stress modes",
+        );
+    }
     // All are read before the program, so that a misspelt category or
     // pattern is refused before anything is read or runs.
     let trace_categories = match trace_options.categories.map(trace::categories) {
         Some(Ok(categories)) => Some(categories),
-        Some(Err(refusal)) => return refuse_trace(&refusal),
+        Some(Err(refusal)) => return refuse_option(&refusal),
         None => None,
     };
     let trace_filter = match TraceFilter::parse(&trace_options.filter) {
         Ok(filter) => filter,
-        Err(refusal) => return refuse_trace(&format!("--trace-filter: {refusal}")),
+        Err(refusal) => return refuse_option(&format!("--trace-filter: {refusal}")),
     };
     let print_filter = match TraceFilter::parse(&trace_options.print_filter) {
         Ok(filter) => filter,
-        Err(refusal) => return refuse_trace(&format!("--print-filter: {refusal}")),
+        Err(refusal) => return refuse_option(&format!("--print-filter: {refusal}")),
     };
     let program = match program::read_program(file) {
         Ok(program) => program,
@@ -89,7 +94,7 @@ pub(crate) fn execute(
             if let Err(refusal) =
                 trace::check_filter(option, filter, program::module_names(&program))
             {
-                return refuse_trace(&refusal);
+                return refuse_option(&refusal);
             }
         }
         // Created once every option is known good and before anything of
@@ -103,7 +108,7 @@ pub(crate) fn execute(
                 let modules = trace_file::ModuleSources::new(program::debug_modules(&program));
                 match trace_file::create(path, modules, categories, printing) {
                     Ok(sink) => Box::new(sink),
-                    Err(refusal) => return refuse_trace(&refusal),
+                    Err(refusal) => return refuse_option(&refusal),
                 }
             }
             None => Box::new(trace::StandardErrorSink),
@@ -139,6 +144,7 @@ pub(crate) fn execute(
             cache: cache_statistics,
             collector: collector_statistics,
             jit: jit_statistics,
+            stress: stress_statistics,
         },
     );
     if let Some(link) = &link {
@@ -152,6 +158,7 @@ struct Statistics {
     cache: bool,
     collector: bool,
     jit: bool,
+    stress: bool,
 }
 
 /// The host runs of a loaded program: the application's assembly, then
@@ -189,6 +196,9 @@ fn run_loaded(
     }
     if statistics.jit {
         entry::print_jit_statistics(&loaded.interpreter.jit_statistics());
+    }
+    if statistics.stress {
+        entry::print_stress_statistics(&loaded.interpreter);
     }
     entry::report_entry_send(result)
 }

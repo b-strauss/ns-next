@@ -1,7 +1,7 @@
-use ns_runtime::StressMode;
 use std::path::Path;
 
 use libtest_mimic::{Arguments, Failed, Trial};
+use ns_runtime::StressMode;
 
 mod common;
 
@@ -40,21 +40,42 @@ fn main() {
             "a_golden_may_name_the_rules_it_checks",
             a_golden_may_name_the_rules_it_checks,
         ),
+        Trial::test(
+            "a_golden_may_name_the_stress_modes_it_is_written_for",
+            a_golden_may_name_the_stress_modes_it_is_written_for,
+        ),
+        Trial::test(
+            "every_golden_of_the_optimizer_names_optimize_early",
+            every_golden_of_the_optimizer_names_optimize_early,
+        ),
+        Trial::test(
+            "a_stress_mode_of_the_environment_leaves_optimize_early_alone",
+            a_stress_mode_of_the_environment_leaves_optimize_early_alone,
+        ),
     ];
+    if cfg!(debug_assertions) {
+        trials.push(Trial::test(
+            "an_entry_of_two_stress_modes_runs_with_both_on",
+            an_entry_of_two_stress_modes_runs_with_both_on,
+        ));
+        trials.push(Trial::test(
+            "an_entry_whose_stress_mode_never_acts_fails",
+            an_entry_whose_stress_mode_never_acts_fails,
+        ));
+    }
     for source in common::golden_programs() {
         let name = common::golden_name(&source);
         // A golden's `.toml` is read only when a trial of it can be selected,
         // so that a run of one golden by name reads one file.
-        let mut names = vec![
+        let names = [
             format!("golden::optimized::{name}"),
             format!("golden::reference::{name}"),
             format!("golden_with_a_two_entry_global_cache::{name}"),
             format!("golden_with_the_profile::{name}"),
         ];
-        if let Some(optimizer_name) = name.strip_prefix("runtime/optimizer/") {
-            names.push(format!("golden::optimizer::{optimizer_name}"));
-        }
-        if !common::any_selected(&arguments, names.iter().map(String::as_str)) {
+        if !common::any_selected(&arguments, names.iter().map(String::as_str))
+            && !may_select_a_stress_run(&arguments, &name)
+        {
             continue;
         }
         let expectation = common::expectation_of(&source);
@@ -85,17 +106,25 @@ fn main() {
             .with_ignored_flag(skipped),
         );
         if cfg!(debug_assertions) {
-            // The optimizer's goldens also run with every body requested
-            // for optimization at its first spend, which the stress mode
-            // is only built to do in a debug build.
-            if let Some(optimizer_name) = name.strip_prefix("runtime/optimizer/") {
-                let checked = source.clone();
-                trials.push(
-                    Trial::test(format!("golden::optimizer::{optimizer_name}"), move || {
-                        matches_under_optimize_early(&checked)
-                    })
-                    .with_ignored_flag(skipped),
-                );
+            // Only a debug build has the stress modes. The environment is
+            // asked for a golden that names some alone, since the question
+            // counts as reaching the runtime (`ns_runtime::reach`).
+            if !expectation.stress_modes.is_empty() {
+                let environment = Environment::of_this_process();
+                for entry in environment.entries_to_run(&expectation.stress_modes) {
+                    let checked = source.clone();
+                    let environment = environment.clone();
+                    trials.push(
+                        Trial::test(
+                            format!("golden::stress::{}::{name}", entry.name()),
+                            move || {
+                                matches_under_stress(&checked, &entry, &environment)
+                                    .map_err(Failed::from)
+                            },
+                        )
+                        .with_ignored_flag(skipped),
+                    );
+                }
             }
             trials.push(
                 Trial::test(
@@ -181,25 +210,138 @@ fn matches_with_the_profile(source: &Path, name: &str) -> Result<(), Failed> {
     Ok(())
 }
 
-/// A golden under `goldens/runtime/optimizer/` answers alike when the
-/// optimizing compiler is asked for every body at its first spend
-/// (`NS_NEXT_STRESS_OPTIMIZE_EARLY`, `docs/design/execution.md`), so that what
-/// it compiles is held to the interpreter's recorded outcome.
-fn matches_under_optimize_early(source: &Path) -> Result<(), Failed> {
+/// Whether a run of `arguments` could select one of `name`'s runs under its
+/// stress modes, which only its `.toml` names: under `--exact`, as nextest runs
+/// each test, only where the filter is such a run's name, so that a run of
+/// another golden still reads one file.
+fn may_select_a_stress_run(arguments: &Arguments, name: &str) -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    match &arguments.filter {
+        Some(filter) if arguments.exact => filter
+            .strip_prefix("golden::stress::")
+            .and_then(|rest| rest.split_once("::"))
+            .is_some_and(|(_, filtered)| filtered == name),
+        _ => true,
+    }
+}
+
+/// What this process's environment sets for every program the suite runs.
+#[derive(Clone, Default)]
+struct Environment {
+    /// The stress modes it switches on.
+    modes: Vec<StressMode>,
+    /// Whether it sets `NS_NEXT_NO_JIT`.
+    interpreted: bool,
+}
+
+impl Environment {
+    fn of_this_process() -> Environment {
+        Environment {
+            modes: StressMode::ALL
+                .into_iter()
+                .filter(|mode| mode.is_on_in_environment())
+                .collect(),
+            interpreted: std::env::var_os("NS_NEXT_NO_JIT").is_some_and(|value| value == "1"),
+        }
+    }
+
+    /// Whether it changes how every program of the suite runs, as in a stress
+    /// run (`docs/design/README.md`, "Gates").
+    fn is_a_stress_run(&self) -> bool {
+        self.interpreted || !self.modes.is_empty()
+    }
+
+    /// Which of a golden's `entries` run in this environment: all of them in
+    /// a plain one. A stress run has modes of its own, which no entry was
+    /// written to go with, so there only an entry of `OPTIMIZE_EARLY` alone
+    /// runs, and none where the run switches that mode on already.
+    fn entries_to_run(&self, entries: &[common::StressEntry]) -> Vec<common::StressEntry> {
+        let optimizes_early = self
+            .modes
+            .iter()
+            .any(|mode| *mode == StressMode::OptimizeEarly || mode.implies_optimize_early());
+        entries
+            .iter()
+            .filter(|entry| {
+                !self.is_a_stress_run()
+                    || (!optimizes_early && entry.modes == [StressMode::OptimizeEarly])
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// A golden answers alike under the stress modes of one `entry` of its
+/// `.toml`, all on at once: what it is written for is forced on it, and it is
+/// held to the interpreter's recorded outcome. Under the optimized lowering
+/// alone, whose instructions every tier runs.
+///
+/// Each of the modes must have acted, or the run fails naming it: one that
+/// never did would prove nothing. A mode that acts on machine code alone is
+/// asked for nothing in a build without a JIT.
+///
+/// The modes are the child process's, since two of them are decided per
+/// process. In a plain `environment` the child is given no other mode and
+/// neither a pacing nor a seed, so that it runs alike whatever seed is set.
+fn matches_under_stress(
+    source: &Path,
+    entry: &common::StressEntry,
+    environment: &Environment,
+) -> Result<(), String> {
     let expectation = common::expectation_of(source);
-    let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))
+    let mut command = common::target_command(env!("CARGO_BIN_EXE_ns-next"));
+    if !environment.is_a_stress_run() {
+        for mode in StressMode::ALL {
+            command.env_remove(mode.variable());
+        }
+        for variable in [
+            "NS_NEXT_STRESS_PACING",
+            "NS_NEXT_STRESS_SEED",
+            "NS_NEXT_NO_JIT",
+        ] {
+            command.env_remove(variable);
+        }
+    }
+    for mode in &entry.modes {
+        command.env(mode.variable(), "1");
+    }
+    let mut output = command
         .arg("run")
         .arg(source)
+        .arg("--stress-statistics")
         .args(common::program_arguments(source))
-        .env(StressMode::OptimizeEarly.variable(), "1")
         .output()
         .map_err(|error| format!("run ns-next: {error}"))?;
-    common::compare(
-        &output,
-        &expectation,
-        "under the stress mode OPTIMIZE_EARLY",
-    )
-    .map_err(Failed::from)
+    let statistics = common::take_stress_statistics(&mut output);
+    let condition = format!("under the stress modes {}", entry.name());
+    common::compare(&output, &expectation, &condition)?;
+    let statistics =
+        statistics.ok_or_else(|| "the run printed no `--stress-statistics` line".to_string())?;
+    let idle: Vec<&str> = entry
+        .modes
+        .iter()
+        .filter(|mode| ns_runtime::HAS_A_JIT || !mode.needs_machine_code())
+        .map(|mode| mode.name())
+        .filter(|name| !acted(&statistics, name))
+        .collect();
+    if idle.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} never acted {condition}, so the run proves nothing of it: {statistics}",
+        idle.join(" and ")
+    ))
+}
+
+/// Whether the line `--stress-statistics` printed counts a turn of `mode`.
+fn acted(statistics: &str, mode: &str) -> bool {
+    statistics
+        .trim_start_matches("stress: ")
+        .split(", ")
+        .filter_map(|count| count.strip_suffix(" times")?.split_once(" acted "))
+        .any(|(name, times)| name == mode && times != "0")
 }
 
 /// A golden answers alike when the global cache is one two-slot group, so
@@ -231,6 +373,164 @@ fn a_golden_may_name_the_rules_it_checks() -> Result<(), Failed> {
     assert_eq!(expectation.stdout, "1\n");
     let refused = toml::from_str::<common::Expectation>("rule = [\"syntax.outer.alone\"]\n");
     assert!(refused.is_err(), "`rule` is no key of an expectation");
+    Ok(())
+}
+
+/// A golden names the stress modes it is written for on one `stress_modes`
+/// line, an entry a mode or several joined by `+`. What names no run, or one
+/// run twice, is refused with the file's name: a golden would otherwise lose
+/// the run it is written for unseen.
+fn a_golden_may_name_the_stress_modes_it_is_written_for() -> Result<(), Failed> {
+    let directory = common::ScratchDirectory::new("stress-modes");
+    let source = directory.join("named.ns");
+    let record = |stress_modes: &str| {
+        std::fs::write(
+            source.with_extension("toml"),
+            format!("stress_modes = {stress_modes}\n"),
+        )
+        .expect("write expectation");
+    };
+    record(r#"["FORCE_DEOPTS", "COMPACT_CODE+DISCARD_OPTIMIZED"]"#);
+    let entries = common::expectation_of(&source).stress_modes;
+    let names: Vec<String> = entries.iter().map(common::StressEntry::name).collect();
+    assert_eq!(names, ["FORCE_DEOPTS", "COMPACT_CODE+DISCARD_OPTIMIZED"]);
+    assert_eq!(
+        entries[1].modes,
+        [StressMode::CompactCode, StressMode::DiscardOptimized]
+    );
+
+    let refused = [
+        (r#"["DEOPT"]"#, "`DEOPT`"),
+        (r#"["COMPACT_CODE + FORCE_DEOPTS"]"#, "`COMPACT_CODE `"),
+        (r#"["COMPACT_CODE+"]"#, "``"),
+        (
+            r#"["MOVE_OBJECTS+MOVE_OBJECTS"]"#,
+            "names MOVE_OBJECTS twice",
+        ),
+        (r#"["EXIT_LOOPS", "EXIT_LOOPS"]"#, "`EXIT_LOOPS`"),
+        (
+            r#"["COMPACT_CODE+FORCE_DEOPTS", "FORCE_DEOPTS+COMPACT_CODE"]"#,
+            "`FORCE_DEOPTS+COMPACT_CODE`",
+        ),
+        (r#"[""]"#, "is empty"),
+    ];
+    // Each refusal is a panic, as a blank `skipped`'s is below.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let answers = refused.map(|(stress_modes, _)| {
+        record(stress_modes);
+        std::panic::catch_unwind(|| common::expectation_of(&source))
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok())
+    });
+    std::panic::set_hook(hook);
+    for ((stress_modes, reason), answer) in refused.iter().zip(answers) {
+        let answer = answer.unwrap_or_else(|| panic!("{stress_modes} must be refused"));
+        assert!(
+            answer.contains(reason) && answer.contains("named.toml"),
+            "{stress_modes} is refused with {answer}"
+        );
+    }
+    Ok(())
+}
+
+/// Every golden under `goldens/runtime/optimizer/` is a program for the
+/// optimizing compiler, so it names the mode that asks for every body's
+/// optimization at its first spend: a new one cannot lose that run by leaving
+/// the key out.
+fn every_golden_of_the_optimizer_names_optimize_early() -> Result<(), Failed> {
+    let goldens: Vec<_> = common::golden_programs()
+        .into_iter()
+        .filter(|source| common::golden_name(source).starts_with("runtime/optimizer/"))
+        .collect();
+    assert!(!goldens.is_empty(), "no golden lies in runtime/optimizer/");
+    let without: Vec<String> = goldens
+        .iter()
+        .filter(|source| {
+            !common::expectation_of(source)
+                .stress_modes
+                .iter()
+                .any(|entry| entry.modes == [StressMode::OptimizeEarly])
+        })
+        .map(|source| common::golden_name(source))
+        .collect();
+    assert!(
+        without.is_empty(),
+        "these name no entry `OPTIMIZE_EARLY` in `stress_modes`: {without:?}"
+    );
+    Ok(())
+}
+
+/// A stress run of the suite runs of a golden's entries `OPTIMIZE_EARLY` alone,
+/// and not even that where the run has the mode on or implies it; a plain run
+/// runs them all.
+fn a_stress_mode_of_the_environment_leaves_optimize_early_alone() -> Result<(), Failed> {
+    let entries = [
+        "OPTIMIZE_EARLY",
+        "COLLECT_HEAP+OPTIMIZE_EARLY",
+        "EXIT_LOOPS",
+    ]
+    .map(|entry| common::StressEntry::try_from(entry.to_string()).expect("an entry"));
+    let run = |modes: &[StressMode], interpreted| {
+        let environment = Environment {
+            modes: modes.to_vec(),
+            interpreted,
+        };
+        environment
+            .entries_to_run(&entries)
+            .iter()
+            .map(common::StressEntry::name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run(&[], false),
+        entries.each_ref().map(|entry| entry.name())
+    );
+    assert_eq!(run(&[], true), ["OPTIMIZE_EARLY"]);
+    for mode in StressMode::ALL {
+        let expected: &[&str] = match mode {
+            StressMode::OptimizeEarly
+            | StressMode::ForceDeopts
+            | StressMode::DiscardOptimized
+            | StressMode::ReenterLoops
+            | StressMode::LeaveCallers => &[],
+            _ => &["OPTIMIZE_EARLY"],
+        };
+        assert_eq!(run(&[mode], false), expected, "{mode:?}");
+    }
+    Ok(())
+}
+
+/// The golden the harness's own runs under a stress mode take: it installs
+/// nothing, so that `VERIFY_CACHES` has nothing to check.
+const WITHOUT_AN_INSTALL: &str = "runtime/optimizer/counting_loop";
+
+/// Both modes of an entry are on in its one run: one of them alone would leave
+/// the other's count at 0 and fail it.
+fn an_entry_of_two_stress_modes_runs_with_both_on() -> Result<(), Failed> {
+    let entry = common::StressEntry::try_from("COLLECT_NURSERY+WIDEN_INSTRUCTIONS".to_string())?;
+    matches_under_stress(
+        &common::golden(WITHOUT_AN_INSTALL),
+        &entry,
+        &Environment::default(),
+    )
+    .map_err(Failed::from)
+}
+
+/// An entry's run whose mode has nothing to act on fails and names the mode,
+/// though the outcome is the recorded one.
+fn an_entry_whose_stress_mode_never_acts_fails() -> Result<(), Failed> {
+    let entry = common::StressEntry::try_from("COLLECT_NURSERY+VERIFY_CACHES".to_string())?;
+    let refusal = matches_under_stress(
+        &common::golden(WITHOUT_AN_INSTALL),
+        &entry,
+        &Environment::default(),
+    )
+    .expect_err("`VERIFY_CACHES` has no install to check");
+    assert!(
+        refusal.starts_with("VERIFY_CACHES never acted"),
+        "{refusal}"
+    );
     Ok(())
 }
 
@@ -409,5 +709,15 @@ fn a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix() -> Result<(
         [names[0], names[1], names[3], names[4]]
     ));
     assert!(!common::any_selected(&exact("language/a"), names));
+    // A run under a stress mode is named by the golden's `.toml` alone, so
+    // the question is asked of the golden, by its whole name.
+    if cfg!(debug_assertions) {
+        let stress_run = exact("golden::stress::EXIT_LOOPS+FORCE_DEOPTS::language/a/b");
+        assert!(may_select_a_stress_run(&stress_run, "language/a/b"));
+        assert!(!may_select_a_stress_run(&stress_run, "a/b"));
+        assert!(!may_select_a_stress_run(&stress_run, "language/a"));
+        assert!(!may_select_a_stress_run(&only, "language/a"));
+        assert!(may_select_a_stress_run(&Arguments::default(), "language/a"));
+    }
     Ok(())
 }

@@ -1,4 +1,5 @@
 rules = ["runtime.send"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 80000
 360000

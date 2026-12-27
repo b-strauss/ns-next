@@ -140,6 +140,31 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     );
 }
 
+/// `--stress-statistics`'s one line, always to stderr: how often each stress
+/// mode the environment switches on acted since the boot ended
+/// (`Interpreter::stress_count`), by which a golden's run under a mode shows
+/// that the mode did something. Nothing in a build without debug assertions,
+/// whose `run` refuses the option.
+pub(crate) fn print_stress_statistics(interpreter: &ns_runtime::Interpreter) {
+    #[cfg(debug_assertions)]
+    {
+        let counts: Vec<String> = ns_runtime::StressMode::ALL
+            .into_iter()
+            .filter(|mode| mode.is_on_in_environment())
+            .map(|mode| {
+                format!(
+                    "{} acted {} times",
+                    mode.name(),
+                    interpreter.stress_count(mode)
+                )
+            })
+            .collect();
+        report_line!("stress: {}", counts.join(", "));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = interpreter;
+}
+
 /// Makes machine code count what it leaves uncounted unless asked -- the
 /// calls through a dispatching entry among it
 /// (`JitStatistics::dispatched_calls`) -- when `--jit-statistics` asked

@@ -1,4 +1,5 @@
 rules = ["semantics.number.exact", "vm.machine.float-shadow", "vm.machine.internal-failure-refuses"]
+stress_modes = ["OPTIMIZE_EARLY", "FORCE_DEOPTS"]
 stdout = '''
 1e+300 74.0 1e+300
 '''

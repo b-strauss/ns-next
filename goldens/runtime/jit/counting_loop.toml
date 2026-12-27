@@ -1,4 +1,5 @@
 rules = ["runtime.send"]
+stress_modes = ["EXIT_LOOPS"]
 stdout = '''
 500000500000
 500000500000

@@ -1,4 +1,5 @@
 rules = ["runtime.memory.variable-lifetime", "runtime.memory.weak"]
+stress_modes = ["COLLECT_HEAP"]
 stdout = '''
 receivers: 50
 captured values: 50

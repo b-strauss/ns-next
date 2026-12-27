@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.allocation-as-interpreter"]
+stress_modes = ["COLLECT_NURSERY"]
 stdout = '''
 46 1 11
 298

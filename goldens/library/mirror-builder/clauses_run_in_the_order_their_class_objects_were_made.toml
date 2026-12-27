@@ -1,4 +1,5 @@
 rules = ["runtime.install.superclass"]
+stress_modes = ["COLLECT_NURSERY"]
 stdout = '''
 bca
 '''

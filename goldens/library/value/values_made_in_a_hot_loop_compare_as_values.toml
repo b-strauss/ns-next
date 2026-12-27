@@ -1,4 +1,5 @@
 rules = ["runtime.instantiate", "semantics.value.identity"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 2000
 true

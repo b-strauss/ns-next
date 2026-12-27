@@ -1,4 +1,5 @@
 rules = ["vm.machine.row-stub-as-leaf", "vm.machine.allocation-as-interpreter"]
+stress_modes = ["COLLECT_NURSERY"]
 stdout = '''
 298500
 0 0 true

@@ -1,4 +1,5 @@
 rules = ["runtime.memory.variable-lifetime", "semantics.exception.ensure", "runtime.unwind"]
+stress_modes = ["COLLECT_HEAP"]
 stdout = '''
 ensure: by ^ -- ran 50, answered 50
 ensure: by return: -- ran 50, answered 100

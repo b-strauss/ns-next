@@ -427,7 +427,6 @@ copy.
 | [388](0388-document-symbols-rs-effective-answers-option-that-is.md) | `document_symbols.rs`'s `effective` answers an `Option` that is always `Some` | code-quality | analyzer | P3 |
 | [389](0389-numbers-sub-project-reviews-left-exactness-visibility-and.md) | The numbers sub-project's reviews left exactness, visibility and comment leftovers | code-quality | library | P3 |
 | [390](0390-developer-tool-stage-2-leaves-leaf-table-assertion.md) | The developer tool's stage 2 leaves a leaf-table assertion and a fallback arm loose | code-quality | jit, devtool | P3 |
-| [391](0391-golden-cannot-name-stress-modes-it-is-written.md) | A golden cannot name the stress modes it is written for | enhancement | tooling | P3 |
 | [392](0392-reflective-checks-of-representation-are-not-in-goldens.md) | The reflective checks of the representation are not in goldens | missing-test | library | P3 |
 | [393](0393-amplification-bound-of-rejected-load-counts-records-with.md) | The amplification bound of a rejected load counts records with two-byte class tags | documentation | image, memory | P3 |
 | [394](0394-spec-6-3-factory-is-class-side-member.md) | `spec_6_3_factory_is_a_class_side_member.ns` has no rationale comment citing §6.3 | documentation | tooling | P3 |

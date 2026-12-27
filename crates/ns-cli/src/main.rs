@@ -108,6 +108,11 @@ enum Command {
         /// leaves uncounted, which changes the code: time without it.
         #[arg(long)]
         jit_statistics: bool,
+        /// Print to stderr after the run how often each stress mode the
+        /// environment switches on acted; only a build with debug
+        /// assertions has them.
+        #[arg(long, hide = true)]
+        stress_statistics: bool,
         /// Write a line on stderr for every event of the categories
         /// named, separated by commas: `compile`, `osr`, `optimize`,
         /// `inlining`, `deoptimize`, `code-zone`, `caches`, `profile`, or
@@ -329,6 +334,7 @@ fn execute(command: Command) -> ExitCode {
             cache_statistics,
             collector_statistics,
             jit_statistics,
+            stress_statistics,
             trace,
             trace_filter,
             print_bytecode,
@@ -346,6 +352,7 @@ fn execute(command: Command) -> ExitCode {
             cache_statistics,
             collector_statistics,
             jit_statistics,
+            stress_statistics,
             commands::run::TraceOptions {
                 categories: trace.as_deref(),
                 filter: trace_filter.iter().map(String::as_str).collect(),

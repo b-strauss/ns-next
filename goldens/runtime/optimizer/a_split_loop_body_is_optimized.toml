@@ -1,4 +1,5 @@
 rules = ["vm.compiler.inlined-temporaries-split", "bytecode.register.inlined-lifetimes", "vm.machine.optimized-frame-is-interpreters"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 820
 '''

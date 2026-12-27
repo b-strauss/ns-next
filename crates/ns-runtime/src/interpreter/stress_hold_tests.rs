@@ -238,15 +238,6 @@ fn run_everything(interpreter: &mut Interpreter) {
     }
 }
 
-/// Whether `mode` acts on machine code alone.
-fn needs_machine_code(mode: StressMode) -> bool {
-    OF_MACHINE_CODE.contains(&mode)
-        || matches!(
-            mode,
-            StressMode::CompileEarly | StressMode::OptimizeEarly | StressMode::ReenterLoops
-        )
-}
-
 /// What a program's run makes happen, asked without the stress modes' own
 /// counts: moves, collections, scavenges, compactions of the code zone, exits
 /// forced, frames made to leave and patched slots met. `EVERYTHING` makes none
@@ -293,7 +284,7 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
     let mut switched = 0;
     for mode in StressMode::ALL {
         if matches!(mode, StressMode::ExitLoops | StressMode::WidenInstructions)
-            || (needs_machine_code(mode) && !crate::jit::available())
+            || (mode.needs_machine_code() && !crate::jit::available())
         {
             continue;
         }
@@ -430,7 +421,7 @@ fn every_mode_of_a_stress_run_acts_beside_the_others() {
         let counts: Vec<(StressMode, usize)> = [run.modes, optimized_only]
             .concat()
             .into_iter()
-            .filter(|mode| crate::jit::available() || !needs_machine_code(*mode))
+            .filter(|mode| crate::jit::available() || !mode.needs_machine_code())
             .map(|mode| (mode, interpreter.stress_count(mode)))
             .collect();
         println!("{running}: {counts:?}");
@@ -507,7 +498,7 @@ fn a_mode_a_host_switches_is_timed_by_its_pacing_alone() {
                 .filter(|mode| has_its_turns_while_the_program_runs(*mode))
                 // Decided per process, and no host switches it.
                 .filter(|mode| *mode != StressMode::ExitLoops)
-                .filter(|mode| crate::jit::available() || !needs_machine_code(*mode))
+                .filter(|mode| crate::jit::available() || !mode.needs_machine_code())
                 .map(|mode| vec![mode]),
         );
         for modes in together {

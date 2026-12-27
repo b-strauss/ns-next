@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stress_modes = ["OPTIMIZE_EARLY", "FORCE_DEOPTS"]
 stdout = '''
 1e+300 1e-300 4501500
 1e+300 1e-300 4501500

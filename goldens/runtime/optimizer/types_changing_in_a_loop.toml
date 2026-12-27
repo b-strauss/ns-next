@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.feedback-decides-layout"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 20100000
 20200000.0

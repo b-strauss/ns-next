@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.switch-into-optimized-code"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 150000.0
 150000.0

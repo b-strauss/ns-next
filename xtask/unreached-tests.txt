@@ -1111,7 +1111,10 @@ ns-cli::debug_metadata debug_metadata::reference::language/module/root_superclas
 ns-cli::debug_metadata debug_metadata::reference::language/module/root_with_a_parenthesized_receiver_is_refused
 ns-cli::run_goldens a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix
 ns-cli::run_goldens a_golden_may_name_the_rules_it_checks
+ns-cli::run_goldens a_golden_may_name_the_stress_modes_it_is_written_for
+ns-cli::run_goldens a_stress_mode_of_the_environment_leaves_optimize_early_alone
 ns-cli::run_goldens every_golden_is_a_complete_pair
+ns-cli::run_goldens every_golden_of_the_optimizer_names_optimize_early
 ns-cli::run_goldens the_golden_walk_finds_what_a_status_call_per_entry_finds
 ns-cli::run_goldens the_guards_on_skipped_refuse_what_they_promise_to
 ns-cli::source_formatting newspeak_sources_outside_the_corpus_comment_with_line_comments
@@ -3070,6 +3073,7 @@ ns-runtime debugger::metadata::tests::every_statement_start_is_recorded_with_its
 ns-runtime debugger::metadata::tests::may_have_run_follows_the_back_edge
 ns-runtime debugger::metadata::tests::may_have_run_is_false_before_the_capture
 ns-runtime debugger::metadata::tests::the_innermost_of_a_shadowed_name_comes_first
+ns-runtime debugger::stack::tests::a_body_two_methods_share_is_named_whatever_was_interned_first
 ns-runtime image::encode::wire_tests::a_body_is_written_as_the_book_lays_it_out
 ns-runtime image::encode::wire_tests::each_instruction_is_written_as_the_book_lays_it_out
 ns-runtime jit::baseline::tests::a_forward_diamond_without_a_loop_is_no_reason_to_enter

@@ -1,4 +1,5 @@
 rules = ["runtime.memory.weak", "runtime.memory.ephemeron", "vm.heap.resolved-future-judged-by-value"]
+stress_modes = ["COLLECT_NURSERY"]
 stdout = '''
 'kept'
 true

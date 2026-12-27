@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.fallback-closure-as-interpreter"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 pass 2000: a loop's condition answered 7, which is no Boolean
 pass 2000: an object does not understand #ifTrue:

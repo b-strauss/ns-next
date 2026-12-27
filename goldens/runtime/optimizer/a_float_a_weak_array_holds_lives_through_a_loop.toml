@@ -1,4 +1,5 @@
 rules = ["runtime.memory.weak", "vm.machine.float-shadow"]
+stress_modes = ["OPTIMIZE_EARLY", "COLLECT_HEAP"]
 stdout = '''
 cleared in 0 rounds
 '''

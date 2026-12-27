@@ -3,8 +3,10 @@ title: "A golden cannot name the stress modes it is written for"
 kind: enhancement
 areas: [tooling]
 priority: P3
-status: open
+status: closed
 opened: 2026-11-08
+closed: 2026-12-27
+resolution: "The key `stress_modes` in a golden's `.toml`, each entry run by a debug build's default suite as `golden::stress::<entry>::<path>`"
 origin: "2026-11-08."
 related: [457]
 ---
@@ -45,3 +47,53 @@ test, and a test holds every golden under that directory to naming
 - `golden::optimizer::<name>`
 - `.toml`
 - `crates/ns-cli/tests/run_goldens.rs`
+
+### Resolution
+
+A golden's `.toml` takes the key `stress_modes`, a list whose entries are each a
+mode or several joined by `+`, all on at once. In a debug build the default
+suite runs the golden once more for each entry, as
+`golden::stress::<entry>::<path>`, under the optimized lowering and against the
+outcome already recorded (`crates/ns-cli/tests/run_goldens.rs`,
+`matches_under_stress`; the entry's form is `StressEntry` in
+`crates/ns-cli/tests/common/mod.rs`). An unknown mode, a mode twice in an entry,
+the same modes in two entries and an empty entry are refused with the file's
+name.
+
+- An entry's run fails and names the mode where one of its modes never acted. It
+  reads the counts from `ns-next run --stress-statistics`, a hidden option a
+  release build refuses, which prints `Interpreter::stress_count` for each mode
+  the environment switches on.
+- Under a stress mode of the environment, or without the JIT, only entries of
+  `OPTIMIZE_EARLY` alone run, and none where that mode is on or implied, so that
+  the stress runs hold what they held.
+- The directory rule and `golden::optimizer` are gone. Each of the 56 goldens
+  under `goldens/runtime/optimizer/` names `OPTIMIZE_EARLY`, held by
+  `every_golden_of_the_optimizer_names_optimize_early`. With the goldens
+  elsewhere, 75 name 93 entries, 37 more runs than before, which are about 21
+  seconds of work spread over the suite's threads.
+
+Built on the branch `feature/standing-frames`, pull request 31. The section "The
+goldens" of [README.md](../design/README.md) describes the key.
+
+### Rationale
+
+- The key stands in the `.toml`, as the issue proposed, since a directory binds
+  one mode, and a golden about an exit, a collection or an edit is no less one
+  about its own subject. A list of goldens in the harness would be forgotten
+  where a golden is renamed.
+- Entries of several modes were added to the proposal with the user on
+  2026-12-27: what one mode does to the state another leaves shows under neither
+  alone, as the stale code address COMPACT_CODE and DISCARD_OPTIMIZED left
+  together had shown the same day.
+- The mode must have acted, which the proposal did not ask for: a run whose mode
+  has nothing to force is green and proves nothing. That kept one golden from
+  naming a mode: `a_float_loop_entered_by_on_stack_replacement` sends its loop
+  once, and under REENTER_LOOPS the caller's copy is compiled before the loop's
+  additions ran, refuses the frame at every turn, and no copy of the loop's own
+  is asked for.
+- The modes are set for a child process rather than by
+  `Interpreter::set_stress`, since WIDEN_INSTRUCTIONS and EXIT_LOOPS are decided
+  per process and a golden runs in a process of its own already.
+- There is no key to leave a mode out, as proposed: a golden's outcome is the
+  same under every mode.

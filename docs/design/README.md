@@ -343,9 +343,10 @@ overflows, an exit inside an inlined callee, an edit below an inlined
 frame, eliminated blocks seen after an exit and made on a way not run,
 blocks writing their home's locals and returning from it, and a loop
 that goes back into its optimized code at its polls. Its outcome is
-recorded from the interpreter like any other, and a debug build also runs
-it as `golden::optimizer::<name>` with `NS_NEXT_STRESS_OPTIMIZE_EARLY=1`, which
-requests every body for optimization at its first spend.
+recorded from the interpreter like any other. Each names the stress mode
+`OPTIMIZE_EARLY`, which requests every body for optimization at its first
+spend, in its `stress_modes` (below);
+`every_golden_of_the_optimizer_names_optimize_early` holds a new one to it.
 
 A golden's root class is instantiated with `new`, and a project golden's
 root with `packageUsing:` its manifest; either reaches the platform only as
@@ -381,6 +382,31 @@ sweep holds every other golden to its run requesting no collection for
 a table ([memory.md](memory.md), "The trigger and the growth policy").
 One golden has it, `a_chain_deeper_than_the_depth_limit_overflows`. A
 reason is required, and a blank one fails.
+
+A seventh key, `stress_modes`, names on one line the stress modes the golden
+is written for ("Gates"): `stress_modes = ["FORCE_DEOPTS",
+"COMPACT_CODE+DISCARD_OPTIMIZED"]`, each entry a mode or several joined by
+`+`, all on at once. In a debug build the default suite runs the golden once
+more for each entry, as `golden::stress::<entry>::<path>`, under the
+optimized lowering and held to the same recorded outcome, so that a defect in
+the very scenario a golden pins is found at the commit. A golden names a mode
+where its rationale says that it is about what the mode forces -- an exit out
+of an inlined scope `FORCE_DEOPTS`, a collection inside a call `COLLECT_HEAP`,
+a copy an edit frees `DISCARD_OPTIMIZED` --, and there is no key that leaves a
+mode out, since a golden's outcome is the same under every one: the stress
+runs go on running every golden under every mode.
+
+An entry's run fails, naming the mode, where one of its modes never acted,
+which `ns-next run --stress-statistics` prints, an option of a debug build: how
+often each mode the environment switches on did what it forces
+(`Interpreter::stress_count`). A mode of machine code is not asked for in a
+build without a JIT. The modes are set in the environment of the child process
+the golden runs in, `WIDEN_INSTRUCTIONS` and `EXIT_LOOPS` among them, which are
+decided per process, and in a plain suite the child gets neither a pacing nor a
+seed. Under a stress mode of the environment, or without the JIT, only an entry
+of `OPTIMIZE_EARLY` alone runs, and none where that mode is on or implied. An
+unknown mode, a mode twice in an entry, one run twice and an empty entry are
+refused with the file's name.
 
 | Directory | What belongs in it |
 |---|---|
@@ -453,9 +479,7 @@ We Fast Yet benchmark is added to the harness tuple, its project file and
 when it is instantiated; `run_benchmarks` takes the list of benchmarks it
 runs one by one from that `.toml`.
 
-Open: [issue 391](../issues/0391-golden-cannot-name-stress-modes-it-is-written.md),
-a golden cannot name the stress modes it is written for;
-[issue 394](../issues/0394-spec-6-3-factory-is-class-side-member.md),
+Open: [issue 394](../issues/0394-spec-6-3-factory-is-class-side-member.md),
 `spec_6_3_factory_is_a_class_side_member.ns` has no rationale comment
 citing §6.3;
 [issue 395](../issues/0395-golden-toml-records-trailing-spaces-in-stdout-editor.md),

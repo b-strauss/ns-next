@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.exit-writes-every-scope"]
+stress_modes = ["OPTIMIZE_EARLY", "FORCE_DEOPTS"]
 stdout = '''
 420000
 16.0

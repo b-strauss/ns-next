@@ -270,13 +270,14 @@ pub(crate) fn could_be_listed(
 }
 
 /// The golden a trial of `ns-cli`'s `run_goldens` runs, `golden::<lowering>::<path>`
-/// naming `goldens/<path>.ns`: its path, or `None` for another test.
+/// or `golden::stress::<modes>::<path>` naming `goldens/<path>.ns`: its path,
+/// or `None` for another test.
 fn golden_of(test: &TestId) -> Option<&str> {
     if test.binary != "ns-cli::run_goldens" {
         return None;
     }
     let rest = test.name.strip_prefix("golden::")?;
-    Some(rest.split_once("::")?.1)
+    Some(rest.rsplit_once("::")?.1)
 }
 
 /// Whether the golden at `path` below `goldens/` ends its run with status
@@ -693,6 +694,11 @@ mod tests {
         assert_eq!(sentinel(&tests, &recorded, exits_with_zero), Ok(()));
         let error = sentinel(&tests, &Reaches::new(), exits_with_zero).expect_err("unrecorded");
         assert!(error.contains("golden::optimized::language/a"), "{error}");
+        let stressed = TestId::new(
+            "ns-cli::run_goldens",
+            "golden::stress::COLLECT_HEAP+EXIT_LOOPS::language/a",
+        );
+        assert_eq!(golden_of(&stressed), Some("language/a"));
         assert!(
             sentinel(&tests[1..], &recorded, exits_with_zero).is_err(),
             "no golden of a program ran"

@@ -167,6 +167,27 @@ impl StressMode {
             })
     }
 
+    /// Whether `OPTIMIZE_EARLY` is on wherever the mode is.
+    pub const fn implies_optimize_early(self) -> bool {
+        matches!(
+            self,
+            StressMode::ForceDeopts
+                | StressMode::DiscardOptimized
+                | StressMode::ReenterLoops
+                | StressMode::LeaveCallers
+        )
+    }
+
+    /// Whether the mode acts on machine code alone, so that a build without a
+    /// JIT never sees it act.
+    pub const fn needs_machine_code(self) -> bool {
+        self.implies_optimize_early()
+            || matches!(
+                self,
+                StressMode::CompileEarly | StressMode::OptimizeEarly | StressMode::ExitLoops
+            )
+    }
+
     /// Whether the environment switches any mode on; the pacing and the seed
     /// switch none on.
     pub fn any_is_on_in_environment() -> bool {
@@ -322,11 +343,10 @@ impl Stress {
         let force_deopts = StressMode::ForceDeopts.is_on_in_environment();
         let discard_optimized = StressMode::DiscardOptimized.is_on_in_environment();
         let reenter_loops = StressMode::ReenterLoops.is_on_in_environment();
-        let optimize_early = force_deopts
-            || discard_optimized
-            || reenter_loops
-            || StressMode::LeaveCallers.is_on_in_environment()
-            || StressMode::OptimizeEarly.is_on_in_environment();
+        let optimize_early = StressMode::ALL
+            .into_iter()
+            .filter(|mode| *mode == StressMode::OptimizeEarly || mode.implies_optimize_early())
+            .any(StressMode::is_on_in_environment);
         #[cfg(debug_assertions)]
         let scheduled = |mode: StressMode, scheduled| {
             mode.is_on_in_environment()
