@@ -3527,26 +3527,24 @@ receiver name and code, every `<:` clause with its receiver name and its
 message's selector, whether the declaration writes a body, the three
 initializer bodies, an own part that is the full body itself, as every
 class side's is ([compiler.md](compiler.md), "The three initializer bodies"),
-said to be it and not written again, the root shape, `shipped`, the class
-side, the nested mixins, the span --
-and its methods, sorted by selector name so the bytes do not depend on a
-`HashMap`'s order. A method is compiled, a slot accessor or a factory, the
-last its selector and arity alone: the decoder rebuilds it through
-`mixin::factory_entry`, which gives it its synthesized body; a
-primitive method occurs only on the mirror's class, which Rust builds, and
-the encoder panics on one. A body carries its kind, its counts, its
-statement position, its unwind marker, whether it is the kernel's
-`Object>>doesNotUnderstand:`, its span and every instruction
-whole, `SendMirror` and the call sites included, a block that several bodies
-make written once in its module's section and named by each of them; `family_size` and
-`outer_reach` are derived from the instructions through
-`CompiledCode::from_builder`, as the compiler derives them
-(`r[vm.compiler.reach-derived-never-read]`), so `outer_reach_of`'s
-invariant holds by construction. The layout is
+said to be it and not written again, the root shape, `shipped`, the class side,
+the nested mixins, the span -- and its methods, sorted by selector name so the
+bytes do not depend on a `HashMap`'s order. A method is compiled, a slot
+accessor or a factory, the last its selector and arity alone: the decoder
+rebuilds it through `mixin::factory_entry`, which gives it its synthesized body;
+a primitive method occurs only on the mirror's class, which Rust builds, and the
+encoder panics on one. A body carries its kind, its counts, its statement
+position, its unwind marker, whether it is the kernel's
+`Object>>doesNotUnderstand:`, its span and every instruction whole, `SendMirror`
+and the call sites included, a block that several bodies make written once in
+its module's section and named by each of them; `family_size` and `outer_reach`
+are derived from the instructions through `CompiledCode::from_builder`, as the
+compiler derives them (`r[vm.compiler.reach-derived-never-read]`), so
+`outer_reach_of`'s invariant holds by construction. The layout is
 `shipped_code/mod.rs`'s doc comment. The encoder (`shipped_code/encode.rs`)
-destructures every type without `..` and matches every enum without `_`,
-so a new field or instruction does not compile until its treatment in the
-artifact is decided; a field left out says why where it is left out.
+destructures every type without `..` and matches every enum without `_`, so a
+new field or instruction does not compile until its treatment in the artifact is
+decided; a field left out says why where it is left out.
 
 **What it leaves out** is what only the compiler and the source path's
 checks read: a mixin's, a slot's and a method's `declaration` and the
@@ -3576,44 +3574,41 @@ path compiles its own: no interpreter shares a mixin with another.
 **The boot path is invisible to a run** (`r[vm.compiler.boot-path-invisible]`).
 A program runs the same after either boot -- its output, the identity
 hashes and class stamps it draws, the heap and the tables its run leaves,
-the JIT's work, and every place a stress mode acts in it -- whatever ran
-in the process or the thread before, so that a focused run after a Rust
-edit, which compiles the shipped source, behaves as the CI's, which
-decodes it. The two paths hand the build the same mixins, and neither
-decoding nor compiling allocates in the heap or passes a safepoint, so
-the boot runs the same code through the same safepoints to the same
-heap. What the paths leave differently is outside the heap: the
-compiling boot interns several hundred symbols the decoding one does
+the JIT's work, every place a stress mode acts in it, and the bytecode a
+sink is handed, body by body in one order -- whatever ran in the process or the
+thread before, so that a focused run after a Rust edit, which compiles the
+shipped source, behaves as the CI's, which decodes it. The two paths hand the
+build the same mixins, and neither decoding nor compiling allocates in the heap
+or passes a safepoint, so the boot runs the same code through the same
+safepoints to the same heap. What the paths leave differently is outside the
+heap: the compiling boot interns several hundred symbols the decoding one does
 not, and a symbol's number is the thread's interning order, which every
-interpreter booted on the thread before adds to as well. Nothing a run
-observes may depend on that number but one thing: the canonical
-symbols' table is indexed by it, so `Heap::traced_size`, which paces the
-stress modes' schedules, counts the table's live entries, never its
-length -- paced by the length, the stress mode `SUSPEND_FRAMES` fired at every
-safepoint of a test after a decoding boot and at every other after a
-compiling one. The one exception is the global cache: its group is a
-hash of the guard, the selector's number and the rule
-(`GlobalCache::group`, and the megamorphic stub's copy in
-`jit::targets`), so which keys collide in a group, what a collision
-evicts, `JitStatistics::miss_leaf_calls` and when the miss leaf compiles
-a callee may differ by boot path and thread history in a megamorphic
-program. It is accepted: a miss looks up what a hit would have answered,
-so a program's result never differs, and placing by a hash no history
-decides -- the selector's text hash, read from the interner -- would add
-a load to the megamorphic stub's hot path. Each stress mode also counts from the boot's end:
-the modes act during the boot, which runs the shipped modules' code like
-any other, and `Interpreter::restart_stress` then starts every
-schedule, count and countdown afresh, so where a mode acts in a program
-never depends on what the boot passed (`docs/design/README.md`, "Gates").
-`a_run_is_the_same_after_either_boot_path`
-(`interpreter/boot_path_tests.rs`, a program that is not megamorphic)
-holds a program's run to it under
-every stress mode a test can switch on, each boot first on its thread
-and after the other's, and the stress gates run it under each mode the
-environment asks for. A debug build's `NS_NEXT_COMPILE_SHIPPED=1` makes
-every boot compile the source as a stale artifact does, so that the
-suite, or any run, takes the compiling boot with a current artifact
-embedded (`shipped_code::compiling_requested`).
+interpreter booted on the thread before adds to as well. Nothing a run observes
+may depend on that number but one thing: the canonical symbols' table is indexed
+by it, so `Heap::traced_size`, which paces the stress modes' schedules, counts
+the table's live entries, never its length -- paced by the length, the stress
+mode `SUSPEND_FRAMES` fired at every safepoint of a test after a decoding boot
+and at every other after a compiling one. The one exception is the global cache:
+its group is a hash of the guard, the selector's number and the rule
+(`GlobalCache::group`, and the megamorphic stub's copy in `jit::targets`), so
+which keys collide in a group, what a collision evicts,
+`JitStatistics::miss_leaf_calls` and when the miss leaf compiles a callee may
+differ by boot path and thread history in a megamorphic program. It is accepted:
+a miss looks up what a hit would have answered, so a program's result never
+differs, and placing by a hash no history decides -- the selector's text hash,
+read from the interner -- would add a load to the megamorphic stub's hot path.
+Each stress mode also counts from the boot's end: the modes act during the boot,
+which runs the shipped modules' code like any other, and
+`Interpreter::restart_stress` then starts every schedule, count and countdown
+afresh, so where a mode acts in a program never depends on what the boot passed
+(`docs/design/README.md`, "Gates"). `a_run_is_the_same_after_either_boot_path`
+(`interpreter/boot_path_tests.rs`, a program that is not megamorphic) holds a
+program's run to it under every stress mode a test can switch on, each boot
+first on its thread and after the other's, and the stress gates run it under
+each mode the environment asks for. A debug build's `NS_NEXT_COMPILE_SHIPPED=1`
+makes every boot compile the source as a stale artifact does, so that the suite,
+or any run, takes the compiling boot with a current artifact embedded
+(`shipped_code::compiling_requested`).
 
 **Only the optimized lowering is embedded.** The reference lowering
 compiles every shipped module it builds from source, so it stays an

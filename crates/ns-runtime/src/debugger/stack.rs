@@ -927,7 +927,8 @@ const FIRST_PRUNE: usize = 256;
 impl MemberIndexes {
     /// The member of `mixin` whose family -- its body and the blocks it
     /// creates, transitively -- holds `code`: the first, in the order
-    /// methods, initializer bodies, superclass clause, whose family does.
+    /// methods as the source writes them, initializer bodies, superclass
+    /// clause, whose family does.
     pub(crate) fn member_holding(
         &self,
         mixin: &Rc<Mixin>,
@@ -972,9 +973,9 @@ impl MemberIndexes {
 /// image's bodies may nest deeper than any text bounds.
 fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
     let mut roots: Vec<(Rc<CompiledCode>, Member)> = Vec::new();
-    for (selector, entry) in &mixin.methods {
+    for (selector, entry) in mixin.methods_in_source_order() {
         if let MethodEntry::Compiled(method) = entry {
-            roots.push((Rc::clone(&method.code), Member::Method(*selector)));
+            roots.push((Rc::clone(&method.code), Member::Method(selector)));
         }
     }
     for kind in [
@@ -1024,11 +1025,11 @@ fn for_each_in_family(root: Rc<CompiledCode>, mut visit: impl FnMut(usize)) {
 /// oracle in the tests.
 #[cfg(test)]
 fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
-    for (selector, entry) in &mixin.methods {
+    for (selector, entry) in mixin.methods_in_source_order() {
         if let MethodEntry::Compiled(method) = entry
             && family_holds(&method.code, code)
         {
-            return Some(Member::Method(*selector));
+            return Some(Member::Method(selector));
         }
     }
     for kind in [
@@ -1626,10 +1627,13 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    use super::{MemberIndexes, member_holding_by_walk, one_line};
-    use crate::bytecode::CompiledCode;
+    use ns_syntax::Span;
+
+    use super::{Member, MemberIndexes, member_holding_by_walk, one_line};
+    use crate::Symbol;
+    use crate::bytecode::{CodeKind, CompiledCode, Instruction};
     use crate::compiler::Lowering;
-    use crate::mixin::{MethodEntry, Mixin};
+    use crate::mixin::{MethodEntry, Mixin, MixinMethod};
 
     /// Every `.ns` file under `directory`, at any depth.
     fn sources_under(directory: &Path, into: &mut Vec<PathBuf>) {
@@ -1692,6 +1696,64 @@ mod tests {
                     .map(|block| Rc::clone(block.code)),
             );
             into.push(body);
+        }
+    }
+
+    /// A body two selectors name, as an image may write it, is the member of
+    /// the first of them by text, whichever was interned first: the order a
+    /// method table's symbols are numbered in names no frame.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn a_body_two_methods_share_is_named_whatever_was_interned_first() {
+        let body = |start: u32| {
+            Rc::new(CompiledCode::new(
+                CodeKind::Method,
+                vec![Instruction::Return { register: 0 }],
+                0,
+                4,
+                0,
+                Vec::new(),
+                Span::new(start, start + 1),
+            ))
+        };
+        let (shared, earlier) = (body(20), body(10));
+        for selectors in [["bodyA", "bodyB"], ["bodyD", "bodyC"]] {
+            // Interned in this order, so numbered in it.
+            let selectors = selectors.map(Symbol::intern);
+            let mut mixin = Mixin::empty(Symbol::intern("Sharing"));
+            for (selector, code) in [
+                (selectors[0], &shared),
+                (selectors[1], &shared),
+                (Symbol::intern("last"), &earlier),
+            ] {
+                mixin.methods.insert(
+                    selector,
+                    MethodEntry::Compiled(Rc::new(MixinMethod {
+                        selector,
+                        access: ns_syntax::ast::AccessModifier::Public,
+                        argument_count: 0,
+                        declaration: None,
+                        code: Rc::clone(code),
+                        fast_path: std::cell::Cell::new(None),
+                        recognized_fast_path: None,
+                        class_accessor: None,
+                    })),
+                );
+            }
+            let mut by_text = selectors.map(Symbol::as_str);
+            by_text.sort_unstable();
+            let order: Vec<&str> = mixin
+                .methods_in_source_order()
+                .iter()
+                .map(|(selector, _)| selector.as_str())
+                .collect();
+            assert_eq!(order, ["last", by_text[0], by_text[1]]);
+            let member = MemberIndexes::default().member_holding(&Rc::new(mixin), &shared);
+            assert!(
+                matches!(&member, Some(Member::Method(selector)) if selector.as_str() == by_text[0]),
+                "{:?}",
+                by_text
+            );
         }
     }
 

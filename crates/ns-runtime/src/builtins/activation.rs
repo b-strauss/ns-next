@@ -280,10 +280,12 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
     }
     let class = mutator.heap.frame_current_class(frame)?;
     let application = mutator.heap.class_application(class)?;
+    // The first of `methods_in_source_order`, for a body an image names twice.
     let method = application
         .mixin
         .compiled_methods()
-        .find(|method| Rc::ptr_eq(&method.code, &code))?;
+        .filter(|method| Rc::ptr_eq(&method.code, &code))
+        .min_by_key(|method| method.selector.as_str())?;
     Some(format!(
         "{}>>{}",
         mutator.heap.class_display_name(class),

@@ -8,14 +8,18 @@
 //! acts in every boot here too, and its schedule starts afresh at each
 //! boot's end.
 
-use crate::StressMode;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::compiler::Lowering;
 use crate::jit::JitStatistics;
 use crate::shipped_code::ShippedCodePath;
+use crate::trace_events::{BytecodeListing, Listing, Printing, TraceSettings};
 use crate::types::SourceOrigin;
-use crate::{HostResult, HostSignal, Interpreter, Root, Symbol};
+use crate::{
+    HostResult, HostSignal, Interpreter, Root, StressMode, Symbol, TraceCategories, TraceEvent,
+    TraceFilter, TraceSink,
+};
 
 /// A program that builds two of the lazily built shipped modules in its
 /// run -- the collections and the mirrors -- allocates past a few
@@ -121,6 +125,27 @@ fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {
     counts
 }
 
+/// Loads `PROGRAM`, runs it and answers what it answered.
+fn run_program(interpreter: &mut Interpreter) -> String {
+    let module = ns_syntax::parse(PROGRAM).expect("the program parses");
+    let origin = SourceOrigin::File(std::path::PathBuf::from("boot_path.ns"));
+    let Ok(resolved) = crate::resolve(module, Rc::from(PROGRAM), origin) else {
+        panic!("the program resolves");
+    };
+    let class = interpreter.load_module(&resolved);
+    let program = expect_ok(interpreter.instantiate(&class, &[]), "BootPath new");
+    let platform = interpreter.platform();
+    let answer = expect_ok(
+        interpreter.send(
+            &program,
+            Symbol::intern("run:"),
+            std::slice::from_ref(&platform),
+        ),
+        "BootPath run:",
+    );
+    interpreter.enter(|mutator| mutator.heap().describe(mutator.fetch(&answer)))
+}
+
 /// Boots by `path`, runs `PROGRAM` under `mode` and observes it.
 fn observe(path: ShippedCodePath, mode: Option<StressMode>) -> Observation {
     let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, path);
@@ -141,23 +166,7 @@ fn observe(path: ShippedCodePath, mode: Option<StressMode>) -> Observation {
     if let Some(mode) = mode {
         interpreter.set_stress(mode, true);
     }
-    let module = ns_syntax::parse(PROGRAM).expect("the program parses");
-    let origin = SourceOrigin::File(std::path::PathBuf::from("boot_path.ns"));
-    let Ok(resolved) = crate::resolve(module, Rc::from(PROGRAM), origin) else {
-        panic!("the program resolves");
-    };
-    let class = interpreter.load_module(&resolved);
-    let program = expect_ok(interpreter.instantiate(&class, &[]), "BootPath new");
-    let platform = interpreter.platform();
-    let answer = expect_ok(
-        interpreter.send(
-            &program,
-            Symbol::intern("run:"),
-            std::slice::from_ref(&platform),
-        ),
-        "BootPath run:",
-    );
-    let answer = interpreter.enter(|mutator| mutator.heap().describe(mutator.fetch(&answer)));
+    let answer = run_program(&mut interpreter);
     let heap = interpreter.enter(|mutator| mutator.heap.history_independent_state());
     let stress = stress_counts(&mut interpreter);
     let mut jit = interpreter.jit_statistics();
@@ -183,6 +192,89 @@ fn observe_on_a_new_thread(
         .unwrap_or_else(|_| panic!("{mode:?}: a run panicked"))
 }
 
+/// Keeps every bytecode listing it receives.
+struct Listings(Rc<RefCell<Vec<BytecodeListing>>>);
+
+impl TraceSink for Listings {
+    fn event(&mut self, _event: &TraceEvent) {}
+
+    fn listing(&mut self, listing: &Listing) {
+        if let Listing::Bytecode(listing) = listing {
+            self.0.borrow_mut().push(listing.clone());
+        }
+    }
+}
+
+/// Every bytecode listing of a boot by `path` and a run of `PROGRAM`, the
+/// shipped modules' among them.
+fn listed_after(path: ShippedCodePath) -> Vec<BytecodeListing> {
+    let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, path);
+    let listings = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default(),
+            filter: TraceFilter::everything(),
+            printing: Printing {
+                bytecode: true,
+                ..Printing::default()
+            },
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Listings(Rc::clone(&listings))),
+    );
+    run_program(&mut interpreter);
+    drop(interpreter);
+    Rc::try_unwrap(listings)
+        .expect("the interpreter held the sink")
+        .into_inner()
+}
+
+/// `--print-bytecode` lists the same bodies in the same order, numbered
+/// alike, after either boot, whichever ran first on the thread.
+// spec: vm.compiler.boot-path-invisible
+#[test]
+fn the_bytecode_is_listed_alike_after_either_boot_path() {
+    if !both_boots_are_possible("the_bytecode_is_listed_alike_after_either_boot_path") {
+        return;
+    }
+    let listed = |paths: [ShippedCodePath; 2]| {
+        std::thread::spawn(move || paths.map(listed_after))
+            .join()
+            .expect("both runs end")
+    };
+    let (embedded, source) = (ShippedCodePath::Embedded, ShippedCodePath::Source);
+    let [first, second] = listed([embedded, source]);
+    let [third, fourth] = listed([source, embedded]);
+    assert!(first.len() > 500, "{} bodies", first.len());
+    for other in [second, third, fourth] {
+        for (position, (one, another)) in first.iter().zip(&other).enumerate() {
+            assert_eq!(one, another, "listing {position}");
+        }
+        assert_eq!(first.len(), other.len());
+    }
+}
+
+/// Whether a boot can take either path here; says why not where `test`
+/// compares nothing.
+fn both_boots_are_possible(test: &str) -> bool {
+    if !crate::shipped_code::usable(crate::shipped_code::embedded()) {
+        eprintln!(
+            "{test} compared nothing: the embedded shipped code is missing or stale, so no boot \
+             can decode it; run `cargo xtask shipped-code`"
+        );
+        return false;
+    }
+    if crate::compiler::primitive_method::disabled() {
+        eprintln!(
+            "skipped: NS_NEXT_NO_PRIMITIVE_METHODS=1 is set, under which no boot decodes the \
+             embedded shipped code"
+        );
+        return false;
+    }
+    true
+}
+
 /// Under every stress mode a test can switch on, the program runs alike
 /// after either boot, each first on its thread and each after the other
 /// boot's run on the same thread: the second boot's symbols are numbered
@@ -196,19 +288,7 @@ fn observe_on_a_new_thread(
 // spec: vm.compiler.boot-path-invisible
 #[test]
 fn a_run_is_the_same_after_either_boot_path() {
-    if !crate::shipped_code::usable(crate::shipped_code::embedded()) {
-        eprintln!(
-            "a_run_is_the_same_after_either_boot_path compared nothing: the embedded \
-             shipped code is missing or stale, so no boot can decode it; run \
-             `cargo xtask shipped-code`"
-        );
-        return;
-    }
-    if crate::compiler::primitive_method::disabled() {
-        eprintln!(
-            "skipped: NS_NEXT_NO_PRIMITIVE_METHODS=1 is set, under which no boot decodes the \
-             embedded shipped code"
-        );
+    if !both_boots_are_possible("a_run_is_the_same_after_either_boot_path") {
         return;
     }
     let (embedded, source) = (ShippedCodePath::Embedded, ShippedCodePath::Source);

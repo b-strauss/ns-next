@@ -1302,7 +1302,29 @@ impl Mixin {
         self.methods.get(&selector).and_then(MethodEntry::compiled)
     }
 
-    /// Every compiled method of the table, in no particular order.
+    /// The method table's entries as the source writes them: the entries with
+    /// no text of their own -- slot accessors, the factory -- first, the
+    /// compiled methods by their position, and by selector where that is
+    /// alike, as it is for one body an image names twice. The table's own
+    /// order is that of its symbols' numbers, which whatever was interned on
+    /// the thread before decides, a boot that compiled the shipped source
+    /// among it: whoever lists the methods or answers the first that fits
+    /// asks for this order (`r[vm.compiler.boot-path-invisible]`).
+    pub(crate) fn methods_in_source_order(&self) -> Vec<(Symbol, &MethodEntry)> {
+        let mut entries: Vec<(Symbol, &MethodEntry)> = self
+            .methods
+            .iter()
+            .map(|(selector, entry)| (*selector, entry))
+            .collect();
+        entries.sort_by_cached_key(|(selector, entry)| {
+            let start = entry.compiled().map(|method| method.code.source.start);
+            (start, selector.as_str())
+        });
+        entries
+    }
+
+    /// Every compiled method of the table, in no particular order
+    /// (`methods_in_source_order`).
     pub fn compiled_methods(&self) -> impl Iterator<Item = &Rc<MixinMethod>> {
         self.methods.values().filter_map(MethodEntry::compiled)
     }

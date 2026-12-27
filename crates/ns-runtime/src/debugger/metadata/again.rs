@@ -555,11 +555,11 @@ impl Pairing<'_> {
     /// the header's. An initializer body stands at the header too, at its
     /// header stop (decision 12): its metadata takes the factory's place.
     fn side(&mut self, running: &Mixin, fresh: Option<&Mixin>) {
-        for (selector, entry) in &running.methods {
+        for (selector, entry) in running.methods_in_source_order() {
             match entry {
                 MethodEntry::Compiled(method) => {
                     let again = fresh
-                        .and_then(|fresh| fresh.compiled_method(*selector))
+                        .and_then(|fresh| fresh.compiled_method(selector))
                         .map(|method| Rc::clone(&method.code));
                     self.family(&method.code, again, None);
                 }

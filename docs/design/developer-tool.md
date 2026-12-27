@@ -1071,17 +1071,18 @@ values, and the host formats it.
   root body named for the first time -- a method, a factory, the three
   initializer bodies, a superclass clause, never a block, which is
   listed nested under its maker -- is listed before the events, in the
-  order the mixins joined. A body a new version shares with the one it
-  superseded was named already and is not listed again. Installing the
-  sink resets the names, so `set_trace`, which flushes before it
-  returns, lists everything the boot and the load made; a shipped
-  module built on first demand and an installed edit are listed at the
-  next safepoint or host return, whose flush runs, when bytecode is
-  printed, even with no event pending (`EventTracer::flush_due`). The
-  compile trigger's own flush tests only for pending events, so
-  that nothing is added on its path. The debugger's metadata compile and
-  an edit only checked add no mixin to the heap's tables and print
-  nothing.
+  order the mixins joined and, within a mixin's side, its factory, its
+  methods in the source's order (`Mixin::methods_in_source_order`), its
+  initializers and its clauses, whatever boot path the process took. A body a
+  new version shares with the one it superseded was named already and is not
+  listed again. Installing the sink resets the names, so `set_trace`, which
+  flushes before it returns, lists everything the boot and the load made; a
+  shipped module built on first demand and an installed edit are listed at the
+  next safepoint or host return, whose flush runs, when bytecode is printed,
+  even with no event pending (`EventTracer::flush_due`). The compile trigger's
+  own flush tests only for pending events, so that nothing is added on its path.
+  The debugger's metadata compile and an edit only checked add no mixin to the
+  heap's tables and print nothing.
 - **Machine code at its install** (decision 5,
   `r[vm.machine.tracing-changes-nothing]`). A compile annotates
   when `CompileSettings::annotate` is set, which every compile reads

@@ -257,10 +257,10 @@ fn check_level(
 /// creates, transitively, each once.
 fn collect_side(side: &Rc<Mixin>, bodies: &mut Vec<Checked>, seen: &mut HashSet<usize>) {
     let mut roots: Vec<(Rc<CompiledCode>, Member)> = Vec::new();
-    for (selector, entry) in &side.methods {
+    for (selector, entry) in side.methods_in_source_order() {
         match entry {
             MethodEntry::Compiled(method) => {
-                roots.push((Rc::clone(&method.code), Member::Method(*selector)));
+                roots.push((Rc::clone(&method.code), Member::Method(selector)));
             }
             MethodEntry::Factory(factory) => {
                 roots.push((Rc::clone(&factory.code), Member::Factory));

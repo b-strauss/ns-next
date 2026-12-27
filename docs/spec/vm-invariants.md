@@ -2036,13 +2036,13 @@ A boot that decodes the embedded code and one that compiles the shipped
 source leave a program the same world and the same run, whatever ran on
 the thread before: the same heap, identity-hash and class-stamp counters
 and tables, every stress mode's schedule started afresh at the boot's end
-and paced by nothing a thread's interning order decides. The one
-exception is the global cache's group placement, a hash of the guard, the
-selector's number and the rule, and with it its evictions and the miss
-leaf's count: a megamorphic program may miss at other sends after another
-history, never with another result, since a miss looks up what a hit
-would have answered, and a placement by a history-independent hash would
-add a load to the megamorphic stub's hot path.
+and paced by nothing a thread's interning order decides, and its code
+listed and named in the same order. The one exception is the global cache's
+group placement, a hash of the guard, the selector's number and the rule, and
+with it its evictions and the miss leaf's count: a megamorphic program may miss
+at other sends after another history, never with another result, since a miss
+looks up what a hit would have answered, and a placement by a
+history-independent hash would add a load to the megamorphic stub's hot path.
 
 Protects:
 [`image.load.shipped-world`](image-format.md#r-image.load.shipped-world),
