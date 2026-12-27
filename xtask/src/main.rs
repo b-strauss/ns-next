@@ -221,8 +221,8 @@ const INTERNAL_FAILURES_PANIC: &str = "NS_NEXT_INTERNAL_FAILURES_PANIC";
 /// the weights by which `stress_threads` shares the threads out, but
 /// `SWITCH`'s, scaled from `OPTIMIZE`'s by the two suites' wall times
 /// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s), and
-/// `LEAVE`'s, taken to be `SWITCH`'s until a run of the group gives it. Only
-/// their ratios matter; a mode missing here weighs as the heaviest.
+/// `LEAVE`'s, scaled so on 2026-12-27 (71.3 s against 64.3 s). Only their
+/// ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("MOVES", 1577),
     ("CACHES", 722),
@@ -241,7 +241,7 @@ const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("STEP", 1144),
     ("INSTALL", 403),
     ("SWITCH", 418),
-    ("LEAVE", 418),
+    ("LEAVE", 445),
     ("NO_JIT", 380),
 ];
 
