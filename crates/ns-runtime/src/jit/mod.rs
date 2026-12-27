@@ -95,6 +95,7 @@ use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBase, Value};
 use crate::interpreter::{FeedbackBase, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
+use crate::stress::{DrawnFor, Draws};
 use crate::trace_events::{
     CodeListing, CompileRefusal, CompileTrigger, HeldCode, HoldReason, OsrRefusal, Pending,
     PendingKind, PendingListing, Revival, TraceCategory,
@@ -2420,8 +2421,8 @@ pub(crate) struct JitState {
     #[cfg(ns_jit)]
     dependents: IdentityMap<DispatchId, BTreeMap<u64, CopyHandle>>,
     /// The state of the sequence that draws the next safepoint's
-    /// countdown from `DEOPTIMIZATION_ROTATION` (`DEOPTIMIZATION_SEED`).
-    deoptimization_draw: u64,
+    /// countdown from `DEOPTIMIZATION_ROTATION` (`deoptimization_draws`).
+    deoptimization_draws: Draws,
     /// The countdown the last safepoint set, which a forced exit came at
     /// (`JitStatistics::deepest_forced_exit`).
     deoptimization_countdown: u64,
@@ -2665,8 +2666,8 @@ impl StressBackOff {
 const DEOPTIMIZATION_ROTATION: [u64; 15] =
     [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987];
 
-/// The seed of the xorshift sequence that draws each safepoint's
-/// countdown from `DEOPTIMIZATION_ROTATION`
+/// Where the xorshift sequence that draws each safepoint's countdown from
+/// `DEOPTIMIZATION_ROTATION` starts unless `NS_NEXT_STRESS_SEED` is set
 /// (`JitState::rotate_deoptimization_countdown`), set afresh whenever the
 /// mode is turned on, so that a run's forced exits reproduce. Drawn, not
 /// walked in order: an order of fixed period locks in step with any
@@ -2674,6 +2675,15 @@ const DEOPTIMIZATION_ROTATION: [u64; 15] =
 /// at the same countdown every time and is never forced at the points
 /// the others name.
 const DEOPTIMIZATION_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// `FORCE_DEOPTS`'s draws from their start: its own constant's, or a sequence
+/// of the seed the environment names.
+fn deoptimization_draws() -> Draws {
+    match crate::stress::seed_from_env() {
+        Some(seed) => Draws::from_seed(seed, DrawnFor::ForcedDeoptimizations),
+        None => Draws::starting_at(DEOPTIMIZATION_SEED),
+    }
+}
 
 impl JitState {
     /// `new_in` apart from any cage. For tests.
@@ -2820,7 +2830,7 @@ impl JitState {
             customized: Vec::new(),
             #[cfg(ns_jit)]
             dependents: IdentityMap::default(),
-            deoptimization_draw: DEOPTIMIZATION_SEED,
+            deoptimization_draws: deoptimization_draws(),
             deoptimization_countdown: 0,
             machine_words: crate::heap::machine_words::MachineWords::new(),
             tracer: crate::trace_events::EventTracer::default(),
@@ -3061,7 +3071,7 @@ impl JitState {
             self.optimization_budget
         };
         self.stress_force_deopts = stress;
-        self.deoptimization_draw = DEOPTIMIZATION_SEED;
+        self.deoptimization_draws = deoptimization_draws();
         self.rotate_deoptimization_countdown();
         self.arm_invalidation_count();
         budget
@@ -3213,14 +3223,14 @@ impl JitState {
     /// (`Interpreter::restart_stress_schedules`).
     #[cfg(debug_assertions)]
     pub(crate) fn restart_stress_countdowns(&mut self) {
-        self.deoptimization_draw = DEOPTIMIZATION_SEED;
+        self.deoptimization_draws = deoptimization_draws();
         self.rotate_deoptimization_countdown();
         self.arm_invalidation_count();
     }
 
     /// Under the stress mode `FORCE_DEOPTS`, sets the countdown to the next
     /// value drawn from `DEOPTIMIZATION_ROTATION` by a xorshift sequence from
-    /// `DEOPTIMIZATION_SEED`, whose period of 2^64 - 1 draws every value
+    /// `deoptimization_draws`, whose period of 2^64 - 1 draws every value
     /// again and again: what the run loop's safepoint does, so that of
     /// the points passed until the next safepoint the one the countdown
     /// names leaves. Nothing outside the mode.
@@ -3229,13 +3239,11 @@ impl JitState {
         if !self.stress_force_deopts {
             return;
         }
-        let mut draw = self.deoptimization_draw;
-        draw ^= draw << 13;
-        draw ^= draw >> 7;
-        draw ^= draw << 17;
-        self.deoptimization_draw = draw;
-        let index = usize::try_from(draw % DEOPTIMIZATION_ROTATION.len() as u64)
-            .expect("internal: an index into the rotation fits a usize");
+        let draw = self
+            .deoptimization_draws
+            .below(DEOPTIMIZATION_ROTATION.len() as u64);
+        let index =
+            usize::try_from(draw).expect("internal: an index into the rotation fits a usize");
         let countdown = DEOPTIMIZATION_ROTATION[index];
         self.deoptimization_countdown = countdown;
         self.machine_words
@@ -4207,7 +4215,7 @@ impl JitState {
             customized: Vec::new(),
             #[cfg(ns_jit)]
             dependents: IdentityMap::default(),
-            deoptimization_draw: DEOPTIMIZATION_SEED,
+            deoptimization_draws: deoptimization_draws(),
             deoptimization_countdown: 0,
             machine_words: crate::heap::machine_words::MachineWords::new(),
             tracer: crate::trace_events::EventTracer::default(),

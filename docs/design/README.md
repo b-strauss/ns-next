@@ -877,10 +877,10 @@ its own, so cheap inputs share one. What bounds the suite's wall time is
 the longest test that cannot be split: the compilations of a body past the
 register ceiling, a few seconds each in a debug build.
 
-The invocations above are Git Bash syntax; the eighteen stress modes do
-anything only in a debug build, `NS_NEXT_NO_JIT` in every
-build ([memory.md](memory.md), "The stress mode `MOVE_OBJECTS`", "The gates the
-collector needs", "Generations"; [dispatch.md](dispatch.md), "Invalidation";
+The invocations above are Git Bash syntax; the eighteen stress modes do anything
+only in a debug build, `NS_NEXT_NO_JIT` in every build ([memory.md](memory.md),
+"The stress mode `MOVE_OBJECTS`", "The gates the collector needs",
+"Generations"; [dispatch.md](dispatch.md), "Invalidation";
 [execution.md](execution.md), "The compact instruction encoding", "Suspending
 and resuming", "The code zone", "The optimizing tier's foundation",
 "Speculation", "Inlining"; [debugger.md](debugger.md), "The stress mode
@@ -889,15 +889,19 @@ and resuming", "The code zone", "The optimizing tier's foundation",
 names no mode, whatever its value -- `ns-next` with exit status 2 before the
 program runs, an interpreter embedded elsewhere by a panic -- since a misspelt
 name would switch nothing on and leave a run green
-(`crates/ns-runtime/src/stress.rs`, `STRESS_MODES`). The modes act during the
-boot as in a program's run, but each schedule, count and countdown starts afresh
-at the boot's end (`Interpreter::restart_stress_schedules`), and the size the
-schedules are paced by counts live table entries, never a table indexed by a
-symbol's number, so a mode acts at the same places of a program whether the boot
-decoded the embedded shipped code or compiled the source, and whatever ran on
-the thread before: a focused stress run after a Rust edit, whose artifact is
-stale, meets a test as the CI does, but for the global cache's group placement
-and miss count, which a symbol's number decides and which never change a result
+(`crates/ns-runtime/src/stress.rs`, `STRESS_MODES`). Two variables beside them
+switch no mode on and time those that are, `NS_NEXT_STRESS_PACING`, `thin` or
+`dense`, and `NS_NEXT_STRESS_SEED`, a whole number, and any other value of
+either is refused alike ([memory.md](memory.md), "Thin pacing and a seed"). The
+modes act during the boot as in a program's run, but each schedule, count and
+countdown starts afresh at the boot's end
+(`Interpreter::restart_stress_schedules`), and the size the schedules are paced
+by counts live table entries, never a table indexed by a symbol's number, so a
+mode acts at the same places of a program whether the boot decoded the embedded
+shipped code or compiled the source, and whatever ran on the thread before: a
+focused stress run after a Rust edit, whose artifact is stale, meets a test as
+the CI does, but for the global cache's group placement and miss count, which a
+symbol's number decides and which never change a result
 ([core-library.md](core-library.md), "The embedded shipped code";
 `r[vm.compiler.boot-path-invisible]`). Under the stress mode `OPTIMIZE_EARLY`
 the back-off of a body whose optimized code was abandoned or made not entrant is

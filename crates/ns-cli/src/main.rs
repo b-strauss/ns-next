@@ -300,7 +300,7 @@ fn main() -> ExitCode {
     let command = Cli::parse().command;
     // A debug build's own refusal, made here so that it is one message and
     // the command line's status rather than an interpreter's panic.
-    if let Some(refusal) = ns_runtime::unknown_stress_variable_refusal() {
+    if let Some(refusal) = ns_runtime::stress_variables_refusal() {
         report_line!("error: {refusal}");
         return ExitCode::from(2);
     }

@@ -227,6 +227,14 @@ impl Space {
         }
     }
 
+    /// Whether eden holds an object. For the count of `COLLECT_NURSERY`'s
+    /// scavenges that find one.
+    #[cfg(debug_assertions)]
+    pub(in crate::heap) fn eden_holds_an_object(&self) -> bool {
+        let eden = self.eden();
+        eden.start < eden.top
+    }
+
     /// The survivor space a scavenge copies into; empty outside one.
     pub(in crate::heap) fn future_survivor(&self) -> Region {
         self.survivors[1 - self.past]

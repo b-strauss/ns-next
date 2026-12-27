@@ -210,7 +210,7 @@ const KERNEL: (&str, &str) = (
 );
 
 /// The readers that record themselves, by file and signature.
-const RECORDING_READERS: [(&str, &str); 11] = [
+const RECORDING_READERS: [(&str, &str); 13] = [
     (
         "ns-runtime/src/jit/mod.rs",
         "fn stress_compile_early_from_env()",
@@ -252,12 +252,17 @@ const RECORDING_READERS: [(&str, &str); 11] = [
         "ns-runtime/src/interpreter/safepoint.rs",
         "fn stress_widen_instructions_from_env()",
     ),
+    ("ns-runtime/src/stress.rs", "fn from_env() -> Timing"),
+    (
+        "ns-runtime/src/stress.rs",
+        "fn seed_from_env() -> Option<u64>",
+    ),
     KERNEL,
 ];
 
 /// The readers called only from `with_kernel`: each one's file, signature
 /// and how a call of it is written.
-const KERNEL_READERS: [(&str, &str, &str); 6] = [
+const KERNEL_READERS: [(&str, &str, &str); 5] = [
     (
         "ns-runtime/src/interpreter/safepoint.rs",
         "fn stress_clear_caches_from_env()",
@@ -275,12 +280,7 @@ const KERNEL_READERS: [(&str, &str, &str); 6] = [
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn from_env() -> Option<MoveObjectsStress>",
-        "MoveObjectsStress::from_env(",
-    ),
-    (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn from_env(variable: &str) -> Option<StressSchedule>",
+        "fn from_env(variable: &str, scheduled: Scheduled) -> Option<StressSchedule>",
         "StressSchedule::from_env(",
     ),
     (
@@ -291,7 +291,8 @@ const KERNEL_READERS: [(&str, &str, &str); 6] = [
 ];
 
 /// The one reader of the stress variables' names that needs no record: it
-/// refuses a name no mode has, so no stress run differs by it.
+/// refuses a name nothing reads and a value that means nothing, so no stress
+/// run differs by it.
 const REFUSING_READER: (&str, &str) = ("ns-runtime/src/stress.rs", "const VARIABLE_PREFIX: &str");
 
 fn source_named<'a>(sources: &'a [Source], name: &str) -> &'a Source {

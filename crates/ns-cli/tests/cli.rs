@@ -540,6 +540,29 @@ fn a_stress_variable_no_mode_has_is_refused() {
     }
 }
 
+/// So is a pacing that is none and a seed that is no number: the run would be
+/// another than the one asked for.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stress_pacing_and_a_seed_that_are_none_are_refused() {
+    let directory = ScratchDirectory::new("a-stress-value-that-is-none");
+    let program = directory.join("Demo.ns");
+    std::fs::write(&program, A_HOT_METHOD).unwrap();
+    for (variable, value) in [
+        ("NS_NEXT_STRESS_PACING", "thick"),
+        ("NS_NEXT_STRESS_SEED", "seven"),
+    ] {
+        let output = plain_run(&program).env(variable, value).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{variable}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert!(
+            stderr.contains(&format!("{variable} is `{value}`")),
+            "{stderr}"
+        );
+    }
+}
+
 /// The `jit: ` line's counts before each of `labels`, of a run of
 /// `program` with `--jit-statistics` and with neither a stress mode nor
 /// `NS_NEXT_NO_JIT`, whatever the environment says, so that what the

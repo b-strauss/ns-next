@@ -1229,7 +1229,7 @@ to 100,000 activations, and the `bench_*` fixtures, would take hours per suite
 run in a debug build. So while the traced size is at most a floor of 2,000,
 every safepoint moves; above it, a safepoint moves once the safepoints since
 the last move reach the traced size over a budget of 250, rounded up
-(`Pacing::HEAP_WALK`, `MoveObjectsStress::due`, `interpreter/safepoint.rs`). That
+(`Pacing::HEAP_WALK`, `StressSchedule::due`, `interpreter/safepoint.rs`). That
 spends about 250 handle rewrites per safepoint on average above the floor,
 the size-proportional pacing a collector's allocation-driven trigger has. Where
 compiled frames stand through the safepoint, the words they lie on are counted
@@ -1344,6 +1344,56 @@ the epoch, the move, the schedule and the test hooks
 left, whose price is measured in "Where a collection can happen" above;
 `trace.rs` stays, since the collector and the scavenger trace through it in
 every build.
+
+### The heap's modes together
+
+`MOVE_OBJECTS`, `COLLECT_HEAP` and `COLLECT_NURSERY` act on the same heap. One
+of them on alone acts by its own schedule. Two or three share one (`HeapStress`,
+`interpreter/safepoint.rs`): each of its firings has one of the modes that are
+on act, drawn by the weights 1 for a move, 1 for a full collection and 2 for a
+scavenge (`HEAP_WEIGHTS`). It is asked once at a safepoint, whether compiled
+frames stand through it or not, and left out of a checked evaluation's
+safepoints as each mode's own schedule is; each mode's count is of the firings
+that drew it.
+
+With a schedule each they would hinder one another: both walks fall due at the
+same safepoints of a small heap, and a collection empties the nursery right
+before the scavenge that is there to find what a store hid from it. Over the
+goldens, scavenges that found an object in eden fell from 2,592,749 under
+`COLLECT_NURSERY` alone to 2,297 with all three, and the modes' work added up. A
+scavenge is drawn twice as often as either other because one that follows
+closely on a collection or a scavenge finds little in eden.
+
+The shared schedule is paced as a move is (`Pacing::HEAP_WALK`), since each of
+the three walks the heap once. With all three on, one firing in four is a full
+collection, which then comes above the floor about as often as `COLLECT_HEAP`'s
+own budget of 1,000 has it alone.
+
+### Thin pacing and a seed
+
+Two variables time every schedule and switch no mode on (`stress::Timing`,
+`crates/ns-runtime/src/stress.rs`). A debug build refuses a value that means
+nothing as it refuses an unknown mode.
+
+`NS_NEXT_STRESS_PACING` is `dense`, as without it, or `thin`: a schedule's first
+2,000 firings (`DENSE_FIRINGS`) come as its pacing says, and each wait after
+them is drawn 1 to 31 times as long (`LONGEST_THIN_WAIT`). A short program is
+stressed as densely as ever, and what is left out are a long one's repetitions,
+which are where the time goes; a lower budget would be as cheap and would leave
+short programs out instead. The draw keeps a schedule from falling in step with
+a loop.
+
+`NS_NEXT_STRESS_SEED`, a whole number of 64 bits, is what every draw is then
+made from. It also draws each wait above the floor evenly between half and one
+and a half times the pacing's, so that another seed meets other safepoints at
+the same density, and starts `FORCE_DEOPTS`'s countdowns. The same seed repeats
+every firing and every action. Without one the shared schedule and thin pacing
+draw from a constant, `FORCE_DEOPTS` from its own, and a dense wait is not drawn
+at all: a mode set alone acts where its pacing says. Each schedule has a
+sequence of its own of the seed (`DrawnFor`), or two modes on together would
+wait alike, and each starts it afresh at the boot's end. A sequence is a
+xorshift's, and a schedule draws when it fires, so that a safepoint's decision
+is constant work.
 
 ### Considered and rejected: Nova's scopes
 
@@ -2741,7 +2791,8 @@ runs at the highest collection frequency there is, so a missed root kills its
 object at the earliest possible moment and the recorded outputs catch the
 difference. `NS_NEXT_STRESS_COLLECT_NURSERY=1` does the same with a scavenge,
 after a check of the remembered set, and is what finds a store that missed the
-write barrier.
+write barrier. Two or three of these and `MOVE_OBJECTS` on together share one
+schedule ("The heap's modes together").
 
 `NS_NEXT_STRESS_SUSPEND_FRAMES=1` suspends every activation of the run into its
 frame at the safepoints its own schedule picks, paced as `COLLECT_HEAP`

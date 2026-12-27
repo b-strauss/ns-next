@@ -4207,6 +4207,14 @@ under together, each check a debug build makes, and each check the
 compiler of the implementation's language makes, with the rules whose
 breach it finds.
 
+A paced stress mode acts at the safepoints its schedule picks. MOVE_OBJECTS,
+COLLECT_HEAP and COLLECT_NURSERY share one schedule where two or three
+of them are on, and at each of its firings one of them acts, drawn, so
+that no collection empties the nursery at the safepoint a scavenge is
+there to check. The waits between a schedule's firings are its pacing's,
+or, under thin pacing and past the first 2,000, drawn up to 31 times as
+long; every draw repeats with the seed it is made from.
+
 ```spec-table vm-detectors
 | Detector | Kind | What it checks | Rules |
 |---|---|---|---|

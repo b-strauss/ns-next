@@ -285,6 +285,12 @@ impl World {
         self.mutator.heap.traced_size()
     }
 
+    /// Whether eden holds an object (`Heap::eden_holds_an_object`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn eden_holds_an_object(&self) -> bool {
+        self.mutator.heap.eden_holds_an_object()
+    }
+
     /// What a compaction of the code zone walks, unweighted: every cell,
     /// which it remaps and a debug build's check verifies after it, and
     /// every body the zone records, which it marks, plans and slides or

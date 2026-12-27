@@ -777,7 +777,7 @@ impl Interpreter {
     pub(crate) fn with_kernel(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         crate::reach::record(crate::reach::Reach::Runtime);
         // A host that means to report it asks first, as `ns-next` does.
-        if let Some(refusal) = crate::stress::unknown_stress_variable_refusal() {
+        if let Some(refusal) = crate::stress::stress_variables_refusal() {
             panic!("{refusal}");
         }
         // Only the debug build's stress modes write to these fields below.
@@ -793,20 +793,39 @@ impl Interpreter {
             running: false,
             #[cfg(debug_assertions)]
             stress: safepoint::StressModes {
-                move_objects: safepoint::MoveObjectsStress::from_env(),
+                heap: safepoint::HeapStress {
+                    move_objects: safepoint::StressSchedule::from_env(
+                        "NS_NEXT_STRESS_MOVE_OBJECTS",
+                        safepoint::Scheduled::MoveObjects,
+                    )
+                    .map(safepoint::MoveObjectsStress::new),
+                    collect_heap: safepoint::StressSchedule::from_env(
+                        "NS_NEXT_STRESS_COLLECT_HEAP",
+                        safepoint::Scheduled::CollectHeap,
+                    ),
+                    collect_nursery: safepoint::StressSchedule::from_env(
+                        "NS_NEXT_STRESS_COLLECT_NURSERY",
+                        safepoint::Scheduled::CollectNursery,
+                    )
+                    .map(safepoint::CollectNurseryStress::new),
+                    together: safepoint::StressSchedule::new(safepoint::Scheduled::HeapTogether),
+                },
                 clear_caches: safepoint::stress_clear_caches_from_env(),
-                collect_heap: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT_HEAP"),
-                collect_nursery: safepoint::StressSchedule::from_env(
-                    "NS_NEXT_STRESS_COLLECT_NURSERY",
-                )
-                .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
                 suspend_frames: safepoint::StressSchedule::from_env(
                     "NS_NEXT_STRESS_SUSPEND_FRAMES",
+                    safepoint::Scheduled::SuspendFrames,
                 ),
-                compact_code: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COMPACT_CODE"),
-                leave_callers: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE_CALLERS"),
+                compact_code: safepoint::StressSchedule::from_env(
+                    "NS_NEXT_STRESS_COMPACT_CODE",
+                    safepoint::Scheduled::CompactCode,
+                ),
+                leave_callers: safepoint::StressSchedule::from_env(
+                    "NS_NEXT_STRESS_LEAVE_CALLERS",
+                    safepoint::Scheduled::LeaveCallers,
+                ),
                 pause_debugger: safepoint::StressSchedule::from_env(
                     "NS_NEXT_STRESS_PAUSE_DEBUGGER",
+                    safepoint::Scheduled::PauseDebugger,
                 ),
                 patch_statements: safepoint::stress_patch_statements_from_env(),
                 step_debugger: crate::debugger::StepDebuggerStress::from_env(),
@@ -832,7 +851,7 @@ impl Interpreter {
             // The stress mode `COLLECT_HEAP` slides the site ranges at every
             // collection that finds one free, so that its collections
             // exercise every slide (`InlineCaches::plan_slide`).
-            let eager_slides = interpreter.stress.collect_heap.is_some();
+            let eager_slides = interpreter.stress.heap.collect_heap.is_some();
             interpreter.world.set_eager_slides(eager_slides);
             interpreter.shrink_pairs_for_stress();
             // A fixture run small enough that every insert contends for the

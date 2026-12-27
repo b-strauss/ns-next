@@ -587,7 +587,6 @@ const STEP_DEBUGGER_GRACE_SAFEPOINTS: usize = 64;
 /// `Interpreter::set_stress_step_debugger`): its schedule, the burst under way
 /// and the rotation of its steps.
 #[cfg(debug_assertions)]
-#[derive(Default)]
 pub(crate) struct StepDebuggerStress {
     /// Picks the safepoints a burst begins at, paced by the traced size
     /// and the stack as the stress mode `PAUSE_DEBUGGER` is, the stack counted
@@ -609,6 +608,22 @@ pub(crate) struct StepDebuggerStress {
     overdue: usize,
     /// The safepoints the step in progress has run through.
     safepoints_in_step: usize,
+}
+
+#[cfg(debug_assertions)]
+impl Default for StepDebuggerStress {
+    fn default() -> StepDebuggerStress {
+        use crate::interpreter::safepoint::{Scheduled, StressSchedule};
+        StepDebuggerStress {
+            schedule: StressSchedule::new(Scheduled::StepDebugger),
+            left: 0,
+            begun: 0,
+            stopped: 0,
+            ended: 0,
+            overdue: 0,
+            safepoints_in_step: 0,
+        }
+    }
 }
 
 #[cfg(debug_assertions)]

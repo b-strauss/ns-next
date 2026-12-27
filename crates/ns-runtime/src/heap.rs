@@ -15114,6 +15114,12 @@ impl<'gc> Heap<'gc> {
             + self.literal_rows.rows_in_use()
     }
 
+    /// Whether eden holds an object (`Space::eden_holds_an_object`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn eden_holds_an_object(&self) -> bool {
+        self.space.eden_holds_an_object()
+    }
+
     /// What a program or a stress schedule could observe of this heap, by
     /// name: the counters it draws from, its objects and their regions'
     /// fill, the collections and moves made, and its tables' rows. Leaves

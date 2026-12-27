@@ -28,6 +28,8 @@
 
 use super::Interpreter;
 use crate::heap::walk::StackPosition;
+#[cfg(debug_assertions)]
+use crate::stress::{DrawnFor, Draws, Timing};
 
 /// What the run loop goes on with after its safepoint
 /// (`Interpreter::safepoint`).
@@ -71,25 +73,13 @@ pub(crate) enum SafepointOutcome {
 /// stays green. Debug builds only.
 #[cfg(debug_assertions)]
 pub(crate) struct StressModes {
-    /// `MOVE_OBJECTS`'s schedule, when it is on (`NS_NEXT_STRESS_MOVE_OBJECTS`,
-    /// or `set_stress_move_objects`).
-    pub(crate) move_objects: Option<MoveObjectsStress>,
+    /// The modes that act on the heap, `MOVE_OBJECTS`, `COLLECT_HEAP` and
+    /// `COLLECT_NURSERY`.
+    pub(crate) heap: HeapStress,
     /// Whether the stress mode `CLEAR_CACHES` is on
     /// (`NS_NEXT_STRESS_CLEAR_CACHES`, or `set_stress_clear_caches`): every
     /// safepoint invalidates every inline cache.
     pub(crate) clear_caches: bool,
-    /// `COLLECT_HEAP`'s schedule, when it is on (`NS_NEXT_STRESS_COLLECT_HEAP`,
-    /// or `set_stress_collect_heap`): a full collection at the safepoints its
-    /// schedule picks, paced like the stress mode `MOVE_OBJECTS` since a
-    /// collection's cost is proportional to the traced size too
-    /// (`docs/design/memory.md`, "The gates the collector needs").
-    pub(crate) collect_heap: Option<StressSchedule>,
-    /// `COLLECT_NURSERY`'s schedule, when it is on
-    /// (`NS_NEXT_STRESS_COLLECT_NURSERY`, or `set_stress_collect_nursery`): a
-    /// check of the remembered set and a scavenge at the safepoints its
-    /// schedule picks, paced like the stress mode `COLLECT_HEAP` since the
-    /// check walks the old space.
-    pub(crate) collect_nursery: Option<StressSchedule>,
     /// `SUSPEND_FRAMES`'s schedule, when it is on
     /// (`NS_NEXT_STRESS_SUSPEND_FRAMES`, or `set_stress_suspend_frames`): every
     /// activation of the run suspended into its frame and the top one resumed
@@ -139,10 +129,8 @@ impl StressModes {
     /// that every safepoint is taken.
     fn hold_safepoints(&self) -> bool {
         let StressModes {
-            move_objects,
+            heap,
             clear_caches,
-            collect_heap,
-            collect_nursery,
             suspend_frames,
             compact_code,
             leave_callers,
@@ -150,10 +138,8 @@ impl StressModes {
             patch_statements,
             step_debugger,
         } = self;
-        move_objects.is_some()
+        heap.modes_on() > 0
             || *clear_caches
-            || collect_heap.is_some()
-            || collect_nursery.is_some()
             || suspend_frames.is_some()
             || compact_code.is_some()
             || leave_callers.is_some()
@@ -168,10 +154,8 @@ impl StressModes {
     #[cfg(ns_jit)]
     fn need_the_interpreters_frames(&self) -> bool {
         let StressModes {
-            move_objects: _,
+            heap: _,
             clear_caches,
-            collect_heap: _,
-            collect_nursery: _,
             suspend_frames,
             compact_code: _,
             leave_callers: _,
@@ -187,13 +171,163 @@ impl StressModes {
     }
 }
 
+/// The stress modes that act on the heap: `MOVE_OBJECTS`, `COLLECT_HEAP` and
+/// `COLLECT_NURSERY`. One that is on alone acts at the safepoints of its own
+/// schedule. Two or three share one, each of whose firings has a single one of
+/// them act, drawn by `HEAP_WEIGHTS`: with a schedule each, a collection would
+/// empty the nursery right before the scavenge that looks for what a store
+/// missed, and their work would add up (`docs/design/memory.md`, "The heap's
+/// modes together"). Debug builds only.
+#[cfg(debug_assertions)]
+pub(crate) struct HeapStress {
+    /// `MOVE_OBJECTS`'s schedule, when it is on (`NS_NEXT_STRESS_MOVE_OBJECTS`,
+    /// or `set_stress_move_objects`).
+    pub(crate) move_objects: Option<MoveObjectsStress>,
+    /// `COLLECT_HEAP`'s schedule, when it is on (`NS_NEXT_STRESS_COLLECT_HEAP`,
+    /// or `set_stress_collect_heap`): a full collection at the safepoints its
+    /// schedule picks, paced like the stress mode `MOVE_OBJECTS` since a
+    /// collection's cost is proportional to the traced size too
+    /// (`docs/design/memory.md`, "The gates the collector needs").
+    pub(crate) collect_heap: Option<StressSchedule>,
+    /// `COLLECT_NURSERY`'s schedule, when it is on
+    /// (`NS_NEXT_STRESS_COLLECT_NURSERY`, or `set_stress_collect_nursery`): a
+    /// check of the remembered set and a scavenge at the safepoints its
+    /// schedule picks, paced like the stress mode `COLLECT_HEAP` since the
+    /// check walks the old space.
+    pub(crate) collect_nursery: Option<CollectNurseryStress>,
+    /// The schedule two or three of them share.
+    pub(crate) together: StressSchedule,
+}
+
+/// What a mode that acts on the heap does at a safepoint.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeapAction {
+    /// `MOVE_OBJECTS`'s: everything moves.
+    Move,
+    /// `COLLECT_HEAP`'s: a full collection.
+    Collect,
+    /// `COLLECT_NURSERY`'s: the remembered set verified, then a scavenge.
+    Scavenge,
+}
+
+/// How often the shared schedule draws each action against the others that are
+/// on: a scavenge twice as often as either other, since one that follows a
+/// scavenge or a collection closely finds little in eden.
+#[cfg(debug_assertions)]
+const HEAP_WEIGHTS: [(HeapAction, u64); 3] = [
+    (HeapAction::Move, 1),
+    (HeapAction::Collect, 1),
+    (HeapAction::Scavenge, 2),
+];
+
+#[cfg(debug_assertions)]
+impl HeapStress {
+    /// Whether the mode that does `action` is on.
+    fn is_on(&self, action: HeapAction) -> bool {
+        match action {
+            HeapAction::Move => self.move_objects.is_some(),
+            HeapAction::Collect => self.collect_heap.is_some(),
+            HeapAction::Scavenge => self.collect_nursery.is_some(),
+        }
+    }
+
+    /// How many of the modes are on.
+    fn modes_on(&self) -> usize {
+        let HeapStress {
+            move_objects,
+            collect_heap,
+            collect_nursery,
+            together: _,
+        } = self;
+        usize::from(move_objects.is_some())
+            + usize::from(collect_heap.is_some())
+            + usize::from(collect_nursery.is_some())
+    }
+
+    /// Counts one safepoint, whose traced size is `traced_size`, and answers
+    /// what one of the modes does there: the one that is on alone by its own
+    /// schedule, or the one drawn where the shared schedule fires, which is
+    /// counted as a firing of its own.
+    fn due(&mut self, traced_size: usize) -> Option<HeapAction> {
+        if let Some(moves) = &mut self.move_objects {
+            moves.safepoints += 1;
+        }
+        if self.modes_on() > 1 {
+            if !self.together.due(traced_size) {
+                return None;
+            }
+            let action = self.draw();
+            self.schedule_of(action)
+                .expect("internal: a mode that is off was drawn")
+                .fired += 1;
+            return Some(action);
+        }
+        HEAP_WEIGHTS
+            .into_iter()
+            .map(|(action, _)| action)
+            .find(|action| {
+                self.schedule_of(*action)
+                    .is_some_and(|schedule| schedule.due(traced_size))
+            })
+    }
+
+    /// The schedule of the mode that does `action`, when it is on.
+    fn schedule_of(&mut self, action: HeapAction) -> Option<&mut StressSchedule> {
+        match action {
+            HeapAction::Move => self.move_objects.as_mut().map(|moves| &mut moves.schedule),
+            HeapAction::Collect => self.collect_heap.as_mut(),
+            HeapAction::Scavenge => self
+                .collect_nursery
+                .as_mut()
+                .map(|scavenges| &mut scavenges.schedule),
+        }
+    }
+
+    /// Draws one of the modes that are on, by `HEAP_WEIGHTS`.
+    fn draw(&mut self) -> HeapAction {
+        let weights = HEAP_WEIGHTS
+            .map(|(action, weight)| (action, if self.is_on(action) { weight } else { 0 }));
+        let mut ticket = self
+            .together
+            .draws
+            .below(weights.iter().map(|(_, weight)| weight).sum());
+        for (action, weight) in weights {
+            if ticket < weight {
+                return action;
+            }
+            ticket -= weight;
+        }
+        unreachable!("internal: a ticket lies below the weights' sum")
+    }
+
+    /// Starts every schedule afresh, each mode left on or off as it is.
+    fn restart(&mut self) {
+        let HeapStress {
+            move_objects,
+            collect_heap,
+            collect_nursery,
+            together,
+        } = self;
+        if let Some(moves) = move_objects {
+            moves.restart();
+        }
+        if let Some(schedule) = collect_heap {
+            schedule.restart();
+        }
+        if let Some(scavenges) = collect_nursery {
+            scavenges.restart();
+        }
+        together.restart();
+    }
+}
+
 /// What the stress modes do at one safepoint that compiled frames stand
 /// through.
 #[cfg(all(ns_jit, debug_assertions))]
 struct StressTurns {
-    moves: bool,
-    collects: bool,
-    scavenges: bool,
+    /// What one of the modes that act on the heap does.
+    heap: Option<HeapAction>,
     /// Whether the code zone is compacted, and then whether each body with
     /// optimized code is spared.
     compacts: Option<bool>,
@@ -215,7 +349,8 @@ impl Interpreter {
     /// mode `COLLECT_HEAP` runs a full collection when its own schedule says
     /// one is due (`docs/design/memory.md`, "The gates the collector needs"),
     /// the stress mode `COLLECT_NURSERY` verifies the remembered set and
-    /// scavenges when its schedule says one is due, and the stress mode
+    /// scavenges when its schedule says one is due -- of these three one at
+    /// most at a safepoint (`HeapStress`) -- and the stress mode
     /// `SUSPEND_FRAMES` suspends every activation of the run into its frame and
     /// resumes the top one when its own schedule says so, and the stress mode
     /// `COMPACT_CODE` compacts the code zone, freeing every body no activation
@@ -354,7 +489,7 @@ impl Interpreter {
         let turns = self.stress_turns_under_frames();
         #[cfg(debug_assertions)]
         let (moves_objects, reads_the_frames) = (
-            turns.moves || turns.collects || turns.scavenges,
+            turns.heap.is_some(),
             turns.compacts.is_some() || turns.leaves,
         );
         #[cfg(not(debug_assertions))]
@@ -382,22 +517,12 @@ impl Interpreter {
         #[cfg(debug_assertions)]
         {
             let StressTurns {
-                moves,
-                collects,
-                scavenges,
+                heap,
                 compacts,
                 leaves: _,
             } = turns;
-            if moves {
-                self.world.move_everything();
-            }
-            if collects {
-                self.world.collect();
-            }
-            if scavenges {
-                self.world.verify_remembered_set();
-                self.world.verify_cells();
-                self.world.scavenge(false);
+            if let Some(action) = heap {
+                self.act_on_the_heap(action);
             }
             if let Some(spare_optimized) = compacts {
                 self.enter(|mutator| mutator.compact_code_zone_for_stress(spare_optimized));
@@ -451,10 +576,8 @@ impl Interpreter {
         // Under the others no compiled frame stands
         // (`StressModes::need_the_interpreters_frames`).
         let StressModes {
-            move_objects,
+            heap,
             clear_caches: _,
-            collect_heap,
-            collect_nursery,
             suspend_frames: _,
             compact_code,
             leave_callers,
@@ -463,17 +586,30 @@ impl Interpreter {
             step_debugger: _,
         } = &mut self.stress;
         StressTurns {
-            moves: move_objects
-                .as_mut()
-                .is_some_and(|stress| stress.due(traced_size)),
-            collects: due(collect_heap, traced_size),
-            scavenges: due(collect_nursery, traced_size),
+            heap: heap.due(traced_size),
             compacts: due(compact_code, zone_size).then(|| {
                 compact_code
                     .as_ref()
                     .is_some_and(|stress| stress.fired.is_multiple_of(2))
             }),
             leaves: due(leave_callers, traced_size),
+        }
+    }
+
+    /// Does what the mode the heap's schedule answered does.
+    #[cfg(debug_assertions)]
+    fn act_on_the_heap(&mut self, action: HeapAction) {
+        match action {
+            HeapAction::Move => self.world.move_everything(),
+            HeapAction::Collect => self.world.collect(),
+            HeapAction::Scavenge => {
+                if let Some(scavenges) = &mut self.stress.heap.collect_nursery {
+                    scavenges.filled += usize::from(self.world.eden_holds_an_object());
+                }
+                self.world.verify_remembered_set();
+                self.world.verify_cells();
+                self.world.scavenge(false);
+            }
         }
     }
 
@@ -607,30 +743,16 @@ impl Interpreter {
                     .invalidate_caches(crate::trace_events::VacateCause::Stress);
                 self.cache_invalidations += 1;
             }
-            if let Some(stress) = &mut self.stress.move_objects
-                && !checked
-                && stress.due(self.world.traced_size())
-            {
-                self.world.move_everything();
-            }
-            if let Some(stress) = &mut self.stress.collect_heap
-                && !checked
-                && stress.due(self.world.traced_size())
-            {
-                self.world.collect();
-            }
-            // At a checked evaluation's safepoint the stress mode
-            // `COLLECT_NURSERY` neither scavenges nor verifies the remembered
-            // set and the cells: a store of the evaluation's that missed the
-            // barrier is found at the first unchecked safepoint after it, which
-            // the evaluation's end comes back to.
-            if let Some(stress) = &mut self.stress.collect_nursery
-                && !checked
-                && stress.due(self.world.traced_size())
-            {
-                self.world.verify_remembered_set();
-                self.world.verify_cells();
-                self.world.scavenge(false);
+            // At a checked evaluation's safepoint no mode acts on the heap, and
+            // no schedule counts it. `COLLECT_NURSERY` does not verify the
+            // remembered set and the cells either: a store of the evaluation's
+            // that missed the barrier is found at the first unchecked safepoint
+            // after it, which the evaluation's end comes back to.
+            if !checked {
+                let traced_size = self.world.traced_size();
+                if let Some(action) = self.stress.heap.due(traced_size) {
+                    self.act_on_the_heap(action);
+                }
             }
             // `COMPACT_CODE`'s compaction, which frees every body no
             // activation runs -- every other one sparing each body that has
@@ -885,9 +1007,10 @@ pub(crate) struct Pacing {
 
 #[cfg(debug_assertions)]
 impl Pacing {
-    /// `MOVE_OBJECTS`'s and `COLLECT_NURSERY`'s: every safepoint up to a traced
-    /// size of 2,000, which a program that allocated little stays within -- the
-    /// shipped world alone traces about 1,000 -- and above it a budget of 250.
+    /// `MOVE_OBJECTS`'s, `COLLECT_NURSERY`'s and that of the schedule the heap's
+    /// modes share: every safepoint up to a traced size of 2,000, which a
+    /// program that allocated little stays within -- the shipped world alone
+    /// traces about 1,000 -- and above it a budget of 250.
     /// Measured over the goldens, 427 of 529 are then stressed at nine
     /// safepoints in ten or more, where a floor and budget of 1,000 stressed 21
     /// so, at 0.44 of that schedule's work: the floor decoupled from the budget
@@ -912,9 +1035,83 @@ impl Pacing {
     };
 
     /// Whether a schedule `safepoints_since_fired` safepoints after its last
-    /// firing, this one counted, fires for a size of `size`.
-    pub(crate) fn due(self, safepoints_since_fired: usize, size: usize) -> bool {
-        size <= self.floor || safepoints_since_fired.saturating_mul(self.budget) >= size
+    /// firing, this one counted, fires for a size of `size`, its wait being
+    /// `wait`.
+    fn due(self, safepoints_since_fired: usize, size: usize, wait: Wait) -> bool {
+        let safepoints = safepoints_since_fired as u128;
+        let times = u128::from(wait.times);
+        if size <= self.floor {
+            return safepoints >= times;
+        }
+        // No product of these passes 2^127.
+        safepoints * self.budget as u128 * u128::from(WHOLE_WAIT)
+            >= size as u128 * u128::from(wait.share) * times
+    }
+}
+
+/// How long a schedule waits for its next firing, against the wait its
+/// `Pacing` gives.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy)]
+struct Wait {
+    /// How many times as long: 1, or under thin pacing what was drawn.
+    times: u64,
+    /// The share of the wait above the floor that is waited, in
+    /// `WHOLE_WAIT`ths: all of it, or with a seed what was drawn.
+    share: u64,
+}
+
+/// A whole wait's share (`Wait::share`).
+#[cfg(debug_assertions)]
+const WHOLE_WAIT: u64 = 1_024;
+
+/// How many times a schedule fires at its dense pacing before thin pacing
+/// draws longer waits (`NS_NEXT_STRESS_PACING=thin`): enough that a short
+/// program meets every one of its safepoints as it does under dense pacing, so
+/// that what thin pacing leaves out are a long program's repetitions.
+#[cfg(debug_assertions)]
+const DENSE_FIRINGS: usize = 2_000;
+
+/// The longest wait thin pacing draws, in dense waits; 16 on average.
+#[cfg(debug_assertions)]
+const LONGEST_THIN_WAIT: u64 = 31;
+
+/// What a stress schedule decides the turns of: a mode, or the three that act
+/// on the heap together.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy)]
+pub(crate) enum Scheduled {
+    HeapTogether,
+    MoveObjects,
+    CollectHeap,
+    CollectNursery,
+    SuspendFrames,
+    CompactCode,
+    LeaveCallers,
+    PauseDebugger,
+    StepDebugger,
+}
+
+#[cfg(debug_assertions)]
+impl Scheduled {
+    fn pacing(self) -> Pacing {
+        match self {
+            Scheduled::HeapTogether | Scheduled::MoveObjects | Scheduled::CollectNursery => {
+                Pacing::HEAP_WALK
+            }
+            Scheduled::CollectHeap
+            | Scheduled::SuspendFrames
+            | Scheduled::CompactCode
+            | Scheduled::LeaveCallers
+            | Scheduled::PauseDebugger
+            | Scheduled::StepDebugger => Pacing::STANDARD,
+        }
+    }
+
+    /// Which of a seed's sequences the schedule draws from: one of its own, or
+    /// two modes on together would wait alike.
+    fn sequence(self) -> DrawnFor {
+        DrawnFor::Schedule(self as u8)
     }
 }
 
@@ -965,11 +1162,10 @@ pub(crate) fn code_zone_size(code_zone_work: usize, stack_words: usize) -> usize
         .saturating_add(stack_words)
 }
 
-/// `MOVE_OBJECTS`'s schedule, paced by `Pacing::HEAP_WALK`.
+/// `MOVE_OBJECTS`'s schedule, and the safepoints it was asked at.
 #[cfg(debug_assertions)]
-#[derive(Default)]
 pub(crate) struct MoveObjectsStress {
-    safepoints_since_move: usize,
+    schedule: StressSchedule,
     /// Every safepoint taken since the mode was turned on, moved at or
     /// not. For tests (`Interpreter::stress_safepoints`).
     safepoints: usize,
@@ -977,41 +1173,71 @@ pub(crate) struct MoveObjectsStress {
 
 #[cfg(debug_assertions)]
 impl MoveObjectsStress {
-    /// Counts one safepoint and answers whether it moves.
-    fn due(&mut self, traced_size: usize) -> bool {
-        self.safepoints += 1;
-        self.safepoints_since_move += 1;
-        if !Pacing::HEAP_WALK.due(self.safepoints_since_move, traced_size) {
-            return false;
+    pub(crate) fn new(schedule: StressSchedule) -> MoveObjectsStress {
+        MoveObjectsStress {
+            schedule,
+            safepoints: 0,
         }
-        self.safepoints_since_move = 0;
-        true
     }
 
-    /// Whether `NS_NEXT_STRESS_MOVE_OBJECTS` asks for the stress mode: set, and
-    /// neither empty nor `0`.
-    pub(crate) fn from_env() -> Option<MoveObjectsStress> {
-        let requested = std::env::var_os("NS_NEXT_STRESS_MOVE_OBJECTS")
-            .is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(MoveObjectsStress::default)
+    fn restart(&mut self) {
+        self.schedule.restart();
+        self.safepoints = 0;
     }
 }
 
-/// The schedule of the stress modes `COLLECT_HEAP`, `COLLECT_NURSERY`,
-/// `SUSPEND_FRAMES`, `COMPACT_CODE`, `PAUSE_DEBUGGER` and `STEP_DEBUGGER`, each
-/// by its `Pacing`: `COLLECT_NURSERY`'s `Pacing::HEAP_WALK`, since the walk of
-/// the old space that verifies the remembered set before each scavenge is
-/// proportional to the traced size as a move is, and the others'
-/// `Pacing::STANDARD` -- `COMPACT_CODE`'s fed what a compaction walks rather
-/// than the traced size (`code_zone_size`).
+/// `COLLECT_NURSERY`'s schedule, and what its scavenges found.
+#[cfg(debug_assertions)]
+pub(crate) struct CollectNurseryStress {
+    schedule: StressSchedule,
+    /// Its scavenges that found an object in eden. For tests
+    /// (`Interpreter::stress_filled_scavenges`): only such a one can lose an
+    /// object a store hid from it.
+    filled: usize,
+}
+
+#[cfg(debug_assertions)]
+impl CollectNurseryStress {
+    pub(crate) fn new(schedule: StressSchedule) -> CollectNurseryStress {
+        CollectNurseryStress {
+            schedule,
+            filled: 0,
+        }
+    }
+
+    fn restart(&mut self) {
+        self.schedule.restart();
+        self.filled = 0;
+    }
+}
+
+/// The schedule of a paced stress mode, or of the heap's modes together, by its
+/// `Pacing` (`Scheduled::pacing`): `Pacing::HEAP_WALK` for `COLLECT_NURSERY` as
+/// for `MOVE_OBJECTS`, since the walk of the old space that verifies the
+/// remembered set before each scavenge is proportional to the traced size as a
+/// move is, and `Pacing::STANDARD` for the other modes -- `COMPACT_CODE`'s fed
+/// what a compaction walks rather than the traced size (`code_zone_size`).
+///
+/// Its waits are the pacing's own unless the environment says otherwise
+/// (`stress::Timing`): with a seed each wait above the floor is drawn between
+/// half and one and a half times as long, so that another seed meets other
+/// safepoints at the same density, and under thin pacing, past
+/// `DENSE_FIRINGS`, each wait is drawn 1 to `LONGEST_THIN_WAIT` times as long.
+/// Drawn at a firing, so that a safepoint's decision is constant work.
 #[cfg(debug_assertions)]
 pub(crate) struct StressSchedule {
-    pacing: Pacing,
+    scheduled: Scheduled,
+    timing: Timing,
+    /// What its waits, and a shared schedule's actions, are drawn from.
+    draws: Draws,
+    /// The wait under way.
+    wait: Wait,
     safepoints_since_fired: usize,
     /// How many times this schedule has actually fired since the mode was
     /// turned on -- incremented only when `due` answers `true`, never
-    /// merely on a safepoint taken. `Interpreter::moves` cannot stand in for
-    /// this: an ordinary collection or scavenge advances it too, so it
+    /// merely on a safepoint taken, and in a mode that acts on the heap also
+    /// when the shared schedule draws it. `Interpreter::moves` cannot stand in
+    /// for this: an ordinary collection or scavenge advances it too, so it
     /// cannot tell "the stress mode worked" from "something else did". For
     /// tests (`Interpreter::stress_collections`,
     /// `Interpreter::stress_scavenges`): without this, a schedule whose
@@ -1021,47 +1247,72 @@ pub(crate) struct StressSchedule {
 }
 
 #[cfg(debug_assertions)]
-impl Default for StressSchedule {
-    fn default() -> StressSchedule {
-        StressSchedule::paced(Pacing::STANDARD)
-    }
-}
-
-#[cfg(debug_assertions)]
 impl StressSchedule {
-    /// A schedule that has not fired yet, paced by `pacing`.
-    pub(crate) fn paced(pacing: Pacing) -> StressSchedule {
-        StressSchedule {
-            pacing,
+    /// A schedule that has not fired yet, timed as the environment says.
+    pub(crate) fn new(scheduled: Scheduled) -> StressSchedule {
+        StressSchedule::timed(scheduled, Timing::from_env())
+    }
+
+    /// `new`, timed by `timing`.
+    fn timed(scheduled: Scheduled, timing: Timing) -> StressSchedule {
+        let mut schedule = StressSchedule {
+            scheduled,
+            timing,
+            draws: timing.draws(scheduled.sequence()),
+            wait: Wait {
+                times: 1,
+                share: WHOLE_WAIT,
+            },
             safepoints_since_fired: 0,
             fired: 0,
-        }
+        };
+        schedule.wait = schedule.draw_wait();
+        schedule
+    }
+
+    /// Starts afresh, as if it had not fired yet.
+    fn restart(&mut self) {
+        *self = StressSchedule::timed(self.scheduled, self.timing);
     }
 
     /// Counts one safepoint and answers whether the schedule fires there,
     /// fed `size`.
     pub(crate) fn due(&mut self, size: usize) -> bool {
         self.safepoints_since_fired += 1;
-        if !self.pacing.due(self.safepoints_since_fired, size) {
+        let pacing = self.scheduled.pacing();
+        if !pacing.due(self.safepoints_since_fired, size, self.wait) {
             return false;
         }
         self.safepoints_since_fired = 0;
         self.fired += 1;
+        self.wait = self.draw_wait();
         true
     }
 
-    /// Whether the environment variable `variable` asks for the mode: set,
-    /// and neither empty nor `0`. Paced by `Pacing::STANDARD`, which
-    /// `with_pacing` changes.
-    pub(crate) fn from_env(variable: &str) -> Option<StressSchedule> {
-        let requested =
-            std::env::var_os(variable).is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(StressSchedule::default)
+    /// The wait for the next firing, which draws nothing where neither a seed
+    /// nor thin pacing asks for a draw.
+    fn draw_wait(&mut self) -> Wait {
+        let thin = self.timing.thin && self.fired >= DENSE_FIRINGS;
+        Wait {
+            times: if thin {
+                1 + self.draws.below(LONGEST_THIN_WAIT)
+            } else {
+                1
+            },
+            share: if self.timing.seed.is_some() {
+                WHOLE_WAIT / 2 + self.draws.below(WHOLE_WAIT + 1)
+            } else {
+                WHOLE_WAIT
+            },
+        }
     }
 
-    /// The schedule, paced by `pacing` instead.
-    pub(crate) fn with_pacing(self, pacing: Pacing) -> StressSchedule {
-        StressSchedule { pacing, ..self }
+    /// The schedule of `scheduled` where the environment variable `variable`
+    /// asks for its mode: set, and neither empty nor `0`.
+    pub(crate) fn from_env(variable: &str, scheduled: Scheduled) -> Option<StressSchedule> {
+        let requested =
+            std::env::var_os(variable).is_some_and(|value| !value.is_empty() && value != "0");
+        requested.then(|| StressSchedule::new(scheduled))
     }
 }
 
@@ -1151,8 +1402,8 @@ impl Interpreter {
     /// (`bootstrap_on`), each mode left on or off as it is: the safepoints
     /// since `MOVE_OBJECTS`, `COLLECT_HEAP`, `COLLECT_NURSERY`,
     /// `SUSPEND_FRAMES`, `COMPACT_CODE`, `LEAVE_CALLERS` and `PAUSE_DEBUGGER`
-    /// last fired and their counts, `STEP_DEBUGGER`'s burst and rotation, a
-    /// step it left in progress ended, `CLEAR_CACHES`'s and
+    /// last fired, their counts and their draws, `STEP_DEBUGGER`'s burst and
+    /// rotation, a step it left in progress ended, `CLEAR_CACHES`'s and
     /// `PATCH_STATEMENTS`'s counts, the patches kept, and `FORCE_DEOPTS`'s and
     /// `DISCARD_OPTIMIZED`'s countdowns. The modes act during the boot, which
     /// runs the shipped modules' code like any other; but where a mode acts in
@@ -1164,10 +1415,8 @@ impl Interpreter {
         // The stress modes `CLEAR_CACHES` and `PATCH_STATEMENTS` have no
         // schedule; their counts are below.
         let StressModes {
-            move_objects,
+            heap,
             clear_caches: _,
-            collect_heap,
-            collect_nursery,
             suspend_frames,
             compact_code,
             leave_callers,
@@ -1175,21 +1424,12 @@ impl Interpreter {
             patch_statements: _,
             step_debugger,
         } = &mut self.stress;
-        if let Some(stress) = move_objects {
-            *stress = MoveObjectsStress::default();
-        }
-        for schedule in [
-            collect_heap,
-            collect_nursery,
-            suspend_frames,
-            compact_code,
-            leave_callers,
-            pause_debugger,
-        ]
-        .into_iter()
-        .flatten()
+        heap.restart();
+        for schedule in [suspend_frames, compact_code, leave_callers, pause_debugger]
+            .into_iter()
+            .flatten()
         {
-            *schedule = StressSchedule::paced(schedule.pacing);
+            schedule.restart();
         }
         if step_debugger.is_some() {
             if self.debugger.is_none() {
@@ -1209,7 +1449,9 @@ impl Interpreter {
     /// request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_move_objects(&mut self, enabled: bool) {
-        self.stress.move_objects = enabled.then(MoveObjectsStress::default);
+        self.stress.heap.move_objects =
+            enabled.then(|| MoveObjectsStress::new(StressSchedule::new(Scheduled::MoveObjects)));
+        self.stress.heap.together.restart();
         self.hold_safepoints_for_stress();
     }
 
@@ -1218,7 +1460,9 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_collect_heap(&mut self, enabled: bool) {
-        self.stress.collect_heap = enabled.then(StressSchedule::default);
+        self.stress.heap.collect_heap =
+            enabled.then(|| StressSchedule::new(Scheduled::CollectHeap));
+        self.stress.heap.together.restart();
         self.world.set_eager_slides(enabled);
         self.shrink_pairs_for_stress();
         self.hold_safepoints_for_stress();
@@ -1233,7 +1477,8 @@ impl Interpreter {
     /// (`heap::limits::Shrink`). Otherwise the default pairs. Turning
     /// either mode on or off sets the pairs afresh, over any a test set.
     pub(super) fn shrink_pairs_for_stress(&mut self) {
-        let pairs = if self.stress.collect_heap.is_some() || self.stress.compact_code.is_some() {
+        let pairs = if self.stress.heap.collect_heap.is_some() || self.stress.compact_code.is_some()
+        {
             let page = ns_memory::Reservation::page_size();
             let one_page = crate::Shrink {
                 threshold: page,
@@ -1259,7 +1504,9 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_collect_nursery(&mut self, enabled: bool) {
-        self.stress.collect_nursery = enabled.then(|| StressSchedule::paced(Pacing::HEAP_WALK));
+        self.stress.heap.collect_nursery = enabled
+            .then(|| CollectNurseryStress::new(StressSchedule::new(Scheduled::CollectNursery)));
+        self.stress.heap.together.restart();
         self.hold_safepoints_for_stress();
     }
 
@@ -1268,7 +1515,7 @@ impl Interpreter {
     /// safepoint request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_suspend_frames(&mut self, enabled: bool) {
-        self.stress.suspend_frames = enabled.then(StressSchedule::default);
+        self.stress.suspend_frames = enabled.then(|| StressSchedule::new(Scheduled::SuspendFrames));
         self.hold_safepoints_for_stress();
     }
 
@@ -1278,7 +1525,7 @@ impl Interpreter {
     /// For tests. Keeps the safepoint request set while any other stress
     /// mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_compact_code(&mut self, enabled: bool) {
-        self.stress.compact_code = enabled.then(StressSchedule::default);
+        self.stress.compact_code = enabled.then(|| StressSchedule::new(Scheduled::CompactCode));
         self.shrink_pairs_for_stress();
         self.hold_safepoints_for_stress();
     }
@@ -1294,7 +1541,7 @@ impl Interpreter {
         if enabled {
             self.set_stress_optimize_early(true);
         }
-        self.stress.leave_callers = enabled.then(StressSchedule::default);
+        self.stress.leave_callers = enabled.then(|| StressSchedule::new(Scheduled::LeaveCallers));
         self.hold_safepoints_for_stress();
     }
 
@@ -1304,7 +1551,7 @@ impl Interpreter {
     /// read, and continued. For tests. Keeps the safepoint request set
     /// while any other stress mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_pause_debugger(&mut self, enabled: bool) {
-        self.stress.pause_debugger = enabled.then(StressSchedule::default);
+        self.stress.pause_debugger = enabled.then(|| StressSchedule::new(Scheduled::PauseDebugger));
         self.hold_safepoints_for_stress();
     }
 
@@ -1461,9 +1708,20 @@ impl Interpreter {
     /// at every safepoint.
     pub fn stress_safepoints(&self) -> usize {
         self.stress
+            .heap
             .move_objects
             .as_ref()
             .map_or(0, |stress| stress.safepoints)
+    }
+
+    /// How many times the stress mode `MOVE_OBJECTS` has moved everything since
+    /// it was turned on or the boot ended; 0 while it is off.
+    pub fn stress_moves(&self) -> usize {
+        self.stress
+            .heap
+            .move_objects
+            .as_ref()
+            .map_or(0, |stress| stress.schedule.fired)
     }
 
     /// How many collections the stress mode `COLLECT_HEAP` has actually caused
@@ -1473,6 +1731,7 @@ impl Interpreter {
     /// merely being a schedule that never fires.
     pub fn stress_collections(&self) -> usize {
         self.stress
+            .heap
             .collect_heap
             .as_ref()
             .map_or(0, |stress| stress.fired)
@@ -1484,9 +1743,19 @@ impl Interpreter {
     /// advances this.
     pub fn stress_scavenges(&self) -> usize {
         self.stress
+            .heap
             .collect_nursery
             .as_ref()
-            .map_or(0, |stress| stress.fired)
+            .map_or(0, |stress| stress.schedule.fired)
+    }
+
+    /// How many of those scavenges found an object in eden.
+    pub fn stress_filled_scavenges(&self) -> usize {
+        self.stress
+            .heap
+            .collect_nursery
+            .as_ref()
+            .map_or(0, |stress| stress.filled)
     }
 
     /// How many times the stress mode `SUSPEND_FRAMES` has suspended every
@@ -1536,9 +1805,14 @@ mod tests {
         );
     }
 
+    /// The schedule of `scheduled` without what the environment says.
+    fn dense(scheduled: Scheduled) -> StressSchedule {
+        StressSchedule::timed(scheduled, Timing::DENSE)
+    }
+
     #[test]
     fn a_heap_within_the_floor_moves_at_every_safepoint() {
-        let mut stress = MoveObjectsStress::default();
+        let mut stress = dense(Scheduled::MoveObjects);
         for _ in 0..10 {
             assert!(stress.due(Pacing::HEAP_WALK.floor));
         }
@@ -1551,12 +1825,12 @@ mod tests {
     /// safepoints.
     #[test]
     fn a_heap_past_the_floor_moves_once_per_its_size_over_the_budget() {
-        let mut stress = MoveObjectsStress::default();
+        let mut stress = dense(Scheduled::MoveObjects);
         let size = Pacing::HEAP_WALK.floor + 1;
         let due: Vec<bool> = (0..18).map(|_| stress.due(size)).collect();
         assert_eq!(due.iter().filter(|due| **due).count(), 2);
         assert!(due[8] && due[17]);
-        let mut stress = MoveObjectsStress::default();
+        let mut stress = dense(Scheduled::MoveObjects);
         let size = 10 * Pacing::HEAP_WALK.budget + 1;
         let due: Vec<bool> = (0..22).map(|_| stress.due(size)).collect();
         assert_eq!(due.iter().filter(|due| **due).count(), 2);
@@ -1570,14 +1844,14 @@ mod tests {
     /// the standard one.
     #[test]
     fn the_floor_and_the_budget_pace_apart() {
-        let mut heap_walk = StressSchedule::paced(Pacing::HEAP_WALK);
-        let mut standard = StressSchedule::default();
+        let mut heap_walk = dense(Scheduled::CollectNursery);
+        let mut standard = dense(Scheduled::CollectHeap);
         let size = 1_500;
         let heap_walk_fired = (0..10).filter(|_| heap_walk.due(size)).count();
         let standard_fired = (0..10).filter(|_| standard.due(size)).count();
         assert_eq!((heap_walk_fired, standard_fired), (10, 5));
         assert_eq!((heap_walk.fired, standard.fired), (10, 5));
-        let mut standard = StressSchedule::default();
+        let mut standard = dense(Scheduled::CollectHeap);
         assert!((0..10).all(|_| standard.due(Pacing::STANDARD.floor)));
     }
 
@@ -1591,11 +1865,11 @@ mod tests {
         let small = code_zone_size(1_024, 0);
         assert_eq!(small, 1_024 * CODE_ZONE_WEIGHT);
         assert!(small > Pacing::STANDARD.floor);
-        let mut schedule = StressSchedule::default();
+        let mut schedule = dense(Scheduled::CollectHeap);
         let fired = (0..10).filter(|_| schedule.due(small)).count();
         assert_eq!(fired, 2);
         for size in [code_zone_size(10_000, 0), code_zone_size(1_000, 100_000)] {
-            let mut schedule = StressSchedule::default();
+            let mut schedule = dense(Scheduled::CollectHeap);
             let safepoints = size.div_ceil(Pacing::STANDARD.budget);
             let fired = (0..2 * safepoints).filter(|_| schedule.due(size)).count();
             assert_eq!(fired, 2);
@@ -1611,12 +1885,229 @@ mod tests {
         assert_eq!(size_with_stack(1_000, 0, PAUSE_STACK_WEIGHT), 1_000);
         let size = size_with_stack(1_000, 1_000, PAUSE_STACK_WEIGHT);
         assert_eq!(size, 9_000);
-        let mut schedule = StressSchedule::default();
+        let mut schedule = dense(Scheduled::CollectHeap);
         let fired = (0..18).filter(|_| schedule.due(size)).count();
         assert_eq!(fired, 2);
         assert_eq!(
             size_with_stack(usize::MAX, 1, PAUSE_STACK_WEIGHT),
             usize::MAX
         );
+    }
+
+    /// Sizes below, between and above every floor, a different one at each
+    /// safepoint.
+    fn sizes() -> impl Iterator<Item = usize> {
+        (0..).map(|safepoint: usize| 500 + safepoint * 37 % 9_000)
+    }
+
+    /// The heap's modes, those of `modes` switched on, timed by `timing`.
+    fn heap_stress(modes: &[HeapAction], timing: Timing) -> HeapStress {
+        let schedule = |action, scheduled| {
+            modes
+                .contains(&action)
+                .then(|| StressSchedule::timed(scheduled, timing))
+        };
+        HeapStress {
+            move_objects: schedule(HeapAction::Move, Scheduled::MoveObjects)
+                .map(MoveObjectsStress::new),
+            collect_heap: schedule(HeapAction::Collect, Scheduled::CollectHeap),
+            collect_nursery: schedule(HeapAction::Scavenge, Scheduled::CollectNursery)
+                .map(CollectNurseryStress::new),
+            together: StressSchedule::timed(Scheduled::HeapTogether, timing),
+        }
+    }
+
+    const EVERY_ACTION: [HeapAction; 3] =
+        [HeapAction::Move, HeapAction::Collect, HeapAction::Scavenge];
+
+    /// What the heap's modes, all on, do at each of 20,000 safepoints.
+    fn actions(timing: Timing) -> Vec<Option<HeapAction>> {
+        let mut stress = heap_stress(&EVERY_ACTION, timing);
+        sizes().take(20_000).map(|size| stress.due(size)).collect()
+    }
+
+    /// Without a seed and with dense pacing, a heap mode on alone acts where
+    /// its floor and its budget say and nowhere else.
+    #[test]
+    fn a_heap_mode_alone_keeps_its_schedule() {
+        for (action, floor, budget) in [
+            (HeapAction::Move, 2_000, 250),
+            (HeapAction::Collect, 1_000, 1_000),
+            (HeapAction::Scavenge, 2_000, 250),
+        ] {
+            let mut stress = heap_stress(&[action], Timing::DENSE);
+            let mut since = 0;
+            for size in sizes().take(20_000) {
+                since += 1;
+                let expected = size <= floor || since * budget >= size;
+                if expected {
+                    since = 0;
+                }
+                assert_eq!(stress.due(size), expected.then_some(action));
+            }
+        }
+    }
+
+    /// Any two or all three of the heap's modes act by one schedule, paced as
+    /// `MOVE_OBJECTS`'s, each about as often as its weight says and counted as
+    /// its own firing.
+    #[test]
+    fn the_heap_s_modes_share_the_firings_by_their_weights() {
+        for modes in [
+            &EVERY_ACTION[..],
+            &EVERY_ACTION[..2],
+            &EVERY_ACTION[1..],
+            &[HeapAction::Move, HeapAction::Scavenge],
+        ] {
+            let mut stress = heap_stress(modes, Timing::DENSE);
+            let mut alone = dense(Scheduled::MoveObjects);
+            let mut counts = [0_usize; 3];
+            for size in sizes().take(20_000) {
+                let action = stress.due(size);
+                assert_eq!(action.is_some(), alone.due(size));
+                if let Some(action) = action {
+                    counts[action as usize] += 1;
+                }
+            }
+            let weight_of = |action| {
+                HEAP_WEIGHTS
+                    .iter()
+                    .find(|(weighted, _)| *weighted == action)
+                    .map_or(0, |(_, weight)| *weight)
+            };
+            let weights: u64 = modes.iter().copied().map(weight_of).sum();
+            for action in EVERY_ACTION {
+                let count = counts[action as usize];
+                let fired = stress.schedule_of(action).map(|schedule| schedule.fired);
+                assert_eq!(fired, modes.contains(&action).then_some(count));
+                if modes.contains(&action) {
+                    let expected = alone.fired as u64 * weight_of(action) / weights;
+                    assert!(
+                        (count as u64).abs_diff(expected) * 10 < expected,
+                        "{action:?} acted {count} times of {expected}, of {modes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// How many safepoints each of `firings` firings of `schedule` came after
+    /// the one before, at `size`.
+    fn waits(schedule: &mut StressSchedule, size: usize, firings: usize) -> Vec<usize> {
+        (0..firings)
+            .map(|_| 1 + (0..).take_while(|_| !schedule.due(size)).count())
+            .collect()
+    }
+
+    #[test]
+    fn thin_pacing_is_dense_for_the_first_2_000_firings() {
+        let thin = Timing {
+            thin: true,
+            ..Timing::DENSE
+        };
+        for (size, dense_wait) in [(500, 1), (10_000, 10)] {
+            let mut schedule = StressSchedule::timed(Scheduled::CompactCode, thin);
+            let waited = waits(&mut schedule, size, 4_000);
+            let (first, drawn) = waited.split_at(2_000);
+            assert!(first.iter().all(|wait| *wait == dense_wait));
+            assert!(
+                drawn
+                    .iter()
+                    .all(|wait| (dense_wait..=31 * dense_wait).contains(wait))
+            );
+            for times in [1, 16, 31] {
+                assert!(drawn.contains(&(times * dense_wait)), "{times} times");
+            }
+        }
+    }
+
+    #[test]
+    fn a_seed_repeats_every_draw() {
+        for thin in [false, true] {
+            let seeded = |seed| Timing {
+                thin,
+                seed: Some(seed),
+            };
+            for seed in [0, 1, u64::MAX] {
+                assert_eq!(actions(seeded(seed)), actions(seeded(seed)));
+                assert_ne!(actions(seeded(seed)), actions(seeded(2)));
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_seed_the_draws_are_the_constant_s() {
+        for thin in [false, true] {
+            let unseeded = Timing { thin, seed: None };
+            assert_eq!(actions(unseeded), actions(unseeded));
+        }
+        // The first actions of the constant's sequence, which every run without
+        // a seed repeats.
+        let first: Vec<HeapAction> = actions(Timing::DENSE)
+            .into_iter()
+            .flatten()
+            .take(8)
+            .collect();
+        use HeapAction::{Collect, Move, Scavenge};
+        assert_eq!(
+            first,
+            [
+                Scavenge, Scavenge, Scavenge, Scavenge, Move, Scavenge, Collect, Scavenge
+            ]
+        );
+    }
+
+    /// A seed draws a wait above the floor evenly between half and one and a
+    /// half times the dense one, so that the density stays; within the floor
+    /// every safepoint still fires.
+    #[test]
+    fn a_seed_spreads_the_waits_and_keeps_their_density() {
+        let seeded = Timing {
+            thin: false,
+            seed: Some(5),
+        };
+        let mut schedule = StressSchedule::timed(Scheduled::SuspendFrames, seeded);
+        assert!(
+            waits(&mut schedule, 1_000, 100)
+                .iter()
+                .all(|wait| *wait == 1)
+        );
+        // One wait was drawn before the size changed; all are as wide.
+        let waited = waits(&mut schedule, 100_000, 4_000);
+        assert!(waited.iter().all(|wait| (50..=150).contains(wait)));
+        let mean = waited.iter().sum::<usize>() / waited.len();
+        assert!((97..=103).contains(&mean), "a mean wait of {mean}");
+        assert!(waited.iter().any(|wait| *wait < 55) && waited.iter().any(|wait| *wait > 145));
+    }
+
+    /// Two modes on together draw their waits apart.
+    #[test]
+    fn two_schedules_of_a_seed_wait_apart() {
+        let seeded = Timing {
+            thin: true,
+            seed: Some(5),
+        };
+        let drawn = |scheduled| waits(&mut StressSchedule::timed(scheduled, seeded), 100_000, 50);
+        assert_ne!(
+            drawn(Scheduled::SuspendFrames),
+            drawn(Scheduled::CompactCode)
+        );
+    }
+
+    /// Started afresh a schedule repeats its draws, so that a program's turns
+    /// do not depend on what the boot drew.
+    #[test]
+    fn a_restarted_schedule_repeats_its_draws() {
+        let timing = Timing {
+            thin: true,
+            seed: Some(9),
+        };
+        let mut stress = heap_stress(&EVERY_ACTION, timing);
+        let mut run = || {
+            let acted: Vec<_> = sizes().take(20_000).map(|size| stress.due(size)).collect();
+            stress.restart();
+            acted
+        };
+        assert_eq!(run(), run());
     }
 }
