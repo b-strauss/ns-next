@@ -251,14 +251,15 @@ struct CostlyTest {
     /// How long it took in the commit gate of 2026-12-27 on the development
     /// machine, 18 tests at once.
     seconds: f32,
-    /// Tests of the same subject, by binary and name, that every commit
-    /// runs. A test that is the only one of its subject is none of these,
-    /// however long it takes.
+    /// Tests that assert the same of the same subject, by binary and name,
+    /// over less, and that every commit runs. A test that alone asserts
+    /// something is none of these, however long it takes.
     covered_by: &'static [(&'static str, &'static str)],
 }
 
 const COSTLY_TESTS: &[CostlyTest] = &[
-    // Programs of random arithmetic, in machine code and in the interpreter.
+    // Programs of random arithmetic, in machine code and in the interpreter:
+    // every commit runs the first module of probes, random programs too.
     CostlyTest {
         binary: "ns-runtime::number_differential",
         name: "generated_arithmetic_prints_alike_optimized_and_interpreted",
@@ -266,11 +267,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         covered_by: &[
             (
                 "ns-runtime::number_differential",
-                "a_loop_whose_back_edge_a_fold_removes_keeps_its_float_accumulator",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit",
+                "generated_probes_print_alike_optimized_and_interpreted",
             ),
             (
                 "ns-runtime::number_differential",
@@ -285,15 +282,11 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         covered_by: &[
             (
                 "ns-runtime::number_differential",
+                "generated_probes_print_alike_optimized_and_interpreted",
+            ),
+            (
+                "ns-runtime::number_differential",
                 "a_loop_whose_back_edge_a_fold_removes_keeps_its_float_accumulator",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "a_float_stored_into_an_array_is_tagged_again_past_the_store",
             ),
         ],
     },
@@ -301,42 +294,13 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         binary: "ns-runtime::number_differential",
         name: "generated_probes_of_the_other_modules_print_alike_optimized_and_interpreted",
         seconds: 5.5,
-        covered_by: &[
-            (
-                "ns-runtime::number_differential",
-                "a_loop_whose_back_edge_a_fold_removes_keeps_its_float_accumulator",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "a_float_stored_into_an_array_is_tagged_again_past_the_store",
-            ),
-        ],
+        covered_by: &[(
+            "ns-runtime::number_differential",
+            "generated_probes_print_alike_optimized_and_interpreted",
+        )],
     },
-    CostlyTest {
-        binary: "ns-runtime::number_differential",
-        name: "generated_probes_print_alike_optimized_and_interpreted",
-        seconds: 4.8,
-        covered_by: &[
-            (
-                "ns-runtime::number_differential",
-                "a_loop_whose_back_edge_a_fold_removes_keeps_its_float_accumulator",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit",
-            ),
-            (
-                "ns-runtime::number_differential",
-                "a_float_stored_into_an_array_is_tagged_again_past_the_store",
-            ),
-        ],
-    },
-    // The halves whose bodies the reference lowering compiled, which leave
-    // their machine code more often; the optimized halves stay.
+    // The halves under the reference lowering, whose machine code leaves
+    // more often: the optimized half asserts the same of the same program.
     CostlyTest {
         binary: "ns-runtime::return_addresses",
         name: "a_refused_send_leaves_no_code_address_in_a_register::reference",
@@ -418,6 +382,8 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "jit::leaving_tests::optimized_code_answers_alike_whatever_runs_above_its_frames::optimized",
         )],
     },
+    // That a dead body is freed, and that a full zone compacts and goes on
+    // compiling every hot method.
     CostlyTest {
         binary: "ns-runtime::jit",
         name: "thousands_of_edits_keep_compiling_in_a_small_zone::optimized",
@@ -425,53 +391,43 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         covered_by: &[
             (
                 "ns-runtime::jit",
-                "thousands_of_edits_keep_compiling_in_a_small_zone::reference",
-            ),
-            (
-                "ns-runtime::jit",
                 "a_full_collection_frees_the_code_of_a_dead_body::optimized",
             ),
             (
                 "ns-runtime::jit",
-                "abandoned_bodies_do_not_fill_the_zone::optimized",
+                "a_full_zone_compacts_and_compiles_again::optimized",
             ),
         ],
     },
-    // The compiler's own checks over every golden's bodies, each with a
-    // neighbour that walks the same bodies or the shapes made for it.
+    // A debug build's compile replays its allocation and holds every point's
+    // description to it, so that compiling the inlining corpus's trees for
+    // one convention holds each of them to the same checks.
     CostlyTest {
         binary: "ns-runtime",
         name: "jit::optimizing::allocate::tests::every_inlined_allocation_verifies",
         seconds: 26.3,
+        covered_by: &[(
+            "ns-runtime",
+            "jit::optimizing::emit::tests::an_inlined_body_assembles_for_aapcs64",
+        )],
+    },
+    CostlyTest {
+        binary: "ns-runtime",
+        name: "jit::optimizing::description::tests::every_call_poll_trap_and_exit_of_every_golden_body_has_a_description",
+        seconds: 18.0,
         covered_by: &[
             (
                 "ns-runtime",
-                "jit::optimizing::allocate::tests::every_built_graph_allocates_and_verifies_on_both_abis",
+                "jit::optimizing::emit::tests::an_inlined_body_assembles_for_aapcs64",
             ),
             (
                 "ns-runtime",
-                "jit::optimizing::allocate::tests::the_held_registers_are_those_each_position_finds",
+                "jit::optimizing::description::tests::a_description_lists_the_registers_the_rule_keeps_and_no_other",
             ),
         ],
     },
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "jit::optimizing::allocate::tests::a_graph_without_a_float_is_allocated_over_no_float_register",
-        seconds: 21.6,
-        covered_by: &[(
-            "ns-runtime",
-            "jit::optimizing::represent::tests::a_graph_without_a_float_is_left_as_built",
-        )],
-    },
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "jit::optimizing::liveness::tests::the_intervals_are_the_reference_computation_s",
-        seconds: 21.1,
-        covered_by: &[(
-            "ns-runtime",
-            "jit::optimizing::allocate::tests::every_built_graph_allocates_and_verifies_on_both_abis",
-        )],
-    },
+    // A tagging reused across a frame node is what the graph's verification
+    // refuses; one made again needlessly costs a box and no more.
     CostlyTest {
         binary: "ns-runtime",
         name: "jit::optimizing::represent::tests::the_frame_nodes_between_two_points_are_found_as_a_fresh_walk_finds_them",
@@ -481,51 +437,34 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             "jit::optimizing::represent::tests::every_represented_graph_verifies",
         )],
     },
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "jit::optimizing::represent::tests::the_passes_are_the_reference_passes_step_by_step",
-        seconds: 11.8,
-        covered_by: &[(
-            "ns-runtime",
-            "jit::optimizing::represent::tests::every_represented_graph_verifies",
-        )],
-    },
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "jit::optimizing::description::tests::every_call_poll_trap_and_exit_of_every_golden_body_has_a_description",
-        seconds: 18.0,
-        covered_by: &[(
-            "ns-runtime",
-            "jit::optimizing::description::tests::a_description_lists_the_registers_the_rule_keeps_and_no_other",
-        )],
-    },
+    // The same assertions over one optimized copy's listing, and the bytes
+    // of every baseline body.
     CostlyTest {
         binary: "ns-runtime",
         name: "jit::optimizing::emit::tests::positions_ascend_and_cover_the_code",
         seconds: 16.8,
-        covered_by: &[(
-            "ns-runtime::printing",
-            "code::an_optimized_copy_lists_its_scopes",
-        )],
+        covered_by: &[
+            (
+                "ns-runtime::printing",
+                "code::an_optimized_copy_lists_its_scopes",
+            ),
+            (
+                "ns-runtime",
+                "jit::cross_assembly_tests::annotating_changes_no_byte",
+            ),
+        ],
     },
+    // The same oracle over generated bodies.
     CostlyTest {
         binary: "ns-runtime",
-        name: "bytecode::leftovers::tests::the_needed_registers_agree_with_the_oracle",
-        seconds: 15.0,
+        name: "bytecode::leftovers::tests::what_every_compiled_body_needs_agrees_with_the_oracle",
+        seconds: 11.4,
         covered_by: &[(
             "ns-runtime",
-            "bytecode::leftovers::tests::every_golden_body_stays_within_the_bound",
+            "bytecode::leftovers::tests::what_crafted_bodies_need_agrees_with_the_oracle",
         )],
     },
-    CostlyTest {
-        binary: "ns-runtime",
-        name: "bytecode::leftovers::tests::every_body_there_is_fits_one_compile",
-        seconds: 13.6,
-        covered_by: &[(
-            "ns-runtime",
-            "bytecode::leftovers::tests::what_crafted_bodies_keep_of_their_dead_registers_is_bounded_together",
-        )],
-    },
+    // The same comparison over the goldens, the debugger's tables beside it.
     CostlyTest {
         binary: "ns-runtime",
         name: "compiler::shared_literals::tests::every_maker_of_a_literal_makes_the_same_body",
@@ -644,17 +583,21 @@ impl Choice {
 fn changed_files(root: &Path) -> Result<Vec<String>, String> {
     // `--relative`: in a tree exported below another checkout git answers
     // for that one, whose paths are not this tree's.
-    let mut changed = git_paths(
+    let working_tree = [
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--relative",
+        "HEAD",
+    ];
+    let mut changed = git_paths(root, &working_tree)?;
+    // The index too: a file staged and then put back differs in the commit
+    // alone.
+    changed.extend(git_paths(
         root,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--relative",
-            "HEAD",
-        ],
-    )?;
+        &[&working_tree[..], &["--cached"]].concat(),
+    )?);
     changed.extend(git_paths(
         root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
@@ -945,7 +888,14 @@ mod tests {
             changed_files(&directory).is_err(),
             "no HEAD to compare with"
         );
-        for name in ["kept", "staged", "unstaged", "removed", "sub/old name"] {
+        for name in [
+            "kept",
+            "staged",
+            "put back",
+            "unstaged",
+            "removed",
+            "sub/old name",
+        ] {
             write(name, &format!("the text of {name}\n").repeat(20));
         }
         write(".gitignore", "ignored\n");
@@ -954,6 +904,9 @@ mod tests {
         assert_eq!(changed_files(&directory), Ok(Vec::new()));
         write("staged", "changed\n");
         git(&["add", "staged"]);
+        write("put back", "changed\n");
+        git(&["add", "put back"]);
+        write("put back", &"the text of put back\n".repeat(20));
         write("unstaged", "changed\n");
         std::fs::remove_file(directory.join("removed")).expect("removed");
         git(&["mv", "sub/old name", "sub/n\u{e4}w"]);
@@ -961,9 +914,11 @@ mod tests {
         write("ignored", "new\n");
         let mut changed = changed_files(&directory).expect("git answers");
         changed.sort();
+        changed.dedup();
         assert_eq!(
             changed,
             [
+                "put back",
                 "removed",
                 "staged",
                 "sub/n\u{e4}w",
@@ -1005,50 +960,79 @@ mod tests {
             .find(marker)
             .unwrap_or_else(|| panic!("{file} has no {marker}"));
         let rest = &text[start + marker.len()..];
-        let list = &rest[..rest.find(end).expect("the list ends")];
-        list.split('"')
+        quoted(&rest[..rest.find(end).expect("the list ends")])
+    }
+
+    /// The string literals of `text`, none of which holds a quote.
+    fn quoted(text: &str) -> Vec<String> {
+        text.split('"')
             .skip(1)
             .step_by(2)
             .map(str::to_string)
             .collect()
     }
 
-    /// The directories the front end's tests walk for sources run them, and
-    /// what Gradle reruns the plugin's lexer comparison for runs the plugin.
+    /// Every path of the repository's sources that a line of the Rust
+    /// files below `directory` names in a string literal: a directory a
+    /// test walks, or a file it reads.
+    fn sources_named_below(directory: &Path, named: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(directory).expect("a directory of the repository") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                sources_named_below(&path, named);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).expect("a Rust source");
+                named.extend(text.lines().flat_map(quoted).filter(|literal| {
+                    let first = literal.split('/').next().unwrap_or_default();
+                    SOURCE_ROOTS.contains(&first) && root().join(literal).exists()
+                }));
+            }
+        }
+    }
+
+    /// The top-level directories the front end's tests read sources from.
+    const SOURCE_ROOTS: [&str; 5] = ["goldens", "corpus", "benchmarks", "formal-model", "crates"];
+
+    /// A source `named` holds, or a new one below the directory it names.
+    fn source_of(named: &str) -> String {
+        if root().join(named).is_dir() {
+            format!("{named}/a_new_one.ns")
+        } else {
+            named.to_string()
+        }
+    }
+
+    /// Whatever source or directory of sources the front end's crates name
+    /// anywhere runs their tests, so that a test that reads a new one
+    /// cannot go unnoticed; and what Gradle reruns the plugin's lexer
+    /// comparison for runs the plugin.
     #[test]
     fn what_a_part_reads_runs_it() {
-        for (part, file, marker, end) in [
-            (
-                SyntaxTests,
-                "crates/ns-syntax/tests/common/domain.rs",
-                "SOURCE_DIRECTORIES: [&str; 5] = [",
-                "]",
-            ),
-            (
-                SyntaxTests,
-                "crates/ns-syntax/src/attach.rs",
-                "for directory in [",
-                "]",
-            ),
-            (
-                AnalyzerTests,
-                "crates/ns-analyzer/tests/formatting_gate.rs",
-                "DIRECTORIES: [&str; 3] = [",
-                "]",
-            ),
-            (
-                Plugin,
-                "editors/jetbrains/build.gradle.kts",
-                "// The directories `LexerComparisonTest` walks.",
-                "\n    )",
-            ),
+        for (part, package) in [
+            (SyntaxTests, "crates/ns-syntax"),
+            (AnalyzerTests, "crates/ns-analyzer"),
         ] {
-            let directories = quoted_after(file, marker, end);
-            assert!(directories.len() >= 3, "{file}: {directories:?}");
-            for directory in directories {
-                let source = format!("{directory}/a_new_one.ns");
-                assert!(parts_run(&[&source]).contains(&part), "{file}: {source}");
+            let mut named = BTreeSet::new();
+            for directory in ["src", "tests"] {
+                sources_named_below(&root().join(package).join(directory), &mut named);
             }
+            for known in ["goldens", "corpus", "crates/ns-runtime/core-library"] {
+                assert!(named.contains(known), "{package} names {known}: {named:?}");
+            }
+            for name in &named {
+                let source = source_of(name);
+                assert!(parts_run(&[&source]).contains(&part), "{package}: {source}");
+            }
+        }
+        let walked = quoted_after(
+            "editors/jetbrains/build.gradle.kts",
+            "// The directories `LexerComparisonTest` walks.",
+            "\n    )",
+        );
+        assert!(walked.len() >= 3, "{walked:?}");
+        for directory in walked {
+            let source = format!("{directory}/a_new_one.ns");
+            assert!(parts_run(&[&source]).contains(&Plugin), "{source}");
         }
         let dumped = quoted_after(
             "editors/jetbrains/build.gradle.kts",

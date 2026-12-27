@@ -3060,18 +3060,21 @@ The server's own tests are described under its section, above ("Testing").
 
 **Gates.** There is one suite: `cargo nextest run --workspace` runs
 `ns-analyzer`'s tests, the hints' behaviour oracle and the incremental
-entry's shapes aside ("Hints", "Incremental recovery"), before
-every commit and under every stress mode, like every other crate's (`CLAUDE.md`, "Working in this repository"). Besides the
+entry's shapes aside ("Hints", "Incremental recovery"), at every pull
+request in the CI and under every stress mode, like every other crate's; the
+local commit gate runs them where a changed file reaches them
+(`xtask/src/commit_choice.rs`; [README.md](README.md), "Gates"). Besides the
 language server's, they are the tests of `disasm` and `inspect`, which guard
 the compiler's output (the disassembly snapshots) and the image format (an
 image decoded and listed, its bodies matching the source's); under the stress
 mode `WIDEN_INSTRUCTIONS` the analyzer's subprocess compiles every instruction
 wide, so they also check that disassembly and decoding do not depend on the
 form. Which gate runs when is the table "The gates" in `CLAUDE.md`: for the
-editor, the plugin's `check` on every commit (Gradle reruns its tests only when
-the plugin, a source they read or, for the lexer comparison, the Rust sources
-`dump-tokens` runs or the build settings changed, and, for the debugger's
-three tasks, the runtime's sources or the build settings),
+editor, the plugin's `check` at every pull request in the CI, and locally
+where the commit gate chooses it as it does those tests (Gradle reruns its
+tests only when the plugin, a source they read or, for the lexer comparison,
+the Rust sources `dump-tokens` runs or the build settings changed, and, for
+the debugger's three tasks, the runtime's sources or the build settings),
 the hints' behaviour oracle and the incremental entry's shapes for a
 commit touching `crates/ns-analyzer/` ("Hints", "Incremental recovery"),
 and `verifyPlugin buildPlugin`, which downloads several IDEs, on

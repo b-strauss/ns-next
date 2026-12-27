@@ -1447,8 +1447,8 @@ fn default_tests(root: &Path, filter: Option<&str>) -> Result<Vec<unreached::Tes
 /// list says, and no listed test missing from the run; the tests a
 /// measurement would add to the list are only named.
 ///
-/// With a `choice`, the tests it leaves in. Which listed or costly test was
-/// renamed or removed only the whole suite can tell.
+/// With a `choice`, the tests it leaves in run; which listed or costly test
+/// was renamed or removed is told from the names of all of them either way.
 fn run_recorded_suite(
     root: &Path,
     choice: Option<&Choice>,
@@ -1480,24 +1480,24 @@ fn run_recorded_suite(
     // The list is measured on Windows, and another platform builds other
     // tests -- Windows' paths, x64's CPUID -- and names the corpus tests'
     // byte ranges by files whose line ends Windows checks out as CRLF: there
-    // a listed test that did not run may never have existed, so only
+    // a listed test that is not there may never have existed, so only
     // Windows tells it from one renamed or removed.
-    let whole_on_windows = cfg!(windows) && choice.is_none();
-    if whole_on_windows {
-        let missing = commit_choice::missing_costly_tests(&tests);
+    let mut dead = Vec::new();
+    if cfg!(windows) {
+        let every_test = match filter {
+            Some(_) => default_tests(root, None)?,
+            None => tests,
+        };
+        let missing = commit_choice::missing_costly_tests(&every_test);
         if !missing.is_empty() {
             return Err(format!(
-                "COSTLY_TESTS in xtask/src/commit_choice.rs names tests that did not run, \
+                "COSTLY_TESTS in xtask/src/commit_choice.rs names tests that are not there, \
                  renamed or removed:\n  {}",
                 missing.join("\n  ")
             ));
         }
+        dead = unreached::dead(&listed, &every_test);
     }
-    let dead = if whole_on_windows {
-        unreached::dead(&listed, &tests)
-    } else {
-        Vec::new()
-    };
     if stale.is_empty() && dead.is_empty() {
         return Ok(());
     }
@@ -1511,7 +1511,7 @@ fn run_recorded_suite(
     }
     if !dead.is_empty() {
         failures.push(format!(
-            "tests that did not run, renamed or removed:\n  {}",
+            "tests that are not there, renamed or removed:\n  {}",
             dead.join("\n  ")
         ));
     }
@@ -1615,7 +1615,8 @@ fn part_labels(part: &Part) -> Vec<String> {
 /// shipped code, which every gate call runs first, so that one step of a
 /// group runs as it would in the whole group -- a CI job's step each --
 /// but for formatting, which builds nothing and runs before it in the
-/// group. A step the changed files would choose runs whatever changed.
+/// group. A step the changed files would choose runs whatever changed; the
+/// suite of `commit` stays the chosen one, and `commit-full`'s is the whole.
 /// Refused, naming the labels there are, when no part has it.
 fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
     let labels: Vec<String> = parts.iter().flat_map(part_labels).collect();
@@ -3026,29 +3027,120 @@ mod tests {
         }
     }
 
+    /// What a workflow's `text` says of the commit gate, comments aside.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct WorkflowGate {
+        /// The lines that name the group `commit`, a word of its own,
+        /// wherever a call may take a group from: after `gates` however
+        /// xtask is started, in a matrix, in a variable.
+        local: Vec<String>,
+        /// The steps of `commit-full` it runs one by one.
+        steps: Vec<String>,
+    }
+
+    fn workflow_gate(text: &str) -> WorkflowGate {
+        let mut gate = WorkflowGate::default();
+        for line in text.lines().map(str::trim) {
+            // A display text calls nothing.
+            if ["#", "name:", "- name:", "description:"]
+                .iter()
+                .any(|start| line.starts_with(start))
+            {
+                continue;
+            }
+            let line = line.split(" #").next().unwrap_or(line);
+            let mut words = line.split(|character: char| {
+                character.is_whitespace() || "\"'[]{},:=;&|()`".contains(character)
+            });
+            if words.any(|word| word == "commit") {
+                gate.local.push(line.to_string());
+            }
+            if let Some((start, step)) = line.split_once(" gates commit-full --only ")
+                && start.contains("xtask")
+            {
+                gate.steps.push(step.trim().trim_matches('"').to_string());
+            }
+        }
+        gate
+    }
+
+    #[test]
+    fn a_workflow_calling_the_local_gate_is_found_in_every_spelling() {
+        for local in [
+            "run: cargo xtask gates commit --only plugin",
+            "run: target/debug/xtask gates commit",
+            "run: tasks/xtask gates commit --archive suite.tar.zst --only suite",
+            "run: cargo run -p xtask -- gates commit --only suite",
+            "run: cargo xtask gates images commit",
+            "run: cargo xtask gates 'commit'",
+            "- run: cargo xtask gates commit # the gate",
+            "- group: commit",
+            "group: [images, commit]",
+            "group: [\"commit\"]",
+            "- commit",
+            "GROUP: commit",
+            "gates commit \\",
+        ] {
+            assert_eq!(workflow_gate(local).local.len(), 1, "{local}");
+        }
+        for other in [
+            "# run: cargo xtask gates commit",
+            "run: cargo xtask gates commit-full --only suite",
+            "commit-gate:",
+            "- name: commit gate",
+            "key: ${{ github.event.head_commit.id }}",
+        ] {
+            assert_eq!(workflow_gate(other).local, Vec::<String>::new(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_step_commented_out_of_a_workflow_is_no_run() {
+        let steps = |text: &str| workflow_gate(text).steps;
+        assert_eq!(
+            steps("run: cargo xtask gates commit-full --only \"spec book\""),
+            ["spec book"]
+        );
+        assert_eq!(
+            steps("run: target/debug/xtask gates commit-full --only lint"),
+            ["lint"]
+        );
+        for none in [
+            "# run: cargo xtask gates commit-full --only lint",
+            "run: echo # cargo xtask gates commit-full --only lint",
+            "- name: cargo xtask gates commit-full --only lint",
+        ] {
+            assert_eq!(steps(none), Vec::<String>::new(), "{none}");
+        }
+    }
+
     /// GitHub runs what the local gate leaves out, so no workflow may call
     /// the local group, and the test workflow runs every step of the whole
     /// one.
     #[test]
     fn the_workflows_run_the_whole_commit_gate() {
-        let workflows = repository_root().join(".github/workflows");
-        let mut run = Vec::new();
-        for entry in std::fs::read_dir(workflows).expect("the workflows") {
-            let path = entry.expect("an entry").path();
-            let text = std::fs::read_to_string(&path).expect("a workflow");
-            for line in text.lines() {
-                let Some((_, call)) = line.split_once("cargo xtask gates ") else {
-                    continue;
-                };
-                assert!(
-                    !call.split_whitespace().any(|word| word == "commit"),
-                    "{}: {line}",
-                    path.display()
-                );
-                if let Some(step) = call.strip_prefix("commit-full --only ") {
-                    run.push(step.trim().trim_matches('"').to_string());
+        // The composite actions the workflows use lie beside them.
+        let mut directories = vec![repository_root().join(".github")];
+        let mut files = Vec::new();
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).expect("a directory of .github") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "yml" || extension == "yaml")
+                {
+                    files.push(path);
                 }
             }
+        }
+        let mut run = Vec::new();
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("a workflow");
+            let gate = workflow_gate(&text);
+            assert_eq!(gate.local, Vec::<String>::new(), "{}", path.display());
+            run.extend(gate.steps);
         }
         for label in labels_of(&group("commit-full").expect("a group")) {
             assert!(run.contains(&label), "{label}: {run:?}");

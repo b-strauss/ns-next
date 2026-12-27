@@ -11,9 +11,8 @@
 //! `LIST` with what it did record, by `cargo xtask unreached-tests`. The
 //! commit gate runs its suite with the record on too and fails when a
 //! listed test now reaches more than the list says, so the list never
-//! leaves out a test that a change made reachable; `commit-full`, which
-//! runs every test, fails too when a listed one is gone. A test the list
-//! does not name runs everywhere.
+//! leaves out a test that a change made reachable, and when a listed test is
+//! gone. A test the list does not name runs everywhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

@@ -145,11 +145,13 @@ Newspeak modules, kept as a non-regression gate for the parser; the six on
 `cargo xtask` runs the repository's own tasks (`xtask/`). Each gate group is
 one call; several groups also run in one call, one after another, and the
 first that fails stops it. `CLAUDE.md`, "The gates", says when each runs.
-The whole commit gate runs on GitHub Actions, on Linux x64, Windows x64 and
-macOS on Apple silicon, at every push to `master` and every pull request
-(`.github/workflows/tests.yml`), and the stress modes run nightly on Linux
-x64, macOS on Apple silicon and Windows x64, under both lowerings, one
-job a mode and one without the JIT (`.github/workflows/stress.yml`).
+The whole commit gate runs on GitHub Actions, on Linux on x64 and AArch64
+and on Windows x64, at every push to `master` and every pull request that
+changes more than Markdown (`.github/workflows/tests.yml`), and the stress
+modes run on the same three every night that `master` changed, under both
+lowerings, one job a mode and one without the JIT
+(`.github/workflows/stress.yml`); both run on macOS on Apple silicon by hand
+only.
 
 ```bash
 # every commit: cargo fmt --all, clippy warning-free, the suite with every

@@ -2477,9 +2477,11 @@ fn an_inlined_temporary_named_by_reference_breaks_an_equation() {
     );
 }
 
+/// What crafted bodies need, before an instruction, in a send and at a
+/// return, is what the oracle walks and breaks no equation.
 // spec: bytecode.register-effects
 #[test]
-fn the_needed_registers_agree_with_the_oracle() {
+fn what_crafted_bodies_need_agrees_with_the_oracle() {
     let crafted = crafted_needs_agree(0x5EAD_5EAD, 12_000, 30, 10, false);
     assert!(crafted.accepted > 2000 && crafted.deepest >= 3);
     for each in [
@@ -2504,7 +2506,14 @@ fn the_needed_registers_agree_with_the_oracle() {
         assert_eq!(measure_needs(&code, "deep").peak_open_loops, LOOP_LIMIT);
         assert_eq!(holds(&code), Ok(()));
     }
+}
 
+/// The same of every compiled body, a test of its own since it is by far
+/// the longer: the commit gate runs the crafted bodies locally and leaves
+/// this walk to GitHub (`xtask/src/commit_choice.rs`).
+// spec: bytecode.register-effects
+#[test]
+fn what_every_compiled_body_needs_agrees_with_the_oracle() {
     let mut bodies = 0usize;
     let mut kept_by_reference = 0usize;
     let mut with_lifetimes = 0usize;

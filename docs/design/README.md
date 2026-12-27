@@ -490,11 +490,11 @@ not name, a clean tree and a git that does not answer run all five, so that
 a missing row costs time and never a check. The runtime's tests and the
 goldens always run, but for `COSTLY_TESTS` in the same module: tests of
 many seconds, most of them walks over every golden's bodies or generated
-programs, each named with its length and with the tests of its subject that
-stay. A subject's only test stays, however long. The group says what it
-left out and why; `--only <step>` runs a step whatever changed. Whether a
-listed test still exists only the whole suite can say, so that check of the
-two lists is `commit-full`'s.
+programs, each named with its length and with the tests that stay and assert
+the same over less. A test that alone asserts something stays, however long.
+The group says what it left out and why. `--only "corpus parse"` and `--only
+plugin` run the step whatever changed; `--only suite` still runs the chosen
+suite, and `commit-full --only suite` the whole.
 
 The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
@@ -868,8 +868,9 @@ listed tests that do not reach the compiler) and `platform` (`default` without
 the listed tests that reach no platform-dependent code, for `linux` and
 `aarch64`, which write it in the container). The commit gate runs its suite
 with the record on and fails, naming them, when a listed test now reaches more
-than the list says or, in `commit-full`, did not run (a renamed or removed
-test's entry), and
+than the list says or is not there any more (a renamed or removed
+test's entry, told on Windows from the names of every test, whatever the
+local gate runs), and
 when a golden trial of a program that runs to status 0 recorded no
 `runtime` -- the sentinel that the record still sees the child `ns-next`;
 it names, without failing, the tests that reach nothing but are not

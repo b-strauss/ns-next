@@ -2808,8 +2808,10 @@ xtask::bin/xtask syntax_differential::tests::the_sources_are_found_under_every_d
 xtask::bin/xtask tests::a_linked_worktree_mounts_the_repositorys_git_metadata
 xtask::bin/xtask tests::a_pair_runs_the_goldens_under_both_of_its_modes
 xtask::bin/xtask tests::a_pair_without_a_golden_in_one_of_its_directories_is_refused
+xtask::bin/xtask tests::a_step_commented_out_of_a_workflow_is_no_run
 xtask::bin/xtask tests::a_stress_run_of_the_corpus_sets_its_switch
 xtask::bin/xtask tests::a_volume_is_named_after_its_checkout
+xtask::bin/xtask tests::a_workflow_calling_the_local_gate_is_found_in_every_spelling
 xtask::bin/xtask tests::an_unknown_part_is_refused
 xtask::bin/xtask tests::every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_widen_instructions_checks_the_metadata
 xtask::bin/xtask tests::half_a_stress_run_partitions_the_suite
@@ -2892,6 +2894,7 @@ ns-runtime bytecode::leftovers::tests::the_kernels_does_not_understand_keeps_its
 ns-runtime bytecode::leftovers::tests::the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries
 ns-runtime bytecode::leftovers::tests::what_a_crafted_body_keeps_of_its_dead_registers_is_bounded
 ns-runtime bytecode::leftovers::tests::what_crafted_bodies_keep_of_their_dead_registers_is_bounded_together
+ns-runtime bytecode::leftovers::tests::what_crafted_bodies_need_agrees_with_the_oracle
 ns-runtime bytecode::register_effects_tests::every_instruction_has_the_register_effects_the_book_gives
 ns-runtime bytecode::tests::a_body_built_narrow_equals_the_same_body_built_wide
 ns-runtime bytecode::tests::a_body_with_an_own_slot_instruction_addresses_its_own_slots
