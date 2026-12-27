@@ -20492,9 +20492,7 @@ the code zone's BSD paths run under no gate, and Apple's JIT under none that
 starts by itself;
 [issue 344](../issues/0344-road-step-8-fifth-stage-left-back-edge.md),
 road step 8's fifth stage left the back-edge wait and the zone
-replacement untested;
-[issue 369](../issues/0369-inlining-corpus-tests-hang-on-order-symbols-are.md),
-the inlining corpus's tests hang on the order symbols are interned in.
+replacement untested.
 
 ### Stages
 
