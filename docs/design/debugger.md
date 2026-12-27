@@ -1108,7 +1108,12 @@ A `FrameDescription` (`stack::stack_trace`) gives, innermost first:
 
 - `kind` -- what the activation runs (`FrameKind`, from its
   `ActivationKind`): `Method { selector }`, `Block`, `Initializer`,
-  `SuperclassClause`, `Factory` or `TopLevel`;
+  `SuperclassClause`, `Factory` or `TopLevel`. The selector, here and in
+  `name`, is the first of its mixin in the source's order that names the body
+  (`Mixin::selector_running`), as an activation's text,
+  `Interpreter::stack_trace` and a block's name take it: only a crafted image
+  names one body by two selectors, and a frame object does not record which of
+  them was sent;
 - `name` -- what it runs as a reader names it, after the declaration its
   body belongs to: `Foo>>bar`, `Foo class>>bar`, `[] in Foo>>bar`,
   `Foo initializer`, `Foo initializer, own part` and `Foo initializer,

@@ -129,18 +129,18 @@ impl Interpreter {
             StressMode::MoveObjects => {
                 stress.heap.move_objects =
                     scheduled(Scheduled::MoveObjects).map(MoveObjectsStress::new);
-                stress.heap.restart_together(enabled);
+                stress.heap.restart_together();
             }
             StressMode::CollectHeap => {
                 stress.heap.collect_heap = scheduled(Scheduled::CollectHeap);
-                stress.heap.restart_together(enabled);
+                stress.heap.restart_together();
                 self.world.set_eager_slides(enabled);
                 self.shrink_pairs_for_stress();
             }
             StressMode::CollectNursery => {
                 stress.heap.collect_nursery =
                     scheduled(Scheduled::CollectNursery).map(CollectNurseryStress::new);
-                stress.heap.restart_together(enabled);
+                stress.heap.restart_together();
             }
             StressMode::ClearCaches => stress.clear_caches.set(enabled),
             StressMode::SuspendFrames => {

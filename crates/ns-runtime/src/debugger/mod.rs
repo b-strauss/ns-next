@@ -27,7 +27,7 @@ mod remote;
 pub(crate) mod stack;
 pub(crate) mod stepping;
 mod unwinding;
-mod values;
+pub(crate) mod values;
 
 pub use metadata::breakable::BreakableStatement;
 pub use remote::{

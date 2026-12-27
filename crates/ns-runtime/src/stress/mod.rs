@@ -865,7 +865,7 @@ fn seed_of(value: &str) -> Result<Option<u64>, std::num::ParseIntError> {
 /// How the stress modes' schedules are timed beside their own pacing. Debug
 /// builds only.
 #[cfg(debug_assertions)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Timing {
     /// Whether a schedule that has fired often draws longer waits.
     pub(crate) thin: bool,

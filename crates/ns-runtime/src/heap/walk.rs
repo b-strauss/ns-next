@@ -31,10 +31,12 @@ use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
     FrameReference, Heap, NO_FRAME, ObjectReference, StoredRegisters, Suspension, Value, Word,
 };
+use crate::Symbol;
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
 use crate::interpreter::FeedbackBase;
 use crate::types::{ActivationKind, NewspeakError};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// A position on the activation stack, in words from its outermost end:
@@ -693,15 +695,34 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Every activation on the stack, innermost first, as a line naming
-    /// what it runs and where it stands: a method's selector, or its kind,
+    /// what it runs and where it stands: a method's selector, as the debugger
+    /// names its frame (`debugger::stack::method_running`), or its kind,
     /// and its stored program counter. What `Interpreter::stack_trace`
     /// answers.
     pub(crate) fn describe_activations(&self) -> Vec<String> {
+        // Looked up once a body and class, so that a deep recursion costs its
+        // frames and not each of them its class's methods.
+        let mut selectors: HashMap<(usize, usize, Symbol), Symbol> = HashMap::new();
+        let mut selector_of = |scope: ScopeCursor<'gc>, sent: Symbol| {
+            let Some(class) = scope.current_class(self) else {
+                return sent;
+            };
+            let code = scope.code(self);
+            let key = (
+                Rc::as_ptr(&code).addr(),
+                self.object_identity_key(class),
+                sent,
+            );
+            *selectors.entry(key).or_insert_with(|| {
+                crate::debugger::stack::method_running(self, class, sent, &code)
+                    .map_or(sent, |(_, selector)| selector)
+            })
+        };
         self.standing_scopes()
             .map(|scope| {
                 let program_counter = scope.program_counter(self);
                 let what = match scope.kind(self) {
-                    ActivationKind::Method(selector) => selector.to_string(),
+                    ActivationKind::Method(sent) => selector_of(scope, sent).to_string(),
                     ActivationKind::Closure(_) => "block".to_owned(),
                     ActivationKind::TopLevel => "top level".to_owned(),
                     ActivationKind::Initializer(..) => "initializer".to_owned(),
@@ -810,7 +831,6 @@ mod tests {
     use super::super::tests::{frame_heap, named_class, suspendable_header};
     use super::super::{ActivationHeader, Arguments};
     use super::*;
-    use crate::Symbol;
     use crate::bytecode::{CallSite, CodeKind, HEADER_REGISTERS, Instruction, Literal};
 
     /// The register the body below reads after its send.

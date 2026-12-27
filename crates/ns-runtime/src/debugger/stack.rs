@@ -652,7 +652,7 @@ pub(crate) fn stack_trace(
         let shipped = named.shipped;
         let receiver = values.describe(mutator, frame.receiver(&mutator.heap), shipped);
         descriptions.push(FrameDescription {
-            kind: frame_kind(kind),
+            kind: frame_kind(kind, named.origin.as_ref()),
             name: named.name.clone(),
             program_counter,
             source: code.source,
@@ -719,16 +719,27 @@ pub(crate) fn frame_code(
     })
 }
 
-fn frame_kind(kind: ActivationKind<'_>) -> FrameKind {
+/// What a frame of `kind`, whose body belongs to `origin`, runs, a method by
+/// the selector its name takes (`frame_name`).
+fn frame_kind(kind: ActivationKind<'_>, origin: Option<&BodyOrigin>) -> FrameKind {
     match kind {
-        ActivationKind::Method(selector) => FrameKind::Method {
-            selector: selector.to_string(),
+        ActivationKind::Method(sent) => FrameKind::Method {
+            selector: named_selector(sent, origin).to_string(),
         },
         ActivationKind::Closure(_) => FrameKind::Block,
         ActivationKind::Initializer(..) => FrameKind::Initializer,
         ActivationKind::SuperclassClause(_) => FrameKind::SuperclassClause,
         ActivationKind::Factory(_) => FrameKind::Factory,
         ActivationKind::TopLevel => FrameKind::TopLevel,
+    }
+}
+
+/// The selector a method's frame sent `sent` is named by: its origin's
+/// (`method_running`), or `sent` where it has none.
+fn named_selector(sent: Symbol, origin: Option<&BodyOrigin>) -> Symbol {
+    match origin.map(|origin| &origin.member) {
+        Some(Member::Method(selector)) => *selector,
+        _ => sent,
     }
 }
 
@@ -764,13 +775,8 @@ fn origin_of<'gc>(
     };
     match frame.kind(heap) {
         ActivationKind::Method(selector) => {
-            let current = level_mixin(frame.current_class(heap)?)?;
-            let mixin = running_version(heap, &current, |version| {
-                version
-                    .compiled_method(selector)
-                    .is_some_and(|method| Rc::ptr_eq(&method.code, code))
-            })
-            .unwrap_or(current);
+            let (mixin, selector) =
+                method_running(heap, frame.current_class(heap)?, selector, code)?;
             Some(BodyOrigin {
                 mixin,
                 member: Member::Method(selector),
@@ -838,6 +844,32 @@ fn origin_of<'gc>(
         }
         ActivationKind::TopLevel => None,
     }
+}
+
+/// The method an activation on the level `class`, sent `sent`, runs the body
+/// `code` of: the version of the level's mixin that holds it
+/// (`running_version`) and the selector every name of the frame takes,
+/// `Mixin::selector_running`'s. That is `sent` but where an image names one
+/// body by several selectors: a frame object names the method the body was
+/// registered with, not the send, so only an order of the selectors names a
+/// frame alike running and suspended, and as its blocks. The current version
+/// and `sent` where no version holds the body so. `None` for a class without
+/// an application.
+pub(crate) fn method_running<'gc>(
+    heap: &Heap<'gc>,
+    class: ClassReference<'gc>,
+    sent: Symbol,
+    code: &Rc<CompiledCode>,
+) -> Option<(Rc<Mixin>, Symbol)> {
+    let current = Rc::clone(&heap.class_application(class)?.mixin);
+    let holding = running_version(heap, &current, |version| {
+        version
+            .compiled_method(sent)
+            .is_some_and(|method| Rc::ptr_eq(&method.code, code))
+    });
+    let mixin = holding.unwrap_or(current);
+    let selector = mixin.selector_running(code).unwrap_or(sent);
+    Some((mixin, selector))
 }
 
 /// The origin of a block a superclass clause creates, a block of a
@@ -1100,7 +1132,9 @@ pub(crate) fn frame_name<'gc>(
     let named_as =
         |body: InitializerBody| origin.map_or(body, |origin| body.named_as(&origin.mixin));
     match kind {
-        ActivationKind::Method(selector) => format!("{owner}>>{selector}"),
+        ActivationKind::Method(sent) => {
+            format!("{owner}>>{}", named_selector(sent, origin))
+        }
         ActivationKind::Closure(_) => match origin.map(|origin| &origin.member) {
             Some(Member::Method(selector)) => format!("[] in {owner}>>{selector}"),
             Some(Member::Initializer(body)) => {

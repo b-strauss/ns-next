@@ -465,14 +465,24 @@ impl HeapStress {
     }
 
     /// Starts the shared schedule afresh once a host has turned one of the
-    /// modes on or off: timed by its pacing alone from the first one `enabled`
-    /// that way, as the mode is (`StressSchedule::switched`).
-    pub(crate) fn restart_together(&mut self, enabled: bool) {
-        if enabled {
-            self.together = StressSchedule::switched(Scheduled::HeapTogether);
-        } else {
-            self.together.restart();
+    /// modes on or off: timed by its pacing alone while a mode a host turned on
+    /// is (`StressSchedule::switched`), and as the environment says, which
+    /// timed the others, once none is left.
+    pub(crate) fn restart_together(&mut self) {
+        let mut timing = None;
+        for (action, _) in HEAP_WEIGHTS {
+            let Some(schedule) = self.schedule_of(action) else {
+                continue;
+            };
+            if schedule.timing == Timing::DENSE {
+                timing = Some(Timing::DENSE);
+                break;
+            }
+            timing = Some(schedule.timing);
         }
+        // With none on, nothing asks the schedule before the next is.
+        let timing = timing.unwrap_or(self.together.timing);
+        self.together = StressSchedule::timed(Scheduled::HeapTogether, timing);
     }
 
     /// Starts every schedule afresh, each mode left on or off as it is.
@@ -619,6 +629,29 @@ mod tests {
     fn actions(timing: Timing) -> Vec<Option<HeapAction>> {
         let mut stress = heap_stress(&EVERY_ACTION, timing);
         sizes().take(20_000).map(|size| stress.due(size)).collect()
+    }
+
+    /// The heap's modes the environment switches on act by its timing again
+    /// once every mode a host turned on beside them is off, and by their pacing
+    /// alone while one is on.
+    #[test]
+    fn the_shared_schedule_is_the_environments_again_once_no_host_mode_is_on() {
+        let timing = Timing {
+            thin: true,
+            seed: Some(7),
+        };
+        let left = [HeapAction::Move, HeapAction::Scavenge];
+        let acts = |stress: &mut HeapStress| -> Vec<Option<HeapAction>> {
+            sizes().take(20_000).map(|size| stress.due(size)).collect()
+        };
+        let mut stress = heap_stress(&left, timing);
+        stress.collect_heap = Some(StressSchedule::switched(Scheduled::CollectHeap));
+        stress.restart_together();
+        assert_eq!(acts(&mut stress), actions(Timing::DENSE));
+
+        stress.collect_heap = None;
+        stress.restart_together();
+        assert_eq!(acts(&mut stress), acts(&mut heap_stress(&left, timing)));
     }
 
     /// Without a seed and with dense pacing, a heap mode on alone acts where

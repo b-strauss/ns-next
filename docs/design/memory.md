@@ -1400,7 +1400,10 @@ is constant work.
 Both variables time the modes the environment switches on. A mode a test turns
 on (`Interpreter::set_stress`) acts by its own pacing and constant whatever they
 say: such a test asserts what the mode does over a short program, and a fresh
-seed a night would move the few firings it counts on to other places.
+seed a night would move the few firings it counts on to other places. The
+schedule two or three heap modes share is timed so as long as one of them is
+such a mode, and as the environment says again once none is
+(`HeapStress::restart_together`).
 
 ### Considered and rejected: Nova's scopes
 

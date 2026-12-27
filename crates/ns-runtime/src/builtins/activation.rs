@@ -478,8 +478,10 @@ fn terminate<'gc>(mutator: &Mutator<'gc>, arguments: Arguments<'_, 'gc>) -> Sign
 mod tests {
     use super::*;
     use crate::debugger::metadata::again::Member;
-    use crate::debugger::stack::MemberIndexes;
+    use crate::debugger::stack::{self, MemberIndexes, StackFrame};
+    use crate::debugger::values::StopValues;
     use crate::heap::ActivationHeader;
+    use crate::heap::walk::{ScopeCursor, StackPosition};
     use crate::interpreter::inline_cache::FeedbackBase;
     use crate::mixin::MethodEntry;
     use crate::{Interpreter, SourceOrigin};
@@ -496,12 +498,14 @@ mod tests {
         )
     "};
 
-    /// The text of an activation whose body two selectors name, as an image may
-    /// write it, names the selector the debugger names the body's blocks by, the
-    /// first by text, whichever was interned first.
+    /// Every name of a frame whose body two selectors name, as an image may
+    /// write it, takes the first of them by text, whichever was interned first
+    /// and whichever the frame was sent under: the activation's text, the
+    /// debugger's name and kind, the member its blocks are named by and the
+    /// host's line, of the frame running and suspended.
     // spec: vm.compiler.boot-path-invisible
     #[test]
-    fn an_activation_and_the_debugger_name_a_body_two_methods_share_alike() {
+    fn every_name_of_a_frame_whose_body_two_methods_share_is_the_same() {
         // Interned in this order, so numbered in it.
         for [declared, added] in [["sharedA", "sharedB"], ["sharedD", "sharedC"]] {
             let source = SOURCE.replace("answer", declared);
@@ -515,6 +519,7 @@ mod tests {
             let mut interpreter = Interpreter::bootstrap();
             let outer = interpreter.load_module(&resolved);
             let (declared, added) = (Symbol::intern(declared), Symbol::intern(added));
+            let first = declared.as_str().min(added.as_str());
             interpreter.enter(|mutator| {
                 let class = mutator.fetch(&outer).as_object().expect("a class");
                 let outer_mixin = Rc::clone(
@@ -537,50 +542,90 @@ mod tests {
             let Ok(inner) = interpreter.send(&instance, Symbol::intern("inner"), &[]) else {
                 panic!("inner failed");
             };
-            interpreter.enter(|mutator| {
-                let class = mutator.fetch(&inner).as_object().expect("a class");
-                let mixin = Rc::clone(
-                    &mutator
+            for sent in [declared, added] {
+                interpreter.enter(|mutator| {
+                    let class = mutator.fetch(&inner).as_object().expect("a class");
+                    let mixin = Rc::clone(
+                        &mutator
+                            .heap
+                            .class_application(class)
+                            .expect("a class object")
+                            .mixin,
+                    );
+                    let method = Rc::clone(mixin.compiled_method(sent).expect("a method"));
+                    let code = Rc::clone(&method.code);
+                    assert!(Rc::ptr_eq(
+                        &code,
+                        &mixin.compiled_method(declared).expect("declared").code
+                    ));
+                    let temporary_count = code.local_count - crate::bytecode::HEADER_REGISTERS;
+                    let activation = mutator
                         .heap
-                        .class_application(class)
-                        .expect("a class object")
-                        .mixin,
-                );
-                let method = Rc::clone(mixin.compiled_method(declared).expect("declared"));
-                let code = Rc::clone(&method.code);
-                assert!(Rc::ptr_eq(
-                    &code,
-                    &mixin.compiled_method(added).expect("added").code
-                ));
-                let temporary_count = code.local_count - crate::bytecode::HEADER_REGISTERS;
-                let activation = mutator
-                    .heap
-                    .push_activation(
-                        ActivationHeader {
-                            receiver: Value::nil(),
-                            current_class: Some(class),
-                            kind: ActivationKind::Method(declared),
-                            method: Some(method),
-                            feedback_base: FeedbackBase::NOT_ASSIGNED,
-                            code: Rc::clone(&code),
-                            then: Continuation::Deliver,
-                            counted: true,
-                        },
-                        Arguments::NONE,
-                        temporary_count.into(),
-                    )
-                    .expect("the stack holds the frame");
-                let frame = mutator.heap.reify(activation);
-                let text = method_name(mutator, frame).expect("it runs a method");
-                mutator.heap.pop_activation(activation);
-                let member = MemberIndexes::default().member_holding(&mixin, &code);
-                let Some(Member::Method(named)) = member else {
-                    panic!("the debugger names no method: {member:?}");
-                };
-                assert_eq!(text, format!("Inner>>{named}"));
-                assert_eq!(named.as_str(), declared.as_str().min(added.as_str()));
-            });
+                        .push_activation(
+                            ActivationHeader {
+                                receiver: Value::nil(),
+                                current_class: Some(class),
+                                kind: ActivationKind::Method(sent),
+                                method: Some(method),
+                                feedback_base: FeedbackBase::NOT_ASSIGNED,
+                                code: Rc::clone(&code),
+                                then: Continuation::Deliver,
+                                counted: true,
+                            },
+                            Arguments::NONE,
+                            temporary_count.into(),
+                        )
+                        .expect("the stack holds the frame");
+                    let frame = mutator.heap.reify(activation);
+                    let lines = mutator.heap.describe_activations();
+                    assert_eq!(lines[0], format!("{first} at 0"), "sent {sent}");
+                    let running = StackFrame::Running(activation);
+                    assert_eq!(names(mutator, frame, &running), [first; 3], "sent {sent}");
+
+                    mutator.heap.suspend_activations(StackPosition::OUTERMOST);
+                    let suspended =
+                        StackFrame::of_scope(&mutator.heap, ScopeCursor::in_object(frame));
+                    assert_eq!(names(mutator, frame, &suspended), [first; 3], "sent {sent}");
+                    let resumed = mutator
+                        .heap
+                        .resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+                    mutator.heap.pop_activation(resumed);
+
+                    let member = MemberIndexes::default().member_holding(&mixin, &code);
+                    let Some(Member::Method(named)) = member else {
+                        panic!("the debugger names no method: {member:?}");
+                    };
+                    assert_eq!(named.as_str(), first);
+                });
+            }
         }
+    }
+
+    /// The selectors the activation's text, the debugger's name and its kind of
+    /// `frame`, which `stack_frame` names, give it.
+    fn names<'gc>(
+        mutator: &mut Mutator<'gc>,
+        frame: FrameReference<'gc>,
+        stack_frame: &StackFrame,
+    ) -> [String; 3] {
+        let text = method_name(mutator, frame).expect("it runs a method");
+        let named = stack::stack_trace(
+            mutator,
+            std::slice::from_ref(stack_frame),
+            0..0,
+            false,
+            &mut StopValues::starting_at(0, Vec::new()),
+        );
+        let crate::debugger::FrameKind::Method { selector } = named[0].kind.clone() else {
+            panic!("a method's frame is a {:?}", named[0].kind);
+        };
+        let selector_in = |name: &str| {
+            name.rsplit_once(">>")
+                .expect("a method's name")
+                .1
+                .to_owned()
+        };
+        [selector_in(&text), selector_in(&named[0].name), selector]
     }
 
     /// A handler for an exception class catches an instance of the class
