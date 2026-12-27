@@ -549,7 +549,10 @@ fn every_kind_of_stored_word_survives_moves_and_collections() {
             "the last box's float is a Float"
         );
     });
-    assert!(interpreter.moves() > 0, "the stress modes never moved");
+    assert!(
+        interpreter.stress_count(StressMode::MoveObjects) > 0,
+        "the stress mode MOVE_OBJECTS never moved"
+    );
     assert!(
         interpreter.stress_count(StressMode::CollectHeap) > 0,
         "the stress mode COLLECT_HEAP never collected"

@@ -20368,11 +20368,12 @@ mod memory_view {
         /// An object held by a slot of each of two holders and read by a
         /// block has, first, the variables of the running frames that
         /// hold it, innermost first, then the holders, and, under the
-        /// lowering that copies it into the block, the closure; the frame
-        /// object the block captured is `run`'s variables, not an object.
+        /// lowering that copies it into the block, the closure, in the space's
+        /// order, which a move, a scavenge or a collection may change; the
+        /// frame object the block captured is `run`'s variables, not an object.
         /// The answer pages over the whole list.
         fn the_referrers_of_an_object_are_found(lowering) {
-            let (found, paged, holder, closures) = looking(lowering, |remote| {
+            let (found, paged, mut holders, closures) = looking(lowering, |remote| {
                 let item = item(remote);
                 let answer = referrers(remote, item.id, 0, 100);
                 let found = summary(&answer);
@@ -20382,21 +20383,36 @@ mod memory_view {
                     .map(|object| object.withheld)
                     .collect();
                 let paged = summary(&referrers(remote, item.id, 1, 2));
-                let holders = instances(remote, memory_class(&["Holder"]), 0, 10);
-                let holder = summary(&referrers(remote, shown(&holders[0]).id, 0, 100));
-                (found, paged, holder, closures)
+                let holders: Vec<Vec<String>> =
+                    instances(remote, memory_class(&["Holder"]), 0, 10)
+                        .iter()
+                        .map(|holder| summary(&referrers(remote, shown(holder).id, 0, 100)))
+                        .collect();
+                (found, paged, holders, closures)
             });
-            let mut expected = vec!["frame 0 anItem", "frame 1 item", "#3 Holder", "#4 Holder"];
+            let mut expected = vec!["Holder", "Holder"];
             if lowering == Lowering::Optimized {
-                expected.push("#5 Closure");
+                expected.insert(0, "Closure");
                 // A program's closure, which the program holds.
                 assert_eq!(closures, [false]);
             } else {
                 assert!(closures.is_empty());
             }
-            assert_eq!(found, expected);
-            assert_eq!(paged, ["frame 1 item", "#3 Holder"]);
-            assert_eq!(holder, ["frame 1 left"]);
+            assert_eq!(found[..2], ["frame 0 anItem", "frame 1 item"]);
+            let mut classes: Vec<&str> = found[2..]
+                .iter()
+                .zip(3..)
+                .map(|(object, place)| {
+                    object
+                        .strip_prefix(&format!("#{place} "))
+                        .unwrap_or_else(|| panic!("{object} is not in its place"))
+                })
+                .collect();
+            classes.sort_unstable();
+            assert_eq!(classes, expected);
+            assert_eq!(paged, found[1..3]);
+            holders.sort_unstable();
+            assert_eq!(holders, [["frame 1 left"], ["frame 1 right"]]);
         }
     }
 

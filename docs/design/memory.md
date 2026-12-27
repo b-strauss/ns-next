@@ -1364,8 +1364,11 @@ closely on a collection or a scavenge finds little in eden.
 
 The shared schedule is paced as a move is (`Pacing::HEAP_WALK`), since each of
 the three walks the heap once. With all three on, one firing in four is a full
-collection, which then comes above the floor about as often as `COLLECT_HEAP`'s
-own budget of 1,000 has it alone.
+collection. Above the floor a firing comes once per traced size over 250
+safepoints, so a full collection comes once per 16 times the traced size over
+1,000, a sixteenth as often as `COLLECT_HEAP` alone runs one: at a traced size
+of 10,000, every 160 safepoints against every 10. Thin pacing makes every wait
+16 times as long again on average, once the schedule has fired 2,000 times.
 
 ### Thin pacing and a seed
 
@@ -1384,12 +1387,13 @@ a loop.
 `NS_NEXT_STRESS_SEED`, a whole number of 64 bits, is what every draw is then
 made from. It also draws each wait above the floor evenly between half and one
 and a half times the pacing's, so that another seed meets other safepoints at
-the same density, and starts `FORCE_DEOPTS`'s countdowns. The same seed repeats
-every firing and every action. Without one the shared schedule and thin pacing
-draw from a constant, `FORCE_DEOPTS` from its own, and a dense wait is not drawn
-at all: a mode set alone acts where its pacing says. Each schedule has a
-sequence of its own of the seed (`DrawnFor`), or two modes on together would
-wait alike, and each starts it afresh at the boot's end. A sequence is a
+the same density -- under thin pacing the two draws multiply, and a wait is up
+to 46.5 times the pacing's -- and starts `FORCE_DEOPTS`'s countdowns. The same
+seed repeats every firing and every action. Without one the shared schedule and
+thin pacing draw from a constant, `FORCE_DEOPTS` from its own, and a dense wait
+is not drawn at all: a mode set alone acts where its pacing says. Each schedule
+has a sequence of its own of the seed (`DrawnFor`), or two modes on together
+would wait alike, and each starts it afresh at the boot's end. A sequence is a
 xorshift's, and a schedule draws when it fires, so that a safepoint's decision
 is constant work.
 

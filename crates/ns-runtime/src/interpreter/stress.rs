@@ -184,8 +184,9 @@ impl Interpreter {
 
     /// How many safepoints `MOVE_OBJECTS` has been asked at since it was turned
     /// on or the boot ended, whether or not each moved; 0 while it is off. For
-    /// tests: with `moves`, it pins that a heap within the budget moves at
-    /// every safepoint.
+    /// tests: with `moves`, and where neither `COLLECT_HEAP` nor
+    /// `COLLECT_NURSERY` shares the schedule, it pins that a heap within the
+    /// floor moves at every safepoint.
     pub fn stress_safepoints(&self) -> usize {
         self.world
             .stress()

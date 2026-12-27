@@ -4211,9 +4211,11 @@ A paced stress mode acts at the safepoints its schedule picks. MOVE_OBJECTS,
 COLLECT_HEAP and COLLECT_NURSERY share one schedule where two or three
 of them are on, and at each of its firings one of them acts, drawn, so
 that no collection empties the nursery at the safepoint a scavenge is
-there to check. The waits between a schedule's firings are its pacing's,
-or, under thin pacing and past the first 2,000, drawn up to 31 times as
-long; every draw repeats with the seed it is made from.
+there to check. The waits between a schedule's firings are its
+pacing's. With a seed, each wait above the pacing's floor is drawn
+between half and one and a half times as long; under thin pacing, each
+past the first 2,000 firings is drawn 1 to 31 times as long; under both,
+the two multiply. Every draw repeats with the seed it is made from.
 
 ```spec-table vm-detectors
 | Detector | Kind | What it checks | Rules |

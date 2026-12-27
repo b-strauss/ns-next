@@ -294,6 +294,39 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
     assert_eq!(switched, if crate::jit::available() { 16 } else { 10 });
 }
 
+/// Set in the process that widens every instruction.
+const WIDENING: &str = "NS_NEXT_TEST_WIDENS_INSTRUCTIONS";
+
+/// `WIDEN_INSTRUCTIONS` counts what the process widened for a program loaded
+/// after the boot, and nothing where it is off.
+#[test]
+fn the_instructions_widened_are_counted() {
+    if let Some(widened) = std::env::var_os(WIDENING) {
+        let counts = observe_rounds(PROGRAM, "10000", |interpreter| {
+            interpreter.stress_count(StressMode::WidenInstructions)
+        });
+        assert_eq!(counts[0] > 0, widened == "1", "{counts:?}");
+        return;
+    }
+    for value in ["1", "0"] {
+        let output = child_of(
+            "the_instructions_widened_are_counted",
+            &[
+                (WIDENING, value),
+                (StressMode::WidenInstructions.variable(), value),
+            ],
+        )
+        .output()
+        .expect("a child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// The two modes read where no interpreter is at hand, or once for all of
 /// them, are refused, as a host's mistake.
 #[test]
@@ -419,16 +452,30 @@ const SHARING: &str = "NS_NEXT_TEST_SHARES_A_SCHEDULE";
 /// With all three heap modes on, each acts, one of them at a firing, and most
 /// of `COLLECT_NURSERY`'s scavenges find objects in eden, which a collection at
 /// the same safepoint would have emptied: where compiled frames stand through
-/// the safepoint and in the interpreter alike. The scavenges are counted from
+/// a safepoint, as they do in the run with a JIT, and in the interpreter alike. The scavenges are counted from
 /// the second round on, when the heap is past the schedule's floor: within it
 /// every push is a firing, between two of which the program allocates nothing.
 #[test]
 fn heap_modes_together_draw_one_action_a_firing() {
     if std::env::var_os(SHARING).is_some() {
-        let rounds = observe_rounds(ALLOCATING_PROGRAM, "12000", |interpreter| {
-            HeapTurns::had_by(interpreter)
+        let runs = observe_rounds(ALLOCATING_PROGRAM, "12000", |interpreter| {
+            // Each firing of the shared schedule is one mode's turn.
+            let firings = interpreter.world.stress().heap.together.fired;
+            let turns = HeapTurns::had_by(interpreter);
+            (turns, firings, interpreter.jit_statistics().stands)
         });
-        println!("{rounds:?}");
+        println!("{runs:?}");
+        let stood = runs[ROUNDS - 1].2 > 0;
+        let interpreted = std::env::var_os("NS_NEXT_NO_JIT").is_some() || !crate::jit::available();
+        assert_eq!(stood, !interpreted, "compiled frames stood");
+        for (turns, firings, _) in &runs {
+            assert_eq!(
+                turns.moves + turns.collections + turns.scavenges,
+                *firings,
+                "one mode's turn a firing: {turns:?}"
+            );
+        }
+        let rounds = runs.iter().map(|(turns, ..)| *turns).collect::<Vec<_>>();
         for turns in &rounds {
             let HeapTurns {
                 safepoints,
