@@ -5822,6 +5822,140 @@ fn a_recompile_put_off_keeps_the_switch_back() {
     assert_eq!(after.optimized_switches - before.optimized_switches, 1);
 }
 
+/// `looping`, `keeping`, which makes a block every turn, and `calling`, whose
+/// copy inlines `turning`, loop and, once a run, send a message the class's
+/// `doesNotUnderstand:` answers, which has optimized code leave the frame to
+/// the interpreter at the 10th turn.
+#[cfg(debug_assertions)]
+const LOOPS_LEFT_ONCE: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new () (
+      doesNotUnderstand: message = (
+        ^100
+      )
+      turning = (
+        |
+          index ::= 0.
+        |
+        [index < 40] whileTrue: [
+          index = 10 ifTrue: [ self missing. ].
+          index:: index + 1.
+        ].
+        ^index
+      )
+      public looping = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 40] whileTrue: [
+          sum:: sum + (index = 10 ifTrue: [self missing] ifFalse: [1]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public keeping = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          kept
+        |
+        [index < 40] whileTrue: [
+          kept:: [sum].
+          sum:: sum + (index = 10 ifTrue: [self missing] ifFalse: [1]).
+          index:: index + 1.
+        ].
+        ^kept value
+      )
+      public calling = (
+        |
+          sum ::= 0.
+          round ::= 0.
+        |
+        [round < 3] whileTrue: [
+          sum:: sum + self turning.
+          round:: round + 1.
+        ].
+        ^sum
+      )
+      public first = (
+        ^1
+      )
+    ) : ()
+"};
+
+/// A full collection frees the code id of a body nothing runs, and the body
+/// takes another at its next push. Its copy stays, and takes a frame that
+/// left it back at the next backward jump all the same: the body's own, a
+/// reified one, and one of a body the copy inlined; though another body has
+/// the old id by then, which the copy names nothing by.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+// spec: vm.machine.zone-keeps-no-body-alive
+#[test]
+fn a_copy_takes_its_frames_back_after_its_body_s_code_id_changed() {
+    for (selector, sum, switches) in [
+        ("looping", 139, [1, 0, 0]),
+        ("keeping", 139, [1, 0, 1]),
+        ("calling", 120, [3, 3, 0]),
+    ] {
+        let (mut interpreter, class, instance) = subject_of(LOOPS_LEFT_ONCE, true);
+        // Every send has run before a copy is made, so that `calling`'s
+        // inlines the loop.
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        for run in 0..8 {
+            interpreter.set_stress(StressMode::OptimizeEarly, run >= 2);
+            let answer = send_for_integer(&mut interpreter, &instance, selector);
+            assert_eq!(answer, sum, "{selector}");
+        }
+        let [code, other] = [selector, "first"].map(|name| {
+            interpreter.enter(|mutator| {
+                let name = Symbol::intern(name);
+                crate::interpreter::method_code(mutator, &class, MethodSide::Instance, name)
+                    .expect("the method")
+            })
+        });
+        let (old, inlined) = interpreter.enter(|mutator| {
+            let old = mutator.heap.minted_code_id(&code);
+            let inlined = mutator.jit.inlined_bodies(&code);
+            (old.expect("the body ran"), inlined)
+        });
+        interpreter.collect_now();
+        if !a_stress_mode_is_on() {
+            interpreter.enter(|mutator| {
+                assert!(mutator.heap.code(old).is_none(), "{selector}: freed");
+                while mutator.heap.code(old).is_none() {
+                    let body = std::rc::Rc::new((*other).clone());
+                    mutator.heap.code_id(&body);
+                }
+            });
+        }
+        let before = interpreter.jit_statistics();
+        let answer = send_for_integer(&mut interpreter, &instance, selector);
+        assert_eq!(answer, sum, "{selector}");
+        let after = interpreter.jit_statistics();
+        if a_stress_mode_is_on() {
+            continue;
+        }
+        assert_eq!(inlined > 0, switches[1] > 0, "{selector}: inlines the loop");
+        let new = interpreter.enter(|mutator| mutator.heap.minted_code_id(&code));
+        assert_ne!(new, Some(old), "{selector}: the body has another id");
+        assert_eq!(
+            after.optimized_bodies, before.optimized_bodies,
+            "{selector}: the copy of before the collection"
+        );
+        assert_eq!(
+            after.optimized_switch_refusals, before.optimized_switch_refusals,
+            "{selector}: refused"
+        );
+        let made = [
+            after.optimized_switches - before.optimized_switches,
+            after.optimized_switches_folding - before.optimized_switches_folding,
+            after.optimized_switches_reified - before.optimized_switches_reified,
+        ];
+        assert_eq!(made, switches, "{selector}: all, folding, reified");
+    }
+}
+
 /// What becomes of a budget row armed for a switch, and left at 0 by a
 /// frame that entered its copy without spending it, once an exit that is no
 /// collection's throws a frame out of a copy that runs its body.

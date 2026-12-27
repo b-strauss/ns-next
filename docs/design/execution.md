@@ -15473,7 +15473,8 @@ only in four ways, and each is derived where the compile has it:
    a constant the entry restores or is read by nothing past the poll,
    as the poll's re-entry already requires.
 2. **A binding**: which registers hold one value, the sameness above.
-3. **The scope chain**: each scope's body, instruction, register
+3. **The scope chain**: each scope's body -- an inlined one by its code id, the
+   copy's own by the copy having been found through it --, instruction, register
    position and feedback base, and its receiver's application, entered
    application and current class (`ScopeFact`, from the plan's scopes
    and their snapshots), checked against the activations from the
@@ -15702,14 +15703,18 @@ collection that reclaims one (`forget_freed_copies`, since the id minted again
 would be taken for the dead one's) -- which it never does while the copy's key
 lives without the copy (`jit::copied_applications`; "Speculation",
 "Invalidation"). A slide of the feedback sites frees none: it rewrites
-the copy ("The code of a moved range is rewritten"). The code ids never change under a
-live copy: a full collection names every code id a live copy inlined
+the copy ("The code of a moved range is rewritten"). The inlined bodies' code
+ids never change under a live copy: a full collection names every one
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
-its id. The zone drops a copy's metadata, dependencies and poll entries when it
-is reclaimed (`JitState::reclaim`), or its scopes would keep every version an
-edit replaced -- and their families' sites -- alive. Each change finds the
-copies that relied on it (`Dependents`) and frees them
-(`invalidate_dependent_copies`).
+its id. The copy's own body has no such hold: its row in the code table, kept
+for the copy, would keep the body alive, and with it the copy, until a
+compaction of the zone freed that. Its id is freed where nothing runs the body,
+whose next push mints another, so whatever the copy keeps names its own body by
+no id (`metadata::ScopeFact`; `r[vm.machine.zone-keeps-no-body-alive]`). The
+zone drops a copy's metadata, dependencies and poll entries when it is reclaimed
+(`JitState::reclaim`), or its scopes would keep every version an edit replaced
+-- and their families' sites -- alive. Each change finds the copies that relied
+on it (`Dependents`) and frees them (`invalidate_dependent_copies`).
 
 ### Verification
 

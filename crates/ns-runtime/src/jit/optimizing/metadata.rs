@@ -1845,7 +1845,11 @@ pub(crate) struct EntryFacts {
 }
 
 /// One scope of a poll's chain as the activation running it must be: its
-/// body, by the code id the interpreter's activation of it names; the
+/// body, an inlined one by the code id the interpreter's activation of it
+/// names, which every full collection keeps for the copy
+/// (`jit::inlined_code_ids`), and the copy's own by none, since a full
+/// collection frees that id where nothing runs the body and the body's next
+/// push mints another (`r[vm.machine.zone-keeps-no-body-alive]`); the
 /// instruction it stands at -- the loop's head for the innermost, the send
 /// it is inlined at for every other; where its register 0 lies in the
 /// physical frame; the receiver's and the entered application, where the
@@ -1858,7 +1862,9 @@ pub(crate) struct EntryFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeFact {
     pub(crate) scope: ScopeId,
-    pub(crate) code_id: CodeId,
+    /// `None` for the copy's own body, the last scope of every chain and no
+    /// other's.
+    pub(crate) inlined: Option<CodeId>,
     pub(crate) program_counter: u32,
     pub(crate) offset: u16,
     pub(crate) receiver: Option<ApplicationIndex>,
@@ -1869,6 +1875,16 @@ pub(crate) struct ScopeFact {
     /// do its descriptions list what a block reading them by reference
     /// still reads.
     pub(crate) decides_retention: bool,
+}
+
+impl ScopeFact {
+    /// Whether the scope's body is the one `code_id` names now, asked of the
+    /// activation at the scope's place in a chain as long as the poll's: its
+    /// last is a frame whose own copy this is, found by its body
+    /// (`jit::copy_of_activation`), so that nothing is left to compare.
+    pub(crate) fn runs(&self, code_id: CodeId) -> bool {
+        self.inlined.is_none_or(|inlined| inlined == code_id)
+    }
 }
 
 /// A register of an activation of a poll's chain: which, by its index in
@@ -1975,7 +1991,7 @@ pub(crate) fn entry_facts(
             let (receiver, entered) = known(stopped.scope);
             ScopeFact {
                 scope: stopped.scope,
-                code_id: stopped.code_id,
+                inlined: (stopped.scope != ScopeId::ROOT).then_some(stopped.code_id),
                 program_counter: stopped.program_counter,
                 offset: stopped.offset,
                 receiver,

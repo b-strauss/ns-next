@@ -3939,10 +3939,13 @@ pub(crate) struct CopyDependencies {
     pub(crate) applications: Vec<DispatchId>,
     /// Every inlined body's code id, a method's or a block's, by which the
     /// copy's interrupt points name its scopes
-    /// (`optimizing::metadata::ScopeAtPoint`), and every eliminated
+    /// (`optimizing::metadata::ScopeAtPoint`) and its polls' facts theirs
+    /// (`optimizing::metadata::ScopeFact`), and every eliminated
     /// block's, whose closure an exit makes: a full collection names it
     /// while the copy lives, so that it is never freed and minted again
-    /// for another body under it (`inlined_code_ids`).
+    /// for another body under it (`inlined_code_ids`). Never the copy's own
+    /// for being its own, which may change under it: nothing the copy keeps
+    /// names it (`r[vm.machine.zone-keeps-no-body-alive]`).
     pub(crate) code_ids: Vec<CodeId>,
 }
 
@@ -5924,6 +5927,16 @@ fn install_body(
     let described = metadata
         .as_ref()
         .is_some_and(|metadata| !metadata.by_address.is_empty());
+    // An id a poll's facts name and no collection keeps for the copy would
+    // be freed under it, and the poll refuse every frame from then on.
+    debug_assert!(
+        optimized.as_ref().is_none_or(|optimized| {
+            let kept = &optimized.dependencies.code_ids;
+            let mut scopes = optimized.polls.iter().flat_map(|poll| &poll.facts.scopes);
+            scopes.all(|scope| scope.inlined.is_none_or(|inlined| kept.contains(&inlined)))
+        }),
+        "internal: a copy keeps the inlined bodies its polls name"
+    );
     let Some(zone) = state.zone.as_mut() else {
         panic!("internal: the JIT is on without a zone");
     };
@@ -6989,7 +7002,7 @@ fn may_take(
                 .facts
                 .scopes
                 .first()
-                .is_some_and(|scope| scope.code_id == code_id && scope.program_counter == target)
+                .is_some_and(|scope| scope.runs(code_id) && scope.program_counter == target)
             && switch_refusal(mutator, body, poll, chain)
                 .is_none_or(|reason| !refusal_lasts(reason))
     })
@@ -9118,7 +9131,8 @@ fn copy_of_activation<'state>(
     Some((index, body))
 }
 
-/// The loop heads of the body `code_id` names at which `body`, a copy, has
+/// The loop heads of the body `code_id` names, that of the innermost of
+/// `length` scopes of a frame of `body`'s, a copy, at which the copy has
 /// a poll that stands for a chain of `length` frames and takes frames at
 /// all, holding no eliminated block.
 #[cfg(ns_jit)]
@@ -9129,7 +9143,7 @@ fn standing_polls(
 ) -> impl Iterator<Item = u32> {
     body.polls.iter().filter_map(move |poll| {
         let scope = poll.facts.scopes.first()?;
-        (!poll.facts.refused && poll.facts.scopes.len() == length && scope.code_id == code_id)
+        (!poll.facts.refused && poll.facts.scopes.len() == length && scope.runs(code_id))
             .then_some(scope.program_counter)
     })
 }
@@ -9274,12 +9288,13 @@ fn switch_into_optimized(
             // entry, which a poll describes at the sender's send
             // (`metadata::point_of`; `docs/design/execution.md`, "On-stack
             // replacement into optimized code").
-            let mut standing = body.polls.iter().filter(|poll| {
-                poll.facts.scopes.len() == chain.len()
-                    && poll.facts.scopes.first().is_some_and(|scope| {
-                        scope.code_id == code_id && scope.program_counter == target
-                    })
-            });
+            let mut standing =
+                body.polls.iter().filter(|poll| {
+                    poll.facts.scopes.len() == chain.len()
+                        && poll.facts.scopes.first().is_some_and(|scope| {
+                            scope.runs(code_id) && scope.program_counter == target
+                        })
+                });
             let mut first_refusal = None;
             let entry =
                 standing.find_map(|poll| match switch_refusal(mutator, body, poll, &chain) {
@@ -9411,7 +9426,7 @@ fn switch_refusal<'gc>(
             };
             inlined.feedback_base.get()
         };
-        let at_scope = heap.activation_code_id(*activation) == scope.code_id
+        let at_scope = scope.runs(heap.activation_code_id(*activation))
             && (index == 0
                 || heap.activation_program_counter(*activation) == scope.program_counter as usize)
             && Heap::register_base_position(heap.activation_register_base(*activation))

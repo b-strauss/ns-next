@@ -2870,17 +2870,17 @@ Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit)
 
 r[vm.machine.switch-into-optimized-code]
-A frame that did not leave an optimized copy at a poll -- interpreted at
-the backward jump to a loop's head, its own or that of a body the copy
-of a caller within ten frames inlined -- enters the copy at the poll of
-that head only if every fact the code past the poll assumes holds of it,
-read off the graph and allocation the code was emitted from rather than
-listed by hand: each activation between is the scope the poll stops in --
-its body, instruction, register position, feedback base and delivering
-continuation -- none of the activations inlined is reified, none, the copy's
-own frame among them, is marked to retain its registers where the scope's code
-makes no block that names them, the copy's own frame is reified and marked only
-where the copy makes its frame's object and no register a block of the body
+A frame that did not leave an optimized copy at a poll -- interpreted at the
+backward jump to a loop's head, its own or that of a body the copy of a caller
+within ten frames inlined -- enters the copy at the poll of that head only if
+every fact the code past the poll assumes holds of it, read off the graph and
+allocation the code was emitted from rather than listed by hand: each activation
+between is the scope the poll stops in -- its body, the copy's own being the one
+the copy was found through, instruction, register position, feedback base and
+delivering continuation -- none of the activations inlined is reified, none, the
+copy's own frame among them, is marked to retain its registers where the scope's
+code makes no block that names them, the copy's own frame is reified and marked
+only where the copy makes its frame's object and no register a block of the body
 names holds a block the compile eliminated or a value one copies, so that a
 block made elsewhere writes none of what the copy holds in no word, each scope's
 receiver, entered application and current class are those the copy was compiled
@@ -3488,11 +3488,13 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.machine.zone-keeps-no-body-alive]
 The code zone holds its bodies weakly -- but for one unlinked and not yet
-reclaimed, in which a frame may stand -- and records no code id of a
-body's own, asking the heap for a body's id afresh, since a full collection may
-free an id and mint it again for another body; a body with a compiled frame is
-one that runs, and a cache entry holds its method and so its code, so no cell
-names a dead body.
+reclaimed, in which a frame may stand -- and records no code id of a body's own,
+asking the heap for a body's id afresh, since a full collection may free an id
+and mint it again for another body; an optimized copy's facts at a loop's head
+name the bodies it inlined by their ids, which stay theirs, and its own by none,
+so that a copy still takes a frame of its body that has another id since; a body
+with a compiled frame is one that runs, and a cache entry holds its method and
+so its code, so no cell names a dead body.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
@@ -4268,6 +4270,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | machine entry row check | debug | A machine entry row whose bit is set must be current when recorded, and every row is checked after a compaction. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.machine-entry-rows` |
 | dispatching row check | debug | Every dispatching row is checked against the copies of its body after every compaction and slide. | `vm.machine.dispatching-rows` |
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
+| poll body check | debug | The install of an optimized copy checks that every body its polls' facts name by a code id is among those the copy keeps the ids of. | `vm.machine.code-ids-kept-with-code`, `vm.machine.zone-keeps-no-body-alive` |
 | unlinked body check | debug | Every entry into machine code, collection and compaction checks that the frames were asked about every body unlinked before it, and every collection, compaction and slide that a frame stands in each body it leaves unlinked. | `vm.machine.code-ids-kept-with-code` |
 | feedback place check | debug | After every slide, every body's code is searched, where the assembler placed an operation, for the instructions that name a feedback site, which must be exactly the places the body lists, and each is compared with the base and the site number it stands for. | `vm.machine.moved-base-rewrites-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
