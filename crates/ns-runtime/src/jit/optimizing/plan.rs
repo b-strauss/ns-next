@@ -457,7 +457,8 @@ pub(crate) struct InliningPlan {
     pub(crate) scopes: Vec<ScopePlan>,
     /// The plan of every send that ran, keyed by its scope and its
     /// program counter. A send that never ran has none and is compiled as
-    /// without inlining, a guard that traps where the copy speculates.
+    /// without inlining, a guard that traps where the copy speculates; and
+    /// neither has one on a way that only such a trap leads to.
     pub(crate) sites: HashMap<(ScopeId, u32), SitePlan>,
     /// Every `MakeClosure` of every scope, by its scope and program
     /// counter: eliminated, or created.
@@ -1339,7 +1340,11 @@ impl<'tree> Planner<'tree> {
     }
 
     /// Decides what it can of each send of `scope` that ran -- an arm
-    /// always inlined, a callee never inlined -- and queues the rest.
+    /// always inlined, a callee never inlined -- and queues the rest. A
+    /// send that ran may lie past one the feedback says never did, which
+    /// ran unrecorded (`SiteFacts`): the graph builds no way there, so a
+    /// callee taken there would spend the compile's room on nothing, and a
+    /// block's body be inlined whose `MakeClosure` the graph never makes.
     fn gather(&mut self, scope: ScopeId) {
         let tree = self.tree;
         let snapshot = self.scopes[scope.index()].snapshot;
@@ -1350,7 +1355,7 @@ impl<'tree> Planner<'tree> {
             let Some(facts) = snapshot.sites.get(index).copied().flatten() else {
                 continue;
             };
-            if !facts.executed {
+            if !facts.executed || self.scopes[scope.index()].ways[index] != CompiledWay::Runs {
                 continue;
             }
             let program_counter = program_counter_u32(index);
@@ -3854,6 +3859,57 @@ mod tests {
         // into `keep:`.
         let plain = plan(&tree, Speculation::None);
         assert_eq!(plain.blocks[&(ScopeId::ROOT, held)], BlockPlan::Created);
+    }
+
+    /// `super zork` runs `Base`'s slot handler, which no cache records, so
+    /// its site reads as never run, while the `value:` past it, on the same
+    /// way, is recorded.
+    const PAST_A_SEND_NO_CACHE_RECORDS: &str = indoc! {"
+        class PastASendNoCacheRecords = () (
+          class Base = (
+            | doesNotUnderstand ::= nil. |
+          ) ()
+          public class Counter = Base () (
+            public go: count = (
+              count > 2 ifTrue: [
+                super zork.
+                ^[:each | each + 1] value: count
+              ].
+              ^count
+            )
+          )
+          public run = (
+            ^Counter new go: 3
+          )
+        )
+    "};
+
+    /// A send past a trap is on no way the graph builds, though its cache
+    /// is filled: the plan inlines nothing there, and the graph is laid out
+    /// without a block whose `MakeClosure` it never makes.
+    // spec: vm.machine.eliminated-block-made-once
+    #[test]
+    fn nothing_is_inlined_past_a_send_that_traps() {
+        let (mut interpreter, class) = run(PAST_A_SEND_NO_CACHE_RECORDS);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let counter = expect_ok(
+            interpreter.send(&instance, Symbol::intern("Counter"), &[]),
+            "Counter",
+        );
+        let tree = tree_of(&mut interpreter, &counter, "go:", &Limits::STANDARD);
+        let zork = send_of(&tree.root, "zork");
+        let valued = send_of(&tree.root, "value:");
+        let site = |program_counter: u32| {
+            tree.root.sites[program_counter as usize].expect("a send's site")
+        };
+        assert!(!site(zork).executed && !site(zork).trapped);
+        assert!(site(valued).executed);
+        let speculating = plan(&tree, Speculation::Traps);
+        assert_eq!(speculating.scopes.len(), 1, "{speculating:#?}");
+        crate::jit::optimizing::build::build_inlined(&tree, &speculating, Speculation::Traps);
+        // Without the trap the way is built and the block inlined.
+        let plain = plan(&tree, Speculation::None);
+        inlined_at(&plain, ScopeId::ROOT, valued);
     }
 
     const COPIED_INTO: &str = indoc! {"

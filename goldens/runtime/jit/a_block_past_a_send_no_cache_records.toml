@@ -1,0 +1,2 @@
+rules = ["runtime.send", "vm.machine.eliminated-block-made-once"]
+stdout = '''20000'''

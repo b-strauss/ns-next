@@ -14845,7 +14845,10 @@ ends in a trap, and a use there lets nothing escape -- the trap's exit makes
 the block -- as C2 reallocates an object that escapes only through an
 uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or
 `to:by:do:` is eliminated, their ways for a receiver that is not what they
-expect being traps.
+expect being traps. Nor does the plan inline anything on a way the graph
+does not build (`plan::Planner::gather`), though a send there may have run:
+one no cache records, a `super` send a slot handler answers, reads as never
+run, and the sends after it as run.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's

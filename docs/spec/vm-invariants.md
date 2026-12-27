@@ -2700,7 +2700,8 @@ live, neither copies it nor names a register that holds it. A send through
 which the block may be eliminated, one whose every way inlines its callee, is
 a send the graph lays out inline: a site the graph sends -- a lexical send
 past depth 0, whose receiver it does not test, among them -- has no inlined
-scope in the plan.
+scope in the plan, and neither has a send on a way the graph does not build,
+past a send that traps, whatever its cache recorded.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
