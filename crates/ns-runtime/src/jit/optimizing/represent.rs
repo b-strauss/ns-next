@@ -5551,6 +5551,7 @@ mod tests {
     /// that it may is refused, as is one that says so of the block but not
     /// that it names registers by reference; one that says so and makes none
     /// is taken, since a fold may have cut the block off.
+    #[cfg(ns_jit)]
     // spec: vm.machine.reify-only-in-twin
     #[test]
     fn the_replay_refuses_a_block_the_graph_does_not_say_it_makes() {
