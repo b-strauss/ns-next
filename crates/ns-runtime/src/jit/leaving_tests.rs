@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use indoc::indoc;
 
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
+use super::optimizing::graph::ScopeId;
 use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Subject, a_stress_mode_is_on, expect_ok};
 use super::{BodyState, Tier};
@@ -1680,6 +1681,103 @@ crate::for_each_lowering! {
             for selector in ["returns:", "boolean:", "odd:", "keeper:"] {
                 copy_of(&mut subject, selector);
             }
+        }
+    }
+}
+
+thread_local! {
+    /// The scopes of each `Node::FloatForBlocks` this thread emitted.
+    static FLOATS_FOR_BLOCKS: std::cell::RefCell<Vec<ScopeId>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records that a compile emitted a `Node::FloatForBlocks` for the blocks of
+/// the scopes `noted`.
+pub(crate) fn record_float_for_blocks(noted: &[ScopeId]) {
+    FLOATS_FOR_BLOCKS.with_borrow_mut(|recorded| recorded.extend(noted));
+}
+
+/// `help:k:a:b:`, whose two block arguments raise the limit under which it is
+/// inlined into the block that sends it, holds a `Float` as the methods of
+/// `for_blocks_alone` do: its condition is an `Odd` for the kind 1, whose
+/// blocks the compile eliminates, and a Boolean otherwise. Each round answers
+/// the sum of the three kinds.
+fn for_blocks_alone_inlined() -> String {
+    indoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            tiny = 1.0e-130.
+            odds = {false. Odd new. true}.
+          |
+        ) (
+          class Odd = Object new () (
+            public ifTrue: first ifFalse: second = (
+              ^first value
+            )
+          )
+
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+
+          disturb: value = (
+            | index ::= 0. last |
+            last:: (Array new: 400000) size.
+            [index < 20] whileTrue: [
+              last:: {index. index. index. index}.
+              index:: index + 1.
+            ].
+            self weigh: index.
+            self weigh: last size.
+            ^value
+          )
+
+          help: x k: k a: one b: two = (
+            | f ::= 1.5. |
+            (odds at: k + 1) ifTrue: [f] ifFalse: [f:: 1.5. f].
+            f:: x * tiny.
+            k = 2 ifTrue: [f:: nil] ifFalse: [self disturb: k].
+            ^k
+          )
+
+          public run: count = (
+            | sum ::= 0. y ::= 2.5. |
+            0 to: 2 do: [:k |
+              sum:: sum + (self help: y k: k a: [k] b: [y]).
+            ].
+            ^sum
+          )
+        ) : ()
+    "}
+    .to_owned()
+}
+
+crate::for_each_lowering! {
+    /// An inlined scope notes the blocks it made in a flags word of its own,
+    /// at its own offset, cleared where the scope is entered: the code tests
+    /// that one before it reads a word only such a block reads.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.float-shadow
+    fn a_word_only_a_block_reads_is_read_by_an_inlined_scopes_own_note(lowering) {
+        for moves in [false, true] {
+            FLOATS_FOR_BLOCKS.with_borrow_mut(Vec::clear);
+            let mut subject = Subject::new(&for_blocks_alone_inlined(), lowering, true);
+            subject.interpreter.set_stress_moves(moves);
+            subject.warm("run:", 1, 3);
+            let ran = subject.send("run:", 1);
+            assert_eq!(ran.answer, 3, "{moves}");
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let noted = FLOATS_FOR_BLOCKS.with_borrow(Clone::clone);
+            assert!(
+                noted.iter().any(|scope| *scope != ScopeId::ROOT),
+                "no inlined scope's note was tested: {noted:?}"
+            );
         }
     }
 }

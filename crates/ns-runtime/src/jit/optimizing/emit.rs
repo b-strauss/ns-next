@@ -1599,6 +1599,8 @@ impl Emitter<'_> {
             .for_blocks
             .get(&use_position)
             .expect("internal: every word for a block is allocated its sources and stores");
+        #[cfg(all(test, debug_assertions))]
+        crate::jit::leaving_tests::record_float_for_blocks(noted);
         let float = self.float_register_of(input, use_position);
         let certain = for_blocks.sources.iter().any(|source| source.certain);
         let eden_full = (!certain)
