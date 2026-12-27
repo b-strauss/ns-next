@@ -4178,9 +4178,11 @@ with an argument that is no `Message` fails inside the handler, on
   [execution.md](execution.md), "Suspending and resuming"), or nil at the
   bottom or once it has returned; an activation's `methodName` --
   `'Shape>>area'`, the class declaring the method it runs, named as
-  `Class>>name` and `Metaclass>>name` answer, and the selector its mixin
-  holds that code under, or nil for a returned activation or one running a
-  block, an initializer or a clause -- for `Object>>subclassResponsibility`;
+  `Class>>name` and `Metaclass>>name` answer, and the selector the version of
+  its mixin that holds that code holds it under, an install having replaced or
+  removed the method since or not (`debugger::stack::method_running`), or nil
+  for a returned activation or one running a block, an initializer or a
+  clause -- for `Object>>subclassResponsibility`;
   `nextHandler`, the next activation outward whose code carries the
   `on:do:` marker and whose handler is active, reifying none it passes,
   or nil past the bottom or for a returned activation; `handlerClass`,

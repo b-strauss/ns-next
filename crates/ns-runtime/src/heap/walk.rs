@@ -696,12 +696,15 @@ impl<'gc> Heap<'gc> {
 
     /// Every activation on the stack, innermost first, as a line naming
     /// what it runs and where it stands: a method's selector, as the debugger
-    /// names its frame (`debugger::stack::method_running`), or its kind,
-    /// and its stored program counter. What `Interpreter::stack_trace`
-    /// answers.
-    pub(crate) fn describe_activations(&self) -> Vec<String> {
-        // Looked up once a body and class, so that a deep recursion costs its
-        // frames and not each of them its class's methods.
+    /// names its frame (`debugger::stack::method_running`, by `members`), or
+    /// its kind, and its stored program counter. What
+    /// `Interpreter::stack_trace` answers.
+    pub(crate) fn describe_activations(
+        &self,
+        members: &crate::debugger::stack::MemberIndexes,
+    ) -> Vec<String> {
+        // Looked up once a body and class, so that a deep recursion through a
+        // body an install replaced does not search the versions for each frame.
         let mut selectors: HashMap<(usize, usize, Symbol), Symbol> = HashMap::new();
         let mut selector_of = |scope: ScopeCursor<'gc>, sent: Symbol| {
             let Some(class) = scope.current_class(self) else {
@@ -714,7 +717,7 @@ impl<'gc> Heap<'gc> {
                 sent,
             );
             *selectors.entry(key).or_insert_with(|| {
-                crate::debugger::stack::method_running(self, class, sent, &code)
+                crate::debugger::stack::method_running(self, members, class, sent, &code)
                     .map_or(sent, |(_, selector)| selector)
             })
         };

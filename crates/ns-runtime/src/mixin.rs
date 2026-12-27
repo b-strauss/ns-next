@@ -1165,6 +1165,14 @@ pub fn source_text(text: &str, span: Span) -> Option<&str> {
     text.get(start..end)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the thread put a mixin's methods into the source's order, for
+    /// the tests that hold a question asked of each frame to its own cost.
+    pub(crate) static METHOD_TABLES_WALKED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl Mixin {
     /// Marks a body-less declaration's own code -- its full initializer
     /// and every block created in it -- as such
@@ -1311,35 +1319,18 @@ impl Mixin {
     /// among it: whoever lists the methods or answers the first that fits
     /// asks for this order (`r[vm.compiler.boot-path-invisible]`).
     pub(crate) fn methods_in_source_order(&self) -> Vec<(Symbol, &MethodEntry)> {
+        #[cfg(test)]
+        METHOD_TABLES_WALKED.set(METHOD_TABLES_WALKED.get() + 1);
         let mut entries: Vec<(Symbol, &MethodEntry)> = self
             .methods
             .iter()
             .map(|(selector, entry)| (*selector, entry))
             .collect();
-        entries.sort_by_cached_key(|(selector, entry)| Mixin::source_order(*selector, entry));
+        entries.sort_by_cached_key(|(selector, entry)| {
+            let start = entry.compiled().map(|method| method.code.source.start);
+            (start, selector.as_str())
+        });
         entries
-    }
-
-    /// Where `methods_in_source_order` puts the entry `selector` names.
-    fn source_order(selector: Symbol, entry: &MethodEntry) -> (Option<u32>, &'static str) {
-        let start = entry.compiled().map(|method| method.code.source.start);
-        (start, selector.as_str())
-    }
-
-    /// The selector of the compiled method that runs `code`, the first of
-    /// `methods_in_source_order` where an image names one body twice; `None`
-    /// where no method does. One pass over the table, since an activation's
-    /// text asks it each time.
-    pub(crate) fn selector_running(&self, code: &Rc<CompiledCode>) -> Option<Symbol> {
-        self.methods
-            .iter()
-            .filter(|(_, entry)| {
-                entry
-                    .compiled()
-                    .is_some_and(|method| Rc::ptr_eq(&method.code, code))
-            })
-            .min_by_key(|(selector, entry)| Mixin::source_order(**selector, entry))
-            .map(|(selector, _)| *selector)
     }
 
     /// Every compiled method of the table, in no particular order

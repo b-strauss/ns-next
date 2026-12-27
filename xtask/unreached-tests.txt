@@ -3393,6 +3393,7 @@ ns-cli::debug_metadata debug_metadata::optimized::library/object/a_future_handed
 ns-cli::debug_metadata debug_metadata::optimized::library/object/a_future_is_made_only_by_computing
 ns-cli::debug_metadata debug_metadata::optimized::library/object/a_proxy_forwards_an_outside_class_send_to_its_target
 ns-cli::debug_metadata debug_metadata::optimized::library/object/a_proxy_forwards_every_message
+ns-cli::debug_metadata debug_metadata::optimized::library/object/an_abstract_method_an_edit_replaced_is_still_named
 ns-cli::debug_metadata debug_metadata::optimized::library/object/exception_and_error_are_named_bare
 ns-cli::debug_metadata debug_metadata::optimized::library/object/future_computing_defers_its_block
 ns-cli::debug_metadata debug_metadata::optimized::library/object/identity_hash
@@ -4120,6 +4121,7 @@ ns-cli::debug_metadata debug_metadata::reference::library/object/a_future_handed
 ns-cli::debug_metadata debug_metadata::reference::library/object/a_future_is_made_only_by_computing
 ns-cli::debug_metadata debug_metadata::reference::library/object/a_proxy_forwards_an_outside_class_send_to_its_target
 ns-cli::debug_metadata debug_metadata::reference::library/object/a_proxy_forwards_every_message
+ns-cli::debug_metadata debug_metadata::reference::library/object/an_abstract_method_an_edit_replaced_is_still_named
 ns-cli::debug_metadata debug_metadata::reference::library/object/exception_and_error_are_named_bare
 ns-cli::debug_metadata debug_metadata::reference::library/object/future_computing_defers_its_block
 ns-cli::debug_metadata debug_metadata::reference::library/object/identity_hash

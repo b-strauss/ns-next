@@ -1,0 +1,42 @@
+/// `self subclassResponsibility` names the method that sent it by the class
+/// and the selector the method was declared under where an edit the method
+/// installed replaced it or removed it meanwhile: the activation finishes
+/// with its old code, and that code keeps its name.
+class AnAbstractMethodAnEditReplacedIsStillNamed = Object new () (
+  class Shape = Object new () (
+    public area: builder = (
+      builder install.
+      ^self subclassResponsibility.
+    )
+
+    public outline: builder = (
+      builder install.
+      ^self subclassResponsibility.
+    )
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      shape = Shape new.
+      builder = (ClassMirror reflecting: Shape) mixin declaration asBuilder.
+    |
+    builder instanceSide methods addFromSource: 'public area: builder = (^#replaced)'.
+    transcript
+        show: (outcome: [shape area: builder]);
+        newLine;
+        show: (outcome: [shape area: builder]);
+        newLine.
+    builder instanceSide methods removeMirrorNamed: #outline:.
+    transcript
+        show: (outcome: [shape outline: builder]);
+        newLine;
+        show: (outcome: [shape outline: builder]);
+        newLine.
+  )
+)

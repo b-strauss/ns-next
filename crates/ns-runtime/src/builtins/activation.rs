@@ -13,7 +13,7 @@ use crate::interpreter::Arguments;
 use std::rc::Rc;
 
 use crate::builtins::primitive::{ActivationPrimitive, Primitive};
-use crate::bytecode::{CodeKind, UnwindMarker};
+use crate::bytecode::UnwindMarker;
 use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, FrameReference};
 use crate::interpreter::{Signal, Step, unwind};
@@ -83,7 +83,8 @@ pub(crate) fn execute<'gc>(
         }
         ActivationPrimitive::Terminate => {
             crate::jit::held::settle(mutator);
-            mutator.last_unhandled_stack = mutator.heap.describe_activations();
+            let members = &mutator.debug_metadata.members;
+            mutator.last_unhandled_stack = mutator.heap.describe_activations(members);
             // Within an evaluation the termination ends at the evaluation's
             // base, whose answer is this exception, held here, the one
             // place that knows it.
@@ -256,14 +257,17 @@ fn activation_object<'gc>(
 
 /// `"{class}>>{selector}"` for the running activation of `frame` when it
 /// runs a method: the class that declares it, named as `Class>>name` and
-/// `Metaclass>>name` answer, and the selector its mixin holds the method's
-/// code under. A factory's activation is named as its entry's method on
+/// `Metaclass>>name` answer, and the selector the version of its mixin that
+/// holds the method's code holds it under, an install having replaced or
+/// removed the method since or not, as the debugger names the frame
+/// (`debugger::stack::method_running`). A factory's activation is named as its entry's method on
 /// the metaclass, `Foo class>>new`. `None` for an activation running a
 /// block, an initializer or a clause, which have no selector to report.
 /// Read off the frame, which records the kind, code and class its stack
 /// frame had, so a suspended activation is named as a married one is.
 fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Option<String> {
-    if let FrameKind::Factory(class) = mutator.heap.frame_kind(frame) {
+    let kind = mutator.heap.frame_kind(frame);
+    if let FrameKind::Factory(class) = kind {
         // Read through the metaclass (`Heap::class_factory`): a body-less
         // declaration's class object applies its last clause's mixin and
         // has its declaration's factory.
@@ -274,13 +278,17 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
             factory.selector
         ));
     }
-    let code = mutator.heap.frame_code(frame)?;
-    if code.kind != CodeKind::Method {
+    let FrameKind::Method(method) = kind else {
         return None;
-    }
+    };
     let class = mutator.heap.frame_current_class(frame)?;
-    let application = mutator.heap.class_application(class)?;
-    let selector = application.mixin.selector_running(&code)?;
+    let (_, selector) = crate::debugger::stack::method_running(
+        &mutator.heap,
+        &mutator.debug_metadata.members,
+        class,
+        method.selector,
+        &method.code,
+    )?;
     Some(format!(
         "{}>>{selector}",
         mutator.heap.class_display_name(class)
@@ -483,7 +491,7 @@ mod tests {
     use crate::heap::ActivationHeader;
     use crate::heap::walk::{ScopeCursor, StackPosition};
     use crate::interpreter::inline_cache::FeedbackBase;
-    use crate::mixin::MethodEntry;
+    use crate::mixin::{METHOD_TABLES_WALKED, MethodEntry};
     use crate::{Interpreter, SourceOrigin};
     use indoc::indoc;
     use std::path::PathBuf;
@@ -501,8 +509,9 @@ mod tests {
     /// Every name of a frame whose body two selectors name, as an image may
     /// write it, takes the first of them by text, whichever was interned first
     /// and whichever the frame was sent under: the activation's text, the
-    /// debugger's name and kind, the member its blocks are named by and the
-    /// host's line, of the frame running and suspended.
+    /// debugger's name and kind, of the frame running and suspended, the member
+    /// its blocks are named by, and the host's line, which lists running frames
+    /// alone.
     // spec: vm.compiler.boot-path-invisible
     #[test]
     fn every_name_of_a_frame_whose_body_two_methods_share_is_the_same() {
@@ -558,26 +567,10 @@ mod tests {
                         &code,
                         &mixin.compiled_method(declared).expect("declared").code
                     ));
-                    let temporary_count = code.local_count - crate::bytecode::HEADER_REGISTERS;
-                    let activation = mutator
-                        .heap
-                        .push_activation(
-                            ActivationHeader {
-                                receiver: Value::nil(),
-                                current_class: Some(class),
-                                kind: ActivationKind::Method(sent),
-                                method: Some(method),
-                                feedback_base: FeedbackBase::NOT_ASSIGNED,
-                                code: Rc::clone(&code),
-                                then: Continuation::Deliver,
-                                counted: true,
-                            },
-                            Arguments::NONE,
-                            temporary_count.into(),
-                        )
-                        .expect("the stack holds the frame");
+                    let activation = push(mutator, class, method);
                     let frame = mutator.heap.reify(activation);
-                    let lines = mutator.heap.describe_activations();
+                    let members = &mutator.debug_metadata.members;
+                    let lines = mutator.heap.describe_activations(members);
                     assert_eq!(lines[0], format!("{first} at 0"), "sent {sent}");
                     let running = StackFrame::Running(activation);
                     assert_eq!(names(mutator, frame, &running), [first; 3], "sent {sent}");
@@ -599,6 +592,89 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// Pushes an activation of `method`, sent to nil, at the level `class`.
+    fn push<'gc>(
+        mutator: &mut Mutator<'gc>,
+        class: ClassReference<'gc>,
+        method: Rc<crate::mixin::MixinMethod>,
+    ) -> ActivationReference {
+        let temporary_count = method.code.local_count - crate::bytecode::HEADER_REGISTERS;
+        let header = ActivationHeader {
+            receiver: Value::nil(),
+            current_class: Some(class),
+            kind: ActivationKind::Method(method.selector),
+            feedback_base: FeedbackBase::NOT_ASSIGNED,
+            code: Rc::clone(&method.code),
+            method: Some(method),
+            then: Continuation::Deliver,
+            counted: true,
+        };
+        mutator
+            .heap
+            .push_activation(header, Arguments::NONE, temporary_count.into())
+            .expect("the stack holds the frame")
+    }
+
+    /// A stack through every method of a class is named in one walk of the
+    /// class's methods, by the host's lines, by the origins the debugger asks
+    /// and by the activations' texts together: a walk for each frame would cost
+    /// the square of the methods.
+    #[test]
+    fn a_stack_through_every_method_of_a_class_walks_them_once() {
+        let methods: String = (0..50)
+            .map(|index| format!("public answer{index} = ( ^{index} )\n"))
+            .collect();
+        let source = SOURCE.replace("public answer = ( ^1 )", &methods);
+        let module = ns_syntax::parse(&source).expect("parse");
+        let origin = SourceOrigin::File(PathBuf::from("t.ns"));
+        let resolved = crate::resolve(module, Rc::from(source.as_str()), origin).expect("resolve");
+        let mut interpreter = Interpreter::bootstrap();
+        let outer = interpreter.load_module(&resolved);
+        let instance = interpreter.instantiate(&outer, &[]).ok().expect("an Outer");
+        let Ok(inner) = interpreter.send(&instance, Symbol::intern("inner"), &[]) else {
+            panic!("inner failed");
+        };
+        interpreter.enter(|mutator| {
+            let class = mutator.fetch(&inner).as_object().expect("a class");
+            let mixin = Rc::clone(
+                &mutator
+                    .heap
+                    .class_application(class)
+                    .expect("a class")
+                    .mixin,
+            );
+            let activations: Vec<ActivationReference> = mixin
+                .compiled_methods()
+                .map(|method| push(mutator, class, Rc::clone(method)))
+                .collect();
+            assert_eq!(activations.len(), 50);
+
+            let walked = METHOD_TABLES_WALKED.get();
+            assert_eq!(
+                mutator
+                    .heap
+                    .describe_activations(&mutator.debug_metadata.members)
+                    .len(),
+                50
+            );
+            for activation in &activations {
+                let origin = stack::origin(mutator, &StackFrame::Running(*activation));
+                let method = mutator.heap.activation_method(*activation).expect("one");
+                let Some(Member::Method(selector)) = origin.map(|origin| origin.member) else {
+                    panic!("no method");
+                };
+                assert_eq!(selector, method.selector);
+                let frame = mutator.heap.reify(*activation);
+                let text = method_name(mutator, frame);
+                assert_eq!(text, Some(format!("Inner>>{selector}")));
+            }
+            assert_eq!(METHOD_TABLES_WALKED.get() - walked, 1);
+            for activation in activations.into_iter().rev() {
+                mutator.heap.pop_activation(activation);
+            }
+        });
     }
 
     /// The selectors the activation's text, the debugger's name and its kind of

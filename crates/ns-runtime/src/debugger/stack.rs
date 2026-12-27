@@ -776,7 +776,7 @@ fn origin_of<'gc>(
     match frame.kind(heap) {
         ActivationKind::Method(selector) => {
             let (mixin, selector) =
-                method_running(heap, frame.current_class(heap)?, selector, code)?;
+                method_running(heap, members, frame.current_class(heap)?, selector, code)?;
             Some(BodyOrigin {
                 mixin,
                 member: Member::Method(selector),
@@ -848,15 +848,17 @@ fn origin_of<'gc>(
 
 /// The method an activation on the level `class`, sent `sent`, runs the body
 /// `code` of: the version of the level's mixin that holds it
-/// (`running_version`) and the selector every name of the frame takes,
-/// `Mixin::selector_running`'s. That is `sent` but where an image names one
-/// body by several selectors: a frame object names the method the body was
-/// registered with, not the send, so only an order of the selectors names a
-/// frame alike running and suspended, and as its blocks. The current version
-/// and `sent` where no version holds the body so. `None` for a class without
-/// an application.
+/// (`running_version`) and the selector every name of the frame takes, the
+/// one its blocks are named by (`MemberIndexes::member_holding`). That is
+/// `sent` but where an image names one body by several selectors: a frame
+/// object names the method the body was registered with, not the send, so only
+/// an order of the selectors names a frame alike running and suspended. The
+/// current version and `sent` where no version holds the body so. `None` for a
+/// class without an application. Two lookups for a body of the current
+/// version, once its index is built, never a walk of the class's methods.
 pub(crate) fn method_running<'gc>(
     heap: &Heap<'gc>,
+    members: &MemberIndexes,
     class: ClassReference<'gc>,
     sent: Symbol,
     code: &Rc<CompiledCode>,
@@ -868,7 +870,10 @@ pub(crate) fn method_running<'gc>(
             .is_some_and(|method| Rc::ptr_eq(&method.code, code))
     });
     let mixin = holding.unwrap_or(current);
-    let selector = mixin.selector_running(code).unwrap_or(sent);
+    let selector = match members.member_holding(&mixin, code) {
+        Some(Member::Method(selector)) => selector,
+        _ => sent,
+    };
     Some((mixin, selector))
 }
 
@@ -927,10 +932,10 @@ fn running_version(
         .cloned()
 }
 
-/// The member holding each body of each mixin version a closure frame was
-/// placed in (`origin_of`), built once per version on its first ask: a
-/// stop then costs its frames, never a walk of every member's family of
-/// the level for each closure frame. Kept by the debugger's metadata cache
+/// The member holding each body of each mixin version a closure's or a
+/// method's frame was placed in (`origin_of`, `method_running`), built once per
+/// version on its first ask: a stop then costs its frames, never a walk of
+/// every member's family of the level for each of them. Kept by the debugger's metadata cache
 /// (`Cache::members`), each version held weakly, so that its index goes
 /// with it and its address is no other mixin's while the index lives. A
 /// version never changes once built -- an install builds a new one -- so
