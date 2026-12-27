@@ -318,11 +318,19 @@ struct Run {
     modes: &'static [StressMode],
     /// Set in the optimized half alone.
     optimized_only: &'static [StressMode],
-    /// Whether the run has a half under the reference lowering.
-    has_a_reference_half: bool,
+    /// The lowerings the run has a half under, each with its pacing at night. A
+    /// pull request runs every half thin. moving-code's reference half is thin
+    /// at night too: its dense compactions free nearly every body before it is
+    /// entered often enough to be optimized, which starves `DISCARD_OPTIMIZED`
+    /// and `FORCE_DEOPTS`; dense collections under the reference lowering are
+    /// suspended-frames's.
+    halves: &'static [(&'static str, &'static str)],
     /// Whether the run sets `NS_NEXT_NO_JIT`.
     interpreted: bool,
 }
+
+/// Both lowerings, dense at night.
+const DENSE_AT_NIGHT: [(&str, &str); 2] = [("optimized", "dense"), ("reference", "dense")];
 
 const RUNS: [Run; 7] = [
     Run {
@@ -339,7 +347,7 @@ const RUNS: [Run; 7] = [
             StressMode::VerifyCaches,
         ],
         optimized_only: &[],
-        has_a_reference_half: true,
+        halves: &[("optimized", "dense"), ("reference", "thin")],
         interpreted: false,
     },
     Run {
@@ -352,28 +360,28 @@ const RUNS: [Run; 7] = [
             StressMode::OptimizeEarly,
         ],
         optimized_only: &[],
-        has_a_reference_half: true,
+        halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },
     Run {
         name: "debugger-pauses",
         modes: &[StressMode::PauseDebugger, StressMode::OptimizeEarly],
         optimized_only: &[],
-        has_a_reference_half: true,
+        halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },
     Run {
         name: "debugger-steps",
         modes: &[StressMode::StepDebugger],
         optimized_only: &[StressMode::ClearCaches],
-        has_a_reference_half: true,
+        halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },
     Run {
         name: "patched-code",
         modes: &[StressMode::PatchStatements, StressMode::WidenInstructions],
         optimized_only: &[],
-        has_a_reference_half: true,
+        halves: &DENSE_AT_NIGHT,
         interpreted: false,
     },
     Run {
@@ -385,14 +393,14 @@ const RUNS: [Run; 7] = [
             StressMode::CompileEarly,
         ],
         optimized_only: &[],
-        has_a_reference_half: false,
+        halves: &[("optimized", "dense")],
         interpreted: false,
     },
     Run {
         name: "interpreter-only",
         modes: &[StressMode::VerifyCaches],
         optimized_only: &[],
-        has_a_reference_half: true,
+        halves: &DENSE_AT_NIGHT,
         interpreted: true,
     },
 ];
@@ -401,11 +409,15 @@ const RUNS: [Run; 7] = [
 /// half's lowering.
 const RUNNING: &str = "NS_NEXT_TEST_IS_A_STRESS_RUN";
 
+/// Seeds a night may draw, one a run.
+const SEEDS_OF_NIGHTS: [&str; 3] = ["1", "2", "3"];
+
 /// In each half of each stress run every one of its modes acts beside the
 /// others while `EVERYTHING` runs, which has a turn for each: a mode another
 /// one starves would leave the run green and test nothing. Each half is a
 /// process of its own, whose modes the environment sets as the run does --
-/// two of them nothing else can set -- under both pacings.
+/// two of them nothing else can set --, timed as a pull request times it and as
+/// a night does, by several seeds.
 #[test]
 fn every_mode_of_a_stress_run_acts_beside_the_others() {
     if let Ok(running) = std::env::var(RUNNING) {
@@ -434,48 +446,48 @@ fn every_mode_of_a_stress_run_acts_beside_the_others() {
         }
         return;
     }
-    let mut children = Vec::new();
+    let mut halves = Vec::new();
     for run in &RUNS {
-        for lowering in ["optimized", "reference"] {
-            if lowering == "reference" && !run.has_a_reference_half {
-                continue;
-            }
-            for timing in [
-                &[][..],
-                &[
-                    ("NS_NEXT_STRESS_PACING", "thin"),
-                    ("NS_NEXT_STRESS_SEED", "7"),
-                ],
-            ] {
+        for (lowering, at_night) in run.halves {
+            let night = SEEDS_OF_NIGHTS.map(|seed| (*at_night, seed));
+            for (pacing, seed) in std::iter::once(("thin", "7")).chain(night) {
                 let half = format!("{} {lowering}", run.name);
-                let mut variables = vec![(RUNNING, half.as_str())];
+                let mut variables = vec![
+                    ("NS_NEXT_STRESS_PACING", pacing),
+                    ("NS_NEXT_STRESS_SEED", seed),
+                    (RUNNING, half.as_str()),
+                ];
                 variables.extend(run.modes.iter().map(|mode| (mode.variable(), "1")));
-                if lowering == "optimized" {
+                if *lowering == "optimized" {
                     let alone = run.optimized_only.iter();
                     variables.extend(alone.map(|mode| (mode.variable(), "1")));
                 }
                 if run.interpreted {
                     variables.push(("NS_NEXT_NO_JIT", "1"));
                 }
-                variables.extend(timing);
                 let child = child_of(
                     "every_mode_of_a_stress_run_acts_beside_the_others",
                     &variables,
-                )
-                .spawn()
-                .expect("a child");
-                children.push((half, timing, child));
+                );
+                halves.push((format!("{half}, {pacing}, seed {seed}"), child));
             }
         }
     }
     let mut failed = Vec::new();
-    for (half, timing, child) in children {
-        let output = child.wait_with_output().expect("the child's output");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        print!("{timing:?}\n{stdout}");
-        if !output.status.success() || !stdout.contains("1 passed") {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            failed.push(format!("{half}, {timing:?}: {stderr}"));
+    // A few at a time, since nextest counts the test as one thread.
+    for few in halves.chunks_mut(4) {
+        let children: Vec<_> = few
+            .iter_mut()
+            .map(|(half, command)| (half, command.spawn().expect("a child")))
+            .collect();
+        for (half, child) in children {
+            let output = child.wait_with_output().expect("the child's output");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            print!("{half}\n{stdout}");
+            if !output.status.success() || !stdout.contains("1 passed") {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                failed.push(format!("{half}: {stderr}"));
+            }
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
