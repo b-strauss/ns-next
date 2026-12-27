@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-24
 origin: "Asked by the user on 2026-12-24, on the branch feature/standing-frames, while a rule on growth was given its place; the user sent it here, to be done after that branch"
+related: [458]
 ---
 
 ### What to do
