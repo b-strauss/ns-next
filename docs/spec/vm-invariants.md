@@ -4215,7 +4215,8 @@ there to check. The waits between a schedule's firings are its
 pacing's. With a seed, each wait above the pacing's floor is drawn
 between half and one and a half times as long; under thin pacing, each
 past the first 2,000 firings is drawn 1 to 31 times as long; under both,
-the two multiply. Every draw repeats with the seed it is made from.
+the two multiply. Every draw repeats with the seed it is made from. A mode
+a test switches on for one interpreter is timed by its pacing alone.
 
 ```spec-table vm-detectors
 | Detector | Kind | What it checks | Rules |

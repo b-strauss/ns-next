@@ -918,7 +918,7 @@ list of the modes, and `Stress` the one struct that holds an interpreter's:
 which are on, their schedules and how often each has acted
 (`Interpreter::set_stress`, `Interpreter::stress_count`). EXIT_LOOPS and
 WIDEN_INSTRUCTIONS are decided per process, by the environment alone. Two
-more variables switch no mode on and time those that are,
+more variables switch no mode on and time those the environment does,
 `NS_NEXT_STRESS_PACING`, `thin` or `dense`, and `NS_NEXT_STRESS_SEED`, a whole
 number, and any other value of either but the empty one is refused alike
 ([memory.md](memory.md), "Thin pacing and a seed"). The modes act during the

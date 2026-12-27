@@ -610,11 +610,11 @@ pub(crate) struct StepDebuggerStress {
 }
 
 #[cfg(debug_assertions)]
-impl Default for StepDebuggerStress {
-    fn default() -> StepDebuggerStress {
-        use crate::stress::schedule::{Scheduled, StressSchedule};
+impl StepDebuggerStress {
+    /// The mode's state as it is switched on, its bursts begun by `schedule`.
+    pub(crate) fn new(schedule: crate::stress::schedule::StressSchedule) -> StepDebuggerStress {
         StepDebuggerStress {
-            schedule: StressSchedule::new(Scheduled::StepDebugger),
+            schedule,
             left: 0,
             begun: 0,
             stopped: 0,
@@ -623,10 +623,24 @@ impl Default for StepDebuggerStress {
             safepoints_in_step: 0,
         }
     }
-}
 
-#[cfg(debug_assertions)]
-impl StepDebuggerStress {
+    /// Starts afresh, as if the mode had just been switched on.
+    pub(crate) fn restart(&mut self) {
+        let StepDebuggerStress {
+            schedule,
+            left,
+            begun,
+            stopped,
+            ended,
+            overdue,
+            safepoints_in_step,
+        } = self;
+        schedule.restart();
+        for count in [left, begun, stopped, ended, overdue, safepoints_in_step] {
+            *count = 0;
+        }
+    }
+
     /// The reader of the mode's next stop: a step's, when `stepped`, or
     /// the stop that begins a burst. Steps into, over and out in turn, the
     /// shipped filter switched at every third, so that each action steps

@@ -4123,15 +4123,20 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
     interpreter.set_jit_enabled(true);
     // Off whatever the environment says: a body the stress mode
     // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code at
-    // every statement, and the stress modes `COMPACT_CODE` and `COLLECT_HEAP`
-    // free the caller's code or its twin, so that the caller goes on
-    // interpreted. A build without debug assertions has none of the modes.
+    // every statement, the stress modes `COMPACT_CODE` and `COLLECT_HEAP`
+    // free the caller's code or its twin, and the stress modes
+    // `SUSPEND_FRAMES` and `FORCE_DEOPTS` have the caller's own frame leave its
+    // code where a turn of theirs falls between its call and the stop, which
+    // the seed decides, so that the caller goes on interpreted. A build
+    // without debug assertions has none of the modes.
     #[cfg(debug_assertions)]
     {
         interpreter.set_stress(StressMode::PatchStatements, false);
         interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_stress(StressMode::CompactCode, false);
         interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
+        interpreter.set_stress(StressMode::ForceDeopts, false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
     // The stress mode `DISCARD_OPTIMIZED` forces an exit at every tenth point,

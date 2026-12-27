@@ -368,9 +368,11 @@ impl Stress {
             #[cfg(debug_assertions)]
             patch_statements: Switch::new(StressMode::PatchStatements.is_on_in_environment()),
             #[cfg(debug_assertions)]
-            step_debugger: StressMode::StepDebugger
-                .is_on_in_environment()
-                .then(crate::debugger::StepDebuggerStress::default),
+            step_debugger: StressMode::StepDebugger.is_on_in_environment().then(|| {
+                crate::debugger::StepDebuggerStress::new(StressSchedule::new(
+                    Scheduled::StepDebugger,
+                ))
+            }),
             #[cfg(debug_assertions)]
             verify_caches: Switch::new(StressMode::VerifyCaches.is_on_in_environment()),
             #[cfg(debug_assertions)]
@@ -717,7 +719,7 @@ impl Stress {
             stress.restart();
         }
         if let Some(stress) = step_debugger {
-            *stress = crate::debugger::StepDebuggerStress::default();
+            stress.restart();
         }
         self.start_countdown_afresh(words);
     }
@@ -854,9 +856,9 @@ pub(crate) struct Timing {
 
 #[cfg(debug_assertions)]
 impl Timing {
-    /// The timing of an environment that says nothing. For tests of a schedule
-    /// of their own; what a mode runs by is `from_env`'s.
-    #[cfg(test)]
+    /// The timing of an environment that says nothing, by which a mode a host
+    /// switches runs (`Interpreter::set_stress`); one the environment switches
+    /// on runs by `from_env`'s.
     pub(crate) const DENSE: Timing = Timing {
         thin: false,
         seed: None,

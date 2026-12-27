@@ -339,8 +339,9 @@ impl Subject {
         // (`bytecode::leftovers`) refuses it: no stress mode traces or
         // stops at a case's safepoints. Nor does one compile it, a body
         // the optimizer refuses for the same reason, patch it, or have the
-        // callee of a send leave its machine code: a case runs in the code
-        // it assembles and ends in it.
+        // callee of a send leave its machine code, or free that code, as a
+        // compaction does between the runs that had it compiled and the one
+        // that calls it: a case runs in the code it assembles and ends in it.
         #[cfg(debug_assertions)]
         {
             interpreter.set_stress(StressMode::MoveObjects, false);
@@ -350,6 +351,7 @@ impl Subject {
             interpreter.set_stress(StressMode::PauseDebugger, false);
             interpreter.set_stress(StressMode::StepDebugger, false);
             interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         }
         interpreter.set_stress(StressMode::ForceDeopts, false);
         interpreter.set_stress(StressMode::DiscardOptimized, false);

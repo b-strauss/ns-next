@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use crate::compiler::Lowering;
 use crate::types::SourceOrigin;
 use crate::{HostSignal, Interpreter, Root, StressMode, Symbol};
 
@@ -188,8 +189,8 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
 
 /// What every mode a host switches acts on: a loop hot enough for optimized
 /// code, one frame of which stands while a copy of its body is made, compiled
-/// frames deep in a recursion, statements to patch and to step over, and an
-/// install.
+/// frames deep in a recursion, a loop entered often, to go back into its copy
+/// at, statements to patch and to step over, and an install.
 const EVERYTHING: &str = indoc::indoc! {"
     class Everything usingPlatform: platform = Object new (
       | ClassMirror = platform mirrors ClassMirror. |
@@ -205,6 +206,16 @@ const EVERYTHING: &str = indoc::indoc! {"
         builder instanceSide methods addFromSource: 'public value = ( ^1 )'.
         builder install.
         1 to: 3000 do: [:index | sum:: sum + edited value].
+        1 to: 300 do: [:index | sum:: sum + (self turns: 40)].
+        ^sum.
+      )
+
+      turns: count = (
+        | index ::= 0. sum ::= 0. |
+        [index < count] whileTrue: [
+          sum:: sum + index.
+          index:: index + 1.
+        ].
         ^sum.
       )
 
@@ -214,6 +225,27 @@ const EVERYTHING: &str = indoc::indoc! {"
       )
     )
 "};
+
+/// Loads `EVERYTHING` afresh, so that its bodies have no machine code yet, and
+/// runs it three times.
+fn run_everything(interpreter: &mut Interpreter) {
+    let class = load(interpreter, EVERYTHING);
+    let platform = interpreter.platform();
+    let program =
+        expect_ok(interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]));
+    for _ in 0..3 {
+        expect_ok(interpreter.send(&program, Symbol::intern("run"), &[]));
+    }
+}
+
+/// Whether `mode` acts on machine code alone.
+fn needs_machine_code(mode: StressMode) -> bool {
+    OF_MACHINE_CODE.contains(&mode)
+        || matches!(
+            mode,
+            StressMode::CompileEarly | StressMode::OptimizeEarly | StressMode::ReenterLoops
+        )
+}
 
 /// What a program's run makes happen, asked without the stress modes' own
 /// counts: moves, collections, scavenges, compactions of the code zone, exits
@@ -258,23 +290,6 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
         print!("{stdout}");
         return;
     }
-    let needs_machine_code = |mode| {
-        OF_MACHINE_CODE.contains(&mode)
-            || matches!(
-                mode,
-                StressMode::CompileEarly | StressMode::OptimizeEarly | StressMode::ReenterLoops
-            )
-    };
-    let run = |interpreter: &mut Interpreter| {
-        // Loaded afresh, so that its bodies have no machine code yet.
-        let class = load(interpreter, EVERYTHING);
-        let platform = interpreter.platform();
-        let program =
-            expect_ok(interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]));
-        for _ in 0..3 {
-            expect_ok(interpreter.send(&program, Symbol::intern("run"), &[]));
-        }
-    };
     let mut switched = 0;
     for mode in StressMode::ALL {
         if matches!(mode, StressMode::ExitLoops | StressMode::WidenInstructions)
@@ -285,14 +300,14 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
         let mut interpreter = Interpreter::bootstrap();
         assert_eq!(interpreter.stress_count(mode), 0, "{mode:?}, before");
         interpreter.set_stress(mode, true);
-        run(&mut interpreter);
+        run_everything(&mut interpreter);
         let acted = interpreter.stress_count(mode);
         println!("{mode:?}: {acted}, {:?}", events(&interpreter));
         assert!(acted > 0, "{mode:?} acts");
 
         interpreter.set_stress(mode, false);
         let before = events(&interpreter);
-        run(&mut interpreter);
+        run_everything(&mut interpreter);
         assert_eq!(interpreter.stress_count(mode), 0, "{mode:?}, off");
         assert_eq!(events(&interpreter), before, "{mode:?}, off");
         assert!(
@@ -302,6 +317,244 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
         switched += 1;
     }
     assert_eq!(switched, if crate::jit::available() { 16 } else { 10 });
+}
+
+/// A stress run: the modes one pass of the suite sets at once
+/// (`docs/design/README.md`, "Gates").
+struct Run {
+    name: &'static str,
+    /// Set under either lowering.
+    modes: &'static [StressMode],
+    /// Set in the optimized half alone.
+    optimized_only: &'static [StressMode],
+    /// Whether the run has a half under the reference lowering.
+    has_a_reference_half: bool,
+    /// Whether the run sets `NS_NEXT_NO_JIT`.
+    interpreted: bool,
+}
+
+const RUNS: [Run; 7] = [
+    Run {
+        name: "moving-code",
+        modes: &[
+            StressMode::MoveObjects,
+            StressMode::CollectHeap,
+            StressMode::CollectNursery,
+            StressMode::CompactCode,
+            StressMode::DiscardOptimized,
+            StressMode::ForceDeopts,
+            StressMode::LeaveCallers,
+            StressMode::WidenInstructions,
+            StressMode::VerifyCaches,
+        ],
+        optimized_only: &[],
+        has_a_reference_half: true,
+        interpreted: false,
+    },
+    Run {
+        name: "suspended-frames",
+        modes: &[
+            StressMode::MoveObjects,
+            StressMode::CollectHeap,
+            StressMode::CollectNursery,
+            StressMode::SuspendFrames,
+            StressMode::OptimizeEarly,
+        ],
+        optimized_only: &[],
+        has_a_reference_half: true,
+        interpreted: false,
+    },
+    Run {
+        name: "debugger-pauses",
+        modes: &[StressMode::PauseDebugger, StressMode::OptimizeEarly],
+        optimized_only: &[],
+        has_a_reference_half: true,
+        interpreted: false,
+    },
+    Run {
+        name: "debugger-steps",
+        modes: &[StressMode::StepDebugger],
+        optimized_only: &[StressMode::ClearCaches],
+        has_a_reference_half: true,
+        interpreted: false,
+    },
+    Run {
+        name: "patched-code",
+        modes: &[StressMode::PatchStatements, StressMode::WidenInstructions],
+        optimized_only: &[],
+        has_a_reference_half: true,
+        interpreted: false,
+    },
+    Run {
+        name: "tier-changes",
+        modes: &[
+            StressMode::ReenterLoops,
+            StressMode::ForceDeopts,
+            StressMode::ExitLoops,
+            StressMode::CompileEarly,
+        ],
+        optimized_only: &[],
+        has_a_reference_half: false,
+        interpreted: false,
+    },
+    Run {
+        name: "interpreter-only",
+        modes: &[StressMode::VerifyCaches],
+        optimized_only: &[],
+        has_a_reference_half: true,
+        interpreted: true,
+    },
+];
+
+/// Set in the process of one half of a stress run, to the run's name and the
+/// half's lowering.
+const RUNNING: &str = "NS_NEXT_TEST_IS_A_STRESS_RUN";
+
+/// In each half of each stress run every one of its modes acts beside the
+/// others while `EVERYTHING` runs, which has a turn for each: a mode another
+/// one starves would leave the run green and test nothing. Each half is a
+/// process of its own, whose modes the environment sets as the run does --
+/// two of them nothing else can set -- under both pacings.
+#[test]
+fn every_mode_of_a_stress_run_acts_beside_the_others() {
+    if let Ok(running) = std::env::var(RUNNING) {
+        let (name, lowering) = running.split_once(' ').expect("a run and its lowering");
+        let run = RUNS.iter().find(|run| run.name == name).expect("a run");
+        let (lowering, optimized_only) = match lowering {
+            "optimized" => (Lowering::Optimized, run.optimized_only),
+            "reference" => (Lowering::Reference, &[][..]),
+            other => panic!("no lowering is named {other}"),
+        };
+        let mut interpreter = Interpreter::bootstrap_with(lowering);
+        run_everything(&mut interpreter);
+        let counts: Vec<(StressMode, usize)> = [run.modes, optimized_only]
+            .concat()
+            .into_iter()
+            .filter(|mode| crate::jit::available() || !needs_machine_code(*mode))
+            .map(|mode| (mode, interpreter.stress_count(mode)))
+            .collect();
+        println!("{running}: {counts:?}");
+        assert!(
+            counts.iter().all(|(_, acted)| *acted > 0),
+            "{running}: a mode never acted: {counts:?}"
+        );
+        if run.interpreted {
+            assert_eq!(interpreter.jit_statistics().compiled_bodies, 0);
+        }
+        return;
+    }
+    let mut children = Vec::new();
+    for run in &RUNS {
+        for lowering in ["optimized", "reference"] {
+            if lowering == "reference" && !run.has_a_reference_half {
+                continue;
+            }
+            for timing in [
+                &[][..],
+                &[
+                    ("NS_NEXT_STRESS_PACING", "thin"),
+                    ("NS_NEXT_STRESS_SEED", "7"),
+                ],
+            ] {
+                let half = format!("{} {lowering}", run.name);
+                let mut variables = vec![(RUNNING, half.as_str())];
+                variables.extend(run.modes.iter().map(|mode| (mode.variable(), "1")));
+                if lowering == "optimized" {
+                    let alone = run.optimized_only.iter();
+                    variables.extend(alone.map(|mode| (mode.variable(), "1")));
+                }
+                if run.interpreted {
+                    variables.push(("NS_NEXT_NO_JIT", "1"));
+                }
+                variables.extend(timing);
+                let child = child_of(
+                    "every_mode_of_a_stress_run_acts_beside_the_others",
+                    &variables,
+                )
+                .spawn()
+                .expect("a child");
+                children.push((half, timing, child));
+            }
+        }
+    }
+    let mut failed = Vec::new();
+    for (half, timing, child) in children {
+        let output = child.wait_with_output().expect("the child's output");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        print!("{timing:?}\n{stdout}");
+        if !output.status.success() || !stdout.contains("1 passed") {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            failed.push(format!("{half}, {timing:?}: {stderr}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Set in the process that switches modes on by the hook under a thin pacing
+/// and a seed, and in the one that does under neither.
+const HOOKED: &str = "NS_NEXT_TEST_SWITCHES_UNTIMED_MODES";
+
+/// A mode a host switches on acts at the same places whatever the environment's
+/// pacing and seed say, which time only the modes the environment switches on:
+/// a test of a mode's own schedule asserts the same under every seed.
+#[test]
+fn a_mode_a_host_switches_is_timed_by_its_pacing_alone() {
+    if std::env::var_os(HOOKED).is_some() {
+        let mut together = vec![vec![StressMode::MoveObjects, StressMode::CollectNursery]];
+        together.extend(
+            StressMode::ALL
+                .into_iter()
+                .filter(|mode| has_its_turns_while_the_program_runs(*mode))
+                // Decided per process, and no host switches it.
+                .filter(|mode| *mode != StressMode::ExitLoops)
+                .filter(|mode| crate::jit::available() || !needs_machine_code(*mode))
+                .map(|mode| vec![mode]),
+        );
+        for modes in together {
+            let mut interpreter = Interpreter::bootstrap();
+            for mode in &modes {
+                interpreter.set_stress(*mode, true);
+            }
+            let class = load(&mut interpreter, PROGRAM);
+            let program = expect_ok(interpreter.instantiate(&class, &[]));
+            expect_ok(interpreter.send(&program, Symbol::intern("run"), &[]));
+            let counts = StressMode::ALL.map(|mode| interpreter.stress_count(mode));
+            println!("observed {modes:?} {counts:?} {:?}", events(&interpreter));
+        }
+        return;
+    }
+    let observe = |timing: &[(&str, &str)]| -> Vec<String> {
+        let variables = [&[(HOOKED, "1")], timing].concat();
+        let output = child_of(
+            "a_mode_a_host_switches_is_timed_by_its_pacing_alone",
+            &variables,
+        )
+        .output()
+        .expect("a child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout
+            .lines()
+            .filter_map(|line| line.split_once("observed "))
+            .map(|(_, observed)| observed.to_string())
+            .collect()
+    };
+    let plain = observe(&[]);
+    // The pair, and the modes that have a turn as long as `PROGRAM` runs.
+    let alone = if crate::jit::available() { 12 } else { 9 };
+    assert_eq!(plain.len(), 1 + alone);
+    let timed = observe(&[
+        ("NS_NEXT_STRESS_PACING", "thin"),
+        ("NS_NEXT_STRESS_SEED", "7"),
+    ]);
+    for (plain, timed) in plain.iter().zip(&timed) {
+        assert_eq!(plain, timed);
+    }
+    assert_eq!(plain.len(), timed.len());
 }
 
 /// Set in the process that widens every instruction.

@@ -1397,6 +1397,11 @@ would wait alike, and each starts it afresh at the boot's end. A sequence is a
 xorshift's, and a schedule draws when it fires, so that a safepoint's decision
 is constant work.
 
+Both variables time the modes the environment switches on. A mode a test turns
+on (`Interpreter::set_stress`) acts by its own pacing and constant whatever they
+say: such a test asserts what the mode does over a short program, and a fresh
+seed a night would move the few firings it counts on to other places.
+
 ### Considered and rejected: Nova's scopes
 
 Nova's `GcScope`/`NoGcScope` with `Scoped` roots was this section's plan until

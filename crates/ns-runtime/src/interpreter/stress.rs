@@ -17,8 +17,11 @@ impl Interpreter {
     /// its variable says. A schedule starts afresh, its count with it; a mode
     /// that has none -- it acts wherever its event lies -- counts afresh only
     /// where this changes it, and one that is on already goes on counting. A
-    /// test hook, set before the code it is meant for runs: machine code
-    /// compiled before keeps what it was compiled with.
+    /// mode turned on here acts by its own pacing and constant, dense and
+    /// without a seed, whatever `NS_NEXT_STRESS_PACING` and
+    /// `NS_NEXT_STRESS_SEED` say, so that a test of what a mode does asserts
+    /// the same under every seed. A test hook, set before the code it is meant
+    /// for runs: machine code compiled before keeps what it was compiled with.
     ///
     /// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS`
     /// turn `OPTIMIZE_EARLY` on with them and leave it on when they are turned
@@ -80,7 +83,7 @@ impl Interpreter {
 impl Interpreter {
     /// `set_stress` for the modes only a build with debug assertions holds.
     fn set_debug_stress(&mut self, mode: StressMode, enabled: bool) {
-        let scheduled = |scheduled| enabled.then(|| StressSchedule::new(scheduled));
+        let scheduled = |scheduled| enabled.then(|| StressSchedule::switched(scheduled));
         // What a mode takes with it when it goes, or needs first.
         match mode {
             StressMode::LeaveCallers => {
@@ -126,18 +129,18 @@ impl Interpreter {
             StressMode::MoveObjects => {
                 stress.heap.move_objects =
                     scheduled(Scheduled::MoveObjects).map(MoveObjectsStress::new);
-                stress.heap.together.restart();
+                stress.heap.restart_together(enabled);
             }
             StressMode::CollectHeap => {
                 stress.heap.collect_heap = scheduled(Scheduled::CollectHeap);
-                stress.heap.together.restart();
+                stress.heap.restart_together(enabled);
                 self.world.set_eager_slides(enabled);
                 self.shrink_pairs_for_stress();
             }
             StressMode::CollectNursery => {
                 stress.heap.collect_nursery =
                     scheduled(Scheduled::CollectNursery).map(CollectNurseryStress::new);
-                stress.heap.together.restart();
+                stress.heap.restart_together(enabled);
             }
             StressMode::ClearCaches => stress.clear_caches.set(enabled),
             StressMode::SuspendFrames => {
@@ -156,7 +159,8 @@ impl Interpreter {
             }
             StressMode::PatchStatements => stress.patch_statements.set(enabled),
             StressMode::StepDebugger => {
-                stress.step_debugger = enabled.then(crate::debugger::StepDebuggerStress::default);
+                stress.step_debugger = scheduled(Scheduled::StepDebugger)
+                    .map(crate::debugger::StepDebuggerStress::new);
             }
             StressMode::VerifyCaches => stress.verify_caches.set(enabled),
             StressMode::CompileEarly

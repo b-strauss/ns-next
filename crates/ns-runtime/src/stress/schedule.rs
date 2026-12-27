@@ -279,6 +279,14 @@ impl StressSchedule {
         StressSchedule::timed(scheduled, Timing::from_env())
     }
 
+    /// A schedule that has not fired yet of a mode a host switches on, timed by
+    /// its pacing alone whatever the environment says: a test that switches a
+    /// mode asserts what the mode's own schedule does, and asserts the same
+    /// under every seed.
+    pub(crate) fn switched(scheduled: Scheduled) -> StressSchedule {
+        StressSchedule::timed(scheduled, Timing::DENSE)
+    }
+
     /// `new`, timed by `timing`.
     fn timed(scheduled: Scheduled, timing: Timing) -> StressSchedule {
         let mut schedule = StressSchedule {
@@ -296,7 +304,7 @@ impl StressSchedule {
         schedule
     }
 
-    /// Starts afresh, as if it had not fired yet.
+    /// Starts afresh, as if it had not fired yet, timed as before.
     pub(crate) fn restart(&mut self) {
         *self = StressSchedule::timed(self.scheduled, self.timing);
     }
@@ -454,6 +462,17 @@ impl HeapStress {
             ticket -= weight;
         }
         unreachable!("internal: a ticket lies below the weights' sum")
+    }
+
+    /// Starts the shared schedule afresh once a host has turned one of the
+    /// modes on or off: timed by its pacing alone from the first one `enabled`
+    /// that way, as the mode is (`StressSchedule::switched`).
+    pub(crate) fn restart_together(&mut self, enabled: bool) {
+        if enabled {
+            self.together = StressSchedule::switched(Scheduled::HeapTogether);
+        } else {
+            self.together.restart();
+        }
     }
 
     /// Starts every schedule afresh, each mode left on or off as it is.

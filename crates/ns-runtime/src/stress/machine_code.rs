@@ -100,9 +100,9 @@ const DEOPTIMIZATION_ROTATION: [u64; 15] =
 const DEOPTIMIZATION_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// `FORCE_DEOPTS`'s draws from their start: its own constant's, or a sequence
-/// of the seed the environment names.
-fn deoptimization_draws() -> Draws {
-    match super::seed_from_env() {
+/// of `seed`.
+fn deoptimization_draws(seed: Option<u64>) -> Draws {
+    match seed {
         Some(seed) => Draws::from_seed(seed, DrawnFor::ForcedDeoptimizations),
         None => Draws::starting_at(DEOPTIMIZATION_SEED),
     }
@@ -111,6 +111,10 @@ fn deoptimization_draws() -> Draws {
 /// The countdown optimized code spends under `FORCE_DEOPTS` or
 /// `DISCARD_OPTIMIZED`.
 pub(super) struct Countdown {
+    /// The seed the environment names, until a host switches `FORCE_DEOPTS`:
+    /// one it turned on draws from the mode's constant
+    /// (`Interpreter::set_stress`).
+    seed: Option<u64>,
     /// The state of the sequence that draws the next safepoint's countdown from
     /// `DEOPTIMIZATION_ROTATION` (`deoptimization_draws`).
     draws: Draws,
@@ -120,10 +124,12 @@ pub(super) struct Countdown {
 }
 
 impl Countdown {
-    /// Unarmed, its draws at their start.
+    /// Unarmed, its draws at their start, from the environment's seed.
     pub(super) fn new() -> Countdown {
+        let seed = super::seed_from_env();
         Countdown {
-            draws: deoptimization_draws(),
+            seed,
+            draws: deoptimization_draws(seed),
             armed: 0,
         }
     }
@@ -207,13 +213,21 @@ impl Stress {
     }
 
     /// Starts `FORCE_DEOPTS`'s and `DISCARD_OPTIMIZED`'s countdown afresh, its
-    /// draws from their start: when `FORCE_DEOPTS` is switched, and at the
-    /// boot's end, so that a program's forced exits and rounds are counted from
-    /// its own first safepoint, whatever the boot passed.
+    /// draws from their start: at the boot's end, so that a program's forced
+    /// exits and rounds are counted from its own first safepoint, whatever the
+    /// boot passed, and when `FORCE_DEOPTS` is switched
+    /// (`start_unseeded_countdown`).
     pub(crate) fn start_countdown_afresh(&mut self, words: &MachineWords) {
-        self.countdown.draws = deoptimization_draws();
+        self.countdown.draws = deoptimization_draws(self.countdown.seed);
         self.rotate_deoptimization_countdown(words);
         self.arm_invalidation_count(words);
+    }
+
+    /// `start_countdown_afresh` once a host switched `FORCE_DEOPTS`, whose draws
+    /// are its constant's from then on, whatever seed the environment names.
+    pub(crate) fn start_unseeded_countdown(&mut self, words: &MachineWords) {
+        self.countdown.seed = None;
+        self.start_countdown_afresh(words);
     }
 
     /// Whether the exit just taken was `FORCE_DEOPTS`'s or

@@ -2377,6 +2377,13 @@ fn a_body_whose_twin_no_zone_holds_is_traced_refused_for_its_twin() {
         &[TraceCategory::Compile, TraceCategory::CodeZone],
         TraceFilter::everything(),
         |interpreter| {
+            // A compaction of the stress mode `COMPACT_CODE` frees `maker:`'s
+            // code wherever its frame runs interpreted, as beside a mode that
+            // makes frames leave their code, and what is compiled in its room
+            // leaves none for it again: no code of it is left to be refused
+            // for its twin.
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::CompactCode, false);
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
             interpreter.set_jit_zone_bytes(stubs + (lean + twin) / 2);

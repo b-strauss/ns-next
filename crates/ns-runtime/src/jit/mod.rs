@@ -11685,7 +11685,7 @@ pub(crate) fn set_implying(mutator: &mut Mutator<'_>, mode: ImplyingMode, enable
     };
     let words = &mutator.jit.machine_words;
     match mode {
-        ImplyingMode::ForceDeopts => mutator.stress.start_countdown_afresh(words),
+        ImplyingMode::ForceDeopts => mutator.stress.start_unseeded_countdown(words),
         ImplyingMode::DiscardOptimized => mutator.stress.arm_invalidation_count(words),
         ImplyingMode::ReenterLoops => {}
     }

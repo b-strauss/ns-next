@@ -14053,9 +14053,10 @@ exits; each safepoint sets the countdown to one of the Fibonacci numbers up to
 and large ones for points deep in a long one, and a forced exit holds the
 safepoint that sets the next -- V8's `deopt_every_n_times`, HotSpot's
 `DeoptimizeALot`. The number is drawn by a xorshift sequence from a fixed seed
-(`DEOPTIMIZATION_SEED`), or from `NS_NEXT_STRESS_SEED` where that is set, begun
-afresh whenever the mode is turned on, so that a run's forced exits reproduce
-and every number recurs; walked in a fixed order, the rotation's period locked
+(`DEOPTIMIZATION_SEED`), or from `NS_NEXT_STRESS_SEED` where that is set and the
+environment switches the mode on, begun afresh whenever the mode is turned on,
+so that a run's forced exits reproduce and every number recurs; walked in a
+fixed order, the rotation's period locked
 in step with an activation spanning a multiple of its safepoints -- `sweep:` of
 `force_deopts_forces_exits_deep_in_a_long_optimized_activation` spans 600 under
 the stress modes `COMPACT_CODE` and `OPTIMIZE_EARLY` together -- which then
