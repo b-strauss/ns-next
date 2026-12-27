@@ -20,7 +20,7 @@ fn load_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     // right after a run; the stress mode `CLEAR_CACHES` vacates that at every
     // safepoint by design (`docs/design/dispatch.md`, "Invalidation"), so it is
     // turned off here regardless of `NS_NEXT_STRESS_CLEAR_CACHES`, leaving
-    // `tests/stress.rs`'s own cache-stress test -- which checks only the
+    // `tests/stress.rs`'s own test of `CLEAR_CACHES` -- which checks only the
     // answer, never the cache state -- as the one that actually runs under
     // it.
     #[cfg(debug_assertions)]

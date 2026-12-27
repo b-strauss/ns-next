@@ -562,7 +562,7 @@ impl StepReader {
 /// without the shipped filter, each action meeting both filters within a
 /// burst, while the schedule spreads the bursts over the whole run.
 #[cfg(debug_assertions)]
-pub(crate) const STEP_STRESS_BURST: usize = 16;
+pub(crate) const STEP_DEBUGGER_BURST: usize = 16;
 
 /// How many times `STEP_DEBUGGER`'s schedule may fall due while a step is in
 /// progress before the mode ends the step itself, and how many safepoints the
@@ -576,19 +576,19 @@ pub(crate) const STEP_STRESS_BURST: usize = 16;
 /// safepoints, so that four dues alone came in under half the safepoints there,
 /// and a step was ended about one time in three rather than one in five.
 #[cfg(debug_assertions)]
-const STEP_STRESS_GRACE: usize = 4;
+const STEP_DEBUGGER_GRACE: usize = 4;
 
 /// The safepoints a step runs through before the stress mode `STEP_DEBUGGER`
-/// may end it (`STEP_STRESS_GRACE`).
+/// may end it (`STEP_DEBUGGER_GRACE`).
 #[cfg(debug_assertions)]
-const STEP_STRESS_GRACE_SAFEPOINTS: usize = 64;
+const STEP_DEBUGGER_GRACE_SAFEPOINTS: usize = 64;
 
 /// `STEP_DEBUGGER`'s state (`NS_NEXT_STRESS_STEP_DEBUGGER`, or
 /// `Interpreter::set_stress_step_debugger`): its schedule, the burst under way
 /// and the rotation of its steps.
 #[cfg(debug_assertions)]
 #[derive(Default)]
-pub(crate) struct StepStress {
+pub(crate) struct StepDebuggerStress {
     /// Picks the safepoints a burst begins at, paced by the traced size
     /// and the stack as the stress mode `PAUSE_DEBUGGER` is, the stack counted
     /// once more for each step of a burst rather than the pause's eight times
@@ -602,23 +602,23 @@ pub(crate) struct StepStress {
     /// The steps that stopped since the mode was switched on.
     pub(crate) stopped: usize,
     /// The steps the mode ended itself since it was switched on, still in
-    /// progress when the schedule fell due `STEP_STRESS_GRACE` times more.
+    /// progress when the schedule fell due `STEP_DEBUGGER_GRACE` times more.
     pub(crate) ended: usize,
     /// How many times the schedule fell due while the step in progress
-    /// ran; at `STEP_STRESS_GRACE` the mode ends it.
+    /// ran; at `STEP_DEBUGGER_GRACE` the mode ends it.
     overdue: usize,
     /// The safepoints the step in progress has run through.
     safepoints_in_step: usize,
 }
 
 #[cfg(debug_assertions)]
-impl StepStress {
+impl StepDebuggerStress {
     /// Whether `NS_NEXT_STRESS_STEP_DEBUGGER` asks for the mode: set, and
     /// neither empty nor `0`.
-    pub(crate) fn from_env() -> Option<StepStress> {
+    pub(crate) fn from_env() -> Option<StepDebuggerStress> {
         let requested = std::env::var_os("NS_NEXT_STRESS_STEP_DEBUGGER")
             .is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(StepStress::default)
+        requested.then(StepDebuggerStress::default)
     }
 
     /// The reader of the mode's next stop: a step's, when `stepped`, or
@@ -631,7 +631,7 @@ impl StepStress {
         if stepped {
             self.stopped += 1;
         } else {
-            self.left = STEP_STRESS_BURST;
+            self.left = STEP_DEBUGGER_BURST;
         }
         let reader = StressReader::for_mode("step", false);
         if self.left == 0 {
@@ -1443,8 +1443,8 @@ impl Interpreter {
     /// as they cost more, and a shallow program's are paced about as
     /// `PAUSE_DEBUGGER`'s stops. A step still in progress -- a step out
     /// of the run's first frame, which returns to the host, or a step over a
-    /// long call -- is given `STEP_STRESS_GRACE` periods of the schedule
-    /// more, and at least `STEP_STRESS_GRACE_SAFEPOINTS` safepoints, then
+    /// long call -- is given `STEP_DEBUGGER_GRACE` periods of the schedule
+    /// more, and at least `STEP_DEBUGGER_GRACE_SAFEPOINTS` safepoints, then
     /// ended as a debugger's pause ends it, so that no step keeps the mode
     /// from its next burst; its frame must still be there then, or it left
     /// without the step learning of it, which a debug build refuses. The mode
@@ -1471,15 +1471,15 @@ impl Interpreter {
         let paced_size = crate::interpreter::safepoint::size_with_stack(
             traced_size,
             stack_words,
-            STEP_STRESS_BURST,
+            STEP_DEBUGGER_BURST,
         );
         if !stress.schedule.due(paced_size) {
             return;
         }
         // A step whose frame has just returned stops at its caller's next
         // fetch: it is left to make that stop, its grace still running.
-        let in_grace = stress.overdue < STEP_STRESS_GRACE
-            || stress.safepoints_in_step < STEP_STRESS_GRACE_SAFEPOINTS;
+        let in_grace = stress.overdue < STEP_DEBUGGER_GRACE
+            || stress.safepoints_in_step < STEP_DEBUGGER_GRACE_SAFEPOINTS;
         if stepping && (in_grace || about_to_stop) {
             stress.overdue += 1;
             return;

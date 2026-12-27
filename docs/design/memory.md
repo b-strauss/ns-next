@@ -1229,7 +1229,7 @@ to 100,000 activations, and the `bench_*` fixtures, would take hours per suite
 run in a debug build. So while the traced size is at most a floor of 2,000,
 every safepoint moves; above it, a safepoint moves once the safepoints since
 the last move reach the traced size over a budget of 250, rounded up
-(`Pacing::HEAP_WALK`, `StressMoves::due`, `interpreter/safepoint.rs`). That
+(`Pacing::HEAP_WALK`, `MoveObjectsStress::due`, `interpreter/safepoint.rs`). That
 spends about 250 handle rewrites per safepoint on average above the floor,
 the size-proportional pacing a collector's allocation-driven trigger has. Where
 compiled frames stand through the safepoint, the words they lie on are counted

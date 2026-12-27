@@ -116,7 +116,7 @@
 > `crates/ns-runtime/src/debugger/` (`mod.rs`: `Interpreter::attach_debugger`,
 > `serve_debugger`, the service between runs, the stop, a module's text by
 > revision, the arming lock `Arming`, `PAUSE_DEBUGGER`'s `StressReader`,
-> `STEP_DEBUGGER`'s `StepReader` and `StepStress`; `evaluation.rs`: an
+> `STEP_DEBUGGER`'s `StepReader` and `StepDebuggerStress`; `evaluation.rs`: an
 > expression compiled in a stopped frame, pushed and its end, a variable set and
 > the marks' labels; `conditions.rs`: a breakpoint's condition and a logpoint's
 > message decided at the safepoint; `memory.rs`: the memory view's counts,
@@ -1796,7 +1796,7 @@ the count of its steps that stopped, `Interpreter::stress_steps_ended` the count
 of those it ended itself) stops the run at the safepoints its schedule picks --
 `PAUSE_DEBUGGER`'s `StressSchedule`, paced by the traced size with the stack
 counted once more for each step of a burst -- as a pause does, and from each
-such stop takes a burst of sixteen steps (`debugger::STEP_STRESS_BURST`): a step
+such stop takes a burst of sixteen steps (`debugger::STEP_DEBUGGER_BURST`): a step
 into, a step over and a step out in turn, the shipped filter switched on before
 every sixth step and off three steps later, so that each action steps with the
 filter on and off. At every stop, the one that begins the burst and each a step
@@ -1823,8 +1823,8 @@ shallow program's bursts paced about as `PAUSE_DEBUGGER`'s stops and makes a
 deep stack's as much rarer as they cost more. The schedule counts every
 safepoint, a step in progress included, and a burst is due only once no step is
 in progress: a step still in progress when the schedule has fallen due four
-times more (`STEP_STRESS_GRACE`), and after 64 safepoints at least
-(`STEP_STRESS_GRACE_SAFEPOINTS`), a floor that keeps the grace from shrinking
+times more (`STEP_DEBUGGER_GRACE`), and after 64 safepoints at least
+(`STEP_DEBUGGER_GRACE_SAFEPOINTS`), a floor that keeps the grace from shrinking
 with a heap the stress modes `COLLECT_HEAP` and `COLLECT_NURSERY` keep small,
 and so the schedule's period with it -- a step out of the run's first
 frame, which stops nowhere before its run ends, or out of a shipped

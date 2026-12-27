@@ -275,8 +275,8 @@ const KERNEL_READERS: [(&str, &str, &str); 6] = [
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
-        "fn from_env() -> Option<StressMoves>",
-        "StressMoves::from_env(",
+        "fn from_env() -> Option<MoveObjectsStress>",
+        "MoveObjectsStress::from_env(",
     ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
@@ -285,8 +285,8 @@ const KERNEL_READERS: [(&str, &str, &str); 6] = [
     ),
     (
         "ns-runtime/src/debugger/mod.rs",
-        "fn from_env() -> Option<StepStress>",
-        "StepStress::from_env(",
+        "fn from_env() -> Option<StepDebuggerStress>",
+        "StepDebuggerStress::from_env(",
     ),
 ];
 

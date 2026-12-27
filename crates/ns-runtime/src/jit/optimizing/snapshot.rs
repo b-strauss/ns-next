@@ -2261,7 +2261,7 @@ mod tests {
             // Built as the instruction's own form asks, whatever
             // `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` says, which would make every
             // send wide and leave the narrow form's path untested.
-            let mut builder = crate::bytecode::CodeBuilder::never_wide_by_stress();
+            let mut builder = crate::bytecode::CodeBuilder::never_widened_by_stress();
             builder.emit(instruction.clone());
             let code = CompiledCode::from_builder(
                 CodeKind::Method,

@@ -73,7 +73,7 @@ pub(crate) enum SafepointOutcome {
 pub(crate) struct StressModes {
     /// `MOVE_OBJECTS`'s schedule, when it is on (`NS_NEXT_STRESS_MOVE_OBJECTS`,
     /// or `set_stress_move_objects`).
-    pub(crate) move_objects: Option<StressMoves>,
+    pub(crate) move_objects: Option<MoveObjectsStress>,
     /// Whether the stress mode `CLEAR_CACHES` is on
     /// (`NS_NEXT_STRESS_CLEAR_CACHES`, or `set_stress_clear_caches`): every
     /// safepoint invalidates every inline cache.
@@ -129,8 +129,8 @@ pub(crate) struct StressModes {
     /// `STEP_DEBUGGER`'s state, when it is on (`NS_NEXT_STRESS_STEP_DEBUGGER`,
     /// or `set_stress_step_debugger`): at the safepoints its schedule picks,
     /// the run stopped and a burst of steps taken from there, the stack read at
-    /// every stop (`debugger::StepStress`).
-    pub(crate) step_debugger: Option<crate::debugger::StepStress>,
+    /// every stop (`debugger::StepDebuggerStress`).
+    pub(crate) step_debugger: Option<crate::debugger::StepDebuggerStress>,
 }
 
 #[cfg(debug_assertions)]
@@ -943,7 +943,7 @@ pub(crate) const CODE_ZONE_WEIGHT: usize = 4;
 /// `stack_words` counted `weight` times more, since every stop reads the
 /// whole stack -- `PAUSE_DEBUGGER`'s (`PAUSE_STACK_WEIGHT`) and
 /// `STEP_DEBUGGER`'s, whose burst reads it at each of its steps
-/// (`debugger::STEP_STRESS_BURST`). A deep stack's stops come as much
+/// (`debugger::STEP_DEBUGGER_BURST`). A deep stack's stops come as much
 /// rarer as they cost more; a shallow program's are paced by its heap.
 #[cfg(debug_assertions)]
 pub(crate) fn size_with_stack(traced_size: usize, stack_words: usize, weight: usize) -> usize {
@@ -968,7 +968,7 @@ pub(crate) fn code_zone_size(code_zone_work: usize, stack_words: usize) -> usize
 /// `MOVE_OBJECTS`'s schedule, paced by `Pacing::HEAP_WALK`.
 #[cfg(debug_assertions)]
 #[derive(Default)]
-pub(crate) struct StressMoves {
+pub(crate) struct MoveObjectsStress {
     safepoints_since_move: usize,
     /// Every safepoint taken since the mode was turned on, moved at or
     /// not. For tests (`Interpreter::stress_safepoints`).
@@ -976,7 +976,7 @@ pub(crate) struct StressMoves {
 }
 
 #[cfg(debug_assertions)]
-impl StressMoves {
+impl MoveObjectsStress {
     /// Counts one safepoint and answers whether it moves.
     fn due(&mut self, traced_size: usize) -> bool {
         self.safepoints += 1;
@@ -990,10 +990,10 @@ impl StressMoves {
 
     /// Whether `NS_NEXT_STRESS_MOVE_OBJECTS` asks for the stress mode: set, and
     /// neither empty nor `0`.
-    pub(crate) fn from_env() -> Option<StressMoves> {
+    pub(crate) fn from_env() -> Option<MoveObjectsStress> {
         let requested = std::env::var_os("NS_NEXT_STRESS_MOVE_OBJECTS")
             .is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(StressMoves::default)
+        requested.then(MoveObjectsStress::default)
     }
 }
 
@@ -1176,7 +1176,7 @@ impl Interpreter {
             step_debugger,
         } = &mut self.stress;
         if let Some(stress) = move_objects {
-            *stress = StressMoves::default();
+            *stress = MoveObjectsStress::default();
         }
         for schedule in [
             collect_heap,
@@ -1195,7 +1195,7 @@ impl Interpreter {
             if self.debugger.is_none() {
                 self.enter(crate::debugger::stepping::end);
             }
-            self.stress.step_debugger = Some(crate::debugger::StepStress::default());
+            self.stress.step_debugger = Some(crate::debugger::StepDebuggerStress::default());
         }
         self.cache_invalidations = 0;
         self.enter(|mutator| {
@@ -1209,7 +1209,7 @@ impl Interpreter {
     /// request set while any other stress mode is on
     /// (`hold_safepoints_for_stress`).
     pub fn set_stress_move_objects(&mut self, enabled: bool) {
-        self.stress.move_objects = enabled.then(StressMoves::default);
+        self.stress.move_objects = enabled.then(MoveObjectsStress::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1358,7 +1358,7 @@ impl Interpreter {
         if self.stress.step_debugger.is_some() && !enabled && self.debugger.is_none() {
             self.enter(crate::debugger::stepping::end);
         }
-        self.stress.step_debugger = enabled.then(crate::debugger::StepStress::default);
+        self.stress.step_debugger = enabled.then(crate::debugger::StepDebuggerStress::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1372,10 +1372,10 @@ impl Interpreter {
     }
 
     /// The steps of each of `STEP_DEBUGGER`'s bursts
-    /// (`debugger::STEP_STRESS_BURST`), for a test's bounds.
+    /// (`debugger::STEP_DEBUGGER_BURST`), for a test's bounds.
     #[doc(hidden)]
     pub fn stress_step_burst() -> usize {
-        crate::debugger::STEP_STRESS_BURST
+        crate::debugger::STEP_DEBUGGER_BURST
     }
 
     /// How many of `STEP_DEBUGGER`'s steps it ended itself, still in
@@ -1538,7 +1538,7 @@ mod tests {
 
     #[test]
     fn a_heap_within_the_floor_moves_at_every_safepoint() {
-        let mut stress = StressMoves::default();
+        let mut stress = MoveObjectsStress::default();
         for _ in 0..10 {
             assert!(stress.due(Pacing::HEAP_WALK.floor));
         }
@@ -1551,12 +1551,12 @@ mod tests {
     /// safepoints.
     #[test]
     fn a_heap_past_the_floor_moves_once_per_its_size_over_the_budget() {
-        let mut stress = StressMoves::default();
+        let mut stress = MoveObjectsStress::default();
         let size = Pacing::HEAP_WALK.floor + 1;
         let due: Vec<bool> = (0..18).map(|_| stress.due(size)).collect();
         assert_eq!(due.iter().filter(|due| **due).count(), 2);
         assert!(due[8] && due[17]);
-        let mut stress = StressMoves::default();
+        let mut stress = MoveObjectsStress::default();
         let size = 10 * Pacing::HEAP_WALK.budget + 1;
         let due: Vec<bool> = (0..22).map(|_| stress.due(size)).collect();
         assert_eq!(due.iter().filter(|due| **due).count(), 2);

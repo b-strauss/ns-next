@@ -12558,7 +12558,7 @@ call-site identity").
 instruction in a wide form, so that the whole golden suite runs through the
 `Wide` arm and the four wide send forms. It is one of the end-of-batch
 gates. A test of the narrow forms builds with
-`CodeBuilder::never_wide_by_stress`, so its assertions hold under every
+`CodeBuilder::never_widened_by_stress`, so its assertions hold under every
 mode. Goldens and tests pin the forms no measured program reaches:
 `goldens/runtime/encoding/` a method of three hundred registers and sends
 of three to eight arguments, under both lowerings, and

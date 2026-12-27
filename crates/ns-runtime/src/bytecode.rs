@@ -3434,7 +3434,7 @@ method foo: (args 1, registers 4)
             },
             Instruction::Return { register: 1 },
         ];
-        let narrow = built(CodeBuilder::never_wide_by_stress(), &instructions);
+        let narrow = built(CodeBuilder::never_widened_by_stress(), &instructions);
         let wide = built(CodeBuilder::always_wide(), &instructions);
         assert!(!narrow.is_wide(0) && wide.is_wide(0));
         assert_eq!(narrow, wide);
@@ -3447,7 +3447,7 @@ method foo: (args 1, registers 4)
     fn a_float_literal_compares_by_its_bits() {
         let body = |value: f64| {
             built(
-                CodeBuilder::never_wide_by_stress(),
+                CodeBuilder::never_widened_by_stress(),
                 &[load_float(value), Instruction::Return { register: 1 }],
             )
         };

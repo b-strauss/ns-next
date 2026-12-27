@@ -737,7 +737,7 @@ impl CodeBuilder {
     /// A builder that takes a wide form only where an instruction has no
     /// eight-byte one, whatever a stress mode says: what a test of the
     /// narrow forms builds, so that its assertions hold under every mode.
-    pub fn never_wide_by_stress() -> CodeBuilder {
+    pub fn never_widened_by_stress() -> CodeBuilder {
         CodeBuilder::with_always_wide(false)
     }
 
@@ -3054,7 +3054,7 @@ mod tests {
 
     fn round_trip(instructions: Vec<Instruction>) {
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             for instruction in &instructions {
@@ -3158,7 +3158,7 @@ mod tests {
         ];
         for instructions in bodies {
             for mut builder in [
-                CodeBuilder::never_wide_by_stress(),
+                CodeBuilder::never_widened_by_stress(),
                 CodeBuilder::always_wide(),
             ] {
                 for instruction in &instructions {
@@ -3250,7 +3250,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn a_literal_takes_the_form_its_value_needs() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         for literal in [
             Literal::Nil,
             Literal::Boolean(true),
@@ -3297,7 +3297,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn sends_of_up_to_two_arguments_are_narrow_and_wider_ones_wide() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         builder.emit(send("a", 1, &[], 2));
         builder.emit(send("b:", 1, &[3], 2));
         builder.emit(send("c:d:", 1, &[3, 4], 2));
@@ -3599,7 +3599,7 @@ mod tests {
                 "{instruction:?} addresses no own slot"
             );
         }
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         for instruction in &instructions {
             builder.emit(instruction.clone());
         }
@@ -3633,7 +3633,7 @@ mod tests {
 
     /// Every instruction a lowering emits before it knows its target, each
     /// patched in the form it took: in its slot, in a mirror site's
-    /// `failure`, or in the wide table. `never_wide_by_stress` keeps the
+    /// `failure`, or in the wide table. `never_widened_by_stress` keeps the
     /// narrow half narrow under `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`.
     // spec: bytecode.compact.round-trip
     #[test]
@@ -3642,7 +3642,7 @@ mod tests {
             crate::builtins::primitive::mirror_primitive_named("string:concatenate:ifFail:")
                 .expect("the mirror primitive exists");
         for (mut builder, wide) in [
-            (CodeBuilder::never_wide_by_stress(), false),
+            (CodeBuilder::never_widened_by_stress(), false),
             (CodeBuilder::always_wide(), true),
         ] {
             let jump = builder.emit(Instruction::Jump { target: 0 });
@@ -3733,7 +3733,7 @@ mod tests {
     #[test]
     fn only_an_allocated_literal_has_a_row_in_every_encoding() {
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             builder.emit(Instruction::LoadLiteral {
@@ -3774,7 +3774,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn past_sixteen_bits_a_table_index_takes_the_wide_form() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         let count = usize::from(u16::MAX) + 2;
         for index in 0..count {
             builder.emit(Instruction::LoadLiteral {
@@ -3800,7 +3800,7 @@ mod tests {
 
     /// The block, mirror-site, superclass-site and register-list tables each
     /// have their own limit check in `fits_narrow`; the entry after the last narrow one must
-    /// take `Wide` and read back exactly. `never_wide_by_stress` keeps
+    /// take `Wide` and read back exactly. `never_widened_by_stress` keeps
     /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` from making every entry wide and so
     /// hiding the boundary.
     // spec: bytecode.compact.choice
@@ -3857,7 +3857,7 @@ mod tests {
             },
         ];
         for instruction in instructions {
-            let mut builder = CodeBuilder::never_wide_by_stress();
+            let mut builder = CodeBuilder::never_widened_by_stress();
             for _ in 0..count {
                 builder.emit(instruction.clone());
             }
@@ -3941,7 +3941,7 @@ mod tests {
             ns_syntax::Span::new(0, 1),
         ));
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             builder.emit(send("a", 1, &[], 2));

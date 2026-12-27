@@ -1723,7 +1723,7 @@ const SIX_RECEIVERS: &str = indoc! {"
 
 /// The stress mode `CLEAR_CACHES` vacates every site at every safepoint, so
 /// that a site starts afresh where these pin how it moves on.
-fn caches_stress_off(interpreter: &mut Interpreter) {
+fn clear_caches_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
     interpreter.set_stress_clear_caches(false);
     #[cfg(not(debug_assertions))]
@@ -1740,7 +1740,7 @@ fn a_site_is_traced_through_its_states() {
         SIX_RECEIVERS,
         &[TraceCategory::Caches],
         TraceFilter::everything(),
-        caches_stress_off,
+        clear_caches_off,
     );
     let transitions: Vec<(SiteState, SiteState, String, String, u32)> =
         about(&events, "Test>>send:")
@@ -1846,7 +1846,7 @@ fn a_transition_the_miss_leaf_makes_is_traced() {
         interpreter.set_stress_compile_early(false);
         interpreter.set_stress_optimize_early(false);
         interpreter.set_optimization_budget(i64::MAX);
-        caches_stress_off(interpreter);
+        clear_caches_off(interpreter);
         interpreter.set_trace(
             tracing(
                 TraceCategories::default()
@@ -1918,7 +1918,7 @@ fn the_queue_is_empty_after_a_run() {
         interpreter.set_stress_compile_early(false);
         interpreter.set_stress_optimize_early(false);
         interpreter.set_optimization_budget(i64::MAX);
-        caches_stress_off(interpreter);
+        clear_caches_off(interpreter);
         interpreter.set_trace(
             tracing(
                 TraceCategories::default().with(TraceCategory::Caches),

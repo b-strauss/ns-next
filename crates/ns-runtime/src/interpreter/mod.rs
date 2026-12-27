@@ -793,7 +793,7 @@ impl Interpreter {
             running: false,
             #[cfg(debug_assertions)]
             stress: safepoint::StressModes {
-                move_objects: safepoint::StressMoves::from_env(),
+                move_objects: safepoint::MoveObjectsStress::from_env(),
                 clear_caches: safepoint::stress_clear_caches_from_env(),
                 collect_heap: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT_HEAP"),
                 collect_nursery: safepoint::StressSchedule::from_env(
@@ -809,7 +809,7 @@ impl Interpreter {
                     "NS_NEXT_STRESS_PAUSE_DEBUGGER",
                 ),
                 patch_statements: safepoint::stress_patch_statements_from_env(),
-                step_debugger: crate::debugger::StepStress::from_env(),
+                step_debugger: crate::debugger::StepDebuggerStress::from_env(),
             },
             #[cfg(debug_assertions)]
             pauses_ahead_of_a_collection: 0,
