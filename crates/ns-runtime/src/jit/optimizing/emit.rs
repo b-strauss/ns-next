@@ -3232,6 +3232,45 @@ mod tests {
         )
     "};
 
+    /// Annotating changes no byte of optimized code, over two bodies: one of
+    /// inlined scopes and eliminated blocks, and a loop of inlined sends that
+    /// multiply and add floats. `positions_ascend_and_cover_the_code` says it of the whole
+    /// corpus, which the commit gate leaves to GitHub.
+    #[test]
+    fn annotating_changes_no_byte_of_optimized_code() {
+        const LOOP_OF_FLOATS: &str = indoc::indoc! {"
+            class LoopOfFloats = () (
+              public half: value = (
+                ^value * 0.5
+              )
+              public run = (
+                | sum ::= 0.0. |
+                1 to: 20 do: [:index | sum:: sum + (self half: index)].
+                ^sum
+              )
+            )
+        "};
+        for source in [TWO_ELIMINATED_BLOCKS, LOOP_OF_FLOATS] {
+            let tree = crate::jit::optimizing::tree_of_run(source, "run");
+            let compiled = |annotating: bool| {
+                let mut macro_assembler = MacroAssembler::new(Abi::host());
+                macro_assembler.set_annotating(annotating);
+                crate::jit::optimizing::compile_tree(
+                    &tree,
+                    macro_assembler,
+                    role_of(&tree.root),
+                    false,
+                    Speculation::Traps,
+                )
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+            };
+            let (plain, listed) = (compiled(false), compiled(true));
+            assert!(plain.deepest_chain > 0, "a send is inlined");
+            assert_eq!(plain.code.bytes, listed.code.bytes);
+            assert!(plain.annotations.is_empty() && !listed.annotations.is_empty());
+        }
+    }
+
     /// A listing's positions cover the code: annotated, every tree of the
     /// inlining corpus lists a position at its first byte, then one at
     /// each offset where the scope or program counter changes, ascending

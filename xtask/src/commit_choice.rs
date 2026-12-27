@@ -252,8 +252,8 @@ struct CostlyTest {
     /// machine, 18 tests at once.
     seconds: f32,
     /// Tests that assert the same of the same subject, by binary and name,
-    /// over less, and that every commit runs. A test that alone asserts
-    /// something is none of these, however long it takes.
+    /// over less, and that every commit runs. A test that alone holds a
+    /// subject's main assertion is none of these, however long it takes.
     covered_by: &'static [(&'static str, &'static str)],
 }
 
@@ -438,7 +438,7 @@ const COSTLY_TESTS: &[CostlyTest] = &[
         )],
     },
     // The same assertions over one optimized copy's listing, and the bytes
-    // of every baseline body.
+    // of two optimized bodies and of every baseline body.
     CostlyTest {
         binary: "ns-runtime",
         name: "jit::optimizing::emit::tests::positions_ascend_and_cover_the_code",
@@ -447,6 +447,10 @@ const COSTLY_TESTS: &[CostlyTest] = &[
             (
                 "ns-runtime::printing",
                 "code::an_optimized_copy_lists_its_scopes",
+            ),
+            (
+                "ns-runtime",
+                "jit::optimizing::emit::tests::annotating_changes_no_byte_of_optimized_code",
             ),
             (
                 "ns-runtime",
@@ -973,8 +977,9 @@ mod tests {
     }
 
     /// Every path of the repository's sources that a line of the Rust
-    /// files below `directory` names in a string literal: a directory a
-    /// test walks, or a file it reads.
+    /// files below `directory` names in a string literal, from the
+    /// repository's root or, as `../../goldens`, from a crate's directory: a
+    /// directory a test walks, or a file it reads.
     fn sources_named_below(directory: &Path, named: &mut BTreeSet<String>) {
         for entry in std::fs::read_dir(directory).expect("a directory of the repository") {
             let path = entry.expect("an entry").path();
@@ -982,9 +987,11 @@ mod tests {
                 sources_named_below(&path, named);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let text = std::fs::read_to_string(&path).expect("a Rust source");
-                named.extend(text.lines().flat_map(quoted).filter(|literal| {
-                    let first = literal.split('/').next().unwrap_or_default();
-                    SOURCE_ROOTS.contains(&first) && root().join(literal).exists()
+                let literals = text.lines().flat_map(quoted);
+                let paths = literals.map(|literal| literal.trim_start_matches("../").to_string());
+                named.extend(paths.filter(|path| {
+                    let first = path.split('/').next().unwrap_or_default();
+                    SOURCE_ROOTS.contains(&first) && root().join(path).exists()
                 }));
             }
         }

@@ -491,10 +491,10 @@ a missing row costs time and never a check. The runtime's tests and the
 goldens always run, but for `COSTLY_TESTS` in the same module: tests of
 many seconds, most of them walks over every golden's bodies or generated
 programs, each named with its length and with the tests that stay and assert
-the same over less. A test that alone asserts something stays, however long.
-The group says what it left out and why. `--only "corpus parse"` and `--only
-plugin` run the step whatever changed; `--only suite` still runs the chosen
-suite, and `commit-full --only suite` the whole.
+the same over less. A test that alone holds a subject's main assertion stays,
+however long. The group says what it left out and why. `--only "corpus parse"`
+and `--only plugin` run the step whatever changed; `--only suite` still runs the
+chosen suite, and `commit-full --only suite` the whole.
 
 The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
