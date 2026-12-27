@@ -1316,11 +1316,30 @@ impl Mixin {
             .iter()
             .map(|(selector, entry)| (*selector, entry))
             .collect();
-        entries.sort_by_cached_key(|(selector, entry)| {
-            let start = entry.compiled().map(|method| method.code.source.start);
-            (start, selector.as_str())
-        });
+        entries.sort_by_cached_key(|(selector, entry)| Mixin::source_order(*selector, entry));
         entries
+    }
+
+    /// Where `methods_in_source_order` puts the entry `selector` names.
+    fn source_order(selector: Symbol, entry: &MethodEntry) -> (Option<u32>, &'static str) {
+        let start = entry.compiled().map(|method| method.code.source.start);
+        (start, selector.as_str())
+    }
+
+    /// The selector of the compiled method that runs `code`, the first of
+    /// `methods_in_source_order` where an image names one body twice; `None`
+    /// where no method does. One pass over the table, since an activation's
+    /// text asks it each time.
+    pub(crate) fn selector_running(&self, code: &Rc<CompiledCode>) -> Option<Symbol> {
+        self.methods
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .compiled()
+                    .is_some_and(|method| Rc::ptr_eq(&method.code, code))
+            })
+            .min_by_key(|(selector, entry)| Mixin::source_order(**selector, entry))
+            .map(|(selector, _)| *selector)
     }
 
     /// Every compiled method of the table, in no particular order

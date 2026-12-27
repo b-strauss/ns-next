@@ -280,16 +280,10 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
     }
     let class = mutator.heap.frame_current_class(frame)?;
     let application = mutator.heap.class_application(class)?;
-    // The first of `methods_in_source_order`, for a body an image names twice.
-    let method = application
-        .mixin
-        .compiled_methods()
-        .filter(|method| Rc::ptr_eq(&method.code, &code))
-        .min_by_key(|method| method.selector.as_str())?;
+    let selector = application.mixin.selector_running(&code)?;
     Some(format!(
-        "{}>>{}",
-        mutator.heap.class_display_name(class),
-        method.selector
+        "{}>>{selector}",
+        mutator.heap.class_display_name(class)
     ))
 }
 
@@ -483,6 +477,11 @@ fn terminate<'gc>(mutator: &Mutator<'gc>, arguments: Arguments<'_, 'gc>) -> Sign
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debugger::metadata::again::Member;
+    use crate::debugger::stack::MemberIndexes;
+    use crate::heap::ActivationHeader;
+    use crate::interpreter::inline_cache::FeedbackBase;
+    use crate::mixin::MethodEntry;
     use crate::{Interpreter, SourceOrigin};
     use indoc::indoc;
     use std::path::PathBuf;
@@ -496,6 +495,93 @@ mod tests {
           public fresh = ( ^Inner new )
         )
     "};
+
+    /// The text of an activation whose body two selectors name, as an image may
+    /// write it, names the selector the debugger names the body's blocks by, the
+    /// first by text, whichever was interned first.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn an_activation_and_the_debugger_name_a_body_two_methods_share_alike() {
+        // Interned in this order, so numbered in it.
+        for [declared, added] in [["sharedA", "sharedB"], ["sharedD", "sharedC"]] {
+            let source = SOURCE.replace("answer", declared);
+            let module = ns_syntax::parse(&source).expect("parse");
+            let resolved = crate::resolve(
+                module,
+                Rc::from(source.as_str()),
+                SourceOrigin::File(PathBuf::from("t.ns")),
+            )
+            .expect("resolve");
+            let mut interpreter = Interpreter::bootstrap();
+            let outer = interpreter.load_module(&resolved);
+            let (declared, added) = (Symbol::intern(declared), Symbol::intern(added));
+            interpreter.enter(|mutator| {
+                let class = mutator.fetch(&outer).as_object().expect("a class");
+                let outer_mixin = Rc::clone(
+                    &mutator
+                        .heap
+                        .class_application(class)
+                        .expect("a class object")
+                        .mixin,
+                );
+                let outer_id = mutator.heap.known_mixin_id(&outer_mixin);
+                let id = mutator.heap.nested_of(outer_id.expect("registered"))[0];
+                let mut sharing = (*mutator.heap.mixin(id).expect("a row")).clone();
+                let mut second = (**sharing.compiled_method(declared).expect("declared")).clone();
+                second.selector = added;
+                let second = MethodEntry::Compiled(Rc::new(second));
+                sharing.methods.insert(added, second);
+                mutator.replace_mixin(id, Rc::new(sharing));
+            });
+            let instance = interpreter.instantiate(&outer, &[]).ok().expect("an Outer");
+            let Ok(inner) = interpreter.send(&instance, Symbol::intern("inner"), &[]) else {
+                panic!("inner failed");
+            };
+            interpreter.enter(|mutator| {
+                let class = mutator.fetch(&inner).as_object().expect("a class");
+                let mixin = Rc::clone(
+                    &mutator
+                        .heap
+                        .class_application(class)
+                        .expect("a class object")
+                        .mixin,
+                );
+                let method = Rc::clone(mixin.compiled_method(declared).expect("declared"));
+                let code = Rc::clone(&method.code);
+                assert!(Rc::ptr_eq(
+                    &code,
+                    &mixin.compiled_method(added).expect("added").code
+                ));
+                let temporary_count = code.local_count - crate::bytecode::HEADER_REGISTERS;
+                let activation = mutator
+                    .heap
+                    .push_activation(
+                        ActivationHeader {
+                            receiver: Value::nil(),
+                            current_class: Some(class),
+                            kind: ActivationKind::Method(declared),
+                            method: Some(method),
+                            feedback_base: FeedbackBase::NOT_ASSIGNED,
+                            code: Rc::clone(&code),
+                            then: Continuation::Deliver,
+                            counted: true,
+                        },
+                        Arguments::NONE,
+                        temporary_count.into(),
+                    )
+                    .expect("the stack holds the frame");
+                let frame = mutator.heap.reify(activation);
+                let text = method_name(mutator, frame).expect("it runs a method");
+                mutator.heap.pop_activation(activation);
+                let member = MemberIndexes::default().member_holding(&mixin, &code);
+                let Some(Member::Method(named)) = member else {
+                    panic!("the debugger names no method: {member:?}");
+                };
+                assert_eq!(text, format!("Inner>>{named}"));
+                assert_eq!(named.as_str(), declared.as_str().min(added.as_str()));
+            });
+        }
+    }
 
     /// A handler for an exception class catches an instance of the class
     /// as it was before an edit replaced its mixin, and the other way

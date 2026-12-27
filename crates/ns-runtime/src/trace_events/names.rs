@@ -325,8 +325,8 @@ impl BodyNames {
     /// Names every body of `side` -- its methods, its factory, its
     /// initializer bodies, its superclass clause -- and the blocks each
     /// creates, transitively, after it, adding to `named` each root body
-    /// it named, the methods in the source's order. A body already named keeps its name: the current
-    /// version's, named first.
+    /// it named, the methods in the source's order. A body already named keeps
+    /// its name: the current version's, named first.
     fn name_side(&mut self, mutator: &Mutator<'_>, side: &Rc<Mixin>, named: &mut Vec<NamedRoot>) {
         #[cfg(test)]
         {
