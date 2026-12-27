@@ -14,9 +14,11 @@ use crate::stress::{ImplyingMode, StressMode};
 
 impl Interpreter {
     /// Turns the stress mode `mode` on or off for this interpreter, whatever
-    /// its variable says, its schedule and its count starting afresh. A test
-    /// hook, set before the code it is meant for runs: machine code compiled
-    /// before keeps what it was compiled with.
+    /// its variable says. A schedule starts afresh, its count with it; a mode
+    /// that has none -- it acts wherever its event lies -- counts afresh only
+    /// where this changes it, and one that is on already goes on counting. A
+    /// test hook, set before the code it is meant for runs: machine code
+    /// compiled before keeps what it was compiled with.
     ///
     /// `FORCE_DEOPTS`, `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS`
     /// turn `OPTIMIZE_EARLY` on with them and leave it on when they are turned
@@ -81,25 +83,43 @@ impl Interpreter {
         let scheduled = |scheduled| enabled.then(|| StressSchedule::new(scheduled));
         // What a mode takes with it when it goes, or needs first.
         match mode {
-            StressMode::LeaveCallers if enabled => {
-                // Only a frame of optimized code leaves.
-                self.set_stress(StressMode::OptimizeEarly, true);
+            StressMode::LeaveCallers => {
+                if enabled {
+                    // Only a frame of optimized code leaves.
+                    self.set_stress(StressMode::OptimizeEarly, true);
+                }
             }
-            // Every slot only its patches held gets its original back.
-            StressMode::PatchStatements
-                if self.world.stress().patch_statements.is_on() && !enabled =>
-            {
-                self.enter(crate::debugger::breakpoints::end_stress);
+            StressMode::PatchStatements => {
+                if self.world.stress().patch_statements.is_on() && !enabled {
+                    // Every slot only its patches held gets its original back.
+                    self.enter(crate::debugger::breakpoints::end_stress);
+                }
             }
-            // A step it left in progress ends.
-            StressMode::StepDebugger
+            StressMode::StepDebugger => {
                 if self.world.stress().step_debugger.is_some()
                     && !enabled
-                    && self.debugger.is_none() =>
-            {
-                self.enter(crate::debugger::stepping::end);
+                    && self.debugger.is_none()
+                {
+                    // A step it left in progress ends.
+                    self.enter(crate::debugger::stepping::end);
+                }
             }
-            _ => {}
+            StressMode::MoveObjects
+            | StressMode::ClearCaches
+            | StressMode::CollectHeap
+            | StressMode::CollectNursery
+            | StressMode::SuspendFrames
+            | StressMode::CompactCode
+            | StressMode::PauseDebugger
+            | StressMode::VerifyCaches => {}
+            // Not switched here, as the `match` below says.
+            StressMode::CompileEarly
+            | StressMode::OptimizeEarly
+            | StressMode::ForceDeopts
+            | StressMode::DiscardOptimized
+            | StressMode::ReenterLoops
+            | StressMode::ExitLoops
+            | StressMode::WidenInstructions => {}
         }
         let stress = self.world.stress_mut();
         match mode {
@@ -175,8 +195,9 @@ impl Interpreter {
     /// were made to leave; for `WIDEN_INSTRUCTIONS` an instruction widened by
     /// the process, by whichever interpreter's compile; and for
     /// `COMPILE_EARLY`, `OPTIMIZE_EARLY` and `REENTER_LOOPS`, whose events come
-    /// without them too, only later, a body compiled, an optimization asked for
-    /// and a switch asked for while the mode decided when.
+    /// without them too, only later, a body compiled, a run-out that left to ask
+    /// for an optimization, which may end in a switch with `REENTER_LOOPS` on,
+    /// and one that left for a switch, while the mode decided when.
     #[doc(hidden)]
     pub fn stress_count(&self, mode: StressMode) -> usize {
         self.world.stress().count(mode)

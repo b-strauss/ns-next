@@ -1690,7 +1690,7 @@ resumes, which under an evaluation is not the token's
 (`Breakpoints::waits_for_a_fetch`;
 `a_stress_pause_beside_suspensions_leaves_a_token_to_its_frame`). The stop is
 kept for the evaluation as the attached debugger's is, in
-`Interpreter::stress_stop` instead of the `Debugger`, the safepoint answering
+`Stress::kept_stop` instead of the `Debugger`, the safepoint answering
 `SafepointOutcome::Rebuilt` so that the run loop reads the evaluation's frame;
 while it runs, a safepoint serves the commands an attached debugger queued and
 leaves its pause for later, since the debugger never sees the stress stop. Each

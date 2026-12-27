@@ -27,26 +27,35 @@ const OF_MACHINE_CODE: [StressMode; 4] = [
     StressMode::DiscardOptimized,
 ];
 
-/// Each mode that has its turns while a program runs: those that hold the run
-/// loop's safepoints and those of machine code that go on once it is compiled.
-/// The others change how a body is compiled or when, check what an install
-/// leaves or, the stress mode `REENTER_LOOPS`, act on frames in baseline code
-/// alone, of which this program has none once its calls enter optimized code.
-const MODES: [StressMode; 13] = [
-    StressMode::MoveObjects,
-    StressMode::ClearCaches,
-    StressMode::CollectHeap,
-    StressMode::CollectNursery,
-    StressMode::SuspendFrames,
-    StressMode::CompactCode,
-    StressMode::LeaveCallers,
-    StressMode::PauseDebugger,
-    StressMode::PatchStatements,
-    StressMode::StepDebugger,
-    StressMode::ExitLoops,
-    StressMode::ForceDeopts,
-    StressMode::DiscardOptimized,
-];
+/// Whether `mode` has its turns as long as `PROGRAM` runs: those that hold the
+/// run loop's safepoints do, and those of machine code that go on once it is
+/// compiled.
+fn has_its_turns_while_the_program_runs(mode: StressMode) -> bool {
+    match mode {
+        StressMode::MoveObjects
+        | StressMode::ClearCaches
+        | StressMode::CollectHeap
+        | StressMode::CollectNursery
+        | StressMode::SuspendFrames
+        | StressMode::CompactCode
+        | StressMode::LeaveCallers
+        | StressMode::PauseDebugger
+        | StressMode::PatchStatements
+        | StressMode::StepDebugger
+        | StressMode::ExitLoops
+        | StressMode::ForceDeopts
+        | StressMode::DiscardOptimized => true,
+        // How a body is compiled, or when: over once each is.
+        StressMode::WidenInstructions | StressMode::CompileEarly | StressMode::OptimizeEarly => {
+            false
+        }
+        // It checks what an install leaves, and the program installs nothing.
+        StressMode::VerifyCaches => false,
+        // It acts on frames in baseline code alone, of which the program has
+        // none once its calls enter optimized code.
+        StressMode::ReenterLoops => false,
+    }
+}
 
 /// Loops around a recursion that is no tail of it, so that compiled frames
 /// stand at a poll and at a push.
@@ -135,7 +144,7 @@ fn child_of(name: &str, variables: &[(&str, &str)]) -> std::process::Command {
 #[test]
 fn every_stress_mode_acts_as_long_as_the_program_runs() {
     if let Ok(counted) = std::env::var(COUNTING) {
-        let mode = MODES
+        let mode = StressMode::ALL
             .into_iter()
             .find(|mode| mode.variable() == counted)
             .expect("a mode's variable");
@@ -149,8 +158,9 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
         );
         return;
     }
-    let children = MODES
+    let children = StressMode::ALL
         .into_iter()
+        .filter(|mode| has_its_turns_while_the_program_runs(*mode))
         .filter(|mode| crate::jit::available() || !OF_MACHINE_CODE.contains(mode))
         .map(|mode| {
             let variable = mode.variable();
@@ -451,10 +461,11 @@ const SHARING: &str = "NS_NEXT_TEST_SHARES_A_SCHEDULE";
 
 /// With all three heap modes on, each acts, one of them at a firing, and most
 /// of `COLLECT_NURSERY`'s scavenges find objects in eden, which a collection at
-/// the same safepoint would have emptied: where compiled frames stand through
-/// a safepoint, as they do in the run with a JIT, and in the interpreter alike. The scavenges are counted from
-/// the second round on, when the heap is past the schedule's floor: within it
-/// every push is a firing, between two of which the program allocates nothing.
+/// the same safepoint would have emptied: where compiled frames stand through a
+/// safepoint, as they do in the run with a JIT, and in the interpreter alike.
+/// The scavenges are counted from the second round on, when the heap is past
+/// the schedule's floor: within it every push is a firing, between two of which
+/// the program allocates nothing.
 #[test]
 fn heap_modes_together_draw_one_action_a_firing() {
     if std::env::var_os(SHARING).is_some() {

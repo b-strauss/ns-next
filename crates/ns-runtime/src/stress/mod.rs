@@ -235,7 +235,9 @@ impl Switch {
         }
     }
 
-    /// Switches the mode, its count starting again where that changes it.
+    /// Switches the mode, its count starting again where that changes it: a
+    /// mode another one implies is switched on again with each that does, and
+    /// what it did before stays counted.
     pub(crate) fn set(&mut self, enabled: bool) {
         if self.enabled != enabled {
             *self = Switch::new(enabled);
@@ -264,12 +266,14 @@ impl Switch {
 /// A build without debug assertions holds the five modes the JIT's tests
 /// switch there, uncounted, and none of them is ever on otherwise.
 pub(crate) struct Stress {
-    /// `COMPILE_EARLY`; it counts the bodies compiled at an entry while it is
-    /// on, some of which would have been compiled at a later one without it.
+    /// `COMPILE_EARLY`; it counts the bodies compiled while it is on, at an
+    /// entry or at a backward jump, some of which would have been compiled
+    /// later without it.
     pub(crate) compile_early: Switch,
-    /// `OPTIMIZE_EARLY`; it counts the run-outs of a budget that ask for an
-    /// optimization while it is on, some of which would have come later
-    /// without it.
+    /// `OPTIMIZE_EARLY`; it counts the run-outs of a budget that leave to ask
+    /// for an optimization while it is on, some of which would have come later
+    /// without it. With `REENTER_LOOPS` on, the exit may switch the frame into
+    /// a caller's copy instead.
     pub(crate) optimize_early: Switch,
     /// `FORCE_DEOPTS`; it counts the exits its countdown forced.
     pub(crate) force_deopts: Switch,
@@ -406,9 +410,50 @@ impl Stress {
     /// Whether a mode is on that only machine code meets, for which the JIT is
     /// on whatever `NS_NEXT_NO_JIT` says.
     pub(crate) fn wants_the_jit(&self) -> bool {
-        let wanted = self.compile_early.is_on() || self.optimize_early.is_on();
+        let Stress {
+            compile_early,
+            optimize_early,
+            // Each turns `OPTIMIZE_EARLY` on with it.
+            force_deopts: _,
+            discard_optimized: _,
+            reenter_loops: _,
+            #[cfg(debug_assertions)]
+                leave_callers: _,
+            #[cfg(debug_assertions)]
+            exit_loops,
+            #[cfg(debug_assertions)]
+            compact_code,
+            // These act in the interpreter as well.
+            #[cfg(debug_assertions)]
+                heap: _,
+            #[cfg(debug_assertions)]
+                clear_caches: _,
+            #[cfg(debug_assertions)]
+                suspend_frames: _,
+            #[cfg(debug_assertions)]
+                pause_debugger: _,
+            #[cfg(debug_assertions)]
+                patch_statements: _,
+            #[cfg(debug_assertions)]
+                step_debugger: _,
+            #[cfg(debug_assertions)]
+                verify_caches: _,
+            // Of no mode's being on: a countdown, a back-off, the count
+            // `WIDEN_INSTRUCTIONS`, the compiler's mode, began at, and what
+            // `PAUSE_DEBUGGER` keeps.
+            countdown: _,
+            #[cfg(ns_jit)]
+                back_offs: _,
+            #[cfg(debug_assertions)]
+                widened_before: _,
+            #[cfg(debug_assertions)]
+                kept_stop: _,
+            #[cfg(debug_assertions)]
+                compilations: _,
+        } = self;
+        let wanted = compile_early.is_on() || optimize_early.is_on();
         #[cfg(debug_assertions)]
-        let wanted = wanted || self.exit_loops.is_on() || self.compact_code.is_some();
+        let wanted = wanted || exit_loops.is_on() || compact_code.is_some();
         wanted
     }
 
@@ -572,9 +617,32 @@ impl Stress {
     /// Whether a mode is on that stops the run at a safepoint as a debugger
     /// does, or patches its bodies.
     pub(crate) fn stop_or_patch(&self) -> bool {
-        self.pause_debugger.is_some()
-            || self.step_debugger.is_some()
-            || self.patch_statements.is_on()
+        let Stress {
+            // These stop no run and patch no body.
+            compile_early: _,
+            optimize_early: _,
+            force_deopts: _,
+            discard_optimized: _,
+            reenter_loops: _,
+            countdown: _,
+            #[cfg(ns_jit)]
+                back_offs: _,
+            exit_loops: _,
+            widened_before: _,
+            heap: _,
+            clear_caches: _,
+            suspend_frames: _,
+            compact_code: _,
+            leave_callers: _,
+            verify_caches: _,
+            // A stop `PAUSE_DEBUGGER` made, and what it compiled there.
+            kept_stop: _,
+            compilations: _,
+            pause_debugger,
+            patch_statements,
+            step_debugger,
+        } = self;
+        pause_debugger.is_some() || step_debugger.is_some() || patch_statements.is_on()
     }
 
     /// How many times `mode` has acted since it was switched on or the boot
