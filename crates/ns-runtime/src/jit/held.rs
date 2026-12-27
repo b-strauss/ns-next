@@ -512,15 +512,27 @@ fn stood_in(mutator: &Mutator<'_>, held: &HeldStretch) -> Vec<BodyFrames> {
         .collect()
 }
 
-/// How many frames the held stretches have, their steps not counted.
+/// How many frames the held stretches have, and the code whose optimized copy
+/// most of them stand in, with their number; the steps are not counted.
 #[cfg(all(test, debug_assertions))]
-pub(super) fn frames_held(mutator: &Mutator<'_>) -> usize {
+pub(super) fn frames_held(
+    mutator: &Mutator<'_>,
+) -> (
+    usize,
+    Option<(std::rc::Rc<crate::bytecode::CompiledCode>, usize)>,
+) {
     let steps = mutator.jit.stood_in.steps.get();
-    let held = mutator.jit.held.iter();
-    let frames = held.flat_map(|held| stood_in(mutator, held));
-    let count = frames.map(|body| body.frames).sum();
+    let mut frames = std::collections::BTreeMap::new();
+    for each in (mutator.jit.held.iter()).flat_map(|held| stood_in(mutator, held)) {
+        *frames.entry(each.body).or_insert(0) += each.frames;
+    }
     mutator.jit.stood_in.steps.set(steps);
-    count
+    let most = (frames.iter())
+        .map(|(body, frames)| (&mutator.jit.bodies[*body as usize], *frames))
+        .filter(|(installed, _)| installed.tier == super::Tier::Optimized)
+        .max_by_key(|(_, frames)| *frames)
+        .and_then(|(installed, frames)| Some((installed.code.upgrade()?, frames)));
+    (frames.values().sum(), most)
 }
 
 /// The held stretch of `number`, unless it is gone.

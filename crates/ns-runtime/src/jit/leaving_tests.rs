@@ -1028,34 +1028,51 @@ crate::for_each_lowering! {
 }
 
 thread_local! {
-    /// The body whose copies `ask_again` frees, once it stands `ASKED_ABOVE`
-    /// frames deep, and the steps down held stretches it took: until the
-    /// frames were told, and since.
-    static TO_ASK_ABOUT: std::cell::RefCell<Option<Weak<CompiledCode>>> =
-        const { std::cell::RefCell::new(None) };
-    static ASKED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    /// Whether `give_up_the_deepest` is still to free copies.
+    static TO_GIVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What `ask_again` took: how many frames it told to leave, and the steps
+    /// down held stretches until they were told, and since.
+    static ASKED: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 const ASKED_ABOVE: usize = 1_000;
 
-/// Frees the copies of the body a test named while its frames stand, so that
-/// it stays unlinked, and then asks a hundred times which unlinked bodies may
-/// be reclaimed, as whoever unlinks another does.
-fn ask_again(mutator: &mut crate::interpreter::Mutator<'_>) {
-    let steps = |mutator: &mut crate::interpreter::Mutator<'_>| mutator.jit.stood_in.steps.get();
-    let named = TO_ASK_ABOUT.with_borrow(|code| code.as_ref().and_then(Weak::upgrade));
-    let Some(code) = named.filter(|_| super::held::frames_held(mutator) >= ASKED_ABOVE) else {
-        return;
+/// Frees the copies of the code whose copy most held frames stand in, once
+/// they are `ASKED_ABOVE`, so that it stays unlinked, and says whether it did.
+/// Which method's copy that is, is the inliner's to say: of two that call each
+/// other one stands for both, and a stress mode's compile may choose the other.
+fn give_up_the_deepest(mutator: &mut crate::interpreter::Mutator<'_>) -> bool {
+    if !TO_GIVE_UP.get() {
+        return false;
+    }
+    let (_, most) = super::held::frames_held(mutator);
+    let Some((code, _)) = most.filter(|(_, frames)| *frames >= ASKED_ABOVE) else {
+        return false;
     };
-    TO_ASK_ABOUT.take();
-    let before = steps(mutator);
+    TO_GIVE_UP.set(false);
     super::leaving::act(mutator, invalidate(Rc::downgrade(&code)));
-    let told = steps(mutator);
+    assert!(!mutator.jit.unlinked.is_empty(), "frames stand in it");
+    true
+}
+
+/// Has the deepest frames told to leave, and then asks a hundred times which
+/// unlinked bodies may be reclaimed, as whoever unlinks another does.
+fn ask_again(mutator: &mut crate::interpreter::Mutator<'_>) {
+    let counts = |mutator: &crate::interpreter::Mutator<'_>| {
+        let leaving = mutator.jit.statistics.leaving_frames;
+        (leaving, mutator.jit.stood_in.steps.get())
+    };
+    let before = counts(mutator);
+    if !give_up_the_deepest(mutator) {
+        return;
+    }
+    let told = counts(mutator);
     for _ in 0..100 {
         assert!(!mutator.jit.unlinked.is_empty(), "frames stand in it");
         mutator.reclaim_unlinked();
     }
-    ASKED.set(Some((told - before, steps(mutator) - told)));
+    let since = counts(mutator).1 - told.1;
+    ASKED.set(Some((told.0 - before.0, told.1 - before.1, since)));
 }
 
 crate::for_each_lowering! {
@@ -1067,17 +1084,17 @@ crate::for_each_lowering! {
     fn a_held_stretch_is_walked_once_however_often_copies_are_unlinked(lowering) {
         let mut subject = Subject::new(EXITS_AT_THE_TOP, lowering, true);
         subject.warm("few:", 20, 30);
-        let down = weak_body(&mut subject, "down:exits:");
-        TO_ASK_ABOUT.replace(Some(down));
+        TO_GIVE_UP.set(true);
         ASKED.set(None);
         subject.interpreter.enter(|mutator| mutator.jit.before_resumption = Some(ask_again));
         assert_eq!(subject.send("few:", 5_000).answer, 5_010);
-        TO_ASK_ABOUT.take();
+        TO_GIVE_UP.set(false);
         assert!(no_frame_leaves(&mut subject));
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
             return;
         }
-        let (telling, asking) = ASKED.take().expect("the recursion was returned into");
+        let (leaving, telling, asking) = ASKED.take().expect("the recursion was returned into");
+        assert!(leaving >= 4_900, "{leaving} frames told to leave");
         assert!((2_000..=20_000).contains(&telling), "{telling}");
         assert_eq!(asking, 0);
     }
@@ -1101,17 +1118,18 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Asks at each entry of a frame again, once the body a test named stands
-/// `ASKED_ABOVE` frames deep and was given up, as whoever unlinks another
-/// body does.
+/// How often `ask_at_a_return` asks: every frame of the recursion comes back
+/// through it.
+const ASKED_AT_MOST: usize = 40;
+
+/// Asks at each entry of a frame again, once the deepest frames were told to
+/// leave, as whoever unlinks another body does.
 fn ask_at_a_return(mutator: &mut crate::interpreter::Mutator<'_>) {
-    let held = super::held::frames_held(mutator);
-    if held < ASKED_ABOVE {
+    give_up_the_deepest(mutator);
+    if TO_GIVE_UP.get() || ASKED_EACH_TIME.with_borrow(Vec::len) >= ASKED_AT_MOST {
         return;
     }
-    if let Some(code) = TO_ASK_ABOUT.take().and_then(|code| code.upgrade()) {
-        super::leaving::act(mutator, invalidate(Rc::downgrade(&code)));
-    }
+    let (held, _) = super::held::frames_held(mutator);
     let before = mutator.jit.stood_in.steps.get();
     mutator.reclaim_unlinked();
     let steps = mutator.jit.stood_in.steps.get() - before;
@@ -1127,12 +1145,11 @@ crate::for_each_lowering! {
     fn an_unlinking_after_a_return_walks_the_frames_at_most_twice(lowering) {
         let mut subject = Subject::new(&returns_and_exits(), lowering, true);
         subject.warm("few:", 20, 30);
-        let down = weak_body(&mut subject, "down:exits:");
-        TO_ASK_ABOUT.replace(Some(down));
+        TO_GIVE_UP.set(true);
         ASKED_EACH_TIME.take();
         (subject.interpreter).enter(|mutator| mutator.jit.before_resumption = Some(ask_at_a_return));
         assert_eq!(subject.send("few:", 5_000).answer, 5_010);
-        TO_ASK_ABOUT.take();
+        TO_GIVE_UP.set(false);
         assert!(no_frame_leaves(&mut subject));
         let asked = ASKED_EACH_TIME.take();
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
