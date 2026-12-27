@@ -78,14 +78,12 @@ pub(crate) struct StressModes {
     pub(crate) moves: Option<StressMoves>,
     /// Whether the cache stress mode is on (`NS_NEXT_STRESS_CACHES`, or
     /// `set_stress_caches`): every safepoint invalidates every inline cache.
-    ///
     pub(crate) caches: bool,
     /// The collect stress mode's schedule, when it is on
     /// (`NS_NEXT_STRESS_COLLECT`, or `set_stress_collect`): a full
     /// collection at the safepoints its schedule picks, paced like the move
     /// stress mode since a collection's cost is proportional to the traced
     /// size too (`docs/design/memory.md`, "The gates the collector needs").
-    ///
     pub(crate) collect: Option<StressSchedule>,
     /// The scavenge stress mode's schedule, when it is on
     /// (`NS_NEXT_STRESS_SCAVENGE`, or `set_stress_scavenge`): a check of the
@@ -99,7 +97,6 @@ pub(crate) struct StressModes {
     /// resumed at the safepoints its schedule picks, so that every program
     /// runs on from frames as a deoptimized one will. Paced like the
     /// collect stress mode, since suspending walks the whole run's stack.
-    ///
     pub(crate) suspend: Option<StressSchedule>,
     /// The zone stress mode's schedule, when it is on
     /// (`NS_NEXT_STRESS_ZONE`, or `set_stress_zone`): the code zone
@@ -135,7 +132,6 @@ pub(crate) struct StressModes {
     /// (`NS_NEXT_STRESS_STEP`, or `set_stress_step`): at the safepoints
     /// its schedule picks, the run stopped and a burst of steps taken from
     /// there, the stack read at every stop (`debugger::StepStress`).
-    ///
     pub(crate) step: Option<crate::debugger::StepStress>,
 }
 

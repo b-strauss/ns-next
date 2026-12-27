@@ -68,6 +68,11 @@ fn main() {
         println!("cargo::rustc-cfg=ns_jit");
     }
 
+    // The target's triple, by which a test starts its own binary again
+    // through the target's runner (`ns-cli`'s `src/target_runner.rs`).
+    let target = std::env::var("TARGET").expect("cargo sets TARGET for a build script");
+    println!("cargo:rustc-env=NS_NEXT_TARGET={target}");
+
     // Directories, not the artifact itself: Cargo reruns a script whose
     // named file is missing on every build, and a directory's scan sees the
     // artifact appear.

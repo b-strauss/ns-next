@@ -19,6 +19,11 @@
 //! applications, and the source-free image format.
 //! See `docs/design/` -- start at its `README.md`.
 
+// A test includes `ns-cli`'s `src/target_runner.rs`, which names this crate
+// as its other users do.
+#[cfg(all(test, debug_assertions))]
+extern crate self as ns_runtime;
+
 mod arbitrary_integer;
 pub mod builtins;
 pub mod bytecode;

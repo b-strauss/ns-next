@@ -8,6 +8,9 @@ use std::rc::Rc;
 use crate::types::SourceOrigin;
 use crate::{HostSignal, Interpreter, Symbol};
 
+#[path = "../../../ns-cli/src/target_runner.rs"]
+mod target_runner;
+
 /// Set in the process that counts, and unset in the one that starts it.
 const COUNTING: &str = "NS_NEXT_TEST_COUNTS_A_STRESS_MODE";
 
@@ -152,8 +155,10 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
             crate::jit::available() || !OF_MACHINE_CODE.contains(variable)
         })
         .map(|(variable, _)| {
+            // As this process was started itself: through the target's runner
+            // where one is set.
             let mut command =
-                std::process::Command::new(std::env::current_exe().expect("this binary"));
+                target_runner::target_command(std::env::current_exe().expect("this binary"));
             for (name, _) in std::env::vars_os() {
                 let name_text = name.to_string_lossy();
                 if name_text.starts_with("NS_NEXT_STRESS_") || name_text == "NS_NEXT_NO_JIT" {

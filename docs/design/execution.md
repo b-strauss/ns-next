@@ -16634,9 +16634,9 @@ compaction of the zone, or by a debugger's thread -- is met by the frames' next
 poll or push, as any made later is. One that needs the interpreter's frames is
 met before the frames go on: `standing::resumed` asks the same question again,
 and where the answer is no, or a stack has no room for the entry, the resume
-stub jumps to the exit stub instead of the code, whose leaf then answers that
-the frames leave. That is the full exit, with the registers as the collection
-left them.
+stub jumps into the exit stub, past where it asked whether the frames stand,
+instead of to the code. That is the full exit, with the registers as the
+collection left them.
 
 **One walk describes the stretch** (`standing::describe`), before the first
 thing that reads or moves an object, and not at all where a stress mode's
