@@ -568,12 +568,13 @@ NS_NEXT_STRESS_BREAKPOINTS=1 cargo nextest run --workspace # every statement sta
 NS_NEXT_STRESS_STEP=1 cargo nextest run --workspace     # stopping as for a pause at safepoints and taking a burst of steps into, over and out from there, the shipped filter on and off, the stack read at every stop
 NS_NEXT_STRESS_INSTALL=1 cargo nextest run --workspace  # after every install's commit, every cache entry checked against a fresh lookup for its key and every cell against its entry
 NS_NEXT_STRESS_SWITCH=1 cargo nextest run --workspace   # OPTIMIZE, and the budget of every body with an optimized copy kept armed at 0, so that every backward jump of its baseline code leaves for the interpreter, whose next backward jump switches the frame into the copy wherever the copy's facts allow
+NS_NEXT_STRESS_LEAVE=1 cargo nextest run --workspace    # OPTIMIZE, and at safepoints every frame of optimized code that stands, but the innermost, told to leave its code once its callee returns, as one of an invalidated copy is
 NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every body interpreted, in every build
 # and `cargo run -p ns-cli -- run-corpus corpus/modules` under each mode, as
 # plain: "ran 6, failed 0, skipped 205" -- every row under both lowerings
-# `cargo xtask gates stress` runs the eighteen suites at once, the machine's
-# threads shared among them by each suite's measured length (36 on 24
-# cores, one to six a suite: at 18 each they would be 324 test processes,
+# `cargo xtask gates stress` runs the nineteen suites at once, the machine's
+# threads shared among them by each suite's measured length (38 on 24
+# cores, one to six a suite: at 18 each they would be 342 test processes,
 # and 288 already stalled tests that wait on a process they start past
 # their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
 # (`--only "stress <MODE>"` runs one alone, on every thread, its output shown,
@@ -853,7 +854,7 @@ its own, so cheap inputs share one. What bounds the suite's wall time is
 the longest test that cannot be split: the compilations of a body past the
 register ceiling, a few seconds each in a debug build.
 
-The invocations above are Git Bash syntax; the seventeen stress modes do
+The invocations above are Git Bash syntax; the eighteen stress modes do
 anything only in a debug build, `NS_NEXT_NO_JIT` in every
 build ([memory.md](memory.md), "The move stress mode", "The gates the collector needs", "Generations";
 [dispatch.md](dispatch.md), "Invalidation"; [execution.md](execution.md),

@@ -734,6 +734,14 @@ pub struct Interpreter {
     /// cell. Debug builds only.
     #[cfg(debug_assertions)]
     stress_zone: Option<safepoint::StressSchedule>,
+    /// The leave stress mode's schedule, when it is on
+    /// (`NS_NEXT_STRESS_LEAVE`, or `set_stress_leave`): every frame of
+    /// optimized code that stands through a safepoint its schedule picks
+    /// leaves that code once its callee returns, though nothing freed it
+    /// (`jit::leaving`). Paced like the collect stress mode, since each walks
+    /// the stretch. Debug builds only.
+    #[cfg(debug_assertions)]
+    stress_leave: Option<safepoint::StressSchedule>,
     /// The pause stress mode's schedule, when it is on
     /// (`NS_NEXT_STRESS_PAUSE`, or `set_stress_pause`): the run stopped as
     /// for a debugger's pause at the safepoints its schedule picks, its
@@ -859,6 +867,8 @@ impl Interpreter {
             stress_suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
             #[cfg(debug_assertions)]
             stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
+            #[cfg(debug_assertions)]
+            stress_leave: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_LEAVE"),
             #[cfg(debug_assertions)]
             stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
             #[cfg(debug_assertions)]

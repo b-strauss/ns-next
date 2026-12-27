@@ -877,6 +877,10 @@ struct ActivationStack {
     /// from, while that code runs (`Heap::note_entered_frame`).
     #[cfg(ns_jit)]
     entered: Option<ReturnedFrame>,
+    /// The object of that frame, where the code that runs ends none
+    /// (`Heap::note_entered_object`).
+    #[cfg(ns_jit)]
+    entered_object: Option<EnteredObject>,
     /// The compiled frames above the interpreter's, while they stand
     /// through a safepoint (`Heap::stand`).
     #[cfg(ns_jit)]
@@ -909,6 +913,19 @@ struct ReturnedFrame {
     /// Its continuation word, which one leaf changes while machine code
     /// runs, here as in the header (`Heap::withhold_arming_until_return`).
     continuation: Word,
+}
+
+/// The object of a frame the run loop entered machine code at whose returns
+/// end no object, and the program counter its header names, taken before the
+/// entry as `ReturnedFrame` is, since nothing reads the frame once the code
+/// returned.
+#[cfg(ns_jit)]
+struct EnteredObject {
+    /// As the header's reified word names it. No root: a collection the frame
+    /// stands through moves the object that word names, and the note is taken
+    /// afresh from there before the code goes on (`renote_entered_object`).
+    object: Word,
+    program_counter: u64,
 }
 
 /// The stack's top and innermost frame as `Heap::stack_extent` read them,
@@ -2215,6 +2232,8 @@ impl ActivationStack {
             kept_for_blocks: Vec::new(),
             #[cfg(ns_jit)]
             entered: None,
+            #[cfg(ns_jit)]
+            entered_object: None,
             #[cfg(ns_jit)]
             standing: None,
             code_addresses: CodeAddresses::default(),
@@ -10764,6 +10783,58 @@ impl<'gc> Heap<'gc> {
         self.stack.entered = Some(self.stack.as_returned(activation.offset));
     }
 
+    /// Notes the object of `activation`'s frame, reified and keeping no
+    /// register for a block, before the run loop enters optimized code on it
+    /// that tests for no object at its returns, for `end_entered_object`.
+    #[cfg(ns_jit)]
+    pub(crate) fn note_entered_object(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        let header = self.stack.frames.header(activation.offset as usize);
+        let object = header.word(frame_header::REIFIED);
+        debug_assert!(
+            object.object_offset().is_some()
+                && !FrameFlags::of_word(header.word(frame_header::FLAGS)).retains_registers,
+            "internal: only a reified frame whose registers no block reads has its object noted"
+        );
+        self.stack.entered_object = Some(EnteredObject {
+            object,
+            program_counter: header.word(frame_header::PROGRAM_COUNTER).bits(),
+        });
+    }
+
+    /// Takes what `note_entered_object` noted, if it did, afresh from the
+    /// frame, which stood through a safepoint that may have moved the object.
+    #[cfg(ns_jit)]
+    pub(crate) fn renote_entered_object(&mut self, activation: ActivationReference) {
+        if self.stack.entered_object.is_some() {
+            self.note_entered_object(activation);
+        }
+    }
+
+    /// Ends the object `note_entered_object` noted, if it did, as the pop of
+    /// its frame does, the code that ran the frame having returned from it.
+    #[cfg(ns_jit)]
+    pub(crate) fn end_entered_object(&mut self) {
+        let Some(entered) = self.stack.entered_object.take() else {
+            return;
+        };
+        let Some(frame) = entered.object.object_offset() else {
+            unreachable!("internal: a reified frame's word names its object");
+        };
+        self.end_frame_object(frame, Word::NIL, entered.program_counter);
+    }
+
+    /// Forgets what `note_entered_object` noted: something else ended the
+    /// object, or its frame goes on.
+    #[cfg(ns_jit)]
+    pub(crate) fn forget_entered_object(&mut self) {
+        self.stack.entered_object = None;
+    }
+
+    /// Without a JIT the run loop enters no machine code.
+    #[cfg(not(ns_jit))]
+    pub(crate) fn end_entered_object(&mut self) {}
+
     /// The words `note_entered_frame` took: nothing here reads the frame.
     #[cfg(ns_jit)]
     fn take_entered_frame(&mut self) -> ReturnedFrame {
@@ -10780,6 +10851,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn forget_entered_frame(&mut self) {
         let taken = self.take_entered_frame();
+        self.forget_entered_object();
         #[cfg(debug_assertions)]
         {
             let now = self.stack.as_returned(taken.offset);
@@ -10849,6 +10921,14 @@ impl<'gc> Heap<'gc> {
             );
             Word::NIL
         };
+        self.end_frame_object(frame, kept, program_counter);
+    }
+
+    /// Writes into the frame object at `frame` that its activation has
+    /// returned, last at `program_counter`, and where the registers it keeps
+    /// lie, `kept`, nil for none.
+    #[inline(always)]
+    fn end_frame_object(&mut self, frame: NonZeroU64, kept: Word, program_counter: u64) {
         let space_words = self.space.words_mut();
         let range = block_range(space_words, header_index(frame));
         let words = &mut space_words[range][FIELDS..];

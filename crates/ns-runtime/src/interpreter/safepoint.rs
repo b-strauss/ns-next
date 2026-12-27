@@ -62,6 +62,20 @@ pub(crate) enum SafepointOutcome {
     Refused { rebuilt: bool },
 }
 
+/// What the stress modes do at one safepoint that compiled frames stand
+/// through.
+#[cfg(all(ns_jit, debug_assertions))]
+struct StressTurns {
+    moves: bool,
+    collects: bool,
+    scavenges: bool,
+    /// Whether the code zone is compacted, and then whether each body with
+    /// optimized code is spared.
+    compacts: Option<bool>,
+    /// Whether every frame of optimized code leaves it at its callee's return.
+    leaves: bool,
+}
+
 impl Interpreter {
     /// The run loop's safepoint, when the heap has asked for one. An
     /// attached debugger is served first (`serve_debugger`), before
@@ -84,13 +98,15 @@ impl Interpreter {
     /// after the pause stress mode, stops when its own schedule says a
     /// burst of steps is due, and the breakpoint stress mode, right after
     /// those two, patches every statement start of each running body it
-    /// has not patched yet; any one of the nine keeps the request set,
+    /// has not patched yet; the leave stress mode has its turn only where
+    /// compiled frames stand through the safepoint
+    /// (`serve_under_standing_frames`); any one of the ten keeps the request set,
     /// so that every safepoint comes here.
     ///
     /// A compaction of the code zone a compile that found it full asked
     /// for (`jit::after_compile_trigger`) is served next, before a pending
-    /// collection: here, between two stretches, no return address into the
-    /// zone exists (`jit::zone`). The one exception: before a checked
+    /// collection: here, between two stretches, no machine code runs
+    /// (`jit::zone`). The one exception: before a checked
     /// evaluation takes its marks, the debugger serves every pending
     /// collection and scavenge at once, ahead of a pending compaction,
     /// which moves no object and waits for the end of this safepoint
@@ -179,13 +195,16 @@ impl Interpreter {
 
     /// Serves the safepoint compiled frames stand through
     /// (`jit::standing::stands`), if some do, and answers whether they do:
-    /// what is asked for of it is a scavenge or a full collection, or in a
-    /// debug build that the stress modes that make one of those, or move
-    /// every object, have their turn, in the order `serve_safepoint` gives
-    /// them. The frames are read once, before any of it, and not where no
-    /// stress mode has its turn. What is asked for
-    /// meanwhile stays asked for, as at any safepoint: the frames' next poll
-    /// or push meets it, and where it needs the interpreter's frames they
+    /// what is asked for of it is a scavenge, a full collection or a
+    /// compaction of the code zone, or in a debug build that the stress modes
+    /// that make one of those, move every object or free optimized copies
+    /// have their turn, in the order `serve_safepoint` gives them. The frames
+    /// are read once, before any of it, and not where nothing is asked for and
+    /// no stress mode has its turn. Last, those whose copy was given up are
+    /// set to leave it once their callees return (`jit::standing::leave`),
+    /// under the leave stress mode every one of optimized code. What is asked
+    /// for meanwhile stays asked for, as at any safepoint: the frames' next
+    /// poll or push meets it, and where it needs the interpreter's frames they
     /// leave before they go on (`jit::standing::resumed`).
     #[cfg(ns_jit)]
     pub(crate) fn serve_under_standing_frames(&mut self) -> bool {
@@ -194,44 +213,43 @@ impl Interpreter {
         }
         self.flush_trace();
         #[cfg(debug_assertions)]
-        let (moves, collects, scavenges) = {
-            // Each walks the stretch as well, whose words the traced size
-            // does not count, since the stack's top lies below it: without
-            // them a mode would take a deep recursion for a small program,
-            // and have its turn at nearly every push of it.
-            let traced_size = self.world.traced_size()
-                + self.enter(|mutator| crate::jit::standing::words(mutator));
-            let stress = &mut self.stress;
-            (
-                stress
-                    .as_mut()
-                    .is_some_and(|stress| stress.due(traced_size)),
-                self.stress_collect
-                    .as_mut()
-                    .is_some_and(|stress| stress.due(traced_size)),
-                self.stress_scavenge
-                    .as_mut()
-                    .is_some_and(|stress| stress.due(traced_size)),
-            )
-        };
+        let turns = self.stress_turns_under_frames();
+        #[cfg(debug_assertions)]
+        let (moves_objects, reads_the_frames) = (
+            turns.moves || turns.collects || turns.scavenges,
+            turns.compacts.is_some() || turns.leaves,
+        );
         #[cfg(not(debug_assertions))]
-        let (moves, collects, scavenges) = (false, false, false);
+        let (moves_objects, reads_the_frames) = (false, false);
         // A stress mode stops at every safepoint and has its turn at few: the
         // frames are walked where something reads them, or a deep recursion's
         // would be at every push.
-        if moves
-            || collects
-            || scavenges
-            || self.world.collection_requested()
-            || self.world.scavenge_requested()
+        let collects =
+            moves_objects || self.world.collection_requested() || self.world.scavenge_requested();
+        if collects
+            || reads_the_frames
+            || self.world.code_zone_compaction_requested()
+            || self.enter(|mutator| mutator.jit.gives_copies_up_at_this_safepoint())
         {
             let start = std::time::Instant::now();
             self.enter(crate::jit::standing::describe);
-            self.world.note_description(start.elapsed());
+            if collects {
+                self.world.note_description(start.elapsed());
+            }
         }
+        #[cfg(all(test, debug_assertions))]
+        self.enter(crate::jit::leaving::act_for_a_test);
+        self.world.invalidate_optimized_for_stress();
         self.world.rotate_deoptimization_countdown();
         #[cfg(debug_assertions)]
         {
+            let StressTurns {
+                moves,
+                collects,
+                scavenges,
+                compacts,
+                leaves: _,
+            } = turns;
             if moves {
                 self.world.move_everything();
             }
@@ -243,8 +261,20 @@ impl Interpreter {
                 self.world.verify_cells();
                 self.world.scavenge(false);
             }
+            if let Some(spare_optimized) = compacts {
+                self.enter(|mutator| mutator.compact_code_zone_for_stress(spare_optimized));
+            }
+        }
+        if self.world.code_zone_compaction_requested() {
+            self.enter(|mutator| mutator.compact_code_zone());
         }
         self.serve_pending_collection_and_attach();
+        // Last, once whatever gives a copy up here has.
+        #[cfg(debug_assertions)]
+        let every_frame_leaves = turns.leaves;
+        #[cfg(not(debug_assertions))]
+        let every_frame_leaves = false;
+        self.enter(|mutator| crate::jit::standing::leave(mutator, every_frame_leaves));
         let more = self.world.collection_requested()
             || self.world.scavenge_requested()
             || self.world.code_zone_compaction_requested();
@@ -254,12 +284,47 @@ impl Interpreter {
             if self.stress.is_some()
                 || self.stress_collect.is_some()
                 || self.stress_scavenge.is_some()
+                || self.stress_zone.is_some()
+                || self.stress_leave.is_some()
             {
                 self.world.set_safepoint_requested(true);
             }
         }
         self.flush_trace();
         true
+    }
+
+    /// Which stress modes have their turn at the safepoint compiled frames
+    /// stand through, each schedule told of it.
+    #[cfg(all(ns_jit, debug_assertions))]
+    fn stress_turns_under_frames(&mut self) -> StressTurns {
+        // Each walks the stretch as well, whose words the traced size does not
+        // count, since the stack's top lies below it: without them a mode
+        // would take a deep recursion for a small program, and have its turn
+        // at nearly every push of it.
+        let words = self.enter(|mutator| crate::jit::standing::words(mutator));
+        let traced_size = self.world.traced_size() + words;
+        let zone_size = code_zone_size(
+            self.world.code_zone_work(),
+            self.enter(|mutator| mutator.heap.activation_stack_words()) + words,
+        );
+        let due = |stress: &mut Option<StressSchedule>, size| {
+            stress.as_mut().is_some_and(|stress| stress.due(size))
+        };
+        StressTurns {
+            moves: self
+                .stress
+                .as_mut()
+                .is_some_and(|stress| stress.due(traced_size)),
+            collects: due(&mut self.stress_collect, traced_size),
+            scavenges: due(&mut self.stress_scavenge, traced_size),
+            compacts: due(&mut self.stress_zone, zone_size).then(|| {
+                self.stress_zone
+                    .as_ref()
+                    .is_some_and(|stress| stress.fired.is_multiple_of(2))
+            }),
+            leaves: due(&mut self.stress_leave, traced_size),
+        }
     }
 
     /// Without a JIT no compiled frame stands.
@@ -858,9 +923,9 @@ impl Interpreter {
 
     /// Says whether compiled frames may stand through a safepoint
     /// (`jit::standing::stands`): not while a stress mode does more there
-    /// than collect or move objects, each of which needs the interpreter's
-    /// frames, nor where a test asked for every safepoint to take the full
-    /// exit.
+    /// than collect, move objects or code, or free code, which needs the
+    /// interpreter's frames, nor where a test asked for every safepoint to
+    /// take the full exit.
     fn compiled_frames_stand_unless_refused(&mut self) {
         #[cfg(ns_jit)]
         {
@@ -869,7 +934,6 @@ impl Interpreter {
             let refused = refused
                 || self.stress_caches
                 || self.stress_suspend.is_some()
-                || self.stress_zone.is_some()
                 || self.stress_pause.is_some()
                 || self.stress_breakpoints
                 || self.stress_step.is_some();
@@ -936,6 +1000,7 @@ impl Interpreter {
             || self.stress_scavenge.is_some()
             || self.stress_suspend.is_some()
             || self.stress_zone.is_some()
+            || self.stress_leave.is_some()
             || self.stress_pause.is_some()
             || self.stress_breakpoints
             || self.stress_step.is_some();
@@ -965,6 +1030,7 @@ impl Interpreter {
             &mut self.stress_scavenge,
             &mut self.stress_suspend,
             &mut self.stress_zone,
+            &mut self.stress_leave,
             &mut self.stress_pause,
         ]
         .into_iter()
@@ -1060,6 +1126,21 @@ impl Interpreter {
     pub fn set_stress_zone(&mut self, enabled: bool) {
         self.stress_zone = enabled.then(StressSchedule::default);
         self.shrink_pairs_for_stress();
+        self.hold_safepoints_for_stress();
+    }
+
+    /// Turns the leave stress mode on or off for this interpreter,
+    /// whatever `NS_NEXT_STRESS_LEAVE` says: on, with the optimize stress
+    /// mode, since only a frame of optimized code leaves, each such frame
+    /// that stands through a safepoint its schedule picks leaves its code
+    /// once its callee returns; off, the optimize stress mode left on. For
+    /// tests. Keeps the safepoint request set while any other stress mode is
+    /// on (`hold_safepoints_for_stress`).
+    pub fn set_stress_leave(&mut self, enabled: bool) {
+        if enabled {
+            self.set_optimize_stress(true);
+        }
+        self.stress_leave = enabled.then(StressSchedule::default);
         self.hold_safepoints_for_stress();
     }
 
@@ -1178,6 +1259,13 @@ impl Interpreter {
     /// zone asked for never advances this.
     pub fn stress_zone_compactions(&self) -> usize {
         self.stress_zone.as_ref().map_or(0, |stress| stress.fired)
+    }
+
+    /// How many safepoints the leave stress mode has had the frames that
+    /// stood through leave at since it was turned on or the boot ended; 0
+    /// while it is off.
+    pub fn stress_leaves(&self) -> usize {
+        self.stress_leave.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many times this interpreter's heap has moved everything -- a

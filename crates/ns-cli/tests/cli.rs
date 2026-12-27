@@ -241,7 +241,8 @@ fn ns_next_without_a_code_zone() -> Command {
         .env_remove("NS_NEXT_STRESS_OPTIMIZE")
         .env_remove("NS_NEXT_STRESS_DEOPT")
         .env_remove("NS_NEXT_STRESS_INVALIDATE")
-        .env_remove("NS_NEXT_STRESS_SWITCH");
+        .env_remove("NS_NEXT_STRESS_SWITCH")
+        .env_remove("NS_NEXT_STRESS_LEAVE");
     command
 }
 
@@ -507,6 +508,7 @@ fn plain_run(program: &std::path::Path) -> Command {
         "STEP",
         "INSTALL",
         "SWITCH",
+        "LEAVE",
     ] {
         command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
     }
@@ -769,6 +771,7 @@ fn benchmark_collector_statistics_reports_to_stderr() {
         .env_remove("NS_NEXT_STRESS_STEP")
         .env_remove("NS_NEXT_STRESS_INSTALL")
         .env_remove("NS_NEXT_STRESS_SWITCH")
+        .env_remove("NS_NEXT_STRESS_LEAVE")
         // Interpreted, so that the block `bump:` makes is allocated: the
         // optimized copy `main:args:` switches into eliminates it.
         .env("NS_NEXT_NO_JIT", "1")

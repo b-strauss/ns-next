@@ -3662,11 +3662,11 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     assert_eq!(run(&mut interpreter), 300_000);
     // The zone stress mode compacts the zone at every safepoint, and the
     // freeing at every other compaction leaves no copy for the way to
-    // trap in; the optimize, deopt, invalidate and switch modes change
+    // trap in; the optimize, deopt, invalidate, switch and leave modes change
     // which copy runs when, compiling one before the run above filled the caches,
     // leaving one before it reaches the way, or freeing it. The answer is
     // still the interpreter's.
-    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"]
+    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH", "LEAVE"]
         .iter()
         .any(|mode| {
             std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
@@ -4187,6 +4187,7 @@ mod polls {
             answer,
             recorder,
             statistics,
+            run,
             ..
         } = run_polling_with(
             (AN_ALLOCATING_INLINED_LOOP, 10100),
@@ -4198,8 +4199,17 @@ mod polls {
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
+        // `to:do:`'s frame, on its own from then on, may run in a copy of its
+        // own body, which takes it back at its polls, reified as it is.
+        assert_eq!(statistics.poll_deoptimizations, 1, "{statistics:?}");
+        assert!(
+            recorder
+                .resumptions
+                .iter()
+                .any(|(_, code, _, _)| *code == run),
+            "`run:` goes on in its baseline code: {:?}",
+            recorder.resumptions
+        );
         assert!(
             recorder
                 .blocks
@@ -4215,14 +4225,13 @@ mod polls {
         let _ = mutator.heap.reify(stopped.physical());
     }
 
-    /// A frame reified at the safepoint of a poll of a copy that makes no
-    /// block does not go back in, the copy's code ending no frame's object;
-    /// it goes on in its baseline twin, no copy its backward jumps find
-    /// taking it either, answering the interpreter's sum.
+    /// A frame reified at the safepoint of a poll goes back into its copy
+    /// there, though the copy makes no block and its code ends no frame's
+    /// object, answering the interpreter's sum.
     // spec: vm.machine.back-into-optimized-code
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_frame_reified_at_a_poll_goes_back_into_no_copy_without_a_block() {
+    fn a_frame_reified_at_a_poll_goes_back_into_a_copy_without_a_block() {
         let Polled {
             answer, statistics, ..
         } = run_polling(2_000, Some(reify_the_physical));
@@ -4230,9 +4239,8 @@ mod polls {
         if a_stress_mode_is_on() {
             return;
         }
-        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
-        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
-        assert_eq!(statistics.optimized_switches_reified, 0, "{statistics:?}");
+        assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
+        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
     }
 
     /// `run:` keeps a block it makes before a loop that allocates, so that
@@ -4523,7 +4531,7 @@ mod polls {
             u32,
             crate::jit::Installed,
         )> {
-            let (_, poll, start) = crate::jit::poll_reentry(mutator, stopped)?;
+            let (_, _, poll, start) = crate::jit::poll_reentry(mutator, stopped)?;
             let zone = mutator.jit.zone.as_ref()?.writer.zone();
             let address = zone.executable_address(ns_memory::CodeOffset(start + poll.exit));
             let installed = mutator.jit.body_of(address)?;
@@ -6418,13 +6426,11 @@ const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
     ) : ()
 "};
 
-/// A reified frame whose copy tests for no frame's object is sent to the
-/// interpreter to switch once at most, and never again: every later run-out of
-/// its budget waits the plain wait in its baseline twin
-/// (`jit::reified_beyond_its_copy`).
+/// A reified frame is sent to the interpreter to switch once, and enters its
+/// copy, whose code tests for no frame's object.
 // spec: vm.machine.switch-into-optimized-code
 #[test]
-fn a_reified_frame_whose_copy_makes_no_block_is_not_sent_again() {
+fn a_reified_frame_whose_copy_makes_no_block_is_sent_to_it_once() {
     let module = ns_syntax::parse(A_LOOP_MAKING_A_BLOCK).expect("parse");
     let resolved = crate::resolve(
         module,
@@ -6470,7 +6476,7 @@ fn a_reified_frame_whose_copy_makes_no_block_is_not_sent_again() {
     );
     assert_eq!(
         statistics.optimized_switches_reified,
-        before.optimized_switches_reified
+        before.optimized_switches_reified + 1
     );
     assert!(exits < 10, "not sent at every run-out: {exits} exits");
 }
@@ -6735,7 +6741,7 @@ fn a_reified_frame_waits_where_its_copy_takes_none() {
         assert_eq!(takes(copy), [true, false], "a marked frame's block");
         copy.takes_kept_blocks = true;
         copy.reifies = false;
-        assert_eq!(takes(copy), [false, false], "no test for an object");
+        assert_eq!(takes(copy), [true, false], "no test for an object");
         copy.reifies = true;
         for poll in &mut copy.polls {
             let mut facts = (*poll.facts).clone();

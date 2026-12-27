@@ -276,6 +276,9 @@ pub enum ProfileExit {
     /// An allocation of optimized code found eden without room under its
     /// limit, no speculation failing (`eden-full`).
     EdenFull,
+    /// A frame whose code was given up while it waited left it at its
+    /// callee's return (`left-at-return`).
+    LeftAtReturn,
 }
 
 impl ProfileExit {
@@ -289,6 +292,7 @@ impl ProfileExit {
             ProfileExit::Trap => "trap",
             ProfileExit::BudgetSpent => "budget-spent",
             ProfileExit::EdenFull => "eden-full",
+            ProfileExit::LeftAtReturn => "left-at-return",
         }
     }
 }

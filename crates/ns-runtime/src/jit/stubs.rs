@@ -295,6 +295,14 @@ pub(crate) enum ExitKind {
     /// counts no trap, sets no site's trapped bit and counts it against no
     /// exit budget: the copy is entered again as it was.
     EdenFull = 7,
+    /// The callee returned of a frame that is to leave its code
+    /// (`jit::leaving`), into the return stub its return address was swapped
+    /// for (`assemble_return_stub`): the value is in the block's
+    /// `ExitProgramCounter`, as for `Returned`, and the run loop hands it to
+    /// the frame's send, once the exit wrote the frame as one that waits for
+    /// its callee. No code of the frame's failed, so it counts against no
+    /// exit budget.
+    LeftAtReturn = 8,
 }
 
 impl ExitKind {
@@ -310,6 +318,7 @@ impl ExitKind {
             ExitKind::Trap => "trap",
             ExitKind::BudgetSpent => "budget-spent",
             ExitKind::EdenFull => "eden-full",
+            ExitKind::LeftAtReturn => "left-at-return",
         }
     }
 }
@@ -349,6 +358,10 @@ pub(crate) enum MachineExit {
     EdenFull {
         program_counter: u32,
     },
+    /// The value the innermost frame's callee returned.
+    LeftAtReturn {
+        value: u64,
+    },
 }
 
 /// What a `PushRefused` exit's program-counter word holds when a callee's
@@ -377,6 +390,9 @@ pub(crate) fn decode_exit(block: &EntryBlock, kind: u64) -> MachineExit {
     let word = block.get(BlockWord::ExitProgramCounter.index());
     if kind == ExitKind::Returned as u64 {
         return MachineExit::Returned { value: word };
+    }
+    if kind == ExitKind::LeftAtReturn as u64 {
+        return MachineExit::LeftAtReturn { value: word };
     }
     if kind == ExitKind::PushRefused as u64 {
         return MachineExit::PushRefused {
@@ -770,6 +786,30 @@ pub(crate) fn assemble_resume_stub(abi: Abi) -> Assembled {
     macro_assembler.load_registers();
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, roles.idiom_scratch, machine_entry);
+    assembler.jump_register(roles.idiom_scratch);
+    finish_stub(macro_assembler)
+}
+
+/// The return stub, which a frame that is to leave its code returns into in
+/// that code's place (`jit::leaving`), its callee's value in the leaf
+/// result's register: an exit of a kind of its own
+/// (`ExitKind::LeftAtReturn`), which hands the exit stub the value where any
+/// other hands its program counter, and in place of an address of a body
+/// none, since the walk begins at the frame's record. Entered by a return,
+/// never by a call, as the code after a call is, and by the cut's jump in
+/// place of its home's return: it has no return address of its own to save,
+/// so nothing of `enter_called` begins it
+/// (`r[vm.machine.return-address-slot]`).
+pub(crate) fn assemble_return_stub(abi: Abi) -> Assembled {
+    let mut macro_assembler = MacroAssembler::new(abi);
+    let roles = macro_assembler.roles();
+    let exit_stub = macro_assembler.block_word(BlockWord::ExitStub);
+    let assembler = macro_assembler.assembler();
+    // First: the kind may go into the register the value came in.
+    assembler.move_register(roles.exit_program_counter(), roles.leaf_result);
+    assembler.move_immediate(roles.exit_kind(), ExitKind::LeftAtReturn as u64);
+    assembler.move_immediate(roles.exit_code_address(), 0);
+    assembler.load(Width::Word64, roles.idiom_scratch, exit_stub);
     assembler.jump_register(roles.idiom_scratch);
     finish_stub(macro_assembler)
 }

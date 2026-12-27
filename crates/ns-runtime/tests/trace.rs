@@ -330,24 +330,6 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
         },
     );
     let run = about(&events, "Test>>run");
-    // The pause stress mode reads the stack at its stops, which gives the
-    // frame its object, and this copy, which makes no block of the frame's,
-    // tests for none.
-    if std::env::var_os("NS_NEXT_STRESS_PAUSE")
-        .is_some_and(|value| !value.is_empty() && value != "0")
-    {
-        assert!(
-            run.iter().any(|event| matches!(
-                event.kind,
-                TraceEventKind::OsrOptimizedRefused {
-                    reason: OptimizedSwitchRefusal::FrameReified,
-                    ..
-                }
-            )),
-            "the frame a stop reified is refused"
-        );
-        return;
-    }
     assert!(
         run.iter().any(|event| matches!(
             event.kind,
@@ -651,6 +633,7 @@ fn a_stress_mode_changes_the_switch() -> bool {
         "DEOPT",
         "CACHES",
         "INVALIDATE",
+        "LEAVE",
         "PAUSE",
         "SWITCH",
     ]

@@ -599,7 +599,10 @@ pub(super) fn frame_slot(frame: Register, register: u16) -> Memory {
 /// in the twin (`jit::resumed`) -- nor is one running optimized code that
 /// makes no block over it; so only the twin, and optimized code that makes
 /// one, tests the reified word, and divorces a reified frame first, as the
-/// pop does (`divorce_if_reified`).
+/// pop does (`divorce_if_reified`). Optimized code that makes none takes a
+/// reified frame in at a loop's head and tests for it nowhere: such a frame
+/// is the stretch's entry, and the run loop ends its object once the code
+/// returned (`Heap::end_entered_object`).
 pub(super) fn return_from(body: &mut BodyAssembler, operand: Operand) -> Lowering {
     if body.reifies {
         divorce_if_reified(body);
@@ -668,7 +671,13 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
         load_call_shift(macro_assembler, argument_count, shift);
     }
     #[cfg(debug_assertions)]
-    trap_if_reified(macro_assembler, argument_count);
+    trap_if_reified(
+        macro_assembler,
+        argument_count,
+        // The operand tests alone lower a return at an inlined scope's
+        // registers, by which no stretch's entry is known.
+        body.optimized && !body.reifies && macro_assembler.frame_shift() == 0,
+    );
     macro_assembler.restore_return_address(argument_count);
     let assembler = macro_assembler.assembler();
     if block {
@@ -679,16 +688,23 @@ pub(super) fn return_loaded(body: &mut BodyAssembler) {
 
 /// A trap where a frame about to return is still reified: every return
 /// divorces its frame before (`divorce_if_reified`), and nothing may look at
-/// it afterwards, so a debug build holds each to it here. Clobbers the flags
-/// and the idiom scratch register.
+/// it afterwards, so a debug build holds each to it here -- but for the
+/// stretch's entry frame where the run loop pushed it and `but_the_entry`
+/// says that the run loop ends its object. Clobbers the flags and the idiom
+/// scratch register.
 #[cfg(debug_assertions)]
-fn trap_if_reified(macro_assembler: &mut MacroAssembler, argument_count: u16) {
+fn trap_if_reified(macro_assembler: &mut MacroAssembler, argument_count: u16, but_the_entry: bool) {
     let divorce = Heap::machine_divorce(argument_count);
     let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
     let roles = macro_assembler.roles();
     let word = roles.idiom_scratch;
+    let unreified = macro_assembler.assembler().label();
+    if but_the_entry {
+        let checked = macro_assembler.assembler().label();
+        macro_assembler.branch_on_stretch_entry(word, checked, unreified);
+        macro_assembler.assembler().bind(checked);
+    }
     let assembler = macro_assembler.assembler();
-    let unreified = assembler.label();
     assembler.load(
         Width::Word64,
         word,

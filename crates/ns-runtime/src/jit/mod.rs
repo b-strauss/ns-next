@@ -38,6 +38,10 @@ pub(crate) mod integer_operations;
 #[cfg(ns_jit)]
 pub(crate) mod leaves;
 #[cfg(ns_jit)]
+pub(crate) mod leaving;
+#[cfg(all(test, ns_jit, debug_assertions))]
+mod leaving_tests;
+#[cfg(ns_jit)]
 pub(crate) mod macro_assembler;
 #[cfg(ns_jit)]
 pub(crate) mod materialize;
@@ -531,6 +535,18 @@ pub struct JitStatistics {
     /// Safepoints the compiled frames of a stretch stood through, spending
     /// no exit (`standing`).
     pub stands: u64,
+    /// Compactions of the code zone made while frames stood in it.
+    pub compactions_under_frames: u64,
+    /// Copies retired or invalidated while a compiled frame stood in them.
+    pub copies_freed_under_frames: u64,
+    /// Frames of those that are to leave their code once their callee
+    /// returns (`leaving`): each return address swapped for the return
+    /// stub's.
+    pub leaving_frames: u64,
+    /// Exits of such a frame, its callee having returned
+    /// (`stubs::ExitKind::LeftAtReturn`): of `exits`, counted against no exit
+    /// budget.
+    pub exits_at_a_return: u64,
     /// Frames of optimized code that left it at a poll and went back into
     /// that same code at that poll once the safepoint was served
     /// (`resumed_at_poll`): of `safepoint_exits`.
@@ -1465,6 +1481,9 @@ struct Zone {
     /// The stub through which frames that stood through a collection go on
     /// (`stubs::assemble_resume_stub`).
     resume_stub: CodeOffset,
+    /// The stub a frame that is to leave its code returns into
+    /// (`stubs::assemble_return_stub`).
+    return_stub: CodeOffset,
     /// The stub a cell names for a method whose body has no machine code
     /// yet (`stubs::assemble_miss_stub`).
     miss_stub: CodeOffset,
@@ -1781,6 +1800,11 @@ struct InstalledBody {
     /// and never its baseline code, whose slot counts the baseline's
     /// (`count_exit`). Unused for baseline code.
     exits: Cell<u32>,
+    /// Whether this copy of optimized code was retired or invalidated: no
+    /// frame that stands in it is to go on in it (`leaving`), as one may in
+    /// any other body unlinked, whose code is as good as it was.
+    #[cfg(ns_jit)]
+    given_up: bool,
     /// The sites optimized code trapped at, each by its family's feedback
     /// base, which a slide moves with the code
     /// (`JitState::rewrite_moved_bases`), and its index: a second trap at
@@ -1932,10 +1956,14 @@ impl InstalledBody {
     }
 
     /// Whether the optimized code may go on in a frame that has its object
-    /// already, one that keeps its registers for a block if `marked`.
+    /// already, one that keeps its registers for a block if `marked`: any
+    /// copy takes one that keeps none, whose object the run loop ends where
+    /// the code's returns do not (`Heap::note_entered_object`); one that
+    /// keeps them, only a copy that shares them with the block and whose
+    /// returns, which alone can still read them, divorce it.
     #[cfg(ns_jit)]
     fn takes_reified(&self, marked: bool) -> bool {
-        self.reifies && (self.takes_kept_blocks || !marked)
+        !marked || self.reifies && self.takes_kept_blocks
     }
 
     /// The instances guards of the applications an optimized copy depends
@@ -2055,9 +2083,13 @@ pub(crate) struct JitState {
     /// collects or moves objects; `None` at every other time.
     #[cfg(ns_jit)]
     pub(crate) standing: Option<standing::Standing>,
+    /// The frames that leave their code once their callee returns, the
+    /// innermost last (`leaving`).
+    #[cfg(ns_jit)]
+    pub(crate) leaving: Vec<leaving::LeavingFrame>,
     /// Whether every safepoint is to find the interpreter's frames, for a
-    /// stress mode that does more there than collect or move objects, or
-    /// for a test (`standing::stands`).
+    /// stress mode that does there what no frame stands through, or for a
+    /// test (`standing::stands`).
     #[cfg(ns_jit)]
     pub(crate) every_safepoint_exits: bool,
     /// Whether a test has every safepoint of the run loop free every
@@ -2065,6 +2097,10 @@ pub(crate) struct JitState {
     /// rounds do.
     #[cfg(all(test, ns_jit))]
     pub(crate) copies_freed_at_safepoints: bool,
+    /// What a test has the next safepoints do that frames stand through, one
+    /// after another.
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    pub(crate) at_standing_safepoints: std::collections::VecDeque<leaving::AtSafepoint>,
     /// What the exit that ends the stretch of machine code has left to do
     /// (`settle_after_exit`): the arming its entry frame withheld, noted by
     /// the budget leaf, and the frames of optimized code a collection's
@@ -2107,7 +2143,7 @@ pub(crate) struct JitState {
     /// Where the next stretch enters the frame `resumed_at_poll` sent back
     /// into its optimized code (`entered_at_poll`).
     #[cfg(ns_jit)]
-    poll_entry: Option<EntryAndEnd>,
+    poll_entry: Option<(EntryAndEnd, bool)>,
     /// How many bodies this state installed (`InstalledBody::installation`).
     #[cfg(ns_jit)]
     installations: u64,
@@ -2414,9 +2450,9 @@ pub(crate) fn stress_zone_from_env() -> bool {
 }
 
 /// Whether `NS_NEXT_STRESS_OPTIMIZE` asks for the optimize stress mode:
-/// set, and neither empty nor `0`, or the deopt or the invalidate stress
-/// mode, which imply it. Debug builds only; read once per process. Every
-/// body is then optimized as early as it can be: compiled to baseline code
+/// set, and neither empty nor `0`, or the deopt, the invalidate, the switch
+/// or the leave stress mode, which imply it. Debug builds only; read once
+/// per process. Every body is then optimized as early as it can be: compiled to baseline code
 /// at its first entry or interpreted backward jump, its budget armed at 0,
 /// so that its first spend requests its optimization, which the next
 /// safepoint compiles -- V8's `stress_maglev` (`docs/design/execution.md`,
@@ -2427,12 +2463,29 @@ pub(crate) fn stress_optimize_from_env() -> bool {
     stress_deopt_from_env()
         || stress_invalidate_from_env()
         || stress_switch_from_env()
+        || stress_leave_from_env()
         || (cfg!(debug_assertions)
             && *REQUESTED.get_or_init(|| {
                 crate::reach::record(crate::reach::Reach::Runtime);
                 std::env::var_os("NS_NEXT_STRESS_OPTIMIZE")
                     .is_some_and(|value| !value.is_empty() && value != "0")
             }))
+}
+
+/// Whether `NS_NEXT_STRESS_LEAVE` asks for the leave stress mode: set, and
+/// neither empty nor `0`. Debug builds only; read once per process. It implies
+/// the optimize stress mode, and every frame of optimized code that stands
+/// through a safepoint its schedule picks leaves the code once its callee
+/// returns, as one whose copy was given up does (`leaving`;
+/// `docs/design/execution.md`, "Code is left at the return").
+pub(crate) fn stress_leave_from_env() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        && *REQUESTED.get_or_init(|| {
+            crate::reach::record(crate::reach::Reach::Runtime);
+            std::env::var_os("NS_NEXT_STRESS_LEAVE")
+                .is_some_and(|value| !value.is_empty() && value != "0")
+        })
 }
 
 /// Whether `NS_NEXT_STRESS_SWITCH` asks for the switch stress mode: set,
@@ -2622,9 +2675,13 @@ impl JitState {
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
+            leaving: Vec::new(),
+            #[cfg(ns_jit)]
             every_safepoint_exits: false,
             #[cfg(all(test, ns_jit))]
             copies_freed_at_safepoints: false,
+            #[cfg(all(test, ns_jit, debug_assertions))]
+            at_standing_safepoints: std::collections::VecDeque::new(),
             #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
@@ -3007,6 +3064,22 @@ impl JitState {
         // Spent: at zero, or past it -- `take_forced_exit` sets it to
         // `u64::MAX`, below which every later point counts.
         countdown == 0 || countdown > self.deoptimization_countdown
+    }
+
+    /// Whether the safepoint compiled frames stand through is to give copies
+    /// up of its own accord: the invalidate stress mode's round, and what a
+    /// test asked for.
+    #[cfg(ns_jit)]
+    pub(crate) fn gives_copies_up_at_this_safepoint(&self) -> bool {
+        #[cfg(all(test, debug_assertions))]
+        if !self.at_standing_safepoints.is_empty() {
+            return true;
+        }
+        #[cfg(test)]
+        if self.copies_freed_at_safepoints {
+            return true;
+        }
+        self.invalidate_stress && self.invalidation_due_for_stress()
     }
 
     /// Under the invalidate stress mode alone, arms the countdown at
@@ -3981,9 +4054,13 @@ impl JitState {
             #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
+            leaving: Vec::new(),
+            #[cfg(ns_jit)]
             every_safepoint_exits: false,
             #[cfg(all(test, ns_jit))]
             copies_freed_at_safepoints: false,
+            #[cfg(all(test, ns_jit, debug_assertions))]
+            at_standing_safepoints: std::collections::VecDeque::new(),
             #[cfg(ns_jit)]
             owed_after_exit: Vec::new(),
             #[cfg(ns_jit)]
@@ -4455,6 +4532,7 @@ fn zone_with_paddings(
         closure_call_stub: CodeOffset(0),
         exit_stub: CodeOffset(0),
         resume_stub: CodeOffset(0),
+        return_stub: CodeOffset(0),
         miss_stub: CodeOffset(0),
         refusing_stub: CodeOffset(0),
         cut_stub: CodeOffset(0),
@@ -4492,6 +4570,7 @@ fn zone_with_paddings(
     .ok()?;
     zone.exit_stub = install(&mut zone, &stubs::assemble_exit_stub(Abi::host()).bytes).ok()?;
     zone.resume_stub = install(&mut zone, &stubs::assemble_resume_stub(Abi::host()).bytes).ok()?;
+    zone.return_stub = install(&mut zone, &stubs::assemble_return_stub(Abi::host()).bytes).ok()?;
     zone.miss_stub = install(&mut zone, &stubs::assemble_miss_stub(Abi::host()).bytes).ok()?;
     zone.refusing_stub =
         install(&mut zone, &stubs::assemble_refusing_stub(Abi::host()).bytes).ok()?;
@@ -5284,9 +5363,9 @@ impl JitState {
     }
 
     /// Whether `copy` can take a reified frame of its own body at a loop's
-    /// head, one that keeps its registers for a block if `marked`: its code
-    /// tests for the frame's object, it shares the registers such a block
-    /// names, and one of its polls takes a frame of its own scope alone.
+    /// head, one that keeps its registers for a block if `marked`: it may go
+    /// on in such a frame (`InstalledBody::takes_reified`), and one of its
+    /// polls takes a frame of its own scope alone.
     #[cfg(ns_jit)]
     fn takes_reified_frames(copy: &InstalledBody, marked: bool) -> bool {
         // A chain of one scope is the copy's own frame's alone.
@@ -5880,7 +5959,7 @@ fn compile_into_slot(
 /// - A compaction a compile asked for (`JitState::compaction_requested`)
 ///   is passed on to the heap, whose safepoint request the run loop polls.
 ///   Only a request: a leaf may call this, and the compaction waits for the
-///   run loop's safepoint, where no return address into the zone exists.
+///   run loop's safepoint, where no machine code runs.
 /// - A body the trigger's entry revived (`JitState::note_abandoned_entry`)
 ///   has every cell that names the refusing stub written afresh from its
 ///   entry (`InlineCaches::refresh_all_cells`), so that every caller's cell
@@ -6351,6 +6430,8 @@ fn install_body(
         baseline,
         push_entry,
         exits: Cell::new(0),
+        #[cfg(ns_jit)]
+        given_up: false,
         trapped_sites: RefCell::new(Vec::new()),
         optimized_needed: 0,
         key: None,
@@ -8775,7 +8856,9 @@ pub(crate) enum Resumption {
     /// The callee the run loop called returned the value whose word this is
     /// to `sender`'s send, after its frames stood through a safepoint
     /// (`standing::resumed`), where the call's own answer
-    /// (`Called::Returned`) came too late.
+    /// (`Called::Returned`) came too late; or the callee of a frame that was
+    /// to leave its code then, `sender`, the interpreter's from here on
+    /// (`leaving`).
     ReturnedToSend {
         sender: ActivationReference,
         value: u64,
@@ -9361,6 +9444,9 @@ struct OptimizedSwitch {
     entry: EntryAndEnd,
     inlined: u16,
     reified: bool,
+    /// Whether the run loop is to end that object, which the copy's returns do
+    /// not (`Heap::note_entered_object`).
+    notes_object: bool,
 }
 
 /// The installed copy of `activation`'s body for its key -- or the
@@ -9446,6 +9532,7 @@ fn switched_into_optimized(
         entry,
         inlined,
         reified,
+        notes_object,
     } = switch;
     if mutator.jit.tracer.traces(TraceCategory::Osr) {
         let code = mutator.heap.activation_code(innermost);
@@ -9474,6 +9561,9 @@ fn switched_into_optimized(
     if reified {
         statistics.optimized_switches_reified += 1;
     }
+    if notes_object {
+        mutator.heap.note_entered_object(physical);
+    }
     let register_base = mutator.heap.activation_register_base(physical);
     // `at_back_edge` and `switch_refusal` found both stacks' room, and the
     // frame cannot start over at its first instruction, as
@@ -9492,7 +9582,7 @@ fn switched_into_optimized(
 /// copy takes the most of the stack in -- whose scopes the frames between
 /// stand for, every fact of the poll's (`metadata::EntryFacts`) checked
 /// against them (`switch_refusal`). A reified frame enters its own copy
-/// alone, where that tests for the frame's object, and is the last
+/// alone, whether that tests for the frame's object or not, and is the last
 /// frame searched: a longer chain would hold it among the inlined
 /// scopes. The poll's entry restores what the
 /// code reads on from the very words checked, so that the code past it
@@ -9556,6 +9646,7 @@ fn switch_into_optimized(
                         inlined: u16::try_from(chain.len() - 1)
                             .expect("internal: the search is bounded"),
                         reified,
+                        notes_object: reified && !body.reifies,
                     });
                 }
                 None if refusal.is_none() => {
@@ -9585,10 +9676,10 @@ fn switch_into_optimized(
 /// the poll stops in, at its instruction, its registers where the copy lays the
 /// scope, its feedback base the one its body was compiled against and, but for
 /// the copy's own, delivering to the next as an inlined scope's return does;
-/// none reified but the copy's own frame, and that only where the copy's code
-/// tests for its object; marked to retain its registers only where the scope's
-/// code decides the mark, and, holding a block that reads them, only where the
-/// copy shares them with it; its receiver's and its entered application and its
+/// none reified but the copy's own frame; marked to retain its registers only
+/// where the scope's code decides the mark, and, holding a block that reads
+/// them, only where the copy shares them with it and tests for the frame's
+/// object at its returns; its receiver's and its entered application and its
 /// current class those the copy was compiled for; every word of a value the
 /// copy took to be of a kind, a `Float` it decodes, a constant or another
 /// word's, so; and the room the copy's frame needs.
@@ -9615,13 +9706,15 @@ fn switch_refusal<'gc>(
     let Ok(inlined) = u16::try_from(inner.len()) else {
         unreachable!("internal: the search is bounded");
     };
-    // An inlined scope's frame is never reified in optimized code, and the
-    // copy's own only where its returns divorce it.
+    // An inlined scope's frame is never reified in optimized code. The copy's
+    // own ends its object at the copy's returns, or in the run loop past them
+    // where the copy tests for none: too late for one whose registers a block
+    // still reads.
     let reified = heap.activation_reified(physical).is_some();
     if inner
         .iter()
         .any(|activation| heap.activation_reified(*activation).is_some())
-        || (reified && !body.reifies)
+        || (reified && !body.reifies && heap.retains_registers(physical))
     {
         return Some(OptimizedSwitchRefusal::FrameReified);
     }
@@ -9633,12 +9726,13 @@ fn switch_refusal<'gc>(
     // still reads. The copy's own frame comes marked and not reified
     // where another copy eliminated the block; one that is reified may hold
     // a block no code of the copy's made, which reads and writes the
-    // registers it names while the copy runs.
+    // registers it names while the copy runs, and which only the copy's own
+    // return can keep them for: past it nothing reads the frame.
     if chain
         .iter()
         .zip(&facts.scopes)
         .any(|(activation, scope)| heap.retains_registers(*activation) && !scope.decides_retention)
-        || (reified && heap.retains_registers(physical) && !body.takes_kept_blocks)
+        || (reified && !body.takes_reified(heap.retains_registers(physical)))
     {
         return Some(OptimizedSwitchRefusal::RegistersRetained);
     }
@@ -9856,9 +9950,9 @@ fn frame_objects(
 /// once the safepoint its exit stopped at is served: sent back into that
 /// code at that poll unless the safepoint made that impossible -- the
 /// copy freed or replaced, a frame among its inlined scopes reified, or
-/// the copy's own frame where its code does not test for that, the stack
-/// rebuilt, the room the copy's scopes need gone (`poll_reentry`) -- with
-/// the inlined scopes above the physical frame taken out of the stack's
+/// the copy's own frame where it keeps its registers for a block and the
+/// code does not test for that, the stack rebuilt, the room the copy's
+/// scopes need gone (`poll_reentry`) -- with the inlined scopes above the physical frame taken out of the stack's
 /// bookkeeping exactly as their pushes would never have counted them
 /// (`Heap::fold_inlined_scopes`), so that the frame stands as it stood at
 /// the poll; answers where the next stretch enters it
@@ -9876,7 +9970,7 @@ pub(crate) fn resumed_at_poll(
     if let Some(hook) = mutator.jit.before_poll_reentry {
         hook(mutator, &stopped);
     }
-    let Some((entry, poll, start)) = poll_reentry(mutator, &stopped) else {
+    let Some((entry, notes_object, poll, start)) = poll_reentry(mutator, &stopped) else {
         // Counted here, since the decision only reads.
         has_room_to_enter(mutator, |counts| &mut counts.at_a_poll);
         let (physical, inlined) = (stopped.physical, stopped.scopes - 1);
@@ -9901,7 +9995,7 @@ pub(crate) fn resumed_at_poll(
     }
     #[cfg(not(test))]
     let _ = (poll, start);
-    mutator.jit.poll_entry = Some(entry);
+    mutator.jit.poll_entry = Some((entry, notes_object));
     Some(entry.0)
 }
 
@@ -9917,15 +10011,15 @@ pub(crate) fn resumed_at_poll(
 /// entry in the copy as it lies now, a compaction having moved it or not;
 /// `None` when the frame cannot -- the stack no longer the one the exit left, a
 /// frame among its inlined scopes reified, which optimized code keeps no
-/// reified word for, or the copy's own frame where its code divorces nothing,
-/// the copy freed or another installed in its place, or the room gone that the
-/// copy's scopes need within the depth limit and the stack's end, or that an
-/// entry needs of either stack.
+/// reified word for, or the copy's own frame where it keeps its registers for a
+/// block and the copy's code divorces nothing, the copy freed or another
+/// installed in its place, or the room gone that the copy's scopes need within
+/// the depth limit and the stack's end, or that an entry needs of either stack.
 #[cfg(ns_jit)]
 fn poll_reentry(
     mutator: &Mutator<'_>,
     stopped: &StoppedAtPoll,
-) -> Option<(EntryAndEnd, optimizing::emit::PollEntry, u32)> {
+) -> Option<(EntryAndEnd, bool, optimizing::emit::PollEntry, u32)> {
     let heap = &mutator.heap;
     let inlined = stopped.scopes.checked_sub(1)?;
     // Whatever the copy lets its own frame be; asked again below.
@@ -9939,12 +10033,13 @@ fn poll_reentry(
         Some(key) => mutator.jit.copy_of(&code, key),
         None => mutator.jit.optimized(&code),
     }?;
-    // Only the test for the object is asked again, not `takes_kept_blocks`
-    // as at a loop's head (`switch_refusal`). A block that names the frame's
-    // registers was made by this copy, whose plan keeps the blocks it
+    // Only whether the code can end the object of a frame that keeps its
+    // registers is asked again, not `takes_kept_blocks` as at a loop's head
+    // (`switch_refusal`). A block that names the frame's registers was made by this copy, whose plan keeps the blocks it
     // eliminated out of them, or came in at a loop's head, where that was
     // asked; and the frame runs nothing while it is stopped.
-    if !body.reifies && heap.activation_reified(stopped.physical).is_some() {
+    let notes_object = !body.reifies && heap.activation_reified(stopped.physical).is_some();
+    if notes_object && heap.retains_registers(stopped.physical) {
         return None;
     }
     let poll = body
@@ -9970,6 +10065,7 @@ fn poll_reentry(
             CodeOffset(body.start + poll.entry),
             register_base.register(body.layout.extent),
         ),
+        notes_object,
         poll.clone(),
         body.start,
     ))
@@ -10014,9 +10110,12 @@ pub(crate) fn entered_at_poll(
     activation: ActivationReference,
     register_base: RegisterBase,
 ) -> Resumption {
-    let Some(entry) = mutator.jit.poll_entry.take() else {
+    let Some((entry, notes_object)) = mutator.jit.poll_entry.take() else {
         unreachable!("internal: a frame is entered at a poll that `resumed_at_poll` answered");
     };
+    if notes_object {
+        mutator.heap.note_entered_object(activation);
+    }
     // `resumed_at_poll` found both stacks' room before it took the scopes
     // off the stack, and the frame cannot start over at its first
     // instruction, as `run_machine_code` starts one without room.
@@ -10119,6 +10218,7 @@ fn left_a_push(
     if mutator.jit.standing.is_some() {
         return standing::left_standing(mutator, standing::EnteredBy::APush(activation));
     }
+    mutator.jit.forget_leaving_frames();
     mutator.heap.forget_entered_frame();
     // The frame returns into the interpreter from here on: no address into
     // the zone stays in it (`r[vm.machine.no-return-address-at-safepoint]`).
@@ -10366,6 +10466,7 @@ fn left_a_call(
         let entered = standing::EnteredBy::ACall { sender, counted };
         return Called::Stopped(standing::left_standing(mutator, entered));
     }
+    mutator.jit.forget_leaving_frames();
     let Some((innermost, optimized)) = mutator.jit.take_walked() else {
         unreachable!("internal: an exit of a called body materializes its innermost frame");
     };
@@ -10673,6 +10774,10 @@ fn enter_block(
     #[cfg(test)]
     let measured = leaf_stack::before_entry(&mutator.jit.statistics);
     let kind = zone.enter(stub, block, mutator, leaves);
+    debug_assert!(
+        kind != stubs::ExitKind::Returned as u64 || mutator.jit.leaving.is_empty(),
+        "internal: a stretch that returned leaves no record of a frame"
+    );
     #[cfg(test)]
     leaf_stack::after_entry(measured, &mutator.jit.statistics);
     #[cfg(debug_assertions)]
@@ -10705,7 +10810,8 @@ fn enter_block(
 /// its frame's extent (`MacroAssembler::stand_at_extent`): higher, what a
 /// signal's handler or the next call writes below it is a register's or a
 /// raw word; lower, frames nest deeper than the prologues count. A refused
-/// call is left out, whose callee has no frame; and an `InitializeInstance`
+/// call is left out, whose callee has no frame, and a return into the return
+/// stub, whose callee has none any more; and an `InitializeInstance`
 /// whose leaf declines leaves past the copies of its body's arguments, which
 /// it laid behind the extent. A frame the run loop pushed may stand
 /// further down until its first call, at the top it was pushed under, its
@@ -10719,7 +10825,9 @@ fn verify_stands_at_extent(mutator: &mut Mutator<'_>, block: &EntryBlock, kind: 
     use stubs::{BlockWord, ExitKind, SavedRegisters};
 
     let abi = macro_assembler::Abi::host();
-    let left = kind == ExitKind::Returned as u64 || kind == ExitKind::PushRefused as u64;
+    let left = kind == ExitKind::Returned as u64
+        || kind == ExitKind::PushRefused as u64
+        || kind == ExitKind::LeftAtReturn as u64;
     if left || !abi.calls_push() {
         return;
     }
@@ -10827,8 +10935,11 @@ fn resumption_after_exit(
         profile_exit(mutator, exit, innermost);
     }
     // The innermost frame goes on interpreted from here: it no longer
-    // stands in machine code, which only the frames below it still do.
-    mutator.heap.clear_compiled(innermost);
+    // stands in machine code, which only the frames below it still do -- but
+    // for one whose send has its value, which goes on as those do.
+    if !matches!(exit, MachineExit::LeftAtReturn { .. }) {
+        mutator.heap.clear_compiled(innermost);
+    }
     let resumption = match exit {
         MachineExit::Returned { .. } => {
             unreachable!("internal: a return is answered before the exit is decoded")
@@ -10862,6 +10973,16 @@ fn resumption_after_exit(
             Resumption::Interpreted {
                 activation: innermost,
                 program_counter,
+            }
+        }
+        // The send the innermost frame waits at takes the value its callee
+        // returned, and the frame goes on after it as any does whose callee
+        // the interpreter ran.
+        MachineExit::LeftAtReturn { value } => {
+            mutator.jit.statistics.exits_at_a_return += 1;
+            Resumption::ReturnedToSend {
+                sender: innermost,
+                value,
             }
         }
         // The innermost frame is the caller, stopped at the send the walk
@@ -11024,7 +11145,7 @@ fn profile_exit(
         }
         | MachineExit::BudgetSpent { program_counter }
         | MachineExit::EdenFull { program_counter } => program_counter,
-        MachineExit::PushRefused { .. } => {
+        MachineExit::PushRefused { .. } | MachineExit::LeftAtReturn { .. } => {
             u32::try_from(mutator.heap.activation_program_counter(innermost))
                 .expect("internal: a program counter fits 32 bits")
         }
@@ -11058,6 +11179,7 @@ fn profile_exit(
         MachineExit::Trap { .. } => (ProfileKind::Exit(ProfileExit::Trap), None),
         MachineExit::BudgetSpent { .. } => (ProfileKind::Exit(ProfileExit::BudgetSpent), None),
         MachineExit::EdenFull { .. } => (ProfileKind::Exit(ProfileExit::EdenFull), None),
+        MachineExit::LeftAtReturn { .. } => (ProfileKind::Exit(ProfileExit::LeftAtReturn), None),
         MachineExit::Returned { .. } => {
             unreachable!("internal: a return is answered before the exit is decoded")
         }
@@ -11449,9 +11571,10 @@ fn count_trap(
 /// and past `LAST_VERSION` without a trap; one that fails past it is refused
 /// for good, its key never requested again, and the budget left as it is for
 /// the body's other keys -- and re-armed for them whenever a frame of the
-/// refused pair runs it out (`rearm_for_other_pairs`). Between entries only,
-/// where no return address into the zone exists; a frame an exit left stopped
-/// in the copy goes on in baseline code, as every frame returned to does.
+/// refused pair runs it out (`rearm_for_other_pairs`). At a safepoint or
+/// between entries only: a frame that stands in the copy leaves it once its
+/// callee returns (`leaving`), and one an exit left stopped in it goes on in
+/// baseline code, as every frame returned to does.
 #[cfg(ns_jit)]
 fn retire_optimized(
     mutator: &mut Mutator<'_>,
@@ -12272,6 +12395,10 @@ impl JitState {
         let Some(index) = index else {
             unreachable!("internal: a live copy has its row");
         };
+        self.bodies[index as usize].given_up = true;
+        if standing::bodies(self).binary_search(&index).is_ok() {
+            self.statistics.copies_freed_under_frames += 1;
+        }
         // Its `deoptimize` event, the caller's, says why.
         self.unlink(index, None);
         match copy {
@@ -14280,6 +14407,7 @@ mod tests {
                 "EXIT",
                 "CACHES",
                 "INVALIDATE",
+                "LEAVE",
             ]
             .iter()
             .any(|mode| {
@@ -16223,6 +16351,7 @@ mod cross_assembly_tests {
             ("closure call", stubs::assemble_closure_call_stub(abi)),
             ("exit", stubs::assemble_exit_stub(abi)),
             ("resume", stubs::assemble_resume_stub(abi)),
+            ("return", stubs::assemble_return_stub(abi)),
             ("cut", stubs::assemble_cut_stub(abi)),
             ("miss", stubs::assemble_miss_stub(abi)),
             ("refusing", stubs::assemble_refusing_stub(abi)),

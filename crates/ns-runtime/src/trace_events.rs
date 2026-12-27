@@ -648,8 +648,9 @@ pub enum OptimizedSwitchRefusal {
     /// The poll's scopes hold a block the compile eliminated, which the
     /// frames hold as a closure, or run one.
     EliminatedBlock,
-    /// A frame among the poll's scopes is reified, which optimized code
-    /// keeps no word for.
+    /// A frame among the poll's inlined scopes is reified, which optimized
+    /// code keeps no word for, or the copy's own is, keeps its registers for
+    /// a block, and the copy's returns test for no object.
     FrameReified,
     /// A frame -- the copy's own, or one a caller's copy would inline --
     /// made a block that reads its registers by reference, which the

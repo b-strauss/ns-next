@@ -14474,17 +14474,17 @@ install and a forward are mirror leaves machine code exits for
 (`MachineCall::Exit`), and a breakpoint is set or removed at a safepoint,
 between runs, or as an interpreted module build or install resolves it again, so
 no return address into the zone exists and every frame goes on in its baseline
-code. A collection may find frames standing: it only unlinks a copy one of them
-stands in, which is reclaimed once none does ("The code zone"). No frame is
-converted, nor needs to be, even one that stands for several inlined
-activations: the exit the install or the forward ran after wrote them as
-activations, and nothing a collection frees is what a standing frame needs
-("Inlining", "The exit that writes the scopes"; "Frames stand through a
-collection"). Beside the key, a copy's recorded dependencies free it too
-("Inlining", "Dependencies"). An invalidation is no failure of a speculation: it
-raises no version and counts no trap, and the body's budget is armed at the
-longest wait the freed copies' versions earned, so that the next copy waits for
-feedback gathered since. The caches go on being flushed whole
+code. A collection that reclaims an application id, the retirement of a copy and
+the invalidate stress mode's round may find frames standing: they only unlink a
+copy one of them stands in, which is reclaimed once none does ("The code zone"),
+and the frame leaves it when its callee returns ("Code is left at the return").
+No frame is converted while anything is freed, even one that stands for several
+inlined activations: the exit writes them as activations ("Inlining", "The exit
+that writes the scopes"). Beside the key, a copy's recorded dependencies free it
+too ("Inlining", "Dependencies"). An invalidation is no failure of a
+speculation: it raises no version and counts no trap, and the body's budget is
+armed at the longest wait the freed copies' versions earned, so that the next
+copy waits for feedback gathered since. The caches go on being flushed whole
 ([dispatch.md](dispatch.md), "Invalidation"). Each copy an invalidation frees is
 traced in the category `deoptimize` with its cause -- an edit, a bulk forward, a
 reclaimed id, a breakpoint, a debugger attached or gone, or the invalidate
@@ -14499,7 +14499,8 @@ stress mode's countdown: at the tenth since the last round
 (`STRESS_INVALIDATION_POINTS`) it leaves for a safepoint, which frees
 the copies of every body (`invalidate_optimized_for_stress`) before it
 installs what was requested since, so that every freed copy has run a
-stretch, and each body is optimized afresh at its next run-out. A body
+stretch, and each body is optimized afresh at its next run-out. The frames
+stand through the round, each to leave its copy at its callee's return. A body
 whose copies a round freed sits out the next round, then two, then
 four, up to 2^10 (`StressBackOff`), so that a body every round would
 recompile is recompiled a number of times that grows with the
@@ -15201,43 +15202,39 @@ baseline code on rather than its whole call interpreted, and a body
 without a loop is never sent to the interpreter for a switch it cannot
 make; such a run-out arms the plain wait without an exit
 (`rearm_without_switch`), as before a copy could be switched into. A
-reified frame running its baseline twin runs out as any frame does and
-switches into its copy where that makes blocks over its frame (below) -- but
-where its own copy can never take it, making none, sharing no registers with
-blocks made elsewhere while the frame is marked, or having no poll of its own
-scope that takes frames (`JitState::takes_reified_frames`), its run-out arms
-the plain wait without an exit (`reified_beyond_its_copy`, reading the frame's
-reified word and its flags word, which a twin's code keeps), so that such a
-frame is not sent to the interpreter at every budget to be refused there. A
-frame below a caller's copy that inlines it runs out as before and the walk's
+reified frame running its baseline twin runs out as any frame does and switches
+into its copy (below) -- but where its own copy can never take it, sharing no
+registers with blocks made elsewhere while the frame is marked, or having no
+poll of its own scope that takes frames (`JitState::takes_reified_frames`), its
+run-out arms the plain wait without an exit (`reified_beyond_its_copy`, reading
+the frame's reified word and its flags word, which a twin's code keeps), so that
+such a frame is not sent to the interpreter at every budget to be refused there.
+A frame below a caller's copy that inlines it runs out as before and the walk's
 request is dropped where the exit's `switch_candidate` finds such a copy above
-the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none
-of the frames between reified, the copy's own reified only where the
-copy can take it, and its poll taking frames at all -- a poll
-whose facts the frames fail for a reason that lasts as long as they
-live, another scope chain, receiver class or feedback base, a reified
-frame, a frame marked to retain its registers where the scope's code
-notes none, an eliminated block or no poll, standing for none of them
-(`refusal_lasts`); otherwise the walk goes on as for a frame below no
-copy, and a frame of a pair whose own copy is installed but can never
-take it, which the budget leaf sent for the switch, asks for the walk
-too, its budget waiting the plain wait where the walk goes nowhere
-(pinned by `tests/trace.rs`'s
-`a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own`). `Interpreter::set_optimized_switch`
-turns the switch off for a test that pins what the callees' own copies
-do. A run-out the install armed
-for a frame of another key counts against the plain wait it replaced
-(`SwitchArming::Install`), so that no key's wait is shortened by another's
-install. A switch refused is no trap -- the speculation did not fail, the
-frame is only not one the copy was compiled for -- and the frame goes on
-in its baseline code, its budget armed again for a try a wait later
-(`rearm_for_switch`), or sooner where a collection's exit arms it (below),
-traced as `osr-optimized-refused` with its reason
-and counted in the profile as `optimized-switch-refused`
-([developer-tool.md](developer-tool.md), "The events and their lines",
-"The profile"). `NS_NEXT_STRESS_SWITCH` arms the row at 0 again after
-every run-out of a body with a copy, so that a frame tries the switch at
-every backward jump it takes in baseline code.
+the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none of the
+frames between reified, the copy's own reified only where the copy can take it,
+and its poll taking frames at all -- a poll whose facts the frames fail for a
+reason that lasts as long as they live, another scope chain, receiver class or
+feedback base, a reified frame, a frame marked to retain its registers where the
+scope's code notes none, an eliminated block or no poll, standing for none of
+them (`refusal_lasts`); otherwise the walk goes on as for a frame below no copy,
+and a frame of a pair whose own copy is installed but can never take it, which
+the budget leaf sent for the switch, asks for the walk too, its budget waiting
+the plain wait where the walk goes nowhere (pinned by `tests/trace.rs`'s
+`a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own`).
+`Interpreter::set_optimized_switch` turns the switch off for a test that pins
+what the callees' own copies do. A run-out the install armed for a frame of
+another key counts against the plain wait it replaced (`SwitchArming::Install`),
+so that no key's wait is shortened by another's install. A switch refused is no
+trap -- the speculation did not fail, the frame is only not one the copy was
+compiled for -- and the frame goes on in its baseline code, its budget armed
+again for a try a wait later (`rearm_for_switch`), or sooner where a
+collection's exit arms it (below), traced as `osr-optimized-refused` with its
+reason and counted in the profile as `optimized-switch-refused`
+([developer-tool.md](developer-tool.md), "The events and their lines", "The
+profile"). `NS_NEXT_STRESS_SWITCH` arms the row at 0 again after every run-out
+of a body with a copy, so that a frame tries the switch at every backward jump
+it takes in baseline code.
 
 **A safepoint's exit arms the row too** (`arm_for_switch_back`). Where the
 frames do not stand through what is asked for ("Frames stand through a
@@ -15589,7 +15586,8 @@ scope is lowered as the baseline twin's is (`ScopeFacts::reifies`):
   way the frame ends.
 
 A copy without such a node has none of this: its `Return`s are ends of the
-graph and its prologue writes nothing more. Whether the code reaches one is
+graph and its prologue writes nothing more, and where a frame came in with its
+object the run loop ends that (below). Whether the code reaches one is
 predicted, before the graph is built, from the ways the feedback leaves
 (`build::own_blocks`, `compiled_ways`), one walk over the body, and read off
 the graph once it is built (`Graph::makes_own_block`, one walk over its
@@ -15624,26 +15622,42 @@ The `MakeClosure` of such a block, by the snapshot's `retains`
 room for the registers, and then marks the frame as one that retains them, so
 that the divorce copies them.
 
-**A frame that has its object enters a copy that tests for one.** A reified
-frame -- its block made in the interpreter or in the baseline twin -- switches
-at a loop's head into its own copy where that reifies
-(`InstalledBody::takes_reified`), and one that is marked as well only where
-the plan put no block it eliminated, and no value such a block copies, into a
-register a block names (`build::takes_kept_blocks`): the plan holds that of
-the blocks the copy makes, and a frame may bring one the copy eliminates. A
-frame that left the copy at a poll goes back in where the copy reifies
-(`poll_reentry`); the other condition is not asked again there. A block that
-names the frame's registers needs the frame's object, and none is made while
-the frame is stopped, which runs no code then: so the copy made it, and the
-plan kept the blocks it eliminated out of its registers, or the frame brought
-it in at a loop's head, where the condition was asked. A copy without the node
-refuses such a frame, for good
-(`frame-reified`, `registers-retained`; `refusal_lasts`): the frame goes on in
-the baseline twin and is not sent to try at its run-outs
-(`reified_beyond_its_copy`), so that it neither exits in vain nor asks for the
-copy to be compiled again. That is the frame whose block its copy eliminates:
-a debugger's stop, a `sender` or an exit that found the block live made its
-object. A reified frame a caller's copy would inline is refused as well.
+**A frame that has its object enters any copy of its own body.** A reified frame
+-- its block made in the interpreter or in the baseline twin, its object by a
+debugger's stop, a `sender` or an exit that found the block live -- switches at
+a loop's head into its own copy (`InstalledBody::takes_reified`), whether that
+tests for the object or not. One that is marked as well, whose registers a block
+reads, needs a copy that reifies, whose returns alone still have the registers
+to keep, and one where the plan put no block it eliminated, and no value such a
+block copies, into a register a block names (`build::takes_kept_blocks`): the
+plan holds that of the blocks the copy makes, and a frame may bring one the copy
+eliminates. A frame that left the copy at a poll goes back in where the copy
+reifies or the frame is not marked (`poll_reentry`); the plan's condition is not
+asked again there. A block that names the frame's registers needs the frame's
+object, and none is made while the frame is stopped, which runs no code then: so
+the copy made it, and the plan kept the blocks it eliminated out of its
+registers, or the frame brought it in at a loop's head, where the condition was
+asked. A marked frame such a copy refuses, it refuses for good (`frame-reified`,
+`registers-retained`; `refusal_lasts`): the frame goes on in the baseline twin
+and is not sent to try at its run-outs (`reified_beyond_its_copy`), so that it
+neither exits in vain nor asks for the copy to be compiled again. A reified
+frame a caller's copy would inline is refused as well.
+
+**The run loop ends the object where the copy tests for none.** A frame that
+comes in with its object is always the one the run loop enters machine code at,
+at a loop's head or at a poll it left, and its return comes back to the run
+loop. The loop may read nothing of a frame that returned
+(`r[vm.machine.returned-frame-never-read]`), so it notes the object and its
+program counter before it enters (`Heap::note_entered_object`), takes the note
+afresh from the frame once a safepoint it stood through is served, since a
+collection rewrites the frame's word (`Heap::renote_entered_object`), and the
+return ends the object from the note (`Heap::end_entered_object`); a non-local
+return whose cut has divorced the frame drops the note, and an exit does too,
+whose frame's own return or unwind divorces it. The copy's code pays nothing,
+and the frame that does not come in so pays nothing either. The program counter
+is the last the frame stored before it came in: such a copy stores none, and the
+object, whose frame has returned, serves only to say so and as the identity its
+blocks name. A debug build's trap at a machine return lets this one frame pass.
 
 Rejected: a second optimizing compile of the body for reified frames. It
 doubles the compiles and the code of every such body, has a plan, polls and
@@ -15719,7 +15733,8 @@ every scope's words at every interrupt point, the header bindings
 among them, and each poll's entry. Every stress mode runs every golden
 in the `stress` group; `NS_NEXT_STRESS_DEOPT` exits inside inlined
 scopes, `NS_NEXT_STRESS_INVALIDATE` frees copies with frames inlining
-below, and `NS_NEXT_STRESS_ZONE` moves copies under stopped polls.
+below, `NS_NEXT_STRESS_ZONE` moves copies under frames that stand, and
+`NS_NEXT_STRESS_LEAVE` has the frames that stand leave at their returns.
 `--jit-statistics` prints the stage's counters: sites and scopes
 inlined, type-case arms, blocks eliminated and made, inlined frames
 written by exits, budget exits and recompilees above, and the polls'
@@ -16275,12 +16290,12 @@ compile on its own thread would check, comes with that thread
 ### Verification
 
 Built: `NS_NEXT_STRESS_OPTIMIZE` and `NS_NEXT_STRESS_DEOPT` ("The
-optimizing tier's foundation", "Verification") and
-`NS_NEXT_STRESS_INVALIDATE` ("Speculation", "Verification"), with the
-graph's and the allocation's verifiers, the replay of every inlined
-scope's words and of each poll's entry, and the optimizer's goldens
-("Inlining", "Verification"); a stress mode joins the gate table when it
-is built. The verification the later stages bring is in their issues.
+optimizing tier's foundation", "Verification"), `NS_NEXT_STRESS_INVALIDATE`
+("Speculation", "Verification") and `NS_NEXT_STRESS_LEAVE` ("Code is left at the
+return"), with the graph's and the allocation's verifiers, the replay of every
+inlined scope's words and of each poll's entry, and the optimizer's goldens
+("Inlining", "Verification"); a stress mode joins the gate table when it is
+built. The verification the later stages bring is in their issues.
 
 Open: [issue 403](../issues/0403-no-stress-mode-switches-at-the-first-back-jump.md),
 no stress mode switches into optimized code at the first back jump.
@@ -16360,8 +16375,9 @@ the optimizing tier has no range analysis.
 step 3 the one stack the frames of every tier and machine code's return
 addresses lie on ("The return addresses lie in the frames"), and of step 5
 the descriptions, by which an exit rebuilds the frames, code that is unlinked
-before it is reclaimed ("The code zone") and frames that stand through a
-collection ("Frames stand through a collection") ([issue
+before it is reclaimed ("The code zone"), frames that stand through a
+collection and a compaction ("Frames stand through a collection") and frames
+that leave invalid code at a return ("Code is left at the return") ([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by eight more
 that day while its plan was prepared; every other section of this document
@@ -16600,27 +16616,27 @@ slower code.
 
 **Which safepoints they stand through** is decided in one place
 (`standing::needs_the_interpreters_frames`). They stand through a scavenge and a
-full collection, the slide of the feedback sites and the reclaiming of ids
-with it, and through the stress modes that make a collection or move every
-object. They take the full exit, as every stretch did before, where an
-optimizing compile is asked for or parked, which reads the frames for its
-feedback and may switch one; where the code zone is to be compacted, which
-moves the code under them; for every request of a debugger, and while a run
-keeps every variable for one, which the maps do not; and under a stress mode
-that suspends, patches, invalidates or compacts there, or that forces the exit.
-Three more stops take it although a collection is all that is asked for: a push
-refused by a stub, which has no body to run again, a push refused at the
-prologue of the very body the run loop called, below which no compiled frame
-stands, and an eden that is full though it is empty, which would be asked for
-without end.
+full collection, the slide of the feedback sites and the reclaiming of ids with
+it, through a compaction of the code zone and through whatever frees copies
+there, and through the stress modes that make one of these or move every object.
+They take the full exit, as every stretch did before, where an optimizing
+compile is asked for or parked, which reads the frames for its feedback and may
+switch one; for every request of a debugger, and while a run keeps every
+variable for one, which the maps do not; and under a stress mode that suspends
+or patches there, or that forces the exit. Three more stops take it although a
+collection is all that is asked for: a push refused by a stub, which has no body
+to run again, a push refused at the prologue of the very body the run loop
+called, below which no compiled frame stands, and an eden that is full though it
+is empty, which would be asked for without end.
 
 **A request made meanwhile** -- by the collection itself, which may ask for a
-compaction of the zone, or by a debugger's thread -- is met before the frames
-go on: `standing::resumed` asks the same question again, and where the answer is
-no, or a stack has no room for the entry, the resume stub jumps to the exit
-stub instead of the code, whose leaf then answers that the frames leave. That is
-the full exit, with the registers as the collection left them. A request
-made later meets the frames' next poll or push, as any does.
+compaction of the zone, or by a debugger's thread -- is met by the frames' next
+poll or push, as any made later is. One that needs the interpreter's frames is
+met before the frames go on: `standing::resumed` asks the same question again,
+and where the answer is no, or a stack has no room for the entry, the resume
+stub jumps to the exit stub instead of the code, whose leaf then answers that
+the frames leave. That is the full exit, with the registers as the collection
+left them.
 
 **One walk describes the stretch** (`standing::describe`), before the first
 thing that reads or moves an object, and not at all where a stress mode's
@@ -16694,9 +16710,24 @@ headers. These and the bodies' feedback bases, an inlined scope's among them,
 are roots of the reclaiming (`standing::roots_into`). The bases are read off the
 bodies at each collection, since one that slides them rewrites them there, and a
 debug build may make a second at the same safepoint. A body one of them stands
-in is neither reclaimed nor moved, a copy that was unlinked while a frame stood
-in it as little (`standing::bodies`), and the slide of the feedback sites
-rewrites the standing code as it rewrites every other.
+in is not reclaimed, a copy that was unlinked while a frame stood in it as
+little (`standing::bodies`), and the slide of the feedback sites rewrites the
+standing code as it rewrites every other.
+
+**A compaction moves the code of standing frames** (`standing::code_moved`),
+as Cog's does. The slide answers for every body where it lies now and how far
+its bytes went, and one pass over the stretch as it was read rewrites every
+address of code it holds: the word each callee returns by, or the original a
+leaving frame's record keeps in its place, the address of the refused call's
+send (`BlockWord::RefusedReturnAddress`) and the one the exit was made at
+(`BlockWord::ExitCodeAddress`), the body and the address of each map, and the
+indices of the bodies the stretch names. The body the code goes on in and the
+place there are an index and a distance from its start, so that neither names
+an old address. The stubs never move, and no saved register holds an address of
+code: on AArch64 the link register is loaded afresh from the refused call's
+word. The lookup tables the walk filled are emptied. A debug build checks each
+of these against the bodies after every compaction
+(`standing::verify_addresses`, from `Mutator::verify_code_zone_holders`).
 
 **A shadow only a block reads.** A `Float64`'s shadow may lie in the frame word
 of a register that nothing but a block naming it by reference still reads. The
@@ -16704,6 +16735,81 @@ collector neither traces nor rewrites that word where the frame made no such
 block, which only the run decides. So past a frame node the code takes no
 shadow from it where another register the frame needs holds the value
 (`liveness::unshadowed_past_frame`).
+
+### Code is left at the return
+
+Built (`jit/leaving.rs`, `standing::leave`; `r[vm.machine.leaving-frames]`). A
+copy is given up under a frame that stands in it where a retirement for its
+traps, a collection that reclaims an id its key or its dependencies name, or
+the invalidate stress mode's round frees it (`InstalledBody::given_up`). Its
+code no longer says what the program does, so the frame runs no instruction of
+it again. An install, a bulk forward and a breakpoint free copies too, but run
+after a full exit. Code that is freed for other reasons -- a baseline body
+abandoned or the twin beside it, a body freed for room -- still says what the
+interpreter does, and a frame that stands in it goes on there.
+
+**What the safepoint does** is one pass over the stretch, after everything that
+could give a copy up. The word the callee of each such frame returns by is
+swapped for the address of the return stub, and a record keeps what it held
+(`LeavingFrame`: where the frame's register 0 lies, and the original address as
+a distance from the zone's start). The frame stays as it is, and so do its code
+and its descriptions, since a body a frame stands in is unlinked and not
+reclaimed. Nothing is rebuilt there, and a copy given up under a thousand frames
+costs a word and a record each. The frame the stretch stopped in waits for no
+callee: it takes the full exit from where it stands instead of going on
+(`standing::resumed`), as one refused for a debugger does.
+
+**The return stub** (`stubs::assemble_return_stub`) is entered by a `ret`, never
+by a call, and so begins with nothing `enter_called` lays down
+(`r[vm.machine.return-address-slot]`). The callee's frame is gone, the frame
+register stands at the leaving frame's register 0, and the value lies in the
+result register. The stub hands the value on in the register an exit's program
+counter travels in and jumps to the exit stub with a kind of its own
+(`ExitKind::LeftAtReturn`), whose walk begins at the last record's frame, since
+no code address says where it stands. Every frame of the stretch from there down
+is written as the interpreter's, and the run loop hands the send the value, as
+it does where a frame an interpreter ran returns
+(`Resumption::ReturnedToSend`). The value lies in a Rust local from the stub to
+its register, and nothing in between allocates or polls.
+
+The rest of the stretch leaves with it: the frames below are written once, by
+the same walk, whether their copies were given up or not. That is what an exit
+always does, and it bounds the work: a stretch of *n* frames makes one such
+exit, not *n*. The baseline code they go on in switches back at the next loop's
+head as after a collection's exit, where a copy is left
+(`arm_for_switch_back`).
+
+**The records are in the order of their frames, the innermost last.** So a walk
+from the innermost frame down that meets the return stub's address takes the
+record from the end and searches none (`LeavingFrames`): the exit's walk, the
+description of the stretch, the cut and the compaction read the original there.
+A record is dropped once, with its word: the cut drops those of the frames it
+pops, and an exit of any kind ends the stretch and drops the rest. A return
+into Rust finds none, since each record's frame returns through the stub. The
+unwinder, an abandoned run and the host's end reach the frames through an exit,
+and so after that. A record holds no word of the program: what the frame keeps
+lies in the frame, where the description at the original address says, and the
+collections, the move stress mode and the bulk forward's exit find it there.
+
+**No frame goes round.** A frame that left goes on in baseline code, whose next
+copy it enters by the switch at a loop's head, under the version and the waits
+every retirement raises ("Speculation").
+
+**The leave stress mode** (`NS_NEXT_STRESS_LEAVE`, `set_stress_leave`) implies
+the optimize stress mode and, at the safepoints its schedule picks, records
+every standing frame of optimized code but the innermost as though its copy had
+been given up, so that every program returns into the stub. Its schedule is
+paced by the traced size and the words of the stack that stands.
+
+`JitStatistics` counts the copies freed under frames
+(`copies_freed_under_frames`), the compactions under frames
+(`compactions_under_frames`), the records made (`leaving_frames`) and the exits
+at a return (`exits_at_a_return`).
+
+Rejected: rebuilding the frames at the safepoint, which costs a frame's rebuild
+for each one that stands, though a non-local return may never come back to it;
+and a list searched by the frame's place, which every return into the stub
+would walk.
 
 ### What it changes in the book
 
@@ -16755,7 +16861,8 @@ These rules are rewritten in the commits that make them untrue:
   `r[vm.machine.moved-base-rewrites-code]`,
   `r[vm.machine.code-ids-kept-with-code]`,
   `r[vm.machine.frame-names-body-by-code]` and
-  `r[vm.machine.written-frame-goes-on-interpreted]` (decision 9);
+  `r[vm.machine.written-frame-goes-on-interpreted]`, with the new
+  `r[vm.machine.leaving-frames]` (decision 9);
 - `r[vm.machine.observed-never-inlined]`,
   `r[vm.activation.unwind-marker-from-code]` and
   `r[vm.machine.cut-pops-as-returns-pop]` (decision 10).
@@ -18975,15 +19082,16 @@ frames" says, decision 3.
   a send whose receiver lies past the slots is never a call.
 - **Where an address ends.** No frame holds one at a safepoint
   (`r[vm.machine.no-return-address-at-safepoint]`) but those of a stretch that
-  stands through a collection, which passes the word over: a return, the cut and
-  an unwind pop the frame, whose words then lie in registers of its caller that
-  a send leaves dead, which the collector's pre-pass drops before it traces
-  them; an exit writes 0 into the word of every frame it leaves; and a refused
-  call's is taken out. A frame that is divorced alone, at its own return, keeps
-  its word, since it still returns through it. A debug build's trace refuses a
-  frame of the interpreter whose word is not 0, and a word inside the code
-  zone's range unless its low bits are a number's tag, since a program may have
-  computed that number (`CodeAddresses`).
+  stands through it: a collection passes the word over, a compaction rewrites
+  it, and a frame whose copy was given up has the return stub's there. A return,
+  the cut and an unwind pop the frame, whose words then lie in registers of its
+  caller that a send leaves dead, which the collector's pre-pass drops before it
+  traces them; an exit writes 0 into the word of every frame it leaves; and a
+  refused call's is taken out. A frame that is divorced alone, at its own
+  return, keeps its word, since it still returns through it. A debug build's
+  trace refuses a frame of the interpreter whose word is not 0, and a word
+  inside the code zone's range unless its low bits are a number's tag, since a
+  program may have computed that number (`CodeAddresses`).
 - **Every leaf runs at one place of the thread's stack**
   (`BlockWord::LeafFrame`), which the entry stub fixes below its own frame,
   aligned as the host convention asks and with room for the shim's
@@ -19524,38 +19632,34 @@ that make everything that grows reclaimable (plan
   holds the mutator), and the body goes back to counting its entries
   (`JitSlot::forget`) rather than being refused; the run loop's safepoint
   (`Interpreter::safepoint`, `interpreter/safepoint.rs`) serves the
-  request (`Mutator::compact_code_zone`) before it serves a collection.
-  Machine code runs only inside `CodeZone::enter`, a leaf never
-  reaches a safepoint, and no stretch stands where a compaction is asked for,
-  so no return address into the zone exists there
-
+  request (`Mutator::compact_code_zone`) before it serves a collection. Machine
+  code runs only inside `CodeZone::enter` and a leaf never reaches a safepoint,
+  so the only return addresses into the zone are those of a stretch that stands
   (`r[vm.machine.zone-compacted-at-safepoint]`,
-  `r[vm.machine.no-return-address-at-safepoint]`):
-  moving a body needs no walk of the frames, and a debug build
-  asserts that no entry is in progress (`JitState.entries_in_progress`).
-  A compile from inside a leaf -- the miss leaf, the initializer leaf, a
-  future's `resolve` -- only sets the flags. Cog likewise only sets a flag
-  when a compile finds no room (`callForCogCompiledCodeCompaction`,
-  `cointerp.c:15039-15045`, from a failed compile such as
-  `cogitX64SysV.c:4273-4275`) and compacts at its next event check
-  (`cointerp.c:17223-17226`). The refused compile also sets
+  `r[vm.machine.no-return-address-at-safepoint]`): their bodies are kept and
+  moved like any other, and the addresses rewritten ("Frames stand through a
+  collection"). A debug build asserts that no entry is in progress
+  (`JitState.entries_in_progress`). A compile from inside a leaf -- the miss
+  leaf, the initializer leaf, a future's `resolve` -- only sets the flags. Cog
+  likewise only sets a flag when a compile finds no room
+  (`callForCogCompiledCodeCompaction`, `cointerp.c:15039-15045`, from a failed
+  compile such as `cogitX64SysV.c:4273-4275`) and compacts at its next event
+  check (`cointerp.c:17223-17226`). The refused compile also sets
   `JitState.zone_exhausted`, and records the bytes it needed
   (`JitState.wanted_bytes`), as the refused body's slot records its own
-  (`JitSlot.needed`). While the exhaustion holds, a body that came due
-  compiles if no compile found it without room, or if the room past the
-  last body holds what it needed (`JitState::may_compile_now`); else it
-  keeps counting -- held at the entry that compiles -- and compiles
-  nothing. So an exhausted zone compiles every body that fits the room
-  it has, as Cog goes on compiling whatever fits, and a body that does
-  not fit is assembled in vain at most once while the room stays as it
-  is, which only a compaction changes: a compile that finds no room in
-  an exhausted zone asks for no compaction but counts as a held one, so
-  a zone full of active code neither assembles a hot body again at
-  every second entry nor compacts at every safepoint. A compaction that
-  leaves a quarter of the bodies' room free, and at least what the
-  refused compile needed, clears the exhaustion; one that does not keeps
-  both, so that a retry ends the exhaustion only once the refused body
-  would fit.
+  (`JitSlot.needed`). While the exhaustion holds, a body that came due compiles
+  if no compile found it without room, or if the room past the last body holds
+  what it needed (`JitState::may_compile_now`); else it keeps counting -- held
+  at the entry that compiles -- and compiles nothing. So an exhausted zone
+  compiles every body that fits the room it has, as Cog goes on compiling
+  whatever fits, and a body that does not fit is assembled in vain at most once
+  while the room stays as it is, which only a compaction changes: a compile that
+  finds no room in an exhausted zone asks for no compaction but counts as a held
+  one, so a zone full of active code neither assembles a hot body again at every
+  second entry nor compacts at every safepoint. A compaction that leaves a
+  quarter of the bodies' room free, and at least what the refused compile
+  needed, clears the exhaustion; one that does not keeps both, so that a retry
+  ends the exhaustion only once the refused body would fit.
 - **The exhaustion ends by entries, not by allocation.** Every entry a
   zone exhausted holds (`JitState::hold_compile`) counts, and at 64 of
   them (`zone::COMPILES_HELD_BEFORE_RETRY`) a compaction is asked for
@@ -19596,7 +19700,8 @@ that make everything that grows reclaimable (plan
   - a body with an activation on the activation stack or in a
     suspension row (`Heap::active_codes`) is set to 7
     (`zone::MAXIMUM_USAGE`, `CMMaxUsageCount`, `:85`), as Cog's
-    `markMethodAndReferents` sets an active method (`:10648-10649`);
+    `markMethodAndReferents` sets an active method (`:10648-10649`), and so
+    is one a frame that stands is in;
   - every compaction halves every survivor's count (`compactCompiledCode`,
     `:13369-13370`, `:13419-13420`).
 - **The freeing.**
@@ -19655,25 +19760,22 @@ that make everything that grows reclaimable (plan
   - `Mutator::reclaim_unlinked` follows every unlinking, once for all an
     operation unlinked and after the holders were written afresh. It asks
     the frames once which bodies they stand in (`Heap::standing_bodies`),
-    goes through the unlinked bodies alone, and leaves those for a later
-    call; a full collection makes one before it marks. No frame stands in
-    machine code at a safepoint yet, so every body unlinked is reclaimed
-    in the same call today. A debug build checks at every entry into
-    machine code, and as a collection and a compaction begin, that the
-    frames were asked about every body unlinked before
-    (`JitState::verify_unlinked_asked`), which finds a path that forgets
-    the call, and after each collection, compaction and slide that a
-    frame stands in whatever is still unlinked
-    (`Mutator::verify_unlinked_stand`).
+    goes through the unlinked bodies alone, and leaves those for a later call; a
+    full collection makes one before it marks. A debug build checks at every
+    entry into machine code, and as a collection and a compaction begin, that
+    the frames were asked about every body unlinked before
+    (`JitState::verify_unlinked_asked`), which finds a path that forgets the
+    call, and after each collection, compaction and slide that a frame stands in
+    whatever is still unlinked (`Mutator::verify_unlinked_stand`).
   - A twin goes with its lean body, in both steps, so a frame in either
     keeps both. A copy names no twin, and so outlives its baseline body.
   - A body compiled again while a frame stands in the code it had has two:
     its slot, the cells and the rows name the new one, and the old one
     answers for the return addresses into it. A compaction moves both,
     and an entry it finds into the old one becomes the miss stub's.
-  - Abandonment runs only between entries, where no return address into
-    the zone exists, and a frame an exit left stopped in its code resumes
-    interpreted, as every frame stopped in freed code does (below).
+  - Abandonment runs only between entries, and a frame an exit left stopped in
+    its code resumes interpreted, as every frame stopped in freed code does
+    (below).
   - A lookup by an address inside the code -- which the step and
     initializer leaves make, handed the code's own address rather than a
     call's return address, which `returns` records -- goes through a
@@ -20255,25 +20357,26 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   (`materialize::caller_of`). A caller whose code
   carries an unwind marker -- `ensure:`, `ifCurtailed:`, `on:do:`, the
   `ifCurtailed:` a future's `resolve` evaluates its computation inside -- a
-  return address into a stub, and the stretch's entry frame reached first end
-  the walk with nothing changed, and so does a home that catches no return, an
-  initializer's, and a caller running a method a method breakpoint names,
-  whose exit by the unwind only the interpreter's unwinder reports
-  ([debugger.md](debugger.md), "Method breakpoints"). The home found, every
-  frame above it and the home itself are popped as their returns pop them: a
-  reified frame is divorced with the program counter it stopped at -- the
+  return address into a stub but the return stub, for which the frame's record
+  names the caller ("Code is left at the return"), and the stretch's entry frame
+  reached first end the walk with nothing changed, and so does a home that
+  catches no return, an initializer's, and a caller running a method a method
+  breakpoint names, whose exit by the unwind only the interpreter's unwinder
+  reports ([debugger.md](debugger.md), "Method breakpoints"). The home found,
+  every frame above it and the home itself are popped as their returns pop them:
+  a reified frame is divorced with the program counter it stopped at -- the
   `NonLocalReturn`'s for the block, its send's for each other -- and each
-  frame's count, which its prologue added, is taken off the depth count.
-  Machine code resumes where the home's own `ret` would have gone: at the
-  home's return address, the frame register at the home's register 0 and the
-  value in the leaf result's register (`BlockWord::CutFrameRegister`,
-  `CutValue`) -- in its caller's code after the call, which stores the value
-  as the send's and puts the stack pointer at its own frame's extent, or in
-  the entry or the call stub, which hand it to the run loop or the
-  interpreter's send as the home's return would. Where the cut declines, the
-  stub returns and the template exits at the `NonLocalReturn`, and the
-  interpreter's one unwinder carries the return ("Unwinding" above), so that a
-  `^` through an `ensure:` runs its block exactly once
+  frame's count, which its prologue added, is taken off the depth count, and the
+  record of one that was to leave its code dropped. Machine code resumes where
+  the home's own `ret` would have gone: at the home's return address, the frame
+  register at the home's register 0 and the value in the leaf result's register
+  (`BlockWord::CutFrameRegister`, `CutValue`) -- in its caller's code after the
+  call, which stores the value as the send's and puts the stack pointer at its
+  own frame's extent, or in the entry or the call stub, which hand it to the run
+  loop or the interpreter's send as the home's return would. Where the cut
+  declines, the stub returns and the template exits at the `NonLocalReturn`, and
+  the interpreter's one unwinder carries the return ("Unwinding" above), so that
+  a `^` through an `ensure:` runs its block exactly once
   (`r[semantics.exception.ensure]`), in the interpreter's order, and one whose
   home has returned raises `cannotReturn` (`r[semantics.block.cannot-return]`)
   (`goldens/runtime/jit/non_local_return*.ns`). The cut
@@ -20366,9 +20469,9 @@ the second time only on demand (`jit::baseline::BodyCopy`):
   and no machine entry row names a twin. A freed twin is counted in
   `JitStatistics::freed_twins`, apart from the bodies.
 - **Optimized code has no twin.** A copy that makes a block of its body's
-  own scope reifies its frame itself, tests for the object at its returns
-  and takes in a frame that has one ("Optimized code makes its own frame's
-  object").
+  own scope reifies its frame itself and tests for the object at its
+  returns, and any copy takes in a frame that has one ("Optimized code makes
+  its own frame's object").
 
 Prior art: Cog compiles a method twice when only one path needs a frame
 (`compileTwoPathFrameBuild`, `cogitX64SysV.c:33416-33469`, whose comment

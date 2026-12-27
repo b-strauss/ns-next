@@ -2668,56 +2668,52 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are seventeen stress modes, each a gate of its own, a job in the CI,
-each set by an environment variable to anything but empty or `0`, all of
-them debug builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
+There are eighteen stress modes, each a gate of its own, a job in the CI, each
+set by an environment variable to anything but empty or `0`, all of them debug
+builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
 `NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
-`NS_NEXT_STRESS_COLLECT`, `NS_NEXT_STRESS_SCAVENGE` ("Finding a missed
-barrier: the scavenge stress mode"), `NS_NEXT_STRESS_SUSPEND`,
-`NS_NEXT_STRESS_ZONE`, which compacts the code zone, freeing every body
-no activation runs, every other compaction keeping each body that has
-optimized code ([execution.md](execution.md), "The code zone"),
-`NS_NEXT_STRESS_PAUSE`, which stops the run as a debugger's pause does,
-reads its whole stack and every value one level deep and continues
-([debugger.md](debugger.md), "The pause stress mode"),
-`NS_NEXT_STRESS_BREAKPOINTS`, which patches every statement start of
-every body it finds running at a safepoint with a breakpoint that never stops, each gone past
-through the run loop's arm ([debugger.md](debugger.md), "The breakpoint
-stress mode"),
-`NS_NEXT_STRESS_STEP`, which stops the run as a pause does at the
-safepoints its schedule picks and takes a burst of steps into, over and
-out from there, reading the stack at every stop
-([debugger.md](debugger.md), "The step stress mode"),
-each of these nine keeping the safepoint flag set while it is on,
-`NS_NEXT_STRESS_WIDE`, which emits every instruction in a wide form
-([execution.md](execution.md), "The compact instruction encoding"),
-`NS_NEXT_STRESS_JIT`, which compiles every body at its first entry and
-enters its machine code at every push, even when that exits at once,
-`NS_NEXT_STRESS_EXIT`, which makes every poll in machine code -- every
-backward jump it takes -- take its exit, as if a safepoint were
-requested, `NS_NEXT_STRESS_OPTIMIZE`, which arms every body's
-optimization budget at 0, so that the next safepoint compiles its
-optimized code once its baseline code first spends (under it the
-back-off after an abandonment or a trap is void, the budget times 4 to
-the version still 0),
-`NS_NEXT_STRESS_DEOPT`, which implies it and makes optimized code leave
-at every n-th interrupt point it passes, n drawn afresh at each safepoint
-([execution.md](execution.md), "The optimizing tier's foundation",
-"Verification"), and `NS_NEXT_STRESS_INVALIDATE`, which implies the
-optimize stress mode too and makes optimized code leave for a
-safepoint at every tenth interrupt point it passes, which frees every
-body's copies -- a body freed often sitting out ever more rounds --
-before it installs what was requested since
-([execution.md](execution.md), "Speculation", "Verification"),
-`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of
-every body with an optimized copy armed at 0, so that every backward
-jump of its baseline code leaves for the interpreter and tries the
-switch into the copy at the loop's head ([execution.md](execution.md),
-"On-stack replacement into optimized code"), and
-`NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
-install's commit, checks every cache entry the install kept against a
-fresh lookup for its key and every cell against its entry, panicking on
-a difference ([dispatch.md](dispatch.md), "Invalidation").
+`NS_NEXT_STRESS_COLLECT`, `NS_NEXT_STRESS_SCAVENGE` ("Finding a missed barrier:
+the scavenge stress mode"), `NS_NEXT_STRESS_SUSPEND`, `NS_NEXT_STRESS_ZONE`,
+which compacts the code zone, freeing every body no activation runs, every other
+compaction keeping each body that has optimized code
+([execution.md](execution.md), "The code zone"), `NS_NEXT_STRESS_PAUSE`, which
+stops the run as a debugger's pause does, reads its whole stack and every value
+one level deep and continues ([debugger.md](debugger.md), "The pause stress
+mode"), `NS_NEXT_STRESS_BREAKPOINTS`, which patches every statement start of
+every body it finds running at a safepoint with a breakpoint that never stops,
+each gone past through the run loop's arm ([debugger.md](debugger.md), "The
+breakpoint stress mode"), `NS_NEXT_STRESS_STEP`, which stops the run as a pause
+does at the safepoints its schedule picks and takes a burst of steps into, over
+and out from there, reading the stack at every stop ([debugger.md](debugger.md),
+"The step stress mode"), `NS_NEXT_STRESS_LEAVE`, which implies the optimize
+stress mode and, at the safepoints its schedule picks, has every frame of
+optimized code that stands, but the innermost, leave its code once its callee
+returns ([execution.md](execution.md), "Code is left at the return"), each of
+these ten keeping the safepoint flag set while it is on, `NS_NEXT_STRESS_WIDE`,
+which emits every instruction in a wide form ([execution.md](execution.md), "The
+compact instruction encoding"), `NS_NEXT_STRESS_JIT`, which compiles every body
+at its first entry and enters its machine code at every push, even when that
+exits at once, `NS_NEXT_STRESS_EXIT`, which makes every poll in machine code --
+every backward jump it takes -- take its exit, as if a safepoint were requested,
+`NS_NEXT_STRESS_OPTIMIZE`, which arms every body's optimization budget at 0, so
+that the next safepoint compiles its optimized code once its baseline code first
+spends (under it the back-off after an abandonment or a trap is void, the budget
+times 4 to the version still 0), `NS_NEXT_STRESS_DEOPT`, which implies it and
+makes optimized code leave at every n-th interrupt point it passes, n drawn
+afresh at each safepoint ([execution.md](execution.md), "The optimizing tier's
+foundation", "Verification"), and `NS_NEXT_STRESS_INVALIDATE`, which implies the
+optimize stress mode too and makes optimized code leave for a safepoint at every
+tenth interrupt point it passes, which frees every body's copies -- a body freed
+often sitting out ever more rounds -- before it installs what was requested
+since ([execution.md](execution.md), "Speculation", "Verification"),
+`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of every body
+with an optimized copy armed at 0, so that every backward jump of its baseline
+code leaves for the interpreter and tries the switch into the copy at the loop's
+head ([execution.md](execution.md), "On-stack replacement into optimized code"),
+and `NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
+install's commit, checks every cache entry the install kept against a fresh
+lookup for its key and every cell against its entry, panicking on a difference
+([dispatch.md](dispatch.md), "Invalidation").
 
 `NS_NEXT_STRESS_COLLECT=1` runs a full collection at every safepoint rather
 than at a limit, paced by heap size like the move stress mode but with floor
@@ -3812,7 +3808,7 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name seventeen stress modes, `SCAVENGE` among them;
+send; the end-of-batch gates name eighteen stress modes, `SCAVENGE` among them;
 and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit

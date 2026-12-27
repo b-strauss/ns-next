@@ -87,9 +87,10 @@ enum Mode {
     Deopt,
     Invalidate,
     Switch,
+    Leave,
 }
 
-const MODES: [Mode; 15] = [
+const MODES: [Mode; 16] = [
     Mode::Plain,
     Mode::Moves,
     Mode::Caches,
@@ -105,6 +106,7 @@ const MODES: [Mode; 15] = [
     Mode::Deopt,
     Mode::Invalidate,
     Mode::Switch,
+    Mode::Leave,
 ];
 
 impl Mode {
@@ -125,6 +127,7 @@ impl Mode {
             Mode::Deopt => interpreter.set_deopt_stress(true),
             Mode::Invalidate => interpreter.set_invalidate_stress(true),
             Mode::Switch => interpreter.set_switch_stress(true),
+            Mode::Leave => interpreter.set_stress_leave(true),
         }
     }
 }
@@ -162,6 +165,7 @@ fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {
         ("scavenges", interpreter.stress_scavenges()),
         ("suspensions", interpreter.stress_suspensions()),
         ("zone compactions", interpreter.stress_zone_compactions()),
+        ("leaves", interpreter.stress_leaves()),
         ("pauses", interpreter.stress_pauses()),
         ("steps", interpreter.stress_steps()),
         ("steps ended", interpreter.stress_steps_ended()),

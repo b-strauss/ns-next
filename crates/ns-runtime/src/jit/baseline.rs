@@ -248,7 +248,7 @@ pub(super) struct BodyAssembler {
     /// spends no budget -- a body that has its optimized code asks for
     /// none again -- and whose templates take no backward jump: the graph
     /// gives every way back a block of its own, which polls.
-    optimized: bool,
+    pub(super) optimized: bool,
     /// How many inlined scopes deep the instruction being lowered lies in
     /// optimized code, 0 in its body's own scope: what a real send there
     /// adds to the depth count around its call (`call_send`).

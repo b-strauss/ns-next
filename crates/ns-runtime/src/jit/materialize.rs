@@ -140,10 +140,11 @@ pub(crate) struct TrappedOut {
 /// Notes that the exit threw `frame`, which ran `installed`, a copy of
 /// optimized code, at `point`, out of its optimized code, where the exit is a
 /// trap or a collection's: made with a safepoint requested, or by an
-/// allocation that found eden full, which requests one as it runs again,
-/// and never a trap, which failed whether a collection is due or not. A
-/// collection's says nothing against the code, so that the frame is sent
-/// back at once. Any other sends it nowhere. After a trap, going straight
+/// allocation that found eden full, which requests one as it runs again, or
+/// at the return into a frame whose code a safepoint before gave up
+/// (`jit::leaving`), and never a trap, which failed whether a collection is
+/// due or not. A collection's says nothing against the code, so that the frame
+/// is sent back at once. Any other sends it nowhere. After a trap, going straight
 /// back in would only meet the trap again, so that its marking also ends
 /// what is left of an arming of the marked frame's body
 /// (`jit::mark_trapped_frames`); after an exit that says nothing against
@@ -163,7 +164,10 @@ fn note_thrown_out(
     let kind = mutator.jit.block.get(BlockWord::ExitKind.index());
     if kind == ExitKind::Trap as u64 {
         note_trapped_out(mutator, installed, frame);
-    } else if kind == ExitKind::EdenFull as u64 || mutator.heap.safepoint_requested() {
+    } else if kind == ExitKind::EdenFull as u64
+        || kind == ExitKind::LeftAtReturn as u64
+        || mutator.heap.safepoint_requested()
+    {
         note_out_for_a_collection(mutator, (installed, copy), point, frame);
     }
 }
@@ -206,9 +210,10 @@ fn note_out_for_a_collection(
 /// caller (`caller_of`) until it stands at the stretch's entry frame. Each
 /// frame's return address is read where the frame keeps it, and a refused
 /// call's, which no frame keeps, where the stub put it
-/// (`BlockWord::RefusedReturnAddress`). Answers one past the frames found,
-/// which the stub has materialized one by one (`materialize_frame`) before
-/// the innermost.
+/// (`BlockWord::RefusedReturnAddress`); a frame that is to leave its code is
+/// named by its record in place of either (`jit::leaving`). Answers one past
+/// the frames found, which the stub has materialized one by one
+/// (`materialize_frame`) before the innermost.
 pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, frame_address: u64) -> u64 {
     let Some(innermost) = mutator.heap.position_of_machine_address(frame_address) else {
         unreachable!("internal: a frame's registers lie in the activation stack");
@@ -264,7 +269,9 @@ pub(super) fn walk_frames<W: WalkCompiled>(
     walk: &mut W,
 ) {
     let block = &mutator.jit.block;
-    let refused = block.get(BlockWord::ExitKind.index()) == ExitKind::PushRefused as u64;
+    let kind = block.get(BlockWord::ExitKind.index());
+    let refused = kind == ExitKind::PushRefused as u64;
+    let mut leaving = mutator.jit.leaving_frames();
     let left_at = return_address_of(block.get(BlockWord::ExitCodeAddress.index()));
     let entry = entry_registers(mutator);
     let mut registers = innermost;
@@ -279,6 +286,9 @@ pub(super) fn walk_frames<W: WalkCompiled>(
     let left = mutator.jit.frame_of_the_body_at(left_at);
     let mut past_slots = left.is_some_and(|(_, is_block)| is_block);
     let mut return_address = match left {
+        // Its callee has returned: the frame register stands at no frame, and
+        // the word that named this one is not to be read any more.
+        _ if kind == ExitKind::LeftAtReturn as u64 => leaving.return_stub(),
         _ if refused => block.get(BlockWord::RefusedReturnAddress.index()),
         Some((arguments, _)) => word(innermost, arguments),
         None => unreachable!("internal: an exit but a refused call's leaves an installed body"),
@@ -288,10 +298,19 @@ pub(super) fn walk_frames<W: WalkCompiled>(
             registers.is_above(entry),
             "internal: the walk ends at the stretch's entry frame"
         );
+        // A frame that is to leave is named by its record, not by the return
+        // stub's address.
+        let record = leaving.named_by(return_address);
+        if let Some((original, _)) = record {
+            return_address = original;
+        }
         // The call is found once a frame, here, and handed on: an exit walks
         // every compiled frame of its stretch.
         let call = walk.call_returning_to(&mutator.jit, return_address_of(return_address));
-        registers = caller_of(registers, past_slots, &call);
+        registers = match record {
+            Some((_, frame)) => frame,
+            None => caller_of(registers, past_slots, &call),
+        };
         past_slots = call.from_a_block;
         let made = return_address;
         return_address = word(registers, call.frame_arguments);
@@ -1580,10 +1599,11 @@ fn rebuild_walked(
 
 /// `Leaf::MaterializeInnermost`: the frame the exit left, the callee of
 /// the last frame's send, written at `program_counter` running the body
-/// `code_address` lies in -- unless the exit is a refused push, whose
-/// callee was never pushed, so that the last frame is the innermost and
-/// re-executes its send. The innermost frame's handle waits for the run
-/// loop in `JitState::take_walked`.
+/// `code_address` lies in -- unless the last frame is the innermost: after a
+/// refused push, whose callee was never pushed, so that it re-executes its
+/// send, and after the return of the callee of a frame that leaves its code
+/// (`ExitKind::LeftAtReturn`), whose send takes the value. The innermost
+/// frame's handle waits for the run loop in `JitState::take_walked`.
 pub(crate) fn materialize_innermost(
     mutator: &mut Mutator<'_>,
     code_address: u64,
@@ -1591,7 +1611,9 @@ pub(crate) fn materialize_innermost(
     program_counter: u64,
 ) {
     let callee = mutator.jit.walk.callee.take();
-    if kind != ExitKind::PushRefused as u64 {
+    let nothing_above =
+        kind == ExitKind::PushRefused as u64 || kind == ExitKind::LeftAtReturn as u64;
+    if !nothing_above {
         let Some(callee) = callee else {
             unreachable!("internal: the innermost frame of a walk lies above a materialized one");
         };

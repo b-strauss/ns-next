@@ -63,7 +63,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   caches               every golden with a two-entry global cache (profile caches)
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
-  stress               the suite under the seventeen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
+  stress               the suite under the eighteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
@@ -76,7 +76,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
 
 /// The stress switches the runtime reads in a debug build
 /// (`docs/design/README.md`, "Gates").
-const STRESS_MODES: [&str; 17] = [
+const STRESS_MODES: [&str; 18] = [
     "MOVES",
     "CACHES",
     "COLLECT",
@@ -94,6 +94,7 @@ const STRESS_MODES: [&str; 17] = [
     "STEP",
     "INSTALL",
     "SWITCH",
+    "LEAVE",
 ];
 
 /// The suite run beside the stress modes with the JIT off: every other
@@ -219,7 +220,8 @@ const INTERNAL_FAILURES_PANIC: &str = "NS_NEXT_INTERNAL_FAILURES_PANIC";
 /// (each suite at the threads these weights gave before; `.temp/stress-<MODE>.log`):
 /// the weights by which `stress_threads` shares the threads out, but
 /// `SWITCH`'s, scaled from `OPTIMIZE`'s by the two suites' wall times
-/// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s). Only
+/// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s), and
+/// `LEAVE`'s, taken to be `SWITCH`'s until a run of the group gives it. Only
 /// their ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("MOVES", 1577),
@@ -239,13 +241,14 @@ const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("STEP", 1144),
     ("INSTALL", 403),
     ("SWITCH", 418),
+    ("LEAVE", 418),
     ("NO_JIT", 380),
 ];
 
 /// The test threads each of the stress group's suites `modes` takes, in
 /// their order, out of a budget of the machine's `threads` rounded up to
 /// a multiple of the suites. The suites run at once: at the profile's 18
-/// threads apiece the eighteen suites would put 324 test processes on 24
+/// threads apiece the nineteen suites would put 342 test processes on 24
 /// cores, and at 288 a test that waits on a process it started -- a debug
 /// agent's connection, a language server's answer -- stalled past its
 /// wall-clock bound. An even share left the short suites' cores idle while the long
@@ -2358,8 +2361,8 @@ mod tests {
     }
 
     #[test]
-    fn the_stress_group_runs_seventeen_modes() {
-        assert_eq!(STRESS_MODES.len(), 17);
+    fn the_stress_group_runs_eighteen_modes() {
+        assert_eq!(STRESS_MODES.len(), 18);
         for mode in [
             "JIT",
             "EXIT",
@@ -2372,6 +2375,7 @@ mod tests {
             "STEP",
             "INSTALL",
             "SWITCH",
+            "LEAVE",
         ] {
             assert!(STRESS_MODES.contains(&mode), "no stress mode {mode}");
         }
@@ -2490,7 +2494,7 @@ mod tests {
             );
         }
         let shares = stress_threads(&modes, 24);
-        assert_eq!(shares.iter().sum::<usize>(), 36);
+        assert_eq!(shares.iter().sum::<usize>(), 38);
         assert!(shares.iter().all(|threads| *threads >= 1));
         let collect = modes
             .iter()

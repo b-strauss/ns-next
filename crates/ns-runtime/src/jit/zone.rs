@@ -5,9 +5,10 @@
 //!
 //! A compile that finds no room asks for a compaction and puts its body
 //! back to counting (`compile_into_slot`); the run loop's next safepoint
-//! serves the request (`Interpreter::safepoint`), which no compiled frame
-//! stands through (`jit::standing`), so that no return address into the
-//! zone exists: moving a body needs no walk of the compiled frames. The compaction marks the
+//! serves the request (`Interpreter::safepoint`). Compiled frames may stand
+//! through it (`jit::standing`): their bodies are kept, and the return
+//! addresses into them rewritten once the bytes moved
+//! (`standing::code_moved`). The compaction marks the
 //! bodies activations run, frees what is always freed and then the least
 //! used until a quarter of the bodies' room past the stubs is free, and
 //! at least what the compile that found no room needed, plans each
@@ -1354,13 +1355,14 @@ impl JitState {
     /// the end of the last survivor; and halves every survivor's usage
     /// (`:13369-13370`, `:13419-13420`). A survivor nothing enters any more
     /// moves as every other, but no slot names it.
-    fn slide(&mut self, plan: &CompactionPlan) {
+    /// Answers each old index's new one and how far down the body went, `None`
+    /// for a reclaimed body.
+    fn slide(&mut self, plan: &CompactionPlan) -> Vec<Option<(BodyIndex, u32)>> {
         let identity = self.zone_identity();
         let Some(zone) = self.zone.as_mut() else {
-            return;
+            return Vec::new();
         };
         let old_bodies = std::mem::take(&mut self.bodies);
-        // Each old index's new index and delta, `None` for a reclaimed body.
         let mut renumbered: Vec<Option<(u32, u32)>> = Vec::with_capacity(old_bodies.len());
         let mut survivors = plan.survivors().iter();
         let mut moved_bytes = 0u64;
@@ -1507,6 +1509,7 @@ impl JitState {
                 self.write_dispatching_rows(index);
             }
         }
+        renumbered
     }
 }
 
@@ -1663,6 +1666,13 @@ impl Mutator<'_> {
             .then(|| self.jit.freed_body_count());
         let mut active = self.heap.active_codes();
         active.extend(spared);
+        // Those the compiled frames that stand run too.
+        #[cfg(ns_jit)]
+        active.extend(
+            super::standing::bodies(&self.jit)
+                .iter()
+                .filter_map(|index| self.jit.bodies[*index as usize].code.upgrade()),
+        );
         self.jit.mark_active(&active);
         drop(active);
         // Asked once: no frame comes or goes while the zone is compacted.
@@ -1697,7 +1707,14 @@ impl Mutator<'_> {
             self.heap.forget_optimization_budget(&code);
         }
         self.jit.budget_words_to_point.clear();
-        self.jit.slide(&plan);
+        let moved = self.jit.slide(&plan);
+        #[cfg(ns_jit)]
+        if self.jit.standing.is_some() {
+            super::standing::code_moved(self, &moved);
+            self.jit.statistics.compactions_under_frames += 1;
+        }
+        #[cfg(not(ns_jit))]
+        let _ = moved;
         // After the slide, which lowered the zone's next offset: what the
         // freed bodies left past it is given back by the code zone's pair.
         let pairs = self.heap.shrink_pairs();
@@ -1768,11 +1785,13 @@ impl Mutator<'_> {
     /// body's start, a stub, or the miss stub (`InlineCaches::verify_cells`),
     /// and every machine entry row names the start of a lean body or of
     /// optimized code the zone holds that something may enter; no cell names a
-    /// twin's start. The zone and collect stress modes so check every
-    /// compaction and every slide they make.
+    /// twin's start; and every address the compiled frames that stand hold
+    /// (`standing::verify_addresses`). The zone and collect stress modes so
+    /// check every compaction and every slide they make.
     #[cfg(all(ns_jit, debug_assertions))]
     fn verify_code_zone_holders(&self) {
         self.verify_unlinked_stand();
+        super::standing::verify_addresses(self);
         // Only a lean body or the optimized code beside it is ever named:
         // a twin is entered by its lean body's and its optimized code's
         // transfers and by a resumption alone. Sorted, so that each holder

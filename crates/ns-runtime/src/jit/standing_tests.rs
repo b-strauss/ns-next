@@ -11,7 +11,7 @@ use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
 use crate::{HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, Symbol};
 
-fn expect_ok(result: HostResult, what: &str) -> Root {
+pub(super) fn expect_ok(result: HostResult, what: &str) -> Root {
     match result {
         Ok(root) => root,
         Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
@@ -24,28 +24,28 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
 /// Whether the environment turns a stress mode on, each of which changes
 /// which code runs or which safepoints collect: a test then holds the
 /// program's answer alone.
-fn a_stress_mode_is_on() -> bool {
+pub(super) fn a_stress_mode_is_on() -> bool {
     std::env::vars_os().any(|(name, value)| {
         name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
     })
 }
 
 /// A program and what its runs did.
-struct Subject {
-    lowering: Lowering,
+pub(super) struct Subject {
+    pub(super) lowering: Lowering,
     optimizes: bool,
-    interpreter: Interpreter,
-    class: Root,
-    instance: Root,
+    pub(super) interpreter: Interpreter,
+    pub(super) class: Root,
+    pub(super) instance: Root,
 }
 
 /// What a run answered, and what the JIT did meanwhile.
-struct Ran {
-    answer: i64,
-    before: JitStatistics,
-    after: JitStatistics,
+pub(super) struct Ran {
+    pub(super) answer: i64,
+    pub(super) before: JitStatistics,
+    pub(super) after: JitStatistics,
     /// Each stretch that stood, its frames innermost first.
-    stood: Vec<Vec<Stood>>,
+    pub(super) stood: Vec<Vec<Stood>>,
 }
 
 impl Ran {
@@ -53,7 +53,7 @@ impl Ran {
     /// `selector` stood. Nothing left machine code by an exit but where the
     /// reference lowering's sends do, each of which its machine code leaves
     /// to the interpreter.
-    fn stood_in(&self, subject: &mut Subject, selector: &str, tier: Tier) -> usize {
+    pub(super) fn stood_in(&self, subject: &mut Subject, selector: &str, tier: Tier) -> usize {
         if subject.lowering == Lowering::Optimized {
             assert_eq!(self.after.exits, self.before.exits, "{:?}", self.after);
         }
@@ -76,7 +76,7 @@ impl Ran {
 impl Subject {
     /// `source`'s, each body compiled at its first entry and, where
     /// `optimizes`, optimized once `warm` ran them for their feedback.
-    fn new(source: &str, lowering: Lowering, optimizes: bool) -> Subject {
+    pub(super) fn new(source: &str, lowering: Lowering, optimizes: bool) -> Subject {
         let module = ns_syntax::parse(source).expect("parse");
         let origin = crate::SourceOrigin::File("test.ns".into());
         let resolved = crate::resolve(module, source.into(), origin)
@@ -107,7 +107,7 @@ impl Subject {
     }
 
     /// The id of the body of the method `selector`.
-    fn code(&mut self, selector: &str) -> crate::CodeId {
+    pub(super) fn code(&mut self, selector: &str) -> crate::CodeId {
         let class = &self.class;
         let selector = Symbol::intern(selector);
         self.interpreter.enter(|mutator| {
@@ -116,7 +116,7 @@ impl Subject {
         })
     }
 
-    fn send(&mut self, selector: &str, count: i64) -> Ran {
+    pub(super) fn send(&mut self, selector: &str, count: i64) -> Ran {
         let argument = self.interpreter.stash(crate::Value::small_integer(count));
         STOOD.take();
         let before = self.interpreter.jit_statistics();
@@ -139,7 +139,7 @@ impl Subject {
 
     /// Sends `selector` with `count` until every body it runs has its
     /// feedback, and then its copy where the subject optimizes.
-    fn warm(&mut self, selector: &str, count: i64, expected: i64) {
+    pub(super) fn warm(&mut self, selector: &str, count: i64, expected: i64) {
         for round in 0..24 {
             if round == 8 && self.optimizes {
                 self.interpreter.set_optimize_stress(true);
@@ -155,7 +155,7 @@ impl Subject {
 /// old space past its limit, unless `collect:` said otherwise, and fills
 /// eden. What `caller:` answers is a sum of one power of two a value that is
 /// what it was.
-const A_CALLER: &str = indoc! {"
+pub(super) const A_CALLER: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
         tiny = 1.0e-120.
@@ -292,7 +292,7 @@ crate::for_each_lowering! {
 
 /// A loop that allocates and holds an object, a count and a `Float` it
 /// computes, all in machine registers where optimized code runs it.
-const A_LOOP: &str = indoc! {"
+pub(super) const A_LOOP: &str = indoc! {"
     class Subject usingPlatform: platform = Object new () (
       public run: count = (
         |

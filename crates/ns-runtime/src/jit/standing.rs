@@ -1,11 +1,14 @@
 //! The compiled frames that stand through a safepoint
 //! (`docs/design/execution.md`, "Standing optimized frames"): where a poll,
 //! an allocation or a push finds that the run loop's safepoint is asked for,
-//! and all it will do is collect or move objects, every frame of the
-//! stretch stays as machine code left it. The collector finds their tagged
-//! words by their return addresses and maps (`describe`), the registers in
-//! the entry block, where the exit stub saved them, and the frames go on in
-//! the same code (`resumed`).
+//! and all it will do is collect or move objects, move code or give code up,
+//! every frame of the stretch stays as machine code left it. The collector
+//! finds their tagged words by their return addresses and maps (`describe`),
+//! the registers in the entry block, where the exit stub saved them, and the
+//! frames go on in the same code (`resumed`), wherever a compaction put it
+//! (`code_moved`). A frame whose copy was given up meanwhile goes on nowhere:
+//! it leaves once its callee returns (`leave`, `jit::leaving`), and at once
+//! where it is the innermost.
 //!
 //! `stands` is the one place that decides it, asked by the exit stub before
 //! anything is walked or written (`Leaf::Stands`). Every safepoint it
@@ -85,7 +88,8 @@ pub(crate) struct Standing {
 /// What the frames of a stretch name beside objects.
 #[derive(Default)]
 struct NamedByFrames {
-    /// The bodies they stand in, ascending, each once.
+    /// The bodies they stand in, and that of the callee whose push was
+    /// refused, ascending, each once.
     bodies: Vec<BodyIndex>,
     codes: Vec<CodeId>,
     guards: Vec<crate::mixin::DispatchId>,
@@ -94,27 +98,28 @@ struct NamedByFrames {
 
 /// Whether what is asked of the safepoint, or a mode the run is in, needs
 /// every frame to be the interpreter's. These do: an optimizing compile,
-/// which reads the frames for its feedback and may switch one; a compaction
-/// of the code zone, which moves the code under them; every request of a
-/// debugger, and a run that keeps every variable for one, which the maps do
-/// not; and a stress mode that suspends, patches, invalidates or compacts
-/// there, or that forced this exit. A scavenge and a full collection, with
-/// the slide of the feedback sites, and the stress modes that make them or
-/// move every object, do not.
+/// which reads the frames for its feedback and may switch one; every request
+/// of a debugger, and a run that keeps every variable for one, which the maps
+/// do not; and a stress mode that suspends or patches there, or the deopt
+/// stress mode where it forced this exit. A scavenge and a full collection,
+/// with the slide of the feedback sites, a compaction of the code zone, the
+/// freeing of copies, and the stress modes that make them or move every
+/// object, do not.
 fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
     let jit = &mutator.jit;
     jit.every_safepoint_exits
-        || jit.compaction_requested()
         || !jit.optimization_requests.is_empty()
         || !jit.parked_for_recompilees.is_empty()
         || mutator.heap.debugger_bits() != 0
         || mutator.heap.keeps_every_variable()
-        || jit.invalidate_stress
-        || jit.deopt_stress
-            && jit
-                .machine_words
-                .get(crate::heap::machine_words::MachineWord::DeoptCountdown)
-                == 0
+        || jit.deopt_stress && countdown_is_spent(jit)
+}
+
+/// Whether the point just left brought the countdown of the deopt or the
+/// invalidate stress mode to zero (`JitState::take_forced_exit`).
+fn countdown_is_spent(jit: &super::JitState) -> bool {
+    let countdown = crate::heap::machine_words::MachineWord::DeoptCountdown;
+    jit.machine_words.get(countdown) == 0
 }
 
 /// `Leaf::Stands`: whether the frames of the exit `kind` at `code_address`,
@@ -142,13 +147,19 @@ pub(crate) fn stands(
         AskedBy::Push
     };
     let collects = mutator.heap.collection_requested() || mutator.heap.scavenge_requested();
+    let served = collects || mutator.jit.compaction_requested();
     let real = mutator.heap.real_safepoint_requested();
     let asks = match asked_by {
-        AskedBy::Poll => collects || (mutator.heap.safepoint_requested() && !real),
+        // The invalidate stress mode's own exit asks for its round.
+        AskedBy::Poll => {
+            served
+                || (mutator.heap.safepoint_requested() && !real)
+                || (mutator.jit.invalidate_stress && countdown_is_spent(&mutator.jit))
+        }
         // An empty eden that is full holds nothing of this size, and would
         // be asked for again without end.
-        AskedBy::FullEden => mutator.heap.eden_holds_objects() && (collects || !real),
-        AskedBy::Push => collects,
+        AskedBy::FullEden => mutator.heap.eden_holds_objects() && (served || !real),
+        AskedBy::Push => served,
     };
     if !asks || needs_the_interpreters_frames(mutator) {
         return false;
@@ -789,6 +800,7 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
     let mut names = NamedByFrames::default();
     description.apply(mutator, &mut standing_frames, &mut names);
     names.bodies = description.maps.iter().map(|map| map.body).collect();
+    names.bodies.push(body);
     names.bodies.sort_unstable();
     names.bodies.dedup();
     for index in &names.bodies {
@@ -1122,6 +1134,214 @@ pub(crate) fn bodies(jit: &super::JitState) -> &[BodyIndex] {
         .map_or(&[], |standing| &standing.names.bodies)
 }
 
+/// The place of the word the frame at `index` of `description` is returned
+/// into by: its callee's, or for the caller of a refused push, which keeps
+/// none, `None`; and `None` for the innermost, which waits for no callee.
+fn named_at(description: &Description, index: usize) -> Option<StackPosition> {
+    let callee = description.frames[index.checked_sub(1)?];
+    let arguments = description.maps[callee.map as usize].argument_count;
+    Some(super::materialize::return_address_place(
+        callee.registers,
+        arguments,
+    ))
+}
+
+/// The address the frame at `index` of `description` is returned into at, as
+/// its callee, or the block for a refused push, has it: the return stub's for
+/// one that is to leave its code. `None` for the innermost of a stretch no
+/// push asked for.
+fn returned_into_at(
+    mutator: &Mutator<'_>,
+    description: &Description,
+    asked_by: AskedBy,
+    index: usize,
+) -> Option<u64> {
+    match named_at(description, index) {
+        Some(place) => Some(mutator.heap.walked_word(place)),
+        None => (asked_by == AskedBy::Push).then(|| {
+            let block = &mutator.jit.block;
+            block.get(BlockWord::RefusedReturnAddress.index())
+        }),
+    }
+}
+
+/// Writes `address` where `returned_into_at` reads it.
+fn return_into_at(
+    mutator: &mut Mutator<'_>,
+    description: &Description,
+    index: usize,
+    address: u64,
+) {
+    match named_at(description, index) {
+        Some(place) => mutator.heap.set_walked_word(place, address),
+        None => {
+            let word = BlockWord::RefusedReturnAddress.index();
+            mutator.jit.block.set(word, address);
+        }
+    }
+}
+
+/// Has every frame that stands in a copy given up since it was compiled leave
+/// it once its callee returns -- under the leave stress mode, where `all` is
+/// set, every frame of optimized code --, but for those that are to leave
+/// already: the last thing the safepoint does, so that whatever gave a copy up
+/// there is met. One pass over the frames as they were read, outermost first,
+/// beside the records there are, which are in the same order, and none where
+/// no such copy is among the bodies. The innermost, which waits for no callee,
+/// leaves as it is to go on (`resumed`).
+pub(crate) fn leave(mutator: &mut Mutator<'_>, all: bool) {
+    let given_up = |body: &BodyIndex| mutator.jit.bodies[*body as usize].given_up;
+    let Some(standing) = &mutator.jit.standing else {
+        return;
+    };
+    if !all && !standing.names.bodies.iter().any(given_up) {
+        return;
+    }
+    let asked_by = standing.asked_by;
+    let description = std::mem::take(&mut mutator.jit.last_stretch);
+    let return_stub = mutator.jit.leaving_frames().return_stub();
+    let zone = mutator.jit.zone_address();
+    let mut already = std::mem::take(&mut mutator.jit.leaving)
+        .into_iter()
+        .peekable();
+    let mut leaving = Vec::with_capacity(already.len());
+    for (index, frame) in description.frames.iter().enumerate().rev() {
+        if let Some(record) = already.next_if(|record| record.registers == frame.registers) {
+            leaving.push(record);
+            continue;
+        }
+        let body = &mutator.jit.bodies[description.maps[frame.map as usize].body as usize];
+        if !(body.given_up || all && body.tier == super::Tier::Optimized) {
+            continue;
+        }
+        let Some(address) = returned_into_at(mutator, &description, asked_by, index) else {
+            continue;
+        };
+        let Ok(original) = u32::try_from(address - zone) else {
+            unreachable!("internal: a frame returns into the code zone");
+        };
+        leaving.push(super::leaving::LeavingFrame {
+            registers: frame.registers,
+            original: CodeOffset(original),
+        });
+        return_into_at(mutator, &description, index, return_stub);
+        mutator.jit.statistics.leaving_frames += 1;
+    }
+    debug_assert!(
+        already.next().is_none(),
+        "internal: a record names a frame that stands"
+    );
+    mutator.jit.leaving = leaving;
+    mutator.jit.last_stretch = description;
+}
+
+/// Moves with their code the addresses the frames that stand hold of it, a
+/// compaction having slid the bodies: `moved` answers each old index's new one
+/// and how far down its bytes went. The words their callees return by, or
+/// their records' for those that are to leave, a refused push's return
+/// address, the address the exit was made at, and what was read of the frames
+/// by the bodies' indexes. One pass over the frames.
+pub(super) fn code_moved(mutator: &mut Mutator<'_>, moved: &[Option<(BodyIndex, u32)>]) {
+    let Some(mut standing) = mutator.jit.standing.take() else {
+        return;
+    };
+    let new_place = |body: BodyIndex| -> (BodyIndex, u32) {
+        let Some(place) = moved[body as usize] else {
+            unreachable!("internal: a body a frame stands in is not reclaimed");
+        };
+        place
+    };
+    let mut description = std::mem::take(&mut mutator.jit.last_stretch);
+    let return_stub = mutator.jit.leaving_frames().return_stub();
+    let mut records = std::mem::take(&mut mutator.jit.leaving);
+    let mut unmet = records.iter_mut().rev();
+    for (index, frame) in description.frames.iter().enumerate() {
+        let (_, delta) = new_place(description.maps[frame.map as usize].body);
+        let address = returned_into_at(mutator, &description, standing.asked_by, index);
+        match address {
+            None => {}
+            Some(address) if address == return_stub => {
+                let Some(record) = unmet.next() else {
+                    unreachable!("internal: a frame that returns into the stub has a record");
+                };
+                record.original.0 -= delta;
+            }
+            Some(address) => {
+                return_into_at(mutator, &description, index, address - u64::from(delta));
+            }
+        }
+    }
+    drop(unmet);
+    mutator.jit.leaving = records;
+    for map in &mut description.maps {
+        let (body, delta) = new_place(map.body);
+        map.body = body;
+        map.address -= delta as usize;
+    }
+    // By the old addresses; the next stretch is read afresh.
+    description.sites.clear();
+    description.by_address.clear();
+    mutator.jit.last_stretch = description;
+    let (body, delta) = new_place(standing.body);
+    standing.body = body;
+    let exit = BlockWord::ExitCodeAddress.index();
+    let block = &mutator.jit.block;
+    block.set(exit, block.get(exit) - u64::from(delta));
+    // The survivors keep their order.
+    for body in &mut standing.names.bodies {
+        *body = new_place(*body).0;
+    }
+    mutator.jit.standing = Some(standing);
+}
+
+/// A debug build's check that every address of code the frames that stand hold
+/// names what it named when they were read: each return address, a leaving
+/// frame's as its record has it, a call of the frame's body, and the exit's a
+/// place of the body the exit lies in.
+#[cfg(debug_assertions)]
+pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
+    let Some(standing) = &mutator.jit.standing else {
+        return;
+    };
+    // Frames nothing has read hold what they held.
+    if standing.names.bodies.is_empty() {
+        return;
+    }
+    let description = &mutator.jit.last_stretch;
+    let mut leaving = mutator.jit.leaving_frames();
+    for (index, frame) in description.frames.iter().enumerate() {
+        let Some(mut address) = returned_into_at(mutator, description, standing.asked_by, index)
+        else {
+            continue;
+        };
+        if let Some((original, registers)) = leaving.named_by(address) {
+            assert!(
+                registers == frame.registers,
+                "internal: the records are in the order of their frames"
+            );
+            address = original;
+        }
+        let map = &description.maps[frame.map as usize];
+        let call = mutator.jit.return_call(return_address_of(address));
+        assert!(
+            call.is_some_and(|call| call.body == map.body)
+                && return_address_of(address) == map.address,
+            "internal: a standing frame's return address names no call of its body"
+        );
+    }
+    assert_eq!(
+        leaving.len(),
+        0,
+        "internal: a record names a frame that stands"
+    );
+    let exit = return_address_of(mutator.jit.block.get(BlockWord::ExitCodeAddress.index()));
+    assert_eq!(
+        mutator.jit.installed_index_at(exit),
+        Some(standing.body),
+        "internal: the exit the frames stand at lies in its body"
+    );
+}
+
 /// Lets the frames that stood go on in their code, the safepoint served --
 /// every register loaded with what it held, a tagged one with what the
 /// collector left of it --, or, where something the safepoint left asked for
@@ -1159,7 +1379,13 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
         let return_address = block.get(BlockWord::RefusedReturnAddress.index());
         mutator.heap.set_walked_word(place, return_address);
     }
+    if let EnteredBy::APush(activation) = entered {
+        mutator.heap.renote_entered_object(activation);
+    }
+    // No frame goes on in a copy that was given up; those further down wait
+    // for their callees (`leave`).
     let leaves = needs_the_interpreters_frames(mutator)
+        || mutator.jit.bodies[standing.body as usize].given_up
         || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing);
     let Some(zone) = mutator.jit.zone.as_ref() else {
         unreachable!("internal: machine code stands in a zone");
@@ -1189,6 +1415,9 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
                     if !counted {
                         mutator.heap.adjust_counted_depth(1);
                     }
+                    mutator
+                        .jit
+                        .count_returned(|counts| &mut counts.after_standing);
                     Resumption::ReturnedToSend { sender, value }
                 }
                 Called::Stopped(resumption) => resumption,

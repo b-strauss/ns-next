@@ -2805,7 +2805,7 @@ xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_o
 xtask::bin/xtask tests::the_release_checks_panic_at_an_internal_failure
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_group_also_runs_the_suite_without_the_jit
-xtask::bin/xtask tests::the_stress_group_runs_seventeen_modes
+xtask::bin/xtask tests::the_stress_group_runs_eighteen_modes
 xtask::bin/xtask tests::the_stress_suites_share_the_threads_by_their_lengths
 xtask::bin/xtask tests::the_stress_workflows_run_every_stress_run
 xtask::bin/xtask tests::the_usage_names_every_group

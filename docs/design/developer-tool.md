@@ -2214,26 +2214,23 @@ there is no profiler measuring time per method and per send site.
   `refused-no-stub-entry` (`MissOutcome`); `mirror:<row>` and
   `mirror-method:<row>`, a mirror row's leaf by its selector;
   `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap`,
-  `budget-spent` or `eden-full`; `push-refused:<stub>`, the stub or
-  prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
+  `budget-spent`, `eden-full` or `left-at-return`; `push-refused:<stub>`, the
+  stub or prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
   `float`, `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
-  (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send
-  the interpreter made -- `hit`, `polymorphic-hit`, `global-hit`,
-  `miss`, `uncached`, `primitive`, `mirror-leaf` or `machine-code`
-  (`SendOutcome`, the last part of the path that applies winning); and
-  `interpreted-entry:<state>`, a push a send delivered by its body's
-  state in the JIT -- `never-compiled`, `compiled`, `abandoned`,
-  `refused` or `jit-off` (`BodyState`); and
-  `optimized-switch-refused:<reason>`, a frame refused the switch into
-  an optimized copy at a loop's head, by the fact it did not hold --
-  `no-poll`, `eliminated-block`, `frame-reified`, `registers-retained`,
-  `scope-chain`, `receiver-class`, `value-kind`, `constant`,
-  `shared-value`, `no-room` or `feedback-base`
-  (`OptimizedSwitchRefusal`; execution.md, "On-stack replacement into
-  optimized code"). A count is keyed by its kind,
-  its site -- the body and the instruction index; inside optimized
-  code the innermost inlined scope's body -- and the receiver's
-  application, where the kind has them (decision 41).
+  (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send the
+  interpreter made -- `hit`, `polymorphic-hit`, `global-hit`, `miss`,
+  `uncached`, `primitive`, `mirror-leaf` or `machine-code` (`SendOutcome`, the
+  last part of the path that applies winning); and `interpreted-entry:<state>`,
+  a push a send delivered by its body's state in the JIT -- `never-compiled`,
+  `compiled`, `abandoned`, `refused` or `jit-off` (`BodyState`); and
+  `optimized-switch-refused:<reason>`, a frame refused the switch into an
+  optimized copy at a loop's head, by the fact it did not hold -- `no-poll`,
+  `eliminated-block`, `frame-reified`, `registers-retained`, `scope-chain`,
+  `receiver-class`, `value-kind`, `constant`, `shared-value`, `no-room` or
+  `feedback-base` (`OptimizedSwitchRefusal`; execution.md, "On-stack replacement
+  into optimized code"). A count is keyed by its kind, its site -- the body and
+  the instruction index; inside optimized code the innermost inlined scope's
+  body -- and the receiver's application, where the kind has them (decision 41).
 - **Which stub refused a push** (`jit::declined_stub`), asked in the
   order that keeps a stale answer out: the prologue word of the exit; a
   leaf's own note of its decline at the site; what the site's cells

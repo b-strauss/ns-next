@@ -436,8 +436,8 @@ enum AfterSafepoint {
 /// serving leaves pending for a later safepoint, in another frame.
 ///
 /// Where compiled frames stand through it, all the safepoint does is
-/// collect or move objects, and the frames go on in their code
-/// (`jit::standing`).
+/// collect or move objects, move code or give copies up, and the frames go
+/// on in their code or leave it (`jit::standing`).
 ///
 /// A safepoint that leaves a checked evaluation running -- one it pushed --
 /// runs it here, in its own loop (`run_checked`), until it ended.
@@ -3462,17 +3462,24 @@ fn machine_code_switch<'gc>(
                     Arrival::AtPoll => &mut counts.at_a_poll,
                     Arrival::Standing => &mut counts.after_standing,
                 });
+                // Only an entry past the code's first instruction, or frames
+                // that went on from one, may have run a reified frame in code
+                // that ends no object.
+                if matches!(
+                    arrives,
+                    Arrival::BackEdge | Arrival::AtPoll | Arrival::Standing
+                ) {
+                    mutator.heap.end_entered_object();
+                }
                 let value = mutator.heap.machine_value(value);
                 let popped = mutator.heap.pop_returned();
                 let (then, counted) = (popped.then, popped.counted);
                 apply_continuation(mutator, then, counted, value, floor, handoff)
             }
-            // The send of an interpreted frame, whose callee's frame no one
-            // pushed, so that none is popped.
+            // The send of a frame that is the interpreter's -- its own, or
+            // one that left its code at the return --, whose callee's frame
+            // no one pushed, so that none is popped.
             Resumption::ReturnedToSend { sender, value } => {
-                mutator
-                    .jit
-                    .count_returned(|counts| &mut counts.after_standing);
                 let value = mutator.heap.machine_value(value);
                 resume_caller(mutator, sender, value, handoff)
             }

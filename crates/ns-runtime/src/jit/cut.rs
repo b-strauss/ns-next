@@ -81,6 +81,9 @@ pub(crate) struct CutWalk {
     entry: PhysicalFrame,
     /// The value the `^` returns, as a frame register holds it.
     value: u64,
+    /// How many frames the walk stepped to that are to leave their code once
+    /// their callee returns, which their records name (`jit::leaving`).
+    leaving: usize,
     /// How often the return addresses' table had been asked before the
     /// walk (`JitState::return_lookups`).
     #[cfg(test)]
@@ -92,6 +95,7 @@ impl CutWalk {
     fn reset(&mut self) {
         self.current = None;
         self.passed.clear();
+        self.leaving = 0;
     }
 }
 
@@ -212,7 +216,12 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
         unreachable!("internal: the cut's walk stands at a frame");
     };
     let place = return_address_place(current_base, current.code.argument_count);
-    let return_address = mutator.heap.walked_word(place);
+    let mut return_address = mutator.heap.walked_word(place);
+    let mut leaving = mutator.jit.leaving_frames_but(mutator.jit.cut.leaving);
+    if let Some((original, _)) = leaving.named_by(return_address) {
+        return_address = original;
+        mutator.jit.cut.leaving += 1;
+    }
     let Some((address, call)) = usize::try_from(return_address)
         .ok()
         .and_then(|address| Some((address, mutator.jit.return_call(address)?)))
@@ -265,7 +274,9 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>) -> u64 {
             mutator.jit.cut.reset();
             return u64::from(EXIT);
         }
-        // Read before the frame that keeps it is popped.
+        // Read before the frame that keeps it is popped. Where the home's
+        // caller is to leave its code it is the return stub's, which takes
+        // the value there as from the home's own return.
         let home_place = return_address_place(caller_base, caller.code.argument_count);
         let answer = CutAnswer {
             resume_address: mutator.heap.walked_word(home_place),
@@ -328,6 +339,7 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
         // inline: the run loop's pop after it reads nothing of the frame.
         if mutator.heap.activation_reified(entry).is_some() {
             mutator.heap.divorce_at_machine_return(entry);
+            mutator.heap.forget_entered_object();
         }
         debug_assert!(
             mutator.heap.activation_reified(entry).is_none(),
@@ -339,6 +351,11 @@ fn pop_to_the_home(mutator: &mut Mutator<'_>, home: Option<PassedFrame>, answer:
         unreachable!("internal: a stretch holds fewer frames than the depth limit allows");
     };
     mutator.heap.adjust_counted_depth(-(popped + 1));
+    // The records of the popped frames go with them, the home's among them.
+    // Its caller's stays: the home's own return address names it, by which
+    // the walk took no step.
+    let left = mutator.jit.leaving.len() - mutator.jit.cut.leaving;
+    mutator.jit.leaving.truncate(left);
     let walk = &mut mutator.jit.cut;
     walk.passed = passed;
     let value = walk.value;

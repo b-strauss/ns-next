@@ -305,6 +305,7 @@ jobs:
           - STEP
           - INSTALL
           - SWITCH
+          - LEAVE
           - NO_JIT
     runs-on: ubuntu-latest
     # About three times the longest run's measured length: COLLECT took

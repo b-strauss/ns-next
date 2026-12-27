@@ -198,6 +198,11 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         ),
         entries_returned: entries_since(after.entries_returned, before.entries_returned),
         stands: after.stands - before.stands,
+        compactions_under_frames: after.compactions_under_frames - before.compactions_under_frames,
+        copies_freed_under_frames: after.copies_freed_under_frames
+            - before.copies_freed_under_frames,
+        leaving_frames: after.leaving_frames - before.leaving_frames,
+        exits_at_a_return: after.exits_at_a_return - before.exits_at_a_return,
         folding_entries_returned: after.folding_entries_returned - before.folding_entries_returned,
     }
 }
@@ -1123,8 +1128,9 @@ fn pins_the_tiers(lowering: Lowering) -> bool {
 /// caches there -- and by freeing the copies at every tenth interrupt
 /// point optimized code passes, the invalidate stress mode. The wide
 /// stress mode changes no machine code's decision. The switch stress mode
-/// leaves baseline code at every backward jump of a body with a copy.
-const MODES_THAT_CHANGE_THE_COPY: [&str; 13] = [
+/// leaves baseline code at every backward jump of a body with a copy, and
+/// the leave stress mode a copy where its frames' callees return.
+const MODES_THAT_CHANGE_THE_COPY: [&str; 14] = [
     "MOVES",
     "COLLECT",
     "SCAVENGE",
@@ -1138,6 +1144,7 @@ const MODES_THAT_CHANGE_THE_COPY: [&str; 13] = [
     "INVALIDATE",
     "PAUSE",
     "SWITCH",
+    "LEAVE",
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1925,7 +1932,7 @@ ns_runtime::for_each_lowering! {
 /// `keeping`, sent once, whose loop makes a block a turn, stores it and calls
 /// it: its frame is reified at the first turn, long before its copy is
 /// compiled, which makes the block over it. `run`'s block goes nowhere, so
-/// that its copy eliminates it and has no use for a frame's object.
+/// that its copy eliminates it and tests for no frame's object.
 const LOOPS_MAKING_A_BLOCK: &str = indoc! {"
     class Subject = Object new (
       | kept |
@@ -1978,17 +1985,15 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A frame reified by a block its copy eliminates stays in its body's
-    /// baseline twin, refused the switch once: the copy's returns would not
-    /// end the frame's object, and the frame is not sent to be refused at
-    /// every run-out of its budget.
+    /// A frame reified by a block its copy eliminates enters that copy, whose
+    /// returns test for no object, refused nothing.
     // spec: vm.machine.switch-into-optimized-code
-    fn a_reified_loop_whose_copy_makes_no_block_stays_in_baseline_code(lowering) {
+    fn a_reified_loop_enters_a_copy_that_makes_no_block(lowering) {
         let (answers, statistics) = send_optimizing(LOOPS_MAKING_A_BLOCK, lowering, &["run"]);
         assert_eq!(answers, vec![100_000 * 100_001 / 2]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
-            assert_eq!(statistics.optimized_switch_refusals, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches_reified, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
             assert!(statistics.budget_exits <= 2, "{statistics:?}");
         }
     }
@@ -6050,15 +6055,15 @@ fn the_zone_stress_mode_is_on() -> bool {
 /// step stress modes, which `load_spending_with` switches off, so that
 /// they hold nothing here; and the switch stress mode, under which a
 /// body with a copy leaves its baseline code at every backward jump.
-const MODES_THAT_POLL_OUT: [&str; 9] = [
-    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE", "SWITCH",
+const MODES_THAT_POLL_OUT: [&str; 10] = [
+    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE", "SWITCH", "LEAVE",
 ];
 
 /// The stress modes under which every body is compiled at its first
 /// entry: the JIT stress mode, and the optimize stress mode, which the
-/// deopt, invalidate and switch stress modes turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 5] =
-    ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"];
+/// deopt, invalidate, switch and leave stress modes turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 6] =
+    ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH", "LEAVE"];
 
 /// Whether the environment turns `mode`'s stress mode on.
 fn the_stress_mode_is_on(mode: &str) -> bool {
@@ -10890,14 +10895,7 @@ fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
     let (interpreted, _, _) =
         run_optimize_stressed_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
     assert_eq!(compiled, interpreted);
-    // The zone stress mode frees a copy no activation runs at every
-    // safepoint, and the frame that asks for the next one has been reified
-    // by then, by a block its baseline code made and the copy eliminates:
-    // such a copy tests for no frame object and lets the frame in nowhere,
-    // so that no exit finds a block to make.
-    if !the_zone_stress_mode_is_on() {
-        assert!(statistics.materialized_blocks > 0, "{statistics:?}");
-    }
+    assert!(statistics.materialized_blocks > 0, "{statistics:?}");
 }
 
 /// A recursion whose base case returns from an inlined `ifTrue:`: under
@@ -16050,8 +16048,8 @@ ns_runtime::for_each_lowering! {
     /// after a compaction of the code zone moved the code: under the zone
     /// stress mode, which compacts the zone at its safepoints and every
     /// other time spares the bodies that have optimized code, sliding
-    /// them, every poll of `run:`'s loop leaves -- the mode holds the
-    /// safepoint request -- and the frame goes back in at the poll's
+    /// them, every poll of `run:`'s loop is made to leave -- the mode holds
+    /// the safepoint request -- and the frame goes back in at the poll's
     /// entry looked up afresh in the moved copy, answering the
     /// interpreter's sum. Debug builds only, where the zone stress mode
     /// exists.
@@ -16059,6 +16057,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.back-into-optimized-code
     fn a_poll_re_enters_moved_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_stress_zone(true);
         let compactions = interpreter.stress_zone_compactions();
         let before = interpreter.jit_statistics();

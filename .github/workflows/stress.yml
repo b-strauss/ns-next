@@ -128,7 +128,7 @@ jobs:
       matrix:
         # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT,
         # a run of STRESS_RUNS_IN_PARTS in each of its parts.
-        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, LEAVE, NO_JIT]
     runs-on: ubuntu-latest
     timeout-minutes: 100
     defaults:
@@ -149,7 +149,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, LEAVE, NO_JIT]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     defaults:
@@ -170,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, LEAVE, NO_JIT]
     runs-on: macos-latest
     timeout-minutes: 100
     defaults:
@@ -191,7 +191,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
+        run: [MOVES, CACHES, COLLECT 1/2, COLLECT 2/2, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, LEAVE, NO_JIT]
     runs-on: windows-latest
     timeout-minutes: 100
     defaults:
