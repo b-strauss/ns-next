@@ -81,7 +81,7 @@ fn modes() -> impl Iterator<Item = Option<StressMode>> {
 
 /// What a run lets a program or a test see: the boot's world before the
 /// program is loaded, the program's answer, and after its run the heap,
-/// every stress mode's count and the JIT's statistics but its timings.
+/// every stress mode's own count and the JIT's statistics but its timings.
 #[derive(Debug, PartialEq)]
 struct Observation {
     booted: Vec<(&'static str, usize)>,
@@ -103,7 +103,11 @@ fn expect_ok(result: HostResult, step: &str) -> Root {
 
 /// What each stress mode counts, and what else a test asks of the modes:
 /// `MOVE_OBJECTS`'s safepoints, the steps ended, and the moves and collections'
-/// compactions made, which a boot's own advance.
+/// compactions made, which a boot's own advance. A count that is the process's
+/// is left out: it says what was encoded, not what the run did, and a module
+/// built in the run is encoded by the compiler after one boot and by the
+/// shipped code's decoder after the other, whose counts need not agree though
+/// the bodies do.
 fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {
     let mut counts = vec![
         ("move safepoints", interpreter.stress_safepoints()),
@@ -113,6 +117,7 @@ fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {
     counts.extend(
         StressMode::ALL
             .into_iter()
+            .filter(|mode| !mode.counts_for_the_process())
             .map(|mode| (mode.name(), interpreter.stress_count(mode))),
     );
     counts

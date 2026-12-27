@@ -174,6 +174,33 @@ impl StressMode {
             .into_iter()
             .any(StressMode::is_on_in_environment)
     }
+
+    /// Whether what the mode counts is the whole process's, whichever
+    /// interpreter or thread it was done for, rather than one interpreter's:
+    /// no two runs in one process can be compared by such a count.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn counts_for_the_process(self) -> bool {
+        match self {
+            StressMode::WidenInstructions => true,
+            StressMode::MoveObjects
+            | StressMode::ClearCaches
+            | StressMode::CollectHeap
+            | StressMode::CollectNursery
+            | StressMode::SuspendFrames
+            | StressMode::CompileEarly
+            | StressMode::ExitLoops
+            | StressMode::CompactCode
+            | StressMode::OptimizeEarly
+            | StressMode::ForceDeopts
+            | StressMode::DiscardOptimized
+            | StressMode::PauseDebugger
+            | StressMode::PatchStatements
+            | StressMode::StepDebugger
+            | StressMode::VerifyCaches
+            | StressMode::ReenterLoops
+            | StressMode::LeaveCallers => false,
+        }
+    }
 }
 
 /// A mode that acts wherever its event lies rather than by a schedule: whether
