@@ -94,22 +94,25 @@ pub(crate) struct Graph {
     /// values to find what the choice already found
     /// (`Graph::holds_float64`).
     pub(crate) float_free: bool,
-    /// Whether the graph has a frame node of the body's own scope that makes
-    /// a block (`makes_own_block`), so that the frame may have an object
-    /// once it ran: the code tests the frame's reified word at the body's
-    /// returns, and takes in a frame that has its object already
+    /// Whether the code may make a block of the body's own scope, so that the
+    /// frame may have an object: the code tests the frame's reified word at
+    /// the body's returns, and takes in a frame that has its object already
     /// (`docs/design/execution.md`, "Optimized code makes its own frame's
-    /// object").
+    /// object"). Never false where a frame node makes one
+    /// (`makes_own_block`); true too where the graph was built with one that
+    /// a type-case on a `Float64`, folded to its trap since, cut off
+    /// (`represent`'s folding).
     pub(crate) reifying: bool,
-    /// Whether one of those blocks names registers by reference, so that
-    /// the code marks its frame as one that retains them.
+    /// Whether one of those blocks may name registers by reference, so that
+    /// the code marks its frame as one that retains them; as `reifying`,
+    /// never false where one does.
     pub(crate) retaining: bool,
     /// The registers of the body's own scope that such blocks may read and
     /// write whenever the frame is not running this code: every register a
     /// block of the body names, in this code or out of it, since a frame may
     /// come in with a block it made elsewhere. No value of one is kept past
     /// a frame node but in its frame word (`represent::keeps`). Empty where
-    /// the code makes no such block and notes none it eliminated.
+    /// the code may make no such block and notes none it eliminated.
     pub(crate) shared: SortedRanges,
     /// Whether a frame that retains its registers for a block made outside
     /// this code may go on in it (`build::takes_kept_blocks`).

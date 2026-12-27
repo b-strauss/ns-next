@@ -3015,7 +3015,10 @@ twin. An optimized copy whose code reaches a closure creation of the body's own
 scope makes the closure over its frame itself, the first one the frame's object,
 after its write-back; one of an inlined scope has its callee sent instead or, on
 the fallback path of an inlined conditional, is left to the interpreter. A copy
-without such a creation reifies nothing and tests for nothing. It takes in a
+that reaches such a creation is compiled as one with it, and so may be a copy
+whose creations all lie past a trap that every run reaching it takes; any other
+is a copy without one. A copy without such a creation reifies nothing and tests
+for nothing. It takes in a
 reified frame that keeps no registers for a block, always as the frame the run
 loop entered: the loop notes the frame's object and its program counter before
 the entry, takes the note afresh from the frame once a safepoint it stood

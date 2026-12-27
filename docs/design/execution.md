@@ -13862,7 +13862,7 @@ instruction calls (`baseline::lower`), with nothing held -- so optimized
 code is a lowering of the interpreter's instructions, never a second
 implementation of one. A `MakeClosure` in the body's own scope makes the
 closure over the frame, after the write-back, by the baseline twin's template,
-and a copy that reaches one tests for the frame's object at its returns
+and a copy that may reach one tests for the frame's object at its returns
 ("Optimized code makes its own frame's object"). Between two
 frame nodes nothing writes a register a value is held in but that
 value's own: a simple node computes in the registers no value is
@@ -15539,7 +15539,7 @@ activation finds it there and shares it. No other code is entered for it, and
 the copy ends the object itself. One in an inlined scope, which has no frame
 of its own, leaves the copy as before.
 
-**Only a copy that reaches such a node pays for it** (`Graph::reifying`). Its
+**Only a copy built with such a node pays for it** (`Graph::reifying`). Its
 prologue clears the frame's reified word and writes its flags and program
 counter words, as the push does (`sends::reifying_frame_words`), and its own
 scope is lowered as the baseline twin's is (`ScopeFacts::reifies`):
@@ -15599,8 +15599,25 @@ the graph once it is built (`Graph::makes_own_block`, one walk over its
 reachable blocks). The prediction answers no less than the graph holds, so
 that where it answered too much -- a conditional whose condition the graph
 finds to be a Boolean has no third way -- the graph is built once more
-without it, and a compile builds two at most. The verifier refuses a graph
-that says otherwise than its reachable nodes (`VerifyError::OwnBlocksAmiss`).
+without it, and a compile builds two at most.
+
+One kind of copy pays without reaching such a node. Choosing the
+representations comes after, and folds a type-case on a value it knows to be a
+`Float64`: a site with no `Float` arm and no fall-through becomes a trap, and
+what follows it goes, the `MakeClosure`s there included
+(`represent::fold_float_type_cases`). `(k / 3) isKindOfInteger` for an integer
+`k` is one: the graph computes the `/` as a float operation, whose check of the
+argument leaves the code for an integer, and the send to its result has only
+seen integers. The graph goes on saying that it may make a block, so the code
+writes the header words, stores its program counters, tests the frame's word at
+its returns and leaves the shared registers to their frame words, as a copy does
+whose `MakeClosure` never runs. It is not built again without
+them: the fold contradicts what the site has seen, so that a copy whose code
+comes there traps and is soon replaced, and one whose code never does pays a few
+words and a test. So the two facts mean that the code *may* make such a block.
+The verifier refuses a graph that makes one and does not say so
+(`VerifyError::OwnBlockUndeclared`), which would leave an object married to a
+frame that is gone; the other way round it accepts.
 
 **A block that names registers by reference shares them with the copy**
 (`Graph::shared`). Such a block, a conditional's fallback, reads and writes

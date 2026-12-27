@@ -971,3 +971,42 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// `probe:` divides an integer, sends to the quotient and makes a block it
+/// keeps. The graph computes the `/` as a `Float`'s, whose check of the
+/// argument leaves the code, so that the send to the quotient, which has only
+/// seen integers and fractions, folds to a trap, and the block past it goes.
+const A_BLOCK_PAST_A_QUOTIENT: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | kept ::= nil. |
+    ) (
+      take: block = (
+        ^block value
+      )
+
+      probe: k = (
+        | whole |
+        k = 0 ifTrue: [^0].
+        whole:: (k / 3) isKindOfInteger.
+        kept:: [whole ifTrue: [1] ifFalse: [2]].
+        ^self take: kept
+      )
+
+      public run: count = (
+        | sum ::= 0. |
+        1 to: count do: [:round | sum:: sum + (self probe: round \\\\ 7)].
+        ^sum
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// A copy whose blocks a fold cut off after the graph was built compiles,
+    /// as one that may make them, and the program answers what it would.
+    // spec: vm.machine.reify-only-in-twin
+    fn a_copy_whose_blocks_a_fold_cut_off_compiles_as_one_that_may_make_them(lowering) {
+        let mut subject = Subject::new(A_BLOCK_PAST_A_QUOTIENT, lowering, true);
+        // Two of six quotients are whole.
+        subject.warm("run:", 70, 100);
+    }
+}

@@ -5547,6 +5547,48 @@ mod tests {
         (closures, reused)
     }
 
+    /// A graph that makes a block of the body's own scope and does not say
+    /// that it may is refused, as is one that says so of the block but not
+    /// that it names registers by reference; one that says so and makes none
+    /// is taken, since a fold may have cut the block off.
+    // spec: vm.machine.reify-only-in-twin
+    #[test]
+    fn the_replay_refuses_a_block_the_graph_does_not_say_it_makes() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::{metadata, verify_allocation};
+
+        let replayed_saying = |source: &str, said: (bool, bool)| {
+            let mut graph = represented(&tree_of_run(source, "capture:"));
+            let made = graph.makes_own_block();
+            assert_eq!((graph.reifying, graph.retaining), made);
+            (graph.reifying, graph.retaining) = said;
+            let lives = intervals_knowing(&graph, &block_order(&graph));
+            let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+            let described = metadata(&graph, &allocation);
+            let verdict = verify_allocation(&graph, &allocation, &described, &lives);
+            (made, verdict)
+        };
+        let undeclared = Err(VerifyError::OwnBlockUndeclared);
+        for (source, made) in [(ESCAPING, (true, false)), (SHARING, (true, true))] {
+            assert_eq!(replayed_saying(source, made), (made, Ok(())));
+            assert_eq!(
+                replayed_saying(source, (false, false)),
+                (made, undeclared.clone())
+            );
+        }
+        assert_eq!(
+            replayed_saying(SHARING, (true, false)),
+            ((true, true), undeclared)
+        );
+        let without = ESCAPING.replace("saved:: [self]", "saved:: self");
+        assert_eq!(
+            replayed_saying(&without, (true, false)),
+            ((false, false), Ok(()))
+        );
+    }
+
     /// A register a block names by reference is kept across no frame node:
     /// `x + 1.0` adds what `x`'s frame word holds after the block was made
     /// and could run, read there, never the product bound before.

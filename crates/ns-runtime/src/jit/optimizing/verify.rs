@@ -80,11 +80,12 @@ pub(crate) enum VerifyError {
     /// a block that names the register, may write its frame word
     /// (`represent::keeps`), or the register is bound to no `Float64` there.
     KeptAmiss { register: u16, block: BlockId },
-    /// The graph makes a block of the body's own scope and does not say so,
-    /// or says so and makes none (`Graph::reifying`, `Graph::retaining`):
-    /// its returns would leave an object married to a frame that is gone,
-    /// or test for one no code makes.
-    OwnBlocksAmiss,
+    /// The graph makes a block of the body's own scope, or one that names
+    /// registers by reference, and does not say that it may
+    /// (`Graph::reifying`, `Graph::retaining`): its returns would leave an
+    /// object married to a frame that is gone, or drop the registers a block
+    /// still reads.
+    OwnBlockUndeclared,
     /// At the frame node at `position`, `register` is bound to a
     /// `Float64` its frame word does not hold, and the node does not keep
     /// it: the instruction would read, or leave behind, a word the value

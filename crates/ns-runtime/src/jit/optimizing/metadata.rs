@@ -885,9 +885,12 @@ fn replay(
     {
         return Err(VerifyError::Unaligned);
     }
-    // A graph made by hand knows no scope and reifies nothing.
-    if !graph.scopes.is_empty() && graph.makes_own_block() != (graph.reifying, graph.retaining) {
-        return Err(VerifyError::OwnBlocksAmiss);
+    // A graph made by hand knows no scope and reifies nothing. One that says
+    // it may make a block and makes none is right: a fold may have cut the
+    // block off (`Graph::reifying`).
+    let (reifies, retains) = graph.makes_own_block();
+    if !graph.scopes.is_empty() && (reifies && !graph.reifying || retains && !graph.retaining) {
+        return Err(VerifyError::OwnBlockUndeclared);
     }
     let named_registers = graph
         .scopes

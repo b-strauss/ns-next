@@ -216,7 +216,9 @@ pub(crate) fn build_represented(
 /// leaves (`own_blocks`), which answer no less than the graph builds; where
 /// the graph turns out to reach fewer -- a conditional's third way falls to
 /// a condition known to be a Boolean -- it is built once more without them,
-/// so that a compile builds at most two.
+/// so that a compile builds at most two. A fold made on the built graph may
+/// cut a block off later (`represent::choose_representations`): the graph is
+/// not built again for that, and goes on saying that it may make one.
 ///
 /// Refused where the graph would have too many registers for its steps, or
 /// the steps' dead registers are more than the snapshots left the compile
