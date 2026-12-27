@@ -140,11 +140,19 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     );
 }
 
+/// What `--stress-statistics`'s line begins with, after `stress: `, where no
+/// machine code can run.
+#[cfg(debug_assertions)]
+const WITHOUT_MACHINE_CODE: &str = "without machine code, ";
+
 /// `--stress-statistics`'s one line, always to stderr: how often each stress
 /// mode the environment switches on acted since the boot ended
 /// (`Interpreter::stress_count`), by which a golden's run under a mode shows
-/// that the mode did something. Nothing in a build without debug assertions,
-/// whose `run` refuses the option.
+/// that the mode did something. The line begins `stress: without machine code, `
+/// where the process has no JIT, whether the build has none or
+/// `Interpreter::jit_unavailable` says why: a mode of machine code has nothing
+/// to act on there. Nothing in a build without debug assertions, whose `run`
+/// refuses the option.
 pub(crate) fn print_stress_statistics(interpreter: &ns_runtime::Interpreter) {
     #[cfg(debug_assertions)]
     {
@@ -159,7 +167,12 @@ pub(crate) fn print_stress_statistics(interpreter: &ns_runtime::Interpreter) {
                 )
             })
             .collect();
-        report_line!("stress: {}", counts.join(", "));
+        let without = if ns_runtime::HAS_A_JIT && interpreter.jit_unavailable().is_none() {
+            ""
+        } else {
+            WITHOUT_MACHINE_CODE
+        };
+        report_line!("stress: {without}{}", counts.join(", "));
     }
     #[cfg(not(debug_assertions))]
     let _ = interpreter;

@@ -1,4 +1,5 @@
 rules = ["semantics.reflection.atomic-install", "runtime.install", "vm.compiler.edit-recompiles-from-current-text"]
+stress_modes = ["VERIFY_CACHES"]
 stdout = '''
 #inherited
 #enclosing #enclosing

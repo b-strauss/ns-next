@@ -401,8 +401,22 @@ pub struct Expectation {
     /// build's default suite runs it once more for each entry
     /// (`run_goldens`, `golden::stress::<entry>::<name>`), against this same
     /// outcome.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "entries_of_stress_modes")]
     pub stress_modes: Vec<StressEntry>,
+}
+
+/// The entries of a `stress_modes` that is written: one that names none is
+/// refused, since the golden would lose its run unseen.
+fn entries_of_stress_modes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<StressEntry>, D::Error> {
+    let entries: Vec<StressEntry> = serde::Deserialize::deserialize(deserializer)?;
+    if entries.is_empty() {
+        return Err(serde::de::Error::custom(
+            "`stress_modes` is empty: a golden written for no mode leaves it out",
+        ));
+    }
+    Ok(entries)
 }
 
 /// An entry of a golden's `stress_modes`: a mode, or several joined by `+`,
@@ -420,10 +434,21 @@ impl StressEntry {
         names.join("+")
     }
 
-    /// Whether both entries switch on the same modes, in whichever order.
+    /// Whether both entries switch on the same modes, in whichever order, what
+    /// a mode implies included.
     fn is_the_run_of(&self, other: &StressEntry) -> bool {
-        self.modes.len() == other.modes.len()
-            && self.modes.iter().all(|mode| other.modes.contains(mode))
+        StressMode::ALL
+            .into_iter()
+            .all(|mode| self.switches_on(mode) == other.switches_on(mode))
+    }
+
+    fn switches_on(&self, mode: StressMode) -> bool {
+        self.modes.contains(&mode)
+            || (mode == StressMode::OptimizeEarly
+                && self
+                    .modes
+                    .iter()
+                    .any(|named| named.implies_optimize_early()))
     }
 }
 
@@ -511,7 +536,7 @@ pub fn expectation_of(source: &Path) -> Expectation {
             !recorded.stress_modes[..index]
                 .iter()
                 .any(|earlier| earlier.is_the_run_of(entry)),
-            "{} names the entry `{}` of `stress_modes` twice",
+            "{}: the entry `{}` of `stress_modes` is the run of an entry before it",
             path.display(),
             entry.name()
         );
@@ -681,6 +706,17 @@ pub fn take_collector_statistics(output: &mut std::process::Output) -> Option<St
 /// `take_collector_statistics` does its own, and answers it.
 pub fn take_stress_statistics(output: &mut std::process::Output) -> Option<String> {
     take_statistics(output, "stress: ", " times")
+}
+
+/// Removes the line `output`'s stderr begins with where the JIT is off though
+/// it was wanted, which says nothing of the program.
+pub fn take_jit_warning(output: &mut std::process::Output) {
+    if output.stderr.starts_with(b"warning: the JIT is off") {
+        let end = output.stderr.iter().position(|byte| *byte == b'\n');
+        output
+            .stderr
+            .drain(..end.map_or(output.stderr.len(), |end| end + 1));
+    }
 }
 
 /// Removes the last line of `output`'s stderr that starts with `beginning`

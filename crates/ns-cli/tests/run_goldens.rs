@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::process::Command;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use ns_runtime::StressMode;
@@ -62,6 +63,10 @@ fn main() {
             "an_entry_whose_stress_mode_never_acts_fails",
             an_entry_whose_stress_mode_never_acts_fails,
         ));
+        trials.push(Trial::test(
+            "an_entry_of_machine_code_passes_where_none_can_run",
+            an_entry_of_machine_code_passes_where_none_can_run,
+        ));
     }
     for source in common::golden_programs() {
         let name = common::golden_name(&source);
@@ -106,9 +111,7 @@ fn main() {
             .with_ignored_flag(skipped),
         );
         if cfg!(debug_assertions) {
-            // Only a debug build has the stress modes. The environment is
-            // asked for a golden that names some alone, since the question
-            // counts as reaching the runtime (`ns_runtime::reach`).
+            // Only a debug build has the stress modes.
             if !expectation.stress_modes.is_empty() {
                 let environment = Environment::of_this_process();
                 for entry in environment.entries_to_run(&expectation.stress_modes) {
@@ -237,12 +240,16 @@ struct Environment {
 }
 
 impl Environment {
+    /// Reads the modes' variables itself, a mode on where its variable is
+    /// neither empty nor `0`: `StressMode::is_on_in_environment` would record
+    /// this process as reaching the runtime (`ns_memory::reach`), and the
+    /// record of a golden whose child lost its own would look complete.
     fn of_this_process() -> Environment {
+        let is_on = |mode: &StressMode| {
+            std::env::var_os(mode.variable()).is_some_and(|value| !value.is_empty() && value != "0")
+        };
         Environment {
-            modes: StressMode::ALL
-                .into_iter()
-                .filter(|mode| mode.is_on_in_environment())
-                .collect(),
+            modes: StressMode::ALL.into_iter().filter(is_on).collect(),
             interpreted: std::env::var_os("NS_NEXT_NO_JIT").is_some_and(|value| value == "1"),
         }
     }
@@ -280,7 +287,9 @@ impl Environment {
 ///
 /// Each of the modes must have acted, or the run fails naming it: one that
 /// never did would prove nothing. A mode that acts on machine code alone is
-/// asked for nothing in a build without a JIT.
+/// asked for nothing where the program says that it had none
+/// (`--stress-statistics`): in a build without a JIT, or under a strict shadow
+/// stack.
 ///
 /// The modes are the child process's, since two of them are decided per
 /// process. In a plain `environment` the child is given no other mode and
@@ -290,7 +299,15 @@ fn matches_under_stress(
     entry: &common::StressEntry,
     environment: &Environment,
 ) -> Result<(), String> {
-    let expectation = common::expectation_of(source);
+    acts_and_answers_alike(stress_command(source, entry, environment), source, entry)
+}
+
+/// The command that runs `source` under the modes of `entry`.
+fn stress_command(
+    source: &Path,
+    entry: &common::StressEntry,
+    environment: &Environment,
+) -> Command {
     let mut command = common::target_command(env!("CARGO_BIN_EXE_ns-next"));
     if !environment.is_a_stress_run() {
         for mode in StressMode::ALL {
@@ -307,14 +324,31 @@ fn matches_under_stress(
     for mode in &entry.modes {
         command.env(mode.variable(), "1");
     }
-    let mut output = command
+    command
         .arg("run")
         .arg(source)
         .arg("--stress-statistics")
-        .args(common::program_arguments(source))
+        .args(common::program_arguments(source));
+    command
+}
+
+/// `matches_under_stress` for the `command` made for `source` and `entry`.
+fn acts_and_answers_alike(
+    mut command: Command,
+    source: &Path,
+    entry: &common::StressEntry,
+) -> Result<(), String> {
+    let expectation = common::expectation_of(source);
+    let mut output = command
         .output()
         .map_err(|error| format!("run ns-next: {error}"))?;
     let statistics = common::take_stress_statistics(&mut output);
+    let machine_code = !statistics
+        .as_ref()
+        .is_some_and(|line| line.starts_with("stress: without machine code, "));
+    if !machine_code {
+        common::take_jit_warning(&mut output);
+    }
     let condition = format!("under the stress modes {}", entry.name());
     common::compare(&output, &expectation, &condition)?;
     let statistics =
@@ -322,7 +356,7 @@ fn matches_under_stress(
     let idle: Vec<&str> = entry
         .modes
         .iter()
-        .filter(|mode| ns_runtime::HAS_A_JIT || !mode.needs_machine_code())
+        .filter(|mode| machine_code || !mode.needs_machine_code())
         .map(|mode| mode.name())
         .filter(|name| !acted(&statistics, name))
         .collect();
@@ -339,6 +373,7 @@ fn matches_under_stress(
 fn acted(statistics: &str, mode: &str) -> bool {
     statistics
         .trim_start_matches("stress: ")
+        .trim_start_matches("without machine code, ")
         .split(", ")
         .filter_map(|count| count.strip_suffix(" times")?.split_once(" acted "))
         .any(|(name, times)| name == mode && times != "0")
@@ -412,7 +447,13 @@ fn a_golden_may_name_the_stress_modes_it_is_written_for() -> Result<(), Failed> 
             r#"["COMPACT_CODE+FORCE_DEOPTS", "FORCE_DEOPTS+COMPACT_CODE"]"#,
             "`FORCE_DEOPTS+COMPACT_CODE`",
         ),
+        // `FORCE_DEOPTS` switches `OPTIMIZE_EARLY` on itself.
+        (
+            r#"["FORCE_DEOPTS", "FORCE_DEOPTS+OPTIMIZE_EARLY"]"#,
+            "`FORCE_DEOPTS+OPTIMIZE_EARLY`",
+        ),
         (r#"[""]"#, "is empty"),
+        ("[]", "is empty"),
     ];
     // Each refusal is a panic, as a blank `skipped`'s is below.
     let hook = std::panic::take_hook();
@@ -527,6 +568,27 @@ fn an_entry_whose_stress_mode_never_acts_fails() -> Result<(), Failed> {
         &Environment::default(),
     )
     .expect_err("`VERIFY_CACHES` has no install to check");
+    assert!(
+        refusal.starts_with("VERIFY_CACHES never acted"),
+        "{refusal}"
+    );
+    Ok(())
+}
+
+/// Where a process runs no machine code, a mode of machine code never acts,
+/// which is no defect of the golden's: the program says so on its line, and
+/// only a mode the interpreter runs under too is still held to having acted.
+/// The strict shadow stack is simulated in the child.
+fn an_entry_of_machine_code_passes_where_none_can_run() -> Result<(), Failed> {
+    let run = |entry: &str| -> Result<(), String> {
+        let source = common::golden(WITHOUT_AN_INSTALL);
+        let entry = common::StressEntry::try_from(entry.to_string())?;
+        let mut command = stress_command(&source, &entry, &Environment::default());
+        command.env("NS_NEXT_SIMULATE_STRICT_SHADOW_STACK", "1");
+        acts_and_answers_alike(command, &source, &entry)
+    };
+    run("FORCE_DEOPTS+COLLECT_NURSERY")?;
+    let refusal = run("FORCE_DEOPTS+VERIFY_CACHES").expect_err("no install to check");
     assert!(
         refusal.starts_with("VERIFY_CACHES never acted"),
         "{refusal}"

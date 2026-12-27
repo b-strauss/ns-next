@@ -1,4 +1,5 @@
 rules = ["semantics.reflection.atomic-install", "runtime.install"]
+stress_modes = ["VERIFY_CACHES"]
 stdout = '''
 [public class Inner2 = Object new () ]
 an object does not understand #Inner2

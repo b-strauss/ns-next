@@ -57,21 +57,23 @@ suite runs the golden once more for each entry, as
 outcome already recorded (`crates/ns-cli/tests/run_goldens.rs`,
 `matches_under_stress`; the entry's form is `StressEntry` in
 `crates/ns-cli/tests/common/mod.rs`). An unknown mode, a mode twice in an entry,
-the same modes in two entries and an empty entry are refused with the file's
-name.
+two entries that switch on the same modes, an implied one included, an empty
+entry and a key without entries are refused with the file's name.
 
 - An entry's run fails and names the mode where one of its modes never acted. It
   reads the counts from `ns-next run --stress-statistics`, a hidden option a
   release build refuses, which prints `Interpreter::stress_count` for each mode
-  the environment switches on.
+  the environment switches on. A mode of machine code is excused where that line
+  says that the process had none.
 - Under a stress mode of the environment, or without the JIT, only entries of
   `OPTIMIZE_EARLY` alone run, and none where that mode is on or implied, so that
   the stress runs hold what they held.
 - The directory rule and `golden::optimizer` are gone. Each of the 56 goldens
   under `goldens/runtime/optimizer/` names `OPTIMIZE_EARLY`, held by
   `every_golden_of_the_optimizer_names_optimize_early`. With the goldens
-  elsewhere, 75 name 93 entries, 37 more runs than before, which are about 21
-  seconds of work spread over the suite's threads.
+  elsewhere, 90 name 109 entries, 53 more runs than before, which are about
+  22 seconds of work spread over the suite's threads: the sum of the 53 tests'
+  times in one run of the commit gate, 2026-12-28.
 
 Built on the branch `feature/standing-frames`, pull request 31. The section "The
 goldens" of [README.md](../design/README.md) describes the key.
@@ -88,10 +90,13 @@ goldens" of [README.md](../design/README.md) describes the key.
   together had shown the same day.
 - The mode must have acted, which the proposal did not ask for: a run whose mode
   has nothing to force is green and proves nothing. That kept one golden from
-  naming a mode: `a_float_loop_entered_by_on_stack_replacement` sends its loop
-  once, and under REENTER_LOOPS the caller's copy is compiled before the loop's
-  additions ran, refuses the frame at every turn, and no copy of the loop's own
-  is asked for.
+  naming a mode: under REENTER_LOOPS
+  `a_float_loop_entered_by_on_stack_replacement` counts 0, its 150,000 switches
+  refused as `value-kind` (measured). The cause, traced 2026-12-27: the copy of
+  `main:args:`, which inlined the loop, was compiled before one turn of it had
+  run, so its additions are SmallInteger paths that trap; the frame holds a
+  Float where the copy's loop head expects a SmallInteger; and a refusal is no
+  trap, so nothing compiles the copy again.
 - The modes are set for a child process rather than by
   `Interpreter::set_stress`, since WIDEN_INSTRUCTIONS and EXIT_LOOPS are decided
   per process and a golden runs in a process of its own already.

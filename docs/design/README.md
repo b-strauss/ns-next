@@ -392,21 +392,25 @@ optimized lowering and held to the same recorded outcome, so that a defect in
 the very scenario a golden pins is found at the commit. A golden names a mode
 where its rationale says that it is about what the mode forces -- an exit out
 of an inlined scope `FORCE_DEOPTS`, a collection inside a call `COLLECT_HEAP`,
-a copy an edit frees `DISCARD_OPTIMIZED` --, and there is no key that leaves a
+a copy an edit frees `DISCARD_OPTIMIZED`, a send whose cache an install must
+vacate `VERIFY_CACHES` --, and there is no key that leaves a
 mode out, since a golden's outcome is the same under every one: the stress
 runs go on running every golden under every mode.
 
 An entry's run fails, naming the mode, where one of its modes never acted,
 which `ns-next run --stress-statistics` prints, an option of a debug build: how
 often each mode the environment switches on did what it forces
-(`Interpreter::stress_count`). A mode of machine code is not asked for in a
-build without a JIT. The modes are set in the environment of the child process
+(`Interpreter::stress_count`). A mode of machine code is excused where the line
+says that the process ran without machine code, in a build without a JIT or
+where the JIT is off though it was wanted, as under a strict shadow stack
+(`Interpreter::jit_unavailable`). The modes are set in the environment of the child process
 the golden runs in, `WIDEN_INSTRUCTIONS` and `EXIT_LOOPS` among them, which are
 decided per process, and in a plain suite the child gets neither a pacing nor a
 seed. Under a stress mode of the environment, or without the JIT, only an entry
 of `OPTIMIZE_EARLY` alone runs, and none where that mode is on or implied. An
-unknown mode, a mode twice in an entry, one run twice and an empty entry are
-refused with the file's name.
+unknown mode, a mode twice in an entry, one run twice -- `FORCE_DEOPTS` beside
+`FORCE_DEOPTS+OPTIMIZE_EARLY`, which it implies --, an empty entry and a key
+without entries are refused with the file's name.
 
 | Directory | What belongs in it |
 |---|---|
