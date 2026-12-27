@@ -11,7 +11,7 @@ use indoc::indoc;
 use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
 use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
-    Root, StopReason, Symbol, ValueKind,
+    Root, StopReason, StressMode, Symbol, ValueKind,
 };
 
 /// The allocator every integration test binary declares.
@@ -83,11 +83,7 @@ fn instance(lowering: Lowering) -> (Interpreter, Root) {
 fn counters_are_exact() -> bool {
     cfg!(ns_jit)
         && std::env::var_os("NS_NEXT_NO_JIT").is_none()
-        && !std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
+        && !StressMode::any_is_on_in_environment()
 }
 
 /// The entries into machine code the statistics count: a push's and a
@@ -581,7 +577,7 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
 fn a_hover_writing_its_suspended_frames_temporary_passes() {
     let suspended_run = |hover: bool| {
         let (mut interpreter, instance) = writes_instance(Lowering::Reference);
-        interpreter.set_stress_suspend_frames(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let stop = Stop {
             module: "Writes",
             source: WRITES,
@@ -611,7 +607,7 @@ fn a_hover_writing_its_suspended_frames_temporary_passes() {
         );
         let result = expect_ok(result, "stopping");
         assert_eq!(small_integer(&mut interpreter, &result), 2);
-        (answers, interpreter.stress_suspensions())
+        (answers, interpreter.stress_count(StressMode::SuspendFrames))
     };
     let (answers, with_the_hover) = suspended_run(true);
     let (_, without) = suspended_run(false);
@@ -1073,9 +1069,9 @@ fn the_moving_stress_modes_leave_a_checked_evaluation_alone() {
     for lowering in LOWERINGS {
         let stressed_run = |hover: bool| {
             let (mut interpreter, instance) = hovers_instance(lowering);
-            interpreter.set_stress_move_objects(true);
-            interpreter.set_stress_collect_heap(true);
-            interpreter.set_stress_collect_nursery(true);
+            interpreter.set_stress(StressMode::MoveObjects, true);
+            interpreter.set_stress(StressMode::CollectHeap, true);
+            interpreter.set_stress(StressMode::CollectNursery, true);
             let (answers, answer) =
                 to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
                     hover.then(|| {

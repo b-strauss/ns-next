@@ -95,9 +95,8 @@ alone.
 ### Where
 
 - `xtask/src/main.rs`, `STRESS_MODES`, `STRESS_SUITE_SECONDS`
-- `crates/ns-runtime/src/stress.rs`, `STRESS_MODES` and the refusal
-- `crates/ns-runtime/src/interpreter/safepoint.rs`, `StressModes`;
-  `crates/ns-runtime/src/interpreter/stress_hold_tests.rs`
+- `crates/ns-runtime/src/stress/`, `StressMode`, `Stress` and the refusal
+- `crates/ns-runtime/src/interpreter/stress_hold_tests.rs`
 - `.github/workflows/tests.yml`, `.github/workflows/stress.yml`
 - [README.md](../design/README.md), "Gates", "The gates in the CI"
 - the table of detectors in `docs/spec/vm-invariants.md`

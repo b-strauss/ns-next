@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, ValueKind,
+    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, StressMode, Symbol,
+    ValueKind,
 };
 
 /// How many methods the program holds.
@@ -714,7 +715,7 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
     if matches!(tier, Tier::Forced | Tier::ForcedExiting) {
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     }
     interpreter.set_every_safepoint_exits(tier == Tier::ForcedExiting);
     if !optimized {
@@ -729,9 +730,9 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
         // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched
         // is neither optimized nor inlined.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
     #[cfg(debug_assertions)]
     interpreter.set_scavenge_threshold(SMALL_EDEN);
@@ -768,16 +769,16 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
 /// says.
 #[cfg(debug_assertions)]
 fn run_plain(interpreter: &mut Interpreter) {
-    interpreter.set_stress_move_objects(false);
-    interpreter.set_stress_collect_heap(false);
-    interpreter.set_stress_collect_nursery(false);
-    interpreter.set_stress_suspend_frames(false);
-    interpreter.set_stress_compact_code(false);
-    interpreter.set_stress_pause_debugger(false);
-    interpreter.set_stress_patch_statements(false);
-    interpreter.set_stress_step_debugger(false);
-    interpreter.set_stress_clear_caches(false);
-    interpreter.set_stress_verify_caches(false);
+    interpreter.set_stress(StressMode::MoveObjects, false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
+    interpreter.set_stress(StressMode::CompactCode, false);
+    interpreter.set_stress(StressMode::PauseDebugger, false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
+    interpreter.set_stress(StressMode::VerifyCaches, false);
 }
 
 /// The bytes eden holds before an allocation asks for a scavenge, in a
@@ -788,9 +789,7 @@ const SMALL_EDEN: usize = 4096;
 /// Whether the environment turns a stress mode on: several empty eden at
 /// every safepoint, or keep code from running long enough to fill it.
 fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
 /// The source of the method a line of `lines` before `position` names,

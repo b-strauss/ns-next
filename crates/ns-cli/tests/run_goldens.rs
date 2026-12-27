@@ -1,3 +1,4 @@
+use ns_runtime::StressMode;
 use std::path::Path;
 
 use libtest_mimic::{Arguments, Failed, Trial};
@@ -190,7 +191,7 @@ fn matches_under_optimize_early(source: &Path) -> Result<(), Failed> {
         .arg("run")
         .arg(source)
         .args(common::program_arguments(source))
-        .env("NS_NEXT_STRESS_OPTIMIZE_EARLY", "1")
+        .env(StressMode::OptimizeEarly.variable(), "1")
         .output()
         .map_err(|error| format!("run ns-next: {error}"))?;
     common::compare(

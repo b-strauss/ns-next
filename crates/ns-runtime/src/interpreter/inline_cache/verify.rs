@@ -659,6 +659,7 @@ fn describe_target(target: &Target) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StressMode;
     use crate::interpreter::edit::{Edit, MemberEdit};
 
     fn expect_ok(result: crate::HostResult, what: &str) -> crate::Root {
@@ -729,10 +730,10 @@ mod tests {
         )
         .expect("resolve");
         let mut interpreter = crate::Interpreter::bootstrap();
-        interpreter.set_stress_clear_caches(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let class = interpreter.load_module(&resolved);
         let program = expect_ok(interpreter.instantiate(&class, &[]), "a Program");
         let instance_of = |interpreter: &mut crate::Interpreter, name: &str| {
@@ -880,7 +881,7 @@ mod tests {
     #[test]
     fn a_warm_cache_after_an_install_passes() {
         let (mut interpreter, program, edited, untouched) = warmed();
-        interpreter.set_stress_verify_caches(true);
+        interpreter.set_stress(StressMode::VerifyCaches, true);
         interpreter.enter(|mutator| {
             let edited_class = mutator.class_of(mutator.fetch(&edited));
             let edited_id = mutator

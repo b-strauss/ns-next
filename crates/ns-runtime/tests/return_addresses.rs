@@ -18,8 +18,8 @@ use indoc::{formatdoc, indoc};
 use ns_runtime::trace_events::{DeclinedStub, ProfileKind};
 use ns_runtime::{
     HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Printing, Root, SourceOrigin,
-    Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter, TraceSettings,
-    TraceSink, ValueKind,
+    StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter,
+    TraceSettings, TraceSink, ValueKind,
 };
 
 /// How often each program is sent `run`: its bodies compiled at the second
@@ -152,39 +152,39 @@ fn answers_noting(
     interpreter.set_jit_enabled(setting.is_some());
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
     interpreter.set_jit_counting(true);
     match setting {
         None => {}
-        Some(Setting::Baseline) => interpreter.set_stress_compile_early(true),
+        Some(Setting::Baseline) => interpreter.set_stress(StressMode::CompileEarly, true),
         #[cfg(debug_assertions)]
         Some(Setting::BaselineScavenging | Setting::BaselineExiting) => {
-            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
             interpreter.set_every_safepoint_exits(setting == Some(Setting::BaselineExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
-        Some(Setting::Optimized) => interpreter.set_stress_optimize_early(true),
+        Some(Setting::Optimized) => interpreter.set_stress(StressMode::OptimizeEarly, true),
         #[cfg(debug_assertions)]
         Some(Setting::OptimizedScavenging | Setting::OptimizedExiting) => {
-            interpreter.set_stress_optimize_early(true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
             interpreter.set_every_safepoint_exits(setting == Some(Setting::OptimizedExiting));
             interpreter.set_scavenge_threshold(4 << 10);
         }
         Some(Setting::Deoptimizing) => {
-            interpreter.set_stress_optimize_early(true);
-            interpreter.set_stress_force_deopts(true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
+            interpreter.set_stress(StressMode::ForceDeopts, true);
         }
         #[cfg(debug_assertions)]
         Some(Setting::Collecting | Setting::Attached) => {
-            interpreter.set_stress_compile_early(true);
-            interpreter.set_stress_collect_heap(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::CollectHeap, true);
         }
         #[cfg(debug_assertions)]
         Some(Setting::Moving) => {
-            interpreter.set_stress_compile_early(true);
-            interpreter.set_stress_move_objects(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::MoveObjects, true);
         }
     }
     #[cfg(debug_assertions)]
@@ -251,8 +251,7 @@ fn answers_as_the_interpreter(
 /// sends are uncached and leave machine code, and a stress mode of the
 /// environment's moves every count.
 fn counts_are_the_program_s(lowering: Lowering) -> bool {
-    let stressed =
-        std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_"));
+    let stressed = StressMode::any_is_on_in_environment();
     lowering == Lowering::Optimized && !stressed
 }
 
@@ -970,8 +969,8 @@ fn to_the_depth_limit_with(bytes: usize) -> (String, JitStatistics, JitStatistic
     interpreter.set_jit_enabled(true);
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
     interpreter.set_jit_counting(true);
     let class = interpreter.load_module(&resolved);
@@ -1027,7 +1026,7 @@ fn a_leaf_at_the_depth_limit_has_room_on_a_small_thread() {
     let (expected, ..) = on_a_thread_of_its_own(|| to_the_depth_limit_with(4 << 20));
     assert_eq!(answer, expected);
     assert!(after.leaf_calls > before.leaf_calls, "{after:?}");
-    if std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("NS_NEXT_STRESS_")) {
+    if StressMode::any_is_on_in_environment() {
         return;
     }
     let calls = after.compiled_calls - before.compiled_calls;

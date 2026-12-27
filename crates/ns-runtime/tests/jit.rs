@@ -11,8 +11,8 @@ use std::rc::Rc;
 use indoc::{formatdoc, indoc};
 use ns_runtime::{
     CallSiteState, EntryCounts, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
-    MethodSide, Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
-    TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
+    MethodSide, Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory,
+    TraceEvent, TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
 };
 
 /// A trace sink that keeps every event it receives where the test reads
@@ -50,12 +50,12 @@ fn load_spending_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     // stress mode `PATCH_STATEMENTS` patched is neither optimized nor inlined,
     // and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
     // The stress mode `STEP_DEBUGGER` is off for the same reason: a body a
     // step's one-shot breakpoints patched loses its machine code and every copy
     // that inlined it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step_debugger(false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)
 }
@@ -265,7 +265,7 @@ ns_runtime::for_each_lowering! {
     /// `answer`'s (`jit::called`).
     fn the_stress_setting_enters_machine_code_on_every_push(lowering) {
         let (mut interpreter, class) = load_with(THREE_ANSWERS, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 42);
@@ -378,7 +378,7 @@ ns_runtime::for_each_lowering! {
         interpreter.set_jit_zone_bytes(1 << 20);
         let stubs = interpreter.table_sizes().zone_used_bytes;
         interpreter.set_jit_zone_bytes(stubs + 1_472);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), count * (count - 1));
         let done = since(interpreter.jit_statistics(), before);
@@ -435,7 +435,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 500_000_500_000);
@@ -487,7 +487,7 @@ ns_runtime::for_each_lowering! {
                 done.compiled_bodies >= 1
                     || MODES_THAT_COMPILE_AT_FIRST_ENTRY
                         .into_iter()
-                        .any(the_stress_mode_is_on),
+                        .any(StressMode::is_on_in_environment),
                 "`run`, at its second entry"
             );
         }
@@ -584,7 +584,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         assert_eq!(
             run_described(&mut interpreter, &class),
             ["1152921504606846977"]
@@ -620,7 +620,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut compiled, compiled_class) = load_with(source, lowering);
-        compiled.set_stress_compile_early(true);
+        compiled.set_stress(StressMode::CompileEarly, true);
         let before = compiled.jit_statistics();
         let in_machine_code = run_described(&mut compiled, &compiled_class);
         assert!(since(compiled.jit_statistics(), before).machine_entries >= 1);
@@ -664,7 +664,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.safepoint-request-bits
     fn a_back_edge_poll_takes_the_safepoint(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
@@ -721,7 +721,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.decline-before-write
     fn a_compiled_call_at_a_requested_safepoint_is_refused(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP_WITH_A_CALL, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
@@ -760,7 +760,7 @@ ns_runtime::for_each_lowering! {
         {
             let (mut interpreter, class) = load_with(COUNTING_LOOP, lowering);
             interpreter.set_jit_compile_at_back_jump(1);
-            interpreter.set_stress_clear_caches(true);
+            interpreter.set_stress(StressMode::ClearCaches, true);
             let (answer, done) = run_measured(&mut interpreter, &class);
             assert_eq!(answer, 500_500);
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -889,7 +889,7 @@ const COUNTING_LOOP: &str = indoc! {"
 /// body's optimization budget the JIT's own.
 fn run_spending(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -935,7 +935,7 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answer, 20_000_100_000);
         // The stress mode `DISCARD_OPTIMIZED` frees the copies the requests
         // made, and each body asks for its copy again at its next spend.
-        if the_stress_mode_is_on("DISCARD_OPTIMIZED") {
+        if StressMode::DiscardOptimized.is_on_in_environment() {
             return;
         }
         let requested = match lowering {
@@ -962,8 +962,7 @@ ns_runtime::for_each_lowering! {
 /// safepoint, are freed at every compaction, which clears their budgets
 /// (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
 fn spends_no_budget_in_a_loop(lowering: Lowering) -> bool {
-    let suspending = std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES")
-        .is_some_and(|value| !value.is_empty() && value != "0");
+    let suspending = StressMode::SuspendFrames.is_on_in_environment();
     suspending || (lowering == Lowering::Reference && the_stress_mode_compact_code_is_on())
 }
 
@@ -999,7 +998,7 @@ const STEPPING_BUDGET: i64 = 50_000;
 #[cfg(debug_assertions)]
 fn stepping(lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_spending_with(STEPPING, lowering);
-    interpreter.set_stress_optimize_early(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     interpreter.set_optimization_budget(STEPPING_BUDGET);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     (interpreter, instance)
@@ -1097,7 +1096,7 @@ fn run_optimizing(
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -1119,8 +1118,8 @@ fn run_optimizing(
 fn pins_the_tiers(lowering: Lowering) -> bool {
     lowering == Lowering::Optimized
         && !MODES_THAT_CHANGE_THE_COPY
-            .iter()
-            .any(|mode| the_stress_mode_is_on(mode))
+            .into_iter()
+            .any(StressMode::is_on_in_environment)
 }
 
 /// The stress modes that change which copy of a body runs when: by their
@@ -1134,21 +1133,21 @@ fn pins_the_tiers(lowering: Lowering) -> bool {
 /// `REENTER_LOOPS` leaves baseline code at every backward jump of a body with a
 /// copy, and the stress mode `LEAVE_CALLERS` a copy where its frames' callees
 /// return.
-const MODES_THAT_CHANGE_THE_COPY: [&str; 14] = [
-    "MOVE_OBJECTS",
-    "COLLECT_HEAP",
-    "COLLECT_NURSERY",
-    "SUSPEND_FRAMES",
-    "COMPACT_CODE",
-    "COMPILE_EARLY",
-    "EXIT_LOOPS",
-    "OPTIMIZE_EARLY",
-    "FORCE_DEOPTS",
-    "CLEAR_CACHES",
-    "DISCARD_OPTIMIZED",
-    "PAUSE_DEBUGGER",
-    "REENTER_LOOPS",
-    "LEAVE_CALLERS",
+const MODES_THAT_CHANGE_THE_COPY: [StressMode; 14] = [
+    StressMode::MoveObjects,
+    StressMode::CollectHeap,
+    StressMode::CollectNursery,
+    StressMode::SuspendFrames,
+    StressMode::CompactCode,
+    StressMode::CompileEarly,
+    StressMode::ExitLoops,
+    StressMode::OptimizeEarly,
+    StressMode::ForceDeopts,
+    StressMode::ClearCaches,
+    StressMode::DiscardOptimized,
+    StressMode::PauseDebugger,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1321,7 +1320,7 @@ fn run_over_collections(
     };
     let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     // `allocate:` gets its copy from its own loop, then its senders from
@@ -1456,7 +1455,7 @@ const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
 fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
     let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let first = class_answered(&mut interpreter, &subject, "first");
@@ -1558,7 +1557,7 @@ ns_runtime::for_each_lowering! {
     fn an_exit_that_is_no_collection_s_arms_nothing(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_EXITING_CALLEE, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // Both receivers seen before the copy is made, so that neither traps.
         for setting in ["exiting", "staying"] {
@@ -1655,7 +1654,7 @@ const A_LOOP_THAT_COLLECTS_THEN_TRAPS: &str = indoc! {"
 fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
     let (mut interpreter, class) = load_spending_with(A_LOOP_THAT_COLLECTS_THEN_TRAPS, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     for _ in 0..10 {
@@ -1742,7 +1741,7 @@ ns_runtime::for_each_lowering! {
     fn an_allocation_that_finds_eden_full_arms_its_loop(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_every_safepoint_exits(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..10 {
@@ -1873,7 +1872,7 @@ ns_runtime::for_each_lowering! {
     fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
         let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(interpreter.send(&subject, Symbol::intern("warm"), &[]), "warm");
         let before = interpreter.jit_statistics();
@@ -2218,7 +2217,7 @@ ns_runtime::for_each_lowering! {
         let (mut interpreter, class) =
             load_spending_with(A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let _remote = interpreter.attach_debugger();
@@ -2276,7 +2275,7 @@ fn send_optimizing(
 ) -> (Vec<i64>, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -2365,9 +2364,9 @@ ns_runtime::for_each_lowering! {
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // A first entry, interpreted, so that the copy expects the blocks
         // though no machine code of the body's has made one.
-        interpreter.set_stress_compile_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
         assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 9_001);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 50_005_000);
         let statistics = since(interpreter.jit_statistics(), before);
@@ -2459,9 +2458,9 @@ ns_runtime::for_each_lowering! {
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // A first entry, interpreted, so that the copy expects the blocks
         // though no machine code of the body's has made one.
-        interpreter.set_stress_compile_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
         assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 18_002);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let before = interpreter.jit_statistics();
         let twice_past_nine_thousand: i64 = (9_001..=10_000).sum();
         assert_eq!(
@@ -3044,7 +3043,7 @@ ns_runtime::for_each_lowering! {
     /// run, at its push.
     fn under_optimize_early_a_body_run_twice_is_optimized(lowering) {
         let (mut interpreter, class) = load_with(RETURN_THREE_TWICE, lowering);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         assert_eq!(run(&mut interpreter, &class), 6);
         assert_eq!(run(&mut interpreter, &class), 6);
         let statistics = interpreter.jit_statistics();
@@ -3105,8 +3104,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.switch-into-optimized-code
     fn a_poll_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
         let (mut interpreter, class) = load_with(A_SPLIT_LOOP_BODY, lowering);
-        interpreter.set_stress_optimize_early(true);
-        interpreter.set_stress_collect_heap(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        interpreter.set_stress(StressMode::CollectHeap, true);
         assert_eq!(run(&mut interpreter, &class), 820);
     }
 }
@@ -3119,9 +3118,14 @@ ns_runtime::for_each_lowering! {
 /// copy's key.
 fn counts_the_copies() -> bool {
     !MODES_THAT_CHANGE_THE_COPY
-        .iter()
-        .filter(|mode| !matches!(**mode, "OPTIMIZE_EARLY" | "COMPILE_EARLY" | "FORCE_DEOPTS"))
-        .any(|mode| the_stress_mode_is_on(mode))
+        .into_iter()
+        .filter(|mode| {
+            !matches!(
+                mode,
+                StressMode::OptimizeEarly | StressMode::CompileEarly | StressMode::ForceDeopts
+            )
+        })
+        .any(StressMode::is_on_in_environment)
 }
 
 /// `source` loaded under `lowering` with every body compiled at its first
@@ -3130,8 +3134,8 @@ fn counts_the_copies() -> bool {
 /// has run.
 fn load_customizing(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_with(source, lowering);
-    interpreter.set_stress_compile_early(true);
-    interpreter.set_stress_optimize_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     (interpreter, class)
 }
 
@@ -3809,7 +3813,7 @@ ns_runtime::for_each_lowering! {
                     "optimized, then baseline" => {
                         interpreter.set_optimization_budget(2_000);
                         interpreter.set_optimized_switch(false);
-                        interpreter.set_stress_compile_early(true);
+                        interpreter.set_stress(StressMode::CompileEarly, true);
                     }
                     _ => {}
                 }
@@ -3920,8 +3924,8 @@ ns_runtime::for_each_lowering! {
         ] {
             let (mut interpreter, class) = load_with(TWO_VARIABLES_OF_ONE_VALUE, lowering);
             interpreter.set_optimization_budget(5_000);
-            interpreter.set_stress_compile_early(true);
-            interpreter.set_stress_reenter_loops(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::ReenterLoops, true);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
             for _ in 0..5 {
                 send_integer(&mut interpreter, &subject, one, 100_000);
@@ -4469,8 +4473,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.stale-copies-freed
     fn under_discard_optimized_copies_are_freed_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(ONE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_discard_optimized(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::DiscardOptimized, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..5 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 500);
@@ -5049,15 +5053,15 @@ const PICK_ON_NINE_APPLICATIONS: &str = indoc! {"
 /// mode changes the copy, and none forces the exits that would leave it
 /// before its trap.
 fn a_copy_runs_to_its_trap() -> bool {
-    counts_the_copies() && !the_stress_mode_is_on("FORCE_DEOPTS")
+    counts_the_copies() && !StressMode::ForceDeopts.is_on_in_environment()
 }
 
 /// Ends `load_customizing`'s stress once its copies are made: no key is
 /// optimized from here on, and a body is compiled at its second entry
 /// again, so that a method entered once runs interpreted.
 fn stop_customizing(interpreter: &mut Interpreter) {
-    interpreter.set_stress_optimize_early(false);
-    interpreter.set_stress_compile_early(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
+    interpreter.set_stress(StressMode::CompileEarly, false);
 }
 
 /// An interpreted send into a body with a copy for its receiver enters
@@ -5193,14 +5197,14 @@ ns_runtime::for_each_lowering! {
     fn a_compaction_remaps_the_dispatching_rows(lowering) {
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_compact_code(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..4 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         }
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_compact_code(false);
+        interpreter.set_stress(StressMode::CompactCode, false);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
@@ -5263,8 +5267,8 @@ ns_runtime::for_each_lowering! {
     /// uncached sends, are compiled and optimized too.
     fn under_force_deopts_every_point_leaves_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_force_deopts(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
         assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
         let statistics = interpreter.jit_statistics();
         // Under the stress mode `COMPACT_CODE` the reference lowering's bodies
@@ -5291,7 +5295,7 @@ ns_runtime::for_each_lowering! {
 #[test]
 fn the_forced_exits_of_force_deopts_abandon_nothing() {
     let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, Lowering::Optimized);
-    interpreter.set_stress_force_deopts(true);
+    interpreter.set_stress(StressMode::ForceDeopts, true);
     assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
     let statistics = interpreter.jit_statistics();
     assert!(
@@ -5356,10 +5360,10 @@ fn force_deopts_forces_exits_deep_in_a_long_optimized_activation() {
     let (mut interpreter, class) = load_with(LONG_OPTIMIZED_LOOP, Lowering::Optimized);
     // Whatever stress mode the environment sets, the first run optimizes
     // nothing.
-    interpreter.set_stress_optimize_early(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     let turn = (0..300).sum::<i64>() + 3 * 300;
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
-    interpreter.set_stress_force_deopts(true);
+    interpreter.set_stress(StressMode::ForceDeopts, true);
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
     let statistics = interpreter.jit_statistics();
     assert!(statistics.forced_exits > 0, "no forced exit");
@@ -5547,13 +5551,9 @@ fn a_caller_of_callees_never_compiled_is_not_abandoned() {
 /// environment turns on.
 fn only_the_stress_mode_compact_code_is_on() -> bool {
     the_stress_mode_compact_code_is_on()
-        && std::env::vars_os().all(|(name, value)| {
-            let name = name.to_string_lossy();
-            !name.starts_with("NS_NEXT_STRESS_")
-                || name == "NS_NEXT_STRESS_COMPACT_CODE"
-                || value.is_empty()
-                || value == "0"
-        })
+        && StressMode::ALL
+            .into_iter()
+            .all(|mode| mode == StressMode::CompactCode || !mode.is_on_in_environment())
 }
 
 /// `sweep:`, compiled by its first two calls, whose loops turn no turn,
@@ -5879,7 +5879,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 50_005_000);
@@ -6009,8 +6009,7 @@ ns_runtime::for_each_lowering! {
         // activations on the stack: there, with the JIT on as off, it
         // holds only those pushed since the last suspension --
         // `defaultAction`'s alone -- and none of the two frames.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES")
-            .is_some_and(|value| !value.is_empty() && value != "0")
+        if StressMode::SuspendFrames.is_on_in_environment()
         {
             return;
         }
@@ -6040,17 +6039,14 @@ ns_runtime::for_each_lowering! {
 /// set, and neither empty nor `0`), under which machine code leaves for
 /// the interpreter far more often than a program needs it to.
 fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
 /// Whether the environment turns the stress mode `COMPACT_CODE` on, which frees
 /// and compiles again every body no activation runs at its safepoints, so that
 /// a body's entries and calls are not those of its one compile.
 fn the_stress_mode_compact_code_is_on() -> bool {
-    std::env::var_os("NS_NEXT_STRESS_COMPACT_CODE")
-        .is_some_and(|value| !value.is_empty() && value != "0")
+    StressMode::CompactCode.is_on_in_environment()
 }
 
 /// The stress modes beside the stress mode `FORCE_DEOPTS` under which every
@@ -6062,45 +6058,39 @@ fn the_stress_mode_compact_code_is_on() -> bool {
 /// off, so that they hold nothing here; and the stress mode `REENTER_LOOPS`,
 /// under which a body with a copy leaves its baseline code at every backward
 /// jump.
-const MODES_THAT_POLL_OUT: [&str; 10] = [
-    "EXIT_LOOPS",
-    "MOVE_OBJECTS",
-    "CLEAR_CACHES",
-    "COLLECT_HEAP",
-    "COLLECT_NURSERY",
-    "SUSPEND_FRAMES",
-    "COMPACT_CODE",
-    "PAUSE_DEBUGGER",
-    "REENTER_LOOPS",
-    "LEAVE_CALLERS",
+const MODES_THAT_POLL_OUT: [StressMode; 10] = [
+    StressMode::ExitLoops,
+    StressMode::MoveObjects,
+    StressMode::ClearCaches,
+    StressMode::CollectHeap,
+    StressMode::CollectNursery,
+    StressMode::SuspendFrames,
+    StressMode::CompactCode,
+    StressMode::PauseDebugger,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
 ];
 
 /// The stress modes under which every body is compiled at its first
 /// entry: the stress mode `COMPILE_EARLY`, and the stress mode
 /// `OPTIMIZE_EARLY`, which the stress modes `FORCE_DEOPTS`,
 /// `DISCARD_OPTIMIZED`, `REENTER_LOOPS` and `LEAVE_CALLERS` turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 6] = [
-    "COMPILE_EARLY",
-    "OPTIMIZE_EARLY",
-    "FORCE_DEOPTS",
-    "DISCARD_OPTIMIZED",
-    "REENTER_LOOPS",
-    "LEAVE_CALLERS",
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [StressMode; 6] = [
+    StressMode::CompileEarly,
+    StressMode::OptimizeEarly,
+    StressMode::ForceDeopts,
+    StressMode::DiscardOptimized,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
 ];
-
-/// Whether the environment turns `mode`'s stress mode on.
-fn the_stress_mode_is_on(mode: &str) -> bool {
-    std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-        .is_some_and(|value| !value.is_empty() && value != "0")
-}
 
 /// Whether the environment turns on a stress mode, other than the stress mode
 /// `FORCE_DEOPTS` a test sets itself, under which every poll leaves machine
 /// code.
 fn a_stress_mode_beside_force_deopts_polls_out() -> bool {
     MODES_THAT_POLL_OUT
-        .iter()
-        .any(|mode| the_stress_mode_is_on(mode))
+        .into_iter()
+        .any(StressMode::is_on_in_environment)
 }
 
 /// Whether the environment turns on a stress mode under which every poll
@@ -6111,7 +6101,7 @@ fn a_stress_mode_beside_force_deopts_polls_out() -> bool {
 /// safepoint resets the countdown. The JIT's, the optimize and the wide
 /// encoding's stress modes leave the polls alone.
 fn a_stress_mode_polls_out() -> bool {
-    a_stress_mode_beside_force_deopts_polls_out() || the_stress_mode_is_on("FORCE_DEOPTS")
+    a_stress_mode_beside_force_deopts_polls_out() || StressMode::ForceDeopts.is_on_in_environment()
 }
 
 /// A chain of compiled sends three deep -- `run:`, `first:with:`,
@@ -6164,7 +6154,7 @@ const THREE_DEEP: &str = indoc! {"
 fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(THREE_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let before = interpreter.jit_statistics();
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -6185,7 +6175,7 @@ ns_runtime::for_each_lowering! {
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES").is_some_and(|value| !value.is_empty() && value != "0") {
+        if StressMode::SuspendFrames.is_on_in_environment() {
             return;
         }
         let (compiled, statistics) = three_deep_stack(lowering, true);
@@ -6248,7 +6238,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 2890);
@@ -6615,7 +6605,7 @@ const LEXICAL_DEPTHS: &str = indoc! {"
 fn run_compiled(source: &str, lowering: Lowering, jit: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -6764,12 +6754,12 @@ const COLLECTED_DEEP: &str = indoc! {"
 fn collected_deep(lowering: Lowering, jit: bool, exits: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(COLLECTED_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
-    interpreter.set_stress_collect_nursery(true);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
+    interpreter.set_stress(StressMode::CollectNursery, true);
     interpreter.set_every_safepoint_exits(exits);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
-    interpreter.set_stress_collect_nursery(false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
     (answer, since(interpreter.jit_statistics(), before))
 }
 
@@ -6869,7 +6859,7 @@ fn run_twice_compiled(
 ) -> ([i64; 2], [JitStatistics; 2]) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let first = run(&mut interpreter, &class);
@@ -6945,7 +6935,7 @@ ns_runtime::for_each_lowering! {
     fn the_entry_block_follows_a_resized_global_cache(lowering) {
         let source = polymorphic_source(6);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let offsets: i64 = [1, 10, 100, 1000, 10_000, 100_000].iter().sum();
         let expected = 6 * 499_500 + 1000 * offsets;
@@ -7093,7 +7083,7 @@ fn run_thrice_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let mut answers = [0; 3];
@@ -7542,7 +7532,7 @@ fn string_concatenation_with_eden_full_is_the_leaf_s() {
 
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
 /// off, under the stress mode `OPTIMIZE_EARLY`
-/// (`Interpreter::set_stress_optimize_early`), which optimizes every body run
+/// (`StressMode::OptimizeEarly`), which optimizes every body run
 /// twice: the answers, what the JIT did over all the runs, and what it did in
 /// the last.
 fn run_optimized_early(
@@ -7566,9 +7556,9 @@ fn run_optimized_early_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
-    interpreter.set_stress_optimize_early(jit);
+    interpreter.set_stress(StressMode::OptimizeEarly, jit);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     let mut last = before;
@@ -7864,7 +7854,7 @@ fn an_optimized_array_new_with_eden_full_takes_no_trap() {
 #[test]
 fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
     let scavenging = |interpreter: &mut Interpreter| {
-        interpreter.set_stress_collect_nursery(true);
+        interpreter.set_stress(StressMode::CollectNursery, true);
         interpreter.set_every_safepoint_exits(true);
     };
     let (compiled, statistics, _) =
@@ -9746,7 +9736,7 @@ const POINTS_LEAVING: &str = indoc! {"
 fn points_leaving_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(POINTS_LEAVING, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -9773,7 +9763,7 @@ ns_runtime::for_each_lowering! {
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on: it would not name the
         // initializers' and the factory's frames this pins.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND_FRAMES").is_some_and(|value| !value.is_empty() && value != "0") {
+        if StressMode::SuspendFrames.is_on_in_environment() {
             return;
         }
         let (compiled, statistics) = points_leaving_stack(lowering, true);
@@ -9886,7 +9876,7 @@ fn builtins_and_refusals(lowering: Lowering, jit: bool) -> ([i64; 3], JitStatist
     let source = builtins_and_refusals_source();
     let (mut interpreter, class) = load_with(&source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let platform = interpreter.platform();
     let instance = expect_ok(interpreter.instantiate(&class, &[platform]), "instantiate");
@@ -10382,7 +10372,7 @@ const LOOP_OF_EXEMPT_BLOCKS: &str = indoc! {"
 #[test]
 fn an_exit_inside_an_exempt_closure_call_materializes_it_exempt() {
     let (mut interpreter, class) = load_with(LOOP_OF_EXEMPT_BLOCKS, Lowering::Reference);
-    interpreter.set_stress_compile_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let depth = interpreter.enter(|mutator| mutator.heap().counted_depth());
     let before = interpreter.jit_statistics();
@@ -10907,7 +10897,8 @@ ns_runtime::for_each_lowering! {
 // spec: vm.machine.eliminated-block-made-once
 #[test]
 fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
-    let exiting = |interpreter: &mut Interpreter| interpreter.set_stress_force_deopts(true);
+    let exiting =
+        |interpreter: &mut Interpreter| interpreter.set_stress(StressMode::ForceDeopts, true);
     let (compiled, statistics, _) =
         run_optimized_early_configured(OUTER_LOCALS, Lowering::Optimized, true, 6, exiting);
     let (interpreted, _, _) =
@@ -11396,15 +11387,15 @@ ns_runtime::for_each_lowering! {
         let run = |jit: bool| {
             let (mut interpreter, class) = load_with(OUTER_LOCALS, lowering);
             interpreter.set_jit_enabled(jit);
-            interpreter.set_stress_suspend_frames(true);
+            interpreter.set_stress(StressMode::SuspendFrames, true);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let suspensions = interpreter.stress_suspensions();
+            let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
             let mut answer = 0;
             for _ in 0..3 {
                 answer = send_unary(&mut interpreter, &subject, "run");
             }
             assert!(
-                interpreter.stress_suspensions() > suspensions,
+                interpreter.stress_count(StressMode::SuspendFrames) > suspensions,
                 "the run's activations were suspended"
             );
             answer
@@ -11965,11 +11956,11 @@ ns_runtime::for_each_lowering! {
     fn the_stress_mode_compact_code_frees_and_moves_bodies(lowering) {
         let source = hot_in_turn(20);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_stress_compact_code(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         let (answer, done) = run_measured(&mut interpreter, &class);
         let expected: i64 = (1..=20).map(|index: i64| 100 * index).sum();
         assert_eq!(answer, expected, "the interpreter's");
-        assert!(interpreter.stress_zone_compactions() > 0, "the mode compacted");
+        assert!(interpreter.stress_count(StressMode::CompactCode) > 0, "the mode compacted");
         assert!(done.zone_compactions > 0);
         if lowering == Lowering::Optimized {
             assert!(done.freed_bodies > 0, "the hot methods are freed once cold");
@@ -11986,7 +11977,7 @@ ns_runtime::for_each_lowering! {
         // that the first send leaves `spin` uncompiled and its second
         // entry compiles it right after `a`.
         let (mut interpreter, class) = load_with(MOVING, lowering);
-        interpreter.set_stress_compact_code(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         interpreter.set_jit_compile_at_back_jump(u32::MAX);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let before = interpreter.jit_statistics();
@@ -12934,7 +12925,7 @@ ns_runtime::for_each_lowering! {
             assert_eq!(ran.compiled_bodies, 0, "nothing is compiled: {ran:?}");
             // The stress mode `CLEAR_CACHES` vacates every cell at each
             // safepoint.
-            if std::env::var_os("NS_NEXT_STRESS_CLEAR_CACHES").is_none() {
+            if !StressMode::ClearCaches.is_on_in_environment() {
                 assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
             }
         }
@@ -14482,7 +14473,7 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") {
+        if !pinned || StressMode::ForceDeopts.is_on_in_environment() {
             return;
         }
         assert_eq!(done.materialized_blocks, 0, "{done:?}");
@@ -14542,7 +14533,7 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") {
+        if !pinned || StressMode::ForceDeopts.is_on_in_environment() {
             return;
         }
         assert_eq!(done.cuts, 0, "{done:?}");
@@ -14609,7 +14600,10 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         // The stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` force the
         // copy out at its interrupt points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("FORCE_DEOPTS") || the_stress_mode_is_on("DISCARD_OPTIMIZED") {
+        if !pinned
+            || StressMode::ForceDeopts.is_on_in_environment()
+            || StressMode::DiscardOptimized.is_on_in_environment()
+        {
             return;
         }
         assert_eq!(done.optimized_exits, 0, "{done:?}");
@@ -14702,7 +14696,7 @@ ns_runtime::for_each_lowering! {
             .live_objects
             .saturating_sub(objects);
         let done = since(interpreter.jit_statistics(), before);
-        if pinned && !the_stress_mode_is_on("FORCE_DEOPTS") {
+        if pinned && !StressMode::ForceDeopts.is_on_in_environment() {
             assert_eq!(done.materialized_blocks, 0, "{done:?}");
             assert_eq!(done.optimized_exits, 0, "{done:?}");
             assert_eq!(collected(&interpreter), collections, "no collection lowered the count");
@@ -14715,10 +14709,10 @@ ns_runtime::for_each_lowering! {
         // forced exits before its speculations ever trapped.
         let (mut deoptimized, class) =
             load_with(A_FALLBACK_BLOCK_WRITES_ITS_HOME_S_LOCAL, lowering);
-        deoptimized.set_stress_compile_early(true);
+        deoptimized.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(deoptimized.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
-        deoptimized.set_stress_force_deopts(true);
+        deoptimized.set_stress(StressMode::ForceDeopts, true);
         let before = deoptimized.jit_statistics();
         for _ in 0..5 {
             assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
@@ -16075,13 +16069,13 @@ ns_runtime::for_each_lowering! {
     fn a_poll_re_enters_moved_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_every_safepoint_exits(true);
-        interpreter.set_stress_compact_code(true);
-        let compactions = interpreter.stress_zone_compactions();
+        interpreter.set_stress(StressMode::CompactCode, true);
+        let compactions = interpreter.stress_count(StressMode::CompactCode);
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 60), twice_the_sum_to(60));
         let done = since(interpreter.jit_statistics(), before);
-        let compactions = interpreter.stress_zone_compactions() - compactions;
-        interpreter.set_stress_compact_code(false);
+        let compactions = interpreter.stress_count(StressMode::CompactCode) - compactions;
+        interpreter.set_stress(StressMode::CompactCode, false);
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 10100);
         if !pinned || a_stress_mode_is_on() {
             return;
@@ -16105,12 +16099,12 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     fn the_stress_mode_suspend_frames_deoptimizes_at_a_poll(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
-        interpreter.set_stress_suspend_frames(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 300), twice_the_sum_to(300));
         let done = since(interpreter.jit_statistics(), before);
-        let suspensions = interpreter.stress_suspensions();
-        interpreter.set_stress_suspend_frames(false);
+        let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
         if !pinned || a_stress_mode_is_on() {
             return;
         }
@@ -16188,7 +16182,7 @@ ns_runtime::for_each_lowering! {
             39_999
         );
         let done = since(interpreter.jit_statistics(), before);
-        interpreter.set_stress_force_deopts(true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
         for _ in 0..3 {
             assert_eq!(
                 send_integer(&mut interpreter, &subject, "run:", 2_000),
@@ -16324,7 +16318,7 @@ const CONSTANTS_AND_FUTURES: &str = indoc! {"
 fn constants_and_futures(lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(CONSTANTS_AND_FUTURES, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }
@@ -16466,7 +16460,7 @@ const SYMBOLS_AND_STRINGS: &str = indoc! {"
 fn run_compared(source: &str, lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_compile_early(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }

@@ -3600,7 +3600,7 @@ so a program's result never differs, and placing by a hash no history
 decides -- the selector's text hash, read from the interner -- would add
 a load to the megamorphic stub's hot path. Each stress mode also counts from the boot's end:
 the modes act during the boot, which runs the shipped modules' code like
-any other, and `Interpreter::restart_stress_schedules` then starts every
+any other, and `Interpreter::restart_stress` then starts every
 schedule, count and countdown afresh, so where a mode acts in a program
 never depends on what the boot passed (`docs/design/README.md`, "Gates").
 `a_run_is_the_same_after_either_boot_path`

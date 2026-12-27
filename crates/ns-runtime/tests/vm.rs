@@ -4,6 +4,8 @@ use indoc::indoc;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[cfg(debug_assertions)]
+use ns_runtime::StressMode;
 use ns_runtime::bytecode::{CallSite, CodeKind, CompiledCode, Instruction, Literal};
 use ns_runtime::{
     ClassReference, Heap, HostError, HostResult, HostSignal, Interpreter, Mixin, Mutator, Root,
@@ -1355,12 +1357,12 @@ fn a_stretch_leaves_for_a_requested_safepoint_and_resumes_where_it_stood() {
     interpreter.set_jit_enabled(false);
     // A step's stop leaves its stretch for a safepoint of its own, and so
     // do `PAUSE_DEBUGGER`'s evaluations, their push and their end.
-    interpreter.set_stress_step_debugger(false);
-    interpreter.set_stress_pause_debugger(false);
-    interpreter.set_stress_move_objects(true);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::PauseDebugger, false);
+    interpreter.set_stress(StressMode::MoveObjects, true);
     let answer = expect_ok(send(&mut interpreter, &probe, "caller", &[]), "caller");
     let safepoints = interpreter.stress_safepoints();
-    interpreter.set_stress_move_objects(false);
+    interpreter.set_stress(StressMode::MoveObjects, false);
     interpreter.enter(|mutator| assert_eq!(integer_of(mutator.fetch(&answer)), 42));
     // 2 switches: the push of callee, and the return to caller. No jump in
     // either method's body, forward or backward, so a safepoint wrongly
@@ -1386,19 +1388,19 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
     let probe = new_instance(&mut interpreter, &class);
     // A step's stop leaves its stretch for a safepoint of its own, and so
     // do `PAUSE_DEBUGGER`'s evaluations, their push and their end.
-    interpreter.set_stress_step_debugger(false);
-    interpreter.set_stress_pause_debugger(false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::PauseDebugger, false);
     // The stress mode `REENTER_LOOPS` leaves the loop's baseline code at a
     // budget's run-out, whose exit goes on interpreted at the loop's head past
     // the poll of the jump it stood at: the safepoint comes a turn later.
-    interpreter.set_stress_reenter_loops(false);
+    interpreter.set_stress(StressMode::ReenterLoops, false);
     // The stress mode `DISCARD_OPTIMIZED` gives the loop's copy up while its
     // frame stands through the safepoint, whose exit then asks for another.
-    interpreter.set_stress_discard_optimized(false);
-    interpreter.set_stress_move_objects(true);
+    interpreter.set_stress(StressMode::DiscardOptimized, false);
+    interpreter.set_stress(StressMode::MoveObjects, true);
     let answer = expect_ok(send(&mut interpreter, &probe, "count", &[]), "count");
     let safepoints = interpreter.stress_safepoints();
-    interpreter.set_stress_move_objects(false);
+    interpreter.set_stress(StressMode::MoveObjects, false);
     interpreter.enter(|mutator| assert_eq!(integer_of(mutator.fetch(&answer)), 1000));
     // 1000 backward jumps, one per iteration, and no switches: the whole
     // loop is inlined, so nothing here ever sends. The loop's exit is a

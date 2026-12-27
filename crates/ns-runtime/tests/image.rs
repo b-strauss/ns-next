@@ -25,8 +25,8 @@ use ns_runtime::modules::{ModuleId, ModuleIdentity, Version};
 use ns_runtime::{
     ArbitraryInteger, BuiltinClass, ClassReference, DispatchId, FrameKind, Heap, HostResult,
     HostSignal, Interpreter, MethodSide, Mixin, MixinApplication, Mutator, NewClass, NewClosure,
-    ObjectReference, ObjectShape, Root, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, SourceOrigin, Symbol,
-    Value, ValueKind,
+    ObjectReference, ObjectShape, Root, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, SourceOrigin,
+    StressMode, Symbol, Value, ValueKind,
 };
 use ns_syntax::Span;
 use ns_syntax::ast::AccessModifier;
@@ -2253,15 +2253,27 @@ fn loaded_over_a_base(
     // leaves them.
     #[cfg(debug_assertions)]
     {
-        loaded.interpreter.set_stress_clear_caches(false);
-        loaded.interpreter.set_stress_patch_statements(false);
-        loaded.interpreter.set_stress_step_debugger(false);
-        loaded.interpreter.set_stress_compact_code(false);
-        loaded.interpreter.set_stress_suspend_frames(false);
+        loaded
+            .interpreter
+            .set_stress(StressMode::ClearCaches, false);
+        loaded
+            .interpreter
+            .set_stress(StressMode::PatchStatements, false);
+        loaded
+            .interpreter
+            .set_stress(StressMode::StepDebugger, false);
+        loaded
+            .interpreter
+            .set_stress(StressMode::CompactCode, false);
+        loaded
+            .interpreter
+            .set_stress(StressMode::SuspendFrames, false);
     }
     loaded.interpreter.set_jit_enabled(optimized);
     if optimized {
-        loaded.interpreter.set_stress_compile_early(true);
+        loaded
+            .interpreter
+            .set_stress(StressMode::CompileEarly, true);
         loaded.interpreter.set_optimization_budget(200);
     }
     let module = expect_ok(
@@ -2588,7 +2600,9 @@ fn an_exit_out_of_an_inlined_own_slot_scope_goes_on_at_its_level() {
     // optimized.
     optimized.interpreter.set_optimization_budget(i64::MAX);
     run_over_a_base(&mut optimized, &derived, 0);
-    optimized.interpreter.set_stress_force_deopts(true);
+    optimized
+        .interpreter
+        .set_stress(StressMode::ForceDeopts, true);
     let before = optimized
         .interpreter
         .jit_statistics()
@@ -17500,7 +17514,7 @@ fn a_snapshot_with_full_caches_loads_with_empty_ones() {
     // of `NS_NEXT_STRESS_CLEAR_CACHES` so the assertions below still run under
     // it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
         interpreter.send(&instance, Symbol::intern("prepare"), &[]),
@@ -17521,7 +17535,9 @@ fn a_snapshot_with_full_caches_loads_with_empty_ones() {
     // `image::load` bootstraps its own interpreter from the environment, so
     // it must be turned off here too, for the same reason as above.
     #[cfg(debug_assertions)]
-    loaded.interpreter.set_stress_clear_caches(false);
+    loaded
+        .interpreter
+        .set_stress(StressMode::ClearCaches, false);
     // The bootstrap runs shipped code of its own (the platform's boot), so
     // an empty table is one that holds only what a fresh bootstrap leaves.
     let booted = Interpreter::bootstrap().cache_statistics().site_entries;
@@ -17718,9 +17734,11 @@ fn a_decoded_closure_keeps_its_range_across_a_slide() {
         "dropFirst",
     );
     let slides = loaded.interpreter.cache_statistics().site_slides;
-    loaded.interpreter.set_stress_collect_heap(true);
+    loaded.interpreter.set_stress(StressMode::CollectHeap, true);
     loaded.interpreter.collect_now();
-    loaded.interpreter.set_stress_collect_heap(false);
+    loaded
+        .interpreter
+        .set_stress(StressMode::CollectHeap, false);
     let after = loaded
         .interpreter
         .closure_feedback_base(&second)

@@ -1866,6 +1866,8 @@ mod tests {
     #[cfg(ns_jit)]
     use super::BodyIndex;
     use super::{CompactionPlan, PlannedBody, Survivor};
+    #[cfg(all(ns_jit, debug_assertions))]
+    use crate::StressMode;
     use crate::jit::BodyState::{self, Entrant, NotEntrant, Reclaimed};
 
     fn body(start: u32, end: u32, alignment: u32, state: BodyState) -> PlannedBody {
@@ -2153,12 +2155,12 @@ mod tests {
     fn optimizing_interpreter() -> crate::interpreter::Interpreter {
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_optimize_early(true);
-        interpreter.set_stress_reenter_loops(false);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        interpreter.set_stress(StressMode::ReenterLoops, false);
         interpreter
     }
 
@@ -2181,12 +2183,7 @@ mod tests {
     /// Whether the process runs under a stress mode.
     #[cfg(all(ns_jit, debug_assertions))]
     fn a_stress_mode_is_on() -> bool {
-        std::env::vars_os().any(|(name, value)| {
-            name.to_str()
-                .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
-                && !value.is_empty()
-                && value != "0"
-        })
+        StressMode::any_is_on_in_environment()
     }
 
     /// `total` of `AN_INLINED_CALLEE_WITH_A_LITERAL` with its baseline code
@@ -2708,7 +2705,7 @@ mod tests {
         interpreter.set_jit_enabled(true);
         // Whose collections, while the module runs, would free the range
         // before the one that slides.
-        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
         let block = {
             use crate::bytecode::{
                 CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction,
@@ -3242,12 +3239,12 @@ mod tests {
         let mut interpreter =
             crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
         // Each would free the code or vacate the cell the test needs.
-        interpreter.set_stress_clear_caches(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_collect_heap(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_verify_caches(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::VerifyCaches, false);
         interpreter.set_jit_enabled(true);
         let class = interpreter.load_module(&resolved);
         let Ok(program) = interpreter.instantiate(&class, &[]) else {

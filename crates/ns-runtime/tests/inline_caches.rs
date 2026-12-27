@@ -8,7 +8,7 @@ use indoc::formatdoc;
 use indoc::indoc;
 use ns_runtime::{
     CachedTarget, CachedTargetKind, CallSiteState, HostResult, HostSignal, Interpreter, Lowering,
-    MethodSide, Root, SourceOrigin, Symbol, Value, ValueKind,
+    MethodSide, Root, SourceOrigin, StressMode, Symbol, Value, ValueKind,
 };
 
 fn load_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
@@ -24,12 +24,12 @@ fn load_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     // answer, never the cache state -- as the one that actually runs under
     // it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     // And the families a slide moves or frees are those of bodies that
     // died: `PATCH_STATEMENTS`'s patches keep every body they patched alive,
     // and its family with it, for as long as the mode is on.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)
 }
@@ -986,8 +986,7 @@ fn a_fresh_bootstrap_leaves_thirty_four_sites_and_twenty_three_global_entries() 
     let mut interpreter = Interpreter::bootstrap();
     let statistics = interpreter.cache_statistics();
     assert_eq!(statistics.site_entries, 34);
-    let stress_clear_caches =
-        std::env::var("NS_NEXT_STRESS_CLEAR_CACHES").is_ok_and(|value| value == "1");
+    let stress_clear_caches = StressMode::ClearCaches.is_on_in_environment();
     if !stress_clear_caches {
         assert_eq!(statistics.filled_global_entries, 23);
     }
@@ -1227,9 +1226,9 @@ fn churned(edits: i64) -> (Interpreter, Root, Root) {
 fn churned_optimizing(edits: i64, optimizing: bool) -> (Interpreter, Root, Root) {
     let (mut interpreter, class) = load(FAMILY_CHURN);
     if optimizing {
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     }
-    interpreter.set_stress_collect_heap(false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
     interpreter.set_collection_floor(1 << 30);
     interpreter.set_table_floors(ns_runtime::TableFloors::all(1 << 24));
     let platform = interpreter.platform();
@@ -1362,7 +1361,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.dispatch.slide-rewrites-every-base
     fn a_closure_made_before_a_slide_hits_at_its_moved_range(lowering) {
         let (mut interpreter, class, subject) = sliding_subject(lowering);
-        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
         send(&mut interpreter, &subject, "keep", &[]);
         let one = integer_argument(&interpreter, 1);
         let answer = send(&mut interpreter, &subject, "useKept:", &[one]);
@@ -1413,16 +1412,16 @@ ns_runtime::for_each_lowering! {
 #[cfg(debug_assertions)]
 fn carried(suspend: bool) -> (Interpreter, Root, i64, u64, usize) {
     let (mut interpreter, class, subject) = sliding_subject(Lowering::Optimized);
-    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     send(&mut interpreter, &subject, "holdVictim", &[]);
     let slides = interpreter.cache_statistics().site_slides;
-    interpreter.set_stress_suspend_frames(suspend);
-    interpreter.set_stress_collect_heap(true);
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
+    interpreter.set_stress(StressMode::CollectHeap, true);
     let answer = send(&mut interpreter, &subject, "carry", &[]);
     let answer = small_integer(&mut interpreter, &answer);
-    let suspensions = interpreter.stress_suspensions();
-    interpreter.set_stress_collect_heap(false);
-    interpreter.set_stress_suspend_frames(false);
+    let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     let slid = interpreter.cache_statistics().site_slides - slides;
     (interpreter, class, answer, slid, suspensions)
 }

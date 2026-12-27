@@ -376,7 +376,7 @@ pub(crate) struct InlineCaches {
     next_initializer_stamp: u32,
     /// Whether a full collection slides whenever any range is free, not
     /// only once a quarter of the table is: `COLLECT_HEAP`'s
-    /// (`Interpreter::set_stress_collect_heap`), so that its collections
+    /// (`StressMode::CollectHeap`), so that its collections
     /// exercise every slide.
     #[cfg(debug_assertions)]
     eager_slides: bool,
@@ -3647,7 +3647,7 @@ fn fill<'gc>(
         // settle -- but under the stress mode `OPTIMIZE_EARLY`, whose budgets
         // run out at once.
         #[cfg(ns_jit)]
-        if !mutator.jit.stress_optimize_early() {
+        if !mutator.stress.optimize_early.is_on() {
             let at_least = jit::BUDGET_AFTER_CACHE_CHANGE;
             match sender {
                 Sender::Running => jit::budgets::raise_running(&mut mutator.heap, at_least),
@@ -4276,6 +4276,7 @@ fn cached_target(target: &Target) -> Option<CachedTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StressMode;
     use crate::bytecode::{CodeKind, CompiledCode, Instruction};
     use ns_syntax::Span;
 
@@ -4855,11 +4856,11 @@ mod tests {
         // breakpoint or a step through a fast path's switch.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_clear_caches(false);
-            interpreter.set_stress_patch_statements(false);
-            interpreter.set_stress_step_debugger(false);
+            interpreter.set_stress(StressMode::ClearCaches, false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
         }
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let class = interpreter.load_module(&resolved);
         let program = expect_ok(interpreter.instantiate(&class, &[]), "a Program");
         let edited_class = expect_ok(
@@ -5626,7 +5627,7 @@ mod tests {
         .expect("resolve");
         let mut interpreter = crate::Interpreter::bootstrap();
         #[cfg(debug_assertions)]
-        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let mirror = interpreter.enter(|mutator| {

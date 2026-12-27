@@ -18,7 +18,8 @@ use indoc::formatdoc;
 
 use ns_runtime::bytecode::{CompiledCode, Instruction, Literal};
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, Value, ValueKind,
+    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, StressMode, Symbol, Value,
+    ValueKind,
 };
 
 /// One past the 65,536 indices a table of an eight-byte instruction names:
@@ -131,7 +132,7 @@ fn assert_forms(
     );
     assert_eq!(
         code.is_wide(first),
-        CompiledCode::every_instruction_is_wide()
+        StressMode::WidenInstructions.is_on_in_environment()
     );
     assert!(code.is_wide(last), "the 65,537th entry takes the wide form");
 }

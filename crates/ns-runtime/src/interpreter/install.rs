@@ -290,7 +290,8 @@ impl<'gc> Mutator<'gc> {
         // The stress mode `VERIFY_CACHES`: every entry the scoped vacate kept
         // is what a lookup decides now, and every cell still copies its entry.
         #[cfg(debug_assertions)]
-        if self.stress_verify_caches {
+        if self.stress.verify_caches.is_on() {
+            self.stress.verify_caches.act();
             let checked = self
                 .verify_caches_against_lookups()
                 .and_then(|()| self.caches.verify_cells(&self.heap, &self.jit))
@@ -1133,6 +1134,8 @@ pub(super) fn level_names(keys: &[LevelKey], clauses_changed: &[MixinId]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    use crate::StressMode;
     use crate::heap::{ActivationHeader, ApplicationIndex};
     use crate::interpreter::Arguments;
     use crate::interpreter::edit::{Edit, MemberEdit};
@@ -5235,9 +5238,9 @@ mod tests {
     #[test]
     fn a_commit_decides_a_superclass_s_value_verdict_before_its_subclass_s() {
         let (mut interpreter, outer_class) = load(NESTED_OVER_NESTED);
-        interpreter.set_stress_move_objects(false);
-        interpreter.set_stress_collect_heap(false);
-        interpreter.set_stress_collect_nursery(false);
+        interpreter.set_stress(StressMode::MoveObjects, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
         let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
         let nested = send(&mut interpreter, &outer, "Nested");
         interpreter.collect_now();
@@ -5335,14 +5338,14 @@ mod tests {
     /// the Installer's alone.
     #[cfg(debug_assertions)]
     fn without_collecting_stress(interpreter: &mut Interpreter) {
-        interpreter.set_stress_move_objects(false);
-        interpreter.set_stress_collect_heap(false);
-        interpreter.set_stress_collect_nursery(false);
-        interpreter.set_stress_suspend_frames(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_pause_debugger(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::MoveObjects, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::PauseDebugger, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
 
     /// The Installer serves one more full collection and commits once

@@ -17,7 +17,7 @@ use ns_runtime::trace_events::{
 };
 use ns_runtime::{
     Command, DebugRemote, HostResult, HostSignal, Interpreter, LineBreakpoint, ModuleName,
-    Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
     TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
 
@@ -109,9 +109,9 @@ fn run_source_made_by(
     // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code at
     // every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_patch_statements(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step_debugger(false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
     prepare(&mut interpreter);
     let class = interpreter.load_module(&resolved);
     let instance = match factory {
@@ -240,8 +240,8 @@ fn traced_made_by(
         source,
         factory,
         |interpreter| {
-            interpreter.set_stress_compile_early(false);
-            interpreter.set_stress_optimize_early(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_trace(tracing(categories, filter), sink);
             prepare(interpreter);
         },
@@ -327,7 +327,7 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
         |interpreter| {
             interpreter.set_optimization_budget(5_000);
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
         },
     );
     let run = about(&events, "Test>>run");
@@ -416,7 +416,7 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
         )]
          interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
         },
     );
     if a_stress_mode_changes_the_switch() {
@@ -556,7 +556,7 @@ fn optimized_switches_of(
         )]
          interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
         },
         |interpreter| {
             reified = interpreter.jit_statistics().optimized_switches_reified;
@@ -623,26 +623,23 @@ fn a_marked_reified_frame_enters_its_copy() {
 /// copies at its own moments.
 fn a_stress_mode_changes_the_switch() -> bool {
     [
-        "MOVE_OBJECTS",
-        "COLLECT_HEAP",
-        "COLLECT_NURSERY",
-        "SUSPEND_FRAMES",
-        "COMPACT_CODE",
-        "COMPILE_EARLY",
-        "EXIT_LOOPS",
-        "OPTIMIZE_EARLY",
-        "FORCE_DEOPTS",
-        "CLEAR_CACHES",
-        "DISCARD_OPTIMIZED",
-        "LEAVE_CALLERS",
-        "PAUSE_DEBUGGER",
-        "REENTER_LOOPS",
+        StressMode::MoveObjects,
+        StressMode::CollectHeap,
+        StressMode::CollectNursery,
+        StressMode::SuspendFrames,
+        StressMode::CompactCode,
+        StressMode::CompileEarly,
+        StressMode::ExitLoops,
+        StressMode::OptimizeEarly,
+        StressMode::ForceDeopts,
+        StressMode::ClearCaches,
+        StressMode::DiscardOptimized,
+        StressMode::LeaveCallers,
+        StressMode::PauseDebugger,
+        StressMode::ReenterLoops,
     ]
-    .iter()
-    .any(|mode| {
-        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-            .is_some_and(|value| !value.is_empty() && value != "0")
-    })
+    .into_iter()
+    .any(StressMode::is_on_in_environment)
 }
 
 /// A loop sent once is compiled at a backward jump and its frame switched
@@ -674,7 +671,7 @@ fn a_loop_is_traced_entering_by_osr() {
         // count that compiles.
         |interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend_frames(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -775,9 +772,9 @@ const ABANDONING: &str = indoc! {"
 fn abandoning_stress_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_collect_nursery(false);
-        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
     }
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
@@ -897,8 +894,8 @@ fn a_body_first_compiled_at_a_compiled_call_is_traced_call() {
         |interpreter| {
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_suspend_frames(false);
-                interpreter.set_stress_pause_debugger(false);
+                interpreter.set_stress(StressMode::SuspendFrames, false);
+                interpreter.set_stress(StressMode::PauseDebugger, false);
             }
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
@@ -960,7 +957,7 @@ const HOT_LOOP: &str = indoc! {"
 /// `OPTIMIZE_EARLY` (`traced_under`).
 fn hot_loop_stress_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
-    interpreter.set_stress_suspend_frames(false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
 }
@@ -1055,8 +1052,8 @@ fn declines_of_no_body_are_folded_per_copy() {
             // frees the code whose budget would request the copy.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_clear_caches(false);
-                interpreter.set_stress_compact_code(false);
+                interpreter.set_stress(StressMode::ClearCaches, false);
+                interpreter.set_stress(StressMode::CompactCode, false);
             }
         },
     );
@@ -1160,7 +1157,7 @@ fn a_patched_body_is_traced_deferred() {
 fn the_stress_mode_optimize_early_s_requests_are_traced_not_walked() {
     let events = traced_spending(HOT_LOOP, &[TraceCategory::Optimize], |interpreter| {
         hot_loop_stress_off(interpreter);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     });
     let optimized: Vec<&TraceEvent> = events
         .iter()
@@ -1225,7 +1222,7 @@ const TRAPPING: &str = indoc! {"
 fn trapping_stress_off(interpreter: &mut Interpreter) {
     hot_loop_stress_off(interpreter);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_compact_code(false);
+    interpreter.set_stress(StressMode::CompactCode, false);
 }
 
 /// `TRAPPING`'s copy is retired for its traps.
@@ -1390,7 +1387,7 @@ fn a_compaction_is_traced() {
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
             interpreter.set_jit_zone_bytes(stubs + 1_472);
-            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
         },
     );
     assert!(
@@ -1497,10 +1494,10 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
         // the caches at every poll, changing which copy runs when.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_compact_code(false);
-            interpreter.set_stress_collect_nursery(false);
-            interpreter.set_stress_collect_heap(false);
-            interpreter.set_stress_clear_caches(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
+            interpreter.set_stress(StressMode::CollectNursery, false);
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_stress(StressMode::ClearCaches, false);
         }
     });
     assert!(
@@ -1612,7 +1609,7 @@ fn a_dead_body_is_traced_freed_by_a_full_collection() {
             // `COMPACT_CODE`'s compactions free the old body before
             // the collection does.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -1645,7 +1642,7 @@ fn a_zone_replaced_is_traced() {
         // that none is left for the replacement.
         |interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -1725,7 +1722,7 @@ const SIX_RECEIVERS: &str = indoc! {"
 /// that a site starts afresh where these pin how it moves on.
 fn clear_caches_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
-    interpreter.set_stress_clear_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
 }
@@ -1843,8 +1840,8 @@ fn a_transition_the_miss_leaf_makes_is_traced() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = Box::new(Collector(Rc::clone(&events)));
     let interpreter = run_source(source, |interpreter| {
-        interpreter.set_stress_compile_early(false);
-        interpreter.set_stress_optimize_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_optimization_budget(i64::MAX);
         clear_caches_off(interpreter);
         interpreter.set_trace(
@@ -1915,8 +1912,8 @@ fn the_queue_is_empty_after_a_run() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = Box::new(Collector(Rc::clone(&events)));
     let mut interpreter = run_source(source, |interpreter| {
-        interpreter.set_stress_compile_early(false);
-        interpreter.set_stress_optimize_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_optimization_budget(i64::MAX);
         clear_caches_off(interpreter);
         interpreter.set_trace(
@@ -2013,18 +2010,18 @@ fn a_reclaimed_id_s_invalidation_names_its_class() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut interpreter = Interpreter::bootstrap();
     interpreter.set_jit_enabled(true);
-    interpreter.set_stress_compile_early(true);
-    interpreter.set_stress_optimize_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     // Each would free the copies, or reclaim the id, before the
     // collection this test makes; a build without debug assertions has
     // none of them.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_collect_heap(false);
-        interpreter.set_stress_suspend_frames(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
     }
     interpreter.set_trace(
         tracing(
@@ -2186,11 +2183,11 @@ fn a_compile_the_exhausted_zone_holds_is_traced_once() {
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
             interpreter.set_jit_zone_bytes(stubs + 4_544);
-            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
             // `COMPACT_CODE`'s compactions make room at every safepoint, so
             // that nothing need be held.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         },
     );
     assert!(
@@ -2240,7 +2237,7 @@ fn a_freed_copy_is_traced_with_its_key() {
             // `COMPACT_CODE`'s compactions free the copy before the breakpoint
             // does.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
             // Before the run: attaching frees every copy there is.
             remote.replace(Some(interpreter.attach_debugger()));
         },
@@ -2296,7 +2293,7 @@ fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
         |interpreter| {
             hot_loop_stress_off(interpreter);
             #[cfg(debug_assertions)]
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         },
         |interpreter| {
             remote = Some(interpreter.attach_debugger());
@@ -2481,15 +2478,15 @@ fn a_twin_the_exhausted_zone_holds_is_traced_held_and_refusing_osr() {
             // recursion that leave none for the twin, which an empty
             // zone would hold.
             interpreter.set_jit_zone_bytes(stubs + lean + twin);
-            interpreter.set_stress_compile_early(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
             // `COMPACT_CODE`'s compactions make room at every safepoint, so
             // that nothing need be held, and the stress mode `SUSPEND_FRAMES`
             // serves a safepoint at the loop's backward jumps, rebuilding the
             // stack, after which the jump tries no switch.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_compact_code(false);
-                interpreter.set_stress_suspend_frames(false);
+                interpreter.set_stress(StressMode::CompactCode, false);
+                interpreter.set_stress(StressMode::SuspendFrames, false);
             }
         },
     );
@@ -2573,18 +2570,18 @@ fn a_request_a_reclaimed_id_drops_is_traced_dropped() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut interpreter = Interpreter::bootstrap();
     interpreter.set_jit_enabled(true);
-    interpreter.set_stress_compile_early(false);
+    interpreter.set_stress(StressMode::CompileEarly, false);
     // `OPTIMIZE_EARLY`'s leaf requests at a spend in machine code, whose poll
     // takes the safepoint at once.
-    interpreter.set_stress_optimize_early(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     interpreter.set_optimization_budget(1);
     // Each serves a safepoint, or frees the code or the key, before the
     // collection this test makes.
-    interpreter.set_stress_patch_statements(false);
-    interpreter.set_stress_step_debugger(false);
-    interpreter.set_stress_compact_code(false);
-    interpreter.set_stress_collect_heap(false);
-    interpreter.set_stress_suspend_frames(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::CompactCode, false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     interpreter.set_trace(
         tracing(
             TraceCategories::default().with(TraceCategory::Optimize),
@@ -2680,8 +2677,8 @@ fn received_made_by(
         source,
         factory,
         |interpreter| {
-            interpreter.set_stress_compile_early(false);
-            interpreter.set_stress_optimize_early(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_optimization_budget(i64::MAX);
             interpreter.set_trace(
                 TraceSettings {
@@ -3510,8 +3507,8 @@ fn received_listing_bytecode(source: &str) -> Vec<Received> {
         source,
         Factory::Plain,
         |interpreter| {
-            interpreter.set_stress_compile_early(false);
-            interpreter.set_stress_optimize_early(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_trace(
                 TraceSettings {
                     printing: Printing {

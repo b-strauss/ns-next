@@ -846,21 +846,20 @@ below the run's floor that a sender walk would miss.
 `NS_NEXT_STRESS_SUSPEND_FRAMES` set to anything but empty or `0`, a debug build
 keeps the safepoint flag set, and at the safepoints its schedule picks -- paced
 by the traced size as the stress mode `COLLECT_HEAP` is (`Pacing::STANDARD`,
-`StressSchedule`, `interpreter/safepoint.rs`; [memory.md](memory.md), "The
-stress mode `MOVE_OBJECTS`") -- `Interpreter::safepoint` suspends every
-activation of the run, from the run's floor up, and resumes the top one at once,
-so that the loop always runs on a stack frame. It takes its turn after the other
-stress modes, which leave the stack as they find it. The safepoint answers
-whether it rebuilt the stack, and `vm::run` then reads its `FrameRegisters`
-again from the top frame; for that the stretch writes the running
-activation's program counter into its frame when it leaves for a safepoint,
-one store on a cold path. Every golden and corpus module keeps its recorded
-outcome under it, so every return, unwind, handler search and depth-limit
-path runs from suspended frames, the path a deoptimized frame will take;
-`crates/ns-runtime/tests/stress.rs` pins the cases one by one, plain and
-stressed, under both lowerings. It is a gate of its own at the end of a
-batch, beside the other five ([memory.md](memory.md), "The gates the
-collector needs").
+`StressSchedule`, `stress/schedule.rs`; [memory.md](memory.md), "The stress mode
+`MOVE_OBJECTS`") -- `Interpreter::safepoint` suspends every activation of the
+run, from the run's floor up, and resumes the top one at once, so that the loop
+always runs on a stack frame. It takes its turn after the other stress modes,
+which leave the stack as they find it. The safepoint answers whether it rebuilt
+the stack, and `vm::run` then reads its `FrameRegisters` again from the top
+frame; for that the stretch writes the running activation's program counter into
+its frame when it leaves for a safepoint, one store on a cold path. Every golden
+and corpus module keeps its recorded outcome under it, so every return, unwind,
+handler search and depth-limit path runs from suspended frames, the path a
+deoptimized frame will take; `crates/ns-runtime/tests/stress.rs` pins the cases
+one by one, plain and stressed, under both lowerings. It is a gate of its own at
+the end of a batch, beside the other five ([memory.md](memory.md), "The gates
+the collector needs").
 
 ## The VM
 
@@ -16844,12 +16843,11 @@ there.
 copy it enters by the switch at a loop's head, under the version and the waits
 every retirement raises ("Speculation").
 
-**The stress mode `LEAVE_CALLERS`** (`NS_NEXT_STRESS_LEAVE_CALLERS`,
-`set_stress_leave_callers`) implies the stress mode `OPTIMIZE_EARLY` and, at the
-safepoints its schedule picks, records every standing frame of optimized code
-but the innermost as though its copy had been given up, so that every program
-returns into the stub. Its schedule is paced by the traced size and the words of
-the stack that stands.
+**The stress mode `LEAVE_CALLERS`** (`NS_NEXT_STRESS_LEAVE_CALLERS`) implies the
+stress mode `OPTIMIZE_EARLY` and, at the safepoints its schedule picks, records
+every standing frame of optimized code but the innermost as though its copy had
+been given up, so that every program returns into the stub. Its schedule is
+paced by the traced size and the words of the stack that stands.
 
 `JitStatistics` counts the copies freed under frames
 (`copies_freed_under_frames`), the compactions under frames

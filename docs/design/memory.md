@@ -1229,7 +1229,7 @@ to 100,000 activations, and the `bench_*` fixtures, would take hours per suite
 run in a debug build. So while the traced size is at most a floor of 2,000,
 every safepoint moves; above it, a safepoint moves once the safepoints since
 the last move reach the traced size over a budget of 250, rounded up
-(`Pacing::HEAP_WALK`, `StressSchedule::due`, `interpreter/safepoint.rs`). That
+(`Pacing::HEAP_WALK`, `StressSchedule::due`, `stress/schedule.rs`). That
 spends about 250 handle rewrites per safepoint on average above the floor,
 the size-proportional pacing a collector's allocation-driven trigger has. Where
 compiled frames stand through the safepoint, the words they lie on are counted
@@ -1332,24 +1332,22 @@ min 5 s under it, against about 3 min 9 s under `NS_NEXT_STRESS_MOVE_OBJECTS`
 (2026-09-16, 3b's head). The two are separate gates, not combined, because an
 entry holds no handle for a move to break.
 
-The stress runs are gates: `CLAUDE.md` requires the whole suite and
-`run-corpus` — every runnable module through `run` and through `build` then
-`load` — under the variable, on a pull request the suite under the
-optimized lowering and `run-corpus` under both, every night both under
-both (`CLAUDE.md`, "The gates"), as the `finishing-a-batch` skill lists
-them. A release build contains none of it:
-the epoch, the move, the schedule and the test hooks
-(`Interpreter::move_now`, `moves`, `stress_safepoints`,
-`set_stress_move_objects`) are `#[cfg(debug_assertions)]`, and only the poll is
-left, whose price is measured in "Where a collection can happen" above;
-`trace.rs` stays, since the collector and the scavenger trace through it in
-every build.
+The stress runs are gates: `CLAUDE.md` requires the whole suite and `run-corpus`
+— every runnable module through `run` and through `build` then `load` — under
+the variable, on a pull request the suite under the optimized lowering and
+`run-corpus` under both, every night both under both (`CLAUDE.md`, "The gates"),
+as the `finishing-a-batch` skill lists them. A release build contains none of
+it: the epoch, the move, the schedule and the test hooks
+(`Interpreter::move_now`, `moves`, `stress_count`, `stress_safepoints`) are
+`#[cfg(debug_assertions)]`, and only the poll is left, whose price is measured
+in "Where a collection can happen" above; `trace.rs` stays, since the collector
+and the scavenger trace through it in every build.
 
 ### The heap's modes together
 
 `MOVE_OBJECTS`, `COLLECT_HEAP` and `COLLECT_NURSERY` act on the same heap. One
 of them on alone acts by its own schedule. Two or three share one (`HeapStress`,
-`interpreter/safepoint.rs`): each of its firings has one of the modes that are
+`stress/schedule.rs`): each of its firings has one of the modes that are
 on act, drawn by the weights 1 for a move, 1 for a full collection and 2 for a
 scavenge (`HEAP_WEIGHTS`). It is asked once at a safepoint, whether compiled
 frames stand through it or not, and left out of a checked evaluation's
@@ -1372,7 +1370,7 @@ own budget of 1,000 has it alone.
 ### Thin pacing and a seed
 
 Two variables time every schedule and switch no mode on (`stress::Timing`,
-`crates/ns-runtime/src/stress.rs`). A debug build refuses a value that means
+`crates/ns-runtime/src/stress/mod.rs`). A debug build refuses a value that means
 nothing as it refuses an unknown mode.
 
 `NS_NEXT_STRESS_PACING` is `dense`, as without it, or `thin`: a schedule's first
@@ -2785,7 +2783,7 @@ on a difference ([dispatch.md](dispatch.md), "Invalidation").
 `NS_NEXT_STRESS_COLLECT_HEAP=1` runs a full collection at every safepoint rather
 than at a limit, paced by heap size like the stress mode `MOVE_OBJECTS` but with
 floor and budget alike at 1,000 (`Pacing::STANDARD`, `StressSchedule`,
-`interpreter/safepoint.rs`), since collecting at literally every safepoint is
+`stress/schedule.rs`), since collecting at literally every safepoint is
 quadratic in a deep recursion. Under it every golden and every corpus module
 runs at the highest collection frequency there is, so a missed root kills its
 object at the earliest possible moment and the recorded outputs catch the
@@ -4235,7 +4233,7 @@ and the graph pass then allocates old, its stores old-to-old (decision 4;
 safepoints its schedule picks -- every safepoint while the traced size is within
 2,000, and above it once per traced size over 250 safepoints, as the stress mode
 `MOVE_OBJECTS` is paced (`Pacing::HEAP_WALK`, `StressSchedule`,
-`interpreter/safepoint.rs`), since the verification walks the old space as
+`stress/schedule.rs`), since the verification walks the old space as
 a move walks everything -- and verifies the
 remembered set before each of them (`Heap::verify_remembered_set`): a walk
 of the old space asserting that the set holds no offset twice, that every

@@ -5,6 +5,8 @@
 
 mod common;
 
+#[cfg(debug_assertions)]
+use ns_runtime::StressMode;
 #[cfg(any(windows, debug_assertions))]
 use std::process::Command;
 #[cfg(any(windows, debug_assertions))]
@@ -99,10 +101,8 @@ fn a_refused_jit_is_named_once_and_the_program_runs() {
     // A JIT nobody wanted is not reported missing. The stress modes want
     // one whatever this variable says.
     let mut unwanted = run_of_a_loop();
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("NS_NEXT_STRESS_") {
-            unwanted.env_remove(name);
-        }
+    for mode in StressMode::ALL {
+        unwanted.env_remove(mode.variable());
     }
     let unwanted = simulated(unwanted.env("NS_NEXT_NO_JIT", "1"));
     assert_eq!(String::from_utf8_lossy(&unwanted.stderr), "");

@@ -1,12 +1,14 @@
 //! A stress mode that is on is on for the whole run: switched on as its
 //! environment variable does, in a process of its own, it acts in every
 //! stretch of a program that runs on, not only up to the first safepoint
-//! served (`safepoint::StressModes`).
+//! served (`stress::Stress`). Each mode a host may switch goes on and off with
+//! `Interpreter::set_stress`, and the environment's pacing and seed switch none
+//! on.
 
 use std::rc::Rc;
 
 use crate::types::SourceOrigin;
-use crate::{HostSignal, Interpreter, Symbol};
+use crate::{HostSignal, Interpreter, Root, StressMode, Symbol};
 
 #[path = "../../../ns-cli/src/target_runner.rs"]
 mod target_runner;
@@ -14,78 +16,36 @@ mod target_runner;
 /// Set in the process that counts, and unset in the one that starts it.
 const COUNTING: &str = "NS_NEXT_TEST_COUNTS_A_STRESS_MODE";
 
-/// What answers how often a mode has had its turn.
-type Count = fn(&mut Interpreter) -> usize;
-
 /// How often the program is run, one run after another.
 const ROUNDS: usize = 5;
 
 /// The modes only machine code has a turn of.
-const OF_MACHINE_CODE: [&str; 4] = [
-    "NS_NEXT_STRESS_LEAVE_CALLERS",
-    "NS_NEXT_STRESS_EXIT_LOOPS",
-    "NS_NEXT_STRESS_FORCE_DEOPTS",
-    "NS_NEXT_STRESS_DISCARD_OPTIMIZED",
+const OF_MACHINE_CODE: [StressMode; 4] = [
+    StressMode::LeaveCallers,
+    StressMode::ExitLoops,
+    StressMode::ForceDeopts,
+    StressMode::DiscardOptimized,
 ];
 
-/// Each mode that has its turns while a program runs, by its environment
-/// variable, with what counts them: those that hold the run loop's
-/// safepoints and those the JIT's state holds. The others change how a body
-/// is compiled, check what an install leaves or, the stress mode
-/// `REENTER_LOOPS`, act on frames in baseline code alone, of which this program
-/// has none once its calls enter optimized code.
-const MODES: [(&str, Count); 13] = [
-    ("NS_NEXT_STRESS_MOVE_OBJECTS", |interpreter| {
-        interpreter.stress_safepoints()
-    }),
-    ("NS_NEXT_STRESS_CLEAR_CACHES", |interpreter| {
-        interpreter.cache_invalidations()
-    }),
-    ("NS_NEXT_STRESS_COLLECT_HEAP", |interpreter| {
-        interpreter.stress_collections()
-    }),
-    ("NS_NEXT_STRESS_COLLECT_NURSERY", |interpreter| {
-        interpreter.stress_scavenges()
-    }),
-    ("NS_NEXT_STRESS_SUSPEND_FRAMES", |interpreter| {
-        interpreter.stress_suspensions()
-    }),
-    ("NS_NEXT_STRESS_COMPACT_CODE", |interpreter| {
-        interpreter.stress_zone_compactions()
-    }),
-    ("NS_NEXT_STRESS_LEAVE_CALLERS", |interpreter| {
-        interpreter.stress_leaves()
-    }),
-    ("NS_NEXT_STRESS_PAUSE_DEBUGGER", |interpreter| {
-        interpreter.stress_pauses()
-    }),
-    ("NS_NEXT_STRESS_PATCH_STATEMENTS", |interpreter| {
-        interpreter.stress_breakpoint_hits()
-    }),
-    ("NS_NEXT_STRESS_STEP_DEBUGGER", |interpreter| {
-        interpreter.stress_steps()
-    }),
-    ("NS_NEXT_STRESS_EXIT_LOOPS", |interpreter| {
-        interpreter
-            .jit_statistics()
-            .exits
-            .try_into()
-            .expect("a count")
-    }),
-    ("NS_NEXT_STRESS_FORCE_DEOPTS", |interpreter| {
-        interpreter
-            .jit_statistics()
-            .forced_exits
-            .try_into()
-            .expect("a count")
-    }),
-    ("NS_NEXT_STRESS_DISCARD_OPTIMIZED", |interpreter| {
-        interpreter
-            .jit_statistics()
-            .invalidated_copies
-            .try_into()
-            .expect("a count")
-    }),
+/// Each mode that has its turns while a program runs: those that hold the run
+/// loop's safepoints and those of machine code that go on once it is compiled.
+/// The others change how a body is compiled or when, check what an install
+/// leaves or, the stress mode `REENTER_LOOPS`, act on frames in baseline code
+/// alone, of which this program has none once its calls enter optimized code.
+const MODES: [StressMode; 13] = [
+    StressMode::MoveObjects,
+    StressMode::ClearCaches,
+    StressMode::CollectHeap,
+    StressMode::CollectNursery,
+    StressMode::SuspendFrames,
+    StressMode::CompactCode,
+    StressMode::LeaveCallers,
+    StressMode::PauseDebugger,
+    StressMode::PatchStatements,
+    StressMode::StepDebugger,
+    StressMode::ExitLoops,
+    StressMode::ForceDeopts,
+    StressMode::DiscardOptimized,
 ];
 
 /// Loops around a recursion that is no tail of it, so that compiled frames
@@ -107,9 +67,22 @@ const PROGRAM: &str = indoc::indoc! {"
     )
 "};
 
-/// Runs `PROGRAM` `ROUNDS` times and answers the mode's count after each.
-fn count_rounds(count: Count) -> Vec<usize> {
-    observe_rounds(PROGRAM, "10000", count)
+fn expect_ok(result: Result<Root, HostSignal>) -> Root {
+    match result {
+        Ok(answer) => answer,
+        Err(HostSignal::Return) => panic!("a non-local return escaped"),
+        Err(HostSignal::Error(error)) => panic!("unexpected error: {}", error.message),
+    }
+}
+
+/// The class of the module `source` declares, loaded afresh.
+fn load(interpreter: &mut Interpreter, source: &str) -> Root {
+    let module = ns_syntax::parse(source).expect("the program parses");
+    let origin = SourceOrigin::File(std::path::PathBuf::from("runs_on.ns"));
+    let Ok(resolved) = crate::resolve(module, Rc::from(source), origin) else {
+        panic!("the program resolves");
+    };
+    interpreter.load_module(&resolved)
 }
 
 /// Runs `source` `ROUNDS` times, each of which answers `expected`, and answers
@@ -120,17 +93,7 @@ fn observe_rounds<Observed>(
     observe: impl Fn(&mut Interpreter) -> Observed,
 ) -> Vec<Observed> {
     let mut interpreter = Interpreter::bootstrap();
-    let module = ns_syntax::parse(source).expect("the program parses");
-    let origin = SourceOrigin::File(std::path::PathBuf::from("runs_on.ns"));
-    let Ok(resolved) = crate::resolve(module, Rc::from(source), origin) else {
-        panic!("the program resolves");
-    };
-    let class = interpreter.load_module(&resolved);
-    let expect_ok = |result| match result {
-        Ok(answer) => answer,
-        Err(HostSignal::Return) => panic!("a non-local return escaped"),
-        Err(HostSignal::Error(error)) => panic!("unexpected error: {}", error.message),
-    };
+    let class = load(&mut interpreter, source);
     let program = expect_ok(interpreter.instantiate(&class, &[]));
     (0..ROUNDS)
         .map(|_| {
@@ -143,9 +106,10 @@ fn observe_rounds<Observed>(
         .collect()
 }
 
-/// The command that runs this file's test `name` alone in a process of its
-/// own, with `variables` set and no other stress variable: as this process was
-/// started itself, through the target's runner where one is set.
+/// The command that runs this file's test `name` alone in a process of its own,
+/// with `variables` set and no other stress variable, no pacing and no seed: as
+/// this process was started itself, through the target's runner where one is
+/// set.
 fn child_of(name: &str, variables: &[(&str, &str)]) -> std::process::Command {
     let mut command = target_runner::target_command(std::env::current_exe().expect("this binary"));
     for (set, _) in std::env::vars_os() {
@@ -171,11 +135,13 @@ fn child_of(name: &str, variables: &[(&str, &str)]) -> std::process::Command {
 #[test]
 fn every_stress_mode_acts_as_long_as_the_program_runs() {
     if let Ok(counted) = std::env::var(COUNTING) {
-        let (_, count) = MODES
+        let mode = MODES
             .into_iter()
-            .find(|(variable, _)| *variable == counted)
+            .find(|mode| mode.variable() == counted)
             .expect("a mode's variable");
-        let counts = count_rounds(count);
+        let counts = observe_rounds(PROGRAM, "10000", |interpreter| {
+            interpreter.stress_count(mode)
+        });
         println!("{counted}: {counts:?}");
         assert!(
             counts[0] > 0 && counts.windows(2).all(|pair| pair[0] < pair[1]),
@@ -185,8 +151,9 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
     }
     let children = MODES
         .into_iter()
-        .filter(|(variable, _)| crate::jit::available() || !OF_MACHINE_CODE.contains(variable))
-        .map(|(variable, _)| {
+        .filter(|mode| crate::jit::available() || !OF_MACHINE_CODE.contains(mode))
+        .map(|mode| {
+            let variable = mode.variable();
             let child = child_of(
                 "every_stress_mode_acts_as_long_as_the_program_runs",
                 &[(variable, "1"), (COUNTING, variable)],
@@ -207,6 +174,180 @@ fn every_stress_mode_acts_as_long_as_the_program_runs() {
         })
         .collect::<Vec<_>>();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// What every mode a host switches acts on: a loop hot enough for optimized
+/// code, one frame of which stands while a copy of its body is made, compiled
+/// frames deep in a recursion, statements to patch and to step over, and an
+/// install.
+const EVERYTHING: &str = indoc::indoc! {"
+    class Everything usingPlatform: platform = Object new (
+      | ClassMirror = platform mirrors ClassMirror. |
+    ) (
+      class Edited = Object new () (
+        public value = ( ^0 )
+      )
+
+      public run = (
+        | builder sum ::= 0. edited = Edited new. |
+        1 to: 3000 do: [:index | sum:: sum + (self depth: 5) + edited value].
+        builder:: (ClassMirror reflecting: Edited) mixin declaration asBuilder.
+        builder instanceSide methods addFromSource: 'public value = ( ^1 )'.
+        builder install.
+        1 to: 3000 do: [:index | sum:: sum + edited value].
+        ^sum.
+      )
+
+      depth: count = (
+        count = 0 ifTrue: [^0].
+        ^(self depth: count - 1) + 1.
+      )
+    )
+"};
+
+/// What a program's run makes happen, asked without the stress modes' own
+/// counts: moves, collections, scavenges, compactions of the code zone, exits
+/// forced, frames made to leave and patched slots met. `EVERYTHING` makes none
+/// of them unless a mode does.
+fn events(interpreter: &Interpreter) -> [u64; 7] {
+    let collector = interpreter.collector_statistics();
+    let machine_code = interpreter.jit_statistics();
+    [
+        interpreter.moves().into(),
+        collector.collections as u64,
+        collector.scavenges as u64,
+        machine_code.zone_compactions,
+        machine_code.forced_exits,
+        machine_code.leaving_frames,
+        machine_code.breakpoint_exits,
+    ]
+}
+
+/// Set in the process that switches the modes itself.
+const SWITCHING: &str = "NS_NEXT_TEST_SWITCHES_STRESS_MODES";
+
+/// Every mode but the two decided per process acts once `set_stress` turned it
+/// on for one interpreter, and once it is turned off neither counts nor makes
+/// anything happen, nor holds a safepoint.
+// spec: vm.machine.safepoint-request-bits
+#[test]
+fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
+    if std::env::var_os(SWITCHING).is_none() {
+        let output = child_of(
+            "every_stress_mode_a_host_switches_acts_until_it_is_switched_off",
+            &[(SWITCHING, "1")],
+        )
+        .output()
+        .expect("a child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        print!("{stdout}");
+        return;
+    }
+    let needs_machine_code = |mode| {
+        OF_MACHINE_CODE.contains(&mode)
+            || matches!(
+                mode,
+                StressMode::CompileEarly | StressMode::OptimizeEarly | StressMode::ReenterLoops
+            )
+    };
+    let run = |interpreter: &mut Interpreter| {
+        // Loaded afresh, so that its bodies have no machine code yet.
+        let class = load(interpreter, EVERYTHING);
+        let platform = interpreter.platform();
+        let program =
+            expect_ok(interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]));
+        for _ in 0..3 {
+            expect_ok(interpreter.send(&program, Symbol::intern("run"), &[]));
+        }
+    };
+    let mut switched = 0;
+    for mode in StressMode::ALL {
+        if matches!(mode, StressMode::ExitLoops | StressMode::WidenInstructions)
+            || (needs_machine_code(mode) && !crate::jit::available())
+        {
+            continue;
+        }
+        let mut interpreter = Interpreter::bootstrap();
+        assert_eq!(interpreter.stress_count(mode), 0, "{mode:?}, before");
+        interpreter.set_stress(mode, true);
+        run(&mut interpreter);
+        let acted = interpreter.stress_count(mode);
+        println!("{mode:?}: {acted}, {:?}", events(&interpreter));
+        assert!(acted > 0, "{mode:?} acts");
+
+        interpreter.set_stress(mode, false);
+        let before = events(&interpreter);
+        run(&mut interpreter);
+        assert_eq!(interpreter.stress_count(mode), 0, "{mode:?}, off");
+        assert_eq!(events(&interpreter), before, "{mode:?}, off");
+        assert!(
+            !interpreter.world.stress().hold_safepoints(),
+            "{mode:?} holds no safepoint once off"
+        );
+        switched += 1;
+    }
+    assert_eq!(switched, if crate::jit::available() { 16 } else { 10 });
+}
+
+/// The two modes read where no interpreter is at hand, or once for all of
+/// them, are refused, as a host's mistake.
+#[test]
+fn a_mode_decided_per_process_is_refused() {
+    for mode in [StressMode::ExitLoops, StressMode::WidenInstructions] {
+        let mut interpreter = Interpreter::bootstrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interpreter.set_stress(mode, true);
+        }))
+        .expect_err("refused");
+        let message = refused.downcast_ref::<String>().expect("a message");
+        assert!(
+            message.contains("decided per process") && message.contains(mode.variable()),
+            "{message}"
+        );
+    }
+}
+
+/// Set in the process that is timed and stressed by nothing.
+const TIMED: &str = "NS_NEXT_TEST_IS_TIMED_ALONE";
+
+/// The pacing and the seed, whose variables begin as a mode's does, switch no
+/// mode on.
+#[test]
+fn the_pacing_and_the_seed_alone_switch_no_mode_on() {
+    if std::env::var_os(TIMED).is_some() {
+        assert!(!StressMode::any_is_on_in_environment());
+        let interpreter = Interpreter::bootstrap();
+        assert!(!interpreter.world.stress().hold_safepoints());
+        let counts = observe_rounds(PROGRAM, "10000", |interpreter| {
+            StressMode::ALL.map(|mode| interpreter.stress_count(mode))
+        });
+        assert!(
+            counts.iter().flatten().all(|count| *count == 0),
+            "{counts:?}"
+        );
+        return;
+    }
+    let output = child_of(
+        "the_pacing_and_the_seed_alone_switch_no_mode_on",
+        &[
+            (TIMED, "1"),
+            ("NS_NEXT_STRESS_PACING", "thin"),
+            ("NS_NEXT_STRESS_SEED", "7"),
+        ],
+    )
+    .output()
+    .expect("a child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// A stress variable no mode has.
@@ -267,9 +408,9 @@ const ALLOCATING_PROGRAM: &str = indoc::indoc! {"
 
 /// The three modes that act on the heap, switched on.
 const HEAP_MODES: [(&str, &str); 3] = [
-    ("NS_NEXT_STRESS_MOVE_OBJECTS", "1"),
-    ("NS_NEXT_STRESS_COLLECT_HEAP", "1"),
-    ("NS_NEXT_STRESS_COLLECT_NURSERY", "1"),
+    (StressMode::MoveObjects.variable(), "1"),
+    (StressMode::CollectHeap.variable(), "1"),
+    (StressMode::CollectNursery.variable(), "1"),
 ];
 
 /// Set in the process whose heap modes share a schedule.
@@ -335,9 +476,9 @@ impl HeapTurns {
     fn had_by(interpreter: &Interpreter) -> HeapTurns {
         HeapTurns {
             safepoints: interpreter.stress_safepoints(),
-            moves: interpreter.stress_moves(),
-            collections: interpreter.stress_collections(),
-            scavenges: interpreter.stress_scavenges(),
+            moves: interpreter.stress_count(StressMode::MoveObjects),
+            collections: interpreter.stress_count(StressMode::CollectHeap),
+            scavenges: interpreter.stress_count(StressMode::CollectNursery),
             filled_scavenges: interpreter.stress_filled_scavenges(),
         }
     }
@@ -378,14 +519,15 @@ fn the_environment_paces_and_seeds_every_draw() {
     };
     let seed = "NS_NEXT_STRESS_SEED";
     let pacing = "NS_NEXT_STRESS_PACING";
+    let force_deopts = [(StressMode::ForceDeopts.variable(), "1")];
     let mut subjects = vec![&HEAP_MODES[..]];
     if crate::jit::available() {
-        subjects.push(&[("NS_NEXT_STRESS_FORCE_DEOPTS", "1")]);
+        subjects.push(&force_deopts);
     }
     for modes in subjects {
         let plain = observe(modes, &[]);
         assert_eq!(plain, observe(modes, &[(pacing, "dense")]));
-        assert_eq!(plain, observe(modes, &[(pacing, "")]));
+        assert_eq!(plain, observe(modes, &[(pacing, ""), (seed, "")]));
         let seeded = observe(modes, &[(seed, "7")]);
         assert_eq!(seeded, observe(modes, &[(seed, "7")]));
         assert_ne!(seeded, plain);

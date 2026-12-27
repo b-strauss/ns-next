@@ -5,7 +5,9 @@
 #![cfg(debug_assertions)]
 
 use indoc::indoc;
-use ns_runtime::{HostResult, HostSignal, Interpreter, Lowering, Root, Symbol, ValueKind};
+use ns_runtime::{
+    HostResult, HostSignal, Interpreter, Lowering, Root, StressMode, Symbol, ValueKind,
+};
 
 fn load(source: &str) -> (Interpreter, Root) {
     let module = ns_syntax::parse(source).expect("parse");
@@ -94,9 +96,9 @@ fn run_sum(interpreter: &mut Interpreter, class: &Root) -> i64 {
 /// baseline neither of the other two can also move.
 fn run_every_continuation(stress: bool) -> (i64, u32, usize) {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_move_objects(stress);
-    interpreter.set_stress_collect_heap(false);
-    interpreter.set_stress_collect_nursery(false);
+    interpreter.set_stress(StressMode::MoveObjects, stress);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
     // Counted from here: the bootstrap runs shipped code of its own (the
     // platform's boot), which a stress mode set in the environment already
     // moved under before any switch above was thrown.
@@ -141,11 +143,11 @@ fn every_continuation_survives_a_move_at_every_safepoint() {
 #[test]
 fn every_continuation_survives_a_collection_at_every_safepoint() {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_collect_heap(true);
+    interpreter.set_stress(StressMode::CollectHeap, true);
     let sum = run_sum(&mut interpreter, &class);
     assert_eq!(sum, 31);
     assert!(
-        interpreter.stress_collections() > 0,
+        interpreter.stress_count(StressMode::CollectHeap) > 0,
         "the stress mode COLLECT_HEAP never collected"
     );
 }
@@ -156,11 +158,11 @@ fn every_continuation_survives_a_collection_at_every_safepoint() {
 #[test]
 fn every_continuation_survives_a_scavenge_at_every_safepoint() {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_collect_nursery(true);
+    interpreter.set_stress(StressMode::CollectNursery, true);
     let sum = run_sum(&mut interpreter, &class);
     assert_eq!(sum, 31);
     assert!(
-        interpreter.stress_scavenges() > 0,
+        interpreter.stress_count(StressMode::CollectNursery) > 0,
         "the stress mode COLLECT_NURSERY never scavenged"
     );
 }
@@ -174,12 +176,12 @@ fn the_stress_mode_clear_caches_invalidates_at_every_safepoint_and_changes_no_an
     let (mut calm_interpreter, calm_class) = load(EVERY_CONTINUATION);
     let calm = run_sum(&mut calm_interpreter, &calm_class);
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_clear_caches(true);
+    interpreter.set_stress(StressMode::ClearCaches, true);
     let stressed = run_sum(&mut interpreter, &class);
     assert_eq!(calm, stressed);
     assert_eq!(calm, 31);
     assert!(
-        interpreter.cache_invalidations() > 10,
+        interpreter.stress_count(StressMode::ClearCaches) > 10,
         "an invalidation at every safepoint of the run"
     );
 }
@@ -217,12 +219,12 @@ fn run_suspended_with(
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
     if let Some(stress_compile_early) = stress_compile_early {
-        interpreter.set_stress_compile_early(stress_compile_early);
+        interpreter.set_stress(StressMode::CompileEarly, stress_compile_early);
     }
-    interpreter.set_stress_suspend_frames(suspend);
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
     let jit_before = interpreter.jit_statistics();
     // Counted from here, as `run_every_continuation` counts its moves.
-    let suspensions_before = interpreter.stress_suspensions();
+    let suspensions_before = interpreter.stress_count(StressMode::SuspendFrames);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -238,7 +240,7 @@ fn run_suspended_with(
     jit.materialized_frames = jit_after.materialized_frames - jit_before.materialized_frames;
     (
         outcome,
-        interpreter.stress_suspensions() - suspensions_before,
+        interpreter.stress_count(StressMode::SuspendFrames) - suspensions_before,
         jit,
     )
 }
@@ -654,8 +656,8 @@ fn depth_limit_outcomes(lowering: Lowering, suspend: bool) -> (Vec<String>, usiz
     .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
-    interpreter.set_stress_suspend_frames(suspend);
-    let suspensions_before = interpreter.stress_suspensions();
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
+    let suspensions_before = interpreter.stress_count(StressMode::SuspendFrames);
     let deep = expect_ok(interpreter.instantiate(&class, &[]), "Deep new");
     let describe = |interpreter: &mut Interpreter, result: HostResult| match result {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -701,7 +703,7 @@ fn depth_limit_outcomes(lowering: Lowering, suspend: bool) -> (Vec<String>, usiz
     }
     (
         outcomes,
-        interpreter.stress_suspensions() - suspensions_before,
+        interpreter.stress_count(StressMode::SuspendFrames) - suspensions_before,
     )
 }
 
@@ -781,7 +783,7 @@ fn run_paused(source: &str, lowering: Lowering, pause: bool) -> (String, usize) 
     .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
-    interpreter.set_stress_pause_debugger(pause);
+    interpreter.set_stress(StressMode::PauseDebugger, pause);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -791,7 +793,7 @@ fn run_paused(source: &str, lowering: Lowering, pause: bool) -> (String, usize) 
         Err(HostSignal::Return) => "a non-local return escaped".to_string(),
         Err(HostSignal::Error(error)) => format!("failed: {}", error.message),
     };
-    (outcome, interpreter.stress_pauses())
+    (outcome, interpreter.stress_count(StressMode::PauseDebugger))
 }
 
 ns_runtime::for_each_lowering! {
@@ -843,7 +845,7 @@ ns_runtime::for_each_lowering! {
             interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
             "usingPlatform:",
         );
-        interpreter.set_stress_pause_debugger(true);
+        interpreter.set_stress(StressMode::PauseDebugger, true);
         let before = interpreter.stress_pauses_ahead_of_a_collection();
         expect_ok(interpreter.send(&instance, Symbol::intern("run"), &[]), "run");
         let stopped = interpreter.stress_pauses_ahead_of_a_collection() - before;
@@ -969,7 +971,7 @@ fn run_breakpointed(
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_patch_statements(breakpoints);
+    interpreter.set_stress(StressMode::PatchStatements, breakpoints);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -979,7 +981,10 @@ fn run_breakpointed(
         Err(HostSignal::Return) => "a non-local return escaped".to_string(),
         Err(HostSignal::Error(error)) => format!("failed: {}", error.message),
     };
-    (outcome, interpreter.stress_breakpoint_hits())
+    (
+        outcome,
+        interpreter.stress_count(StressMode::PatchStatements),
+    )
 }
 
 ns_runtime::for_each_lowering! {
@@ -1071,7 +1076,7 @@ fn run_stepped(source: &str, lowering: Lowering, jit: bool, step: bool) -> (Stri
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_step_debugger(step);
+    interpreter.set_stress(StressMode::StepDebugger, step);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -1083,7 +1088,7 @@ fn run_stepped(source: &str, lowering: Lowering, jit: bool, step: bool) -> (Stri
     };
     (
         outcome,
-        interpreter.stress_steps(),
+        interpreter.stress_count(StressMode::StepDebugger),
         interpreter.stress_steps_ended(),
     )
 }

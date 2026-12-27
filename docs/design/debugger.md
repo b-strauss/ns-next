@@ -1649,12 +1649,11 @@ wrap after 2^32.
 ### The stress mode `PAUSE_DEBUGGER`
 
 The stress mode `PAUSE_DEBUGGER` (`NS_NEXT_STRESS_PAUSE_DEBUGGER`, debug builds,
-one of the `stress` gate's eighteen modes;
-`Interpreter::set_stress_pause_debugger` for a test,
-`Interpreter::stress_pauses` the count of its stops) stops the run at the
+one of the `stress` gate's eighteen modes; `Interpreter::set_stress` switches it
+for a test, `Interpreter::stress_count` counts its stops) stops the run at the
 safepoints its schedule picks -- paced as `COLLECT_HEAP` and `SUSPEND_FRAMES`
-are (`Pacing::STANDARD`, `StressSchedule`, `interpreter/safepoint.rs`), but fed
-the traced size plus eight times the stack's words (`size_with_stack`,
+are (`Pacing::STANDARD`, `StressSchedule`, `stress/schedule.rs`), but fed the
+traced size plus eight times the stack's words (`size_with_stack`,
 `PAUSE_STACK_WEIGHT`), since a stop reads every frame and the cost of a stop
 grows with the stack: measured at 70 to 180 ns per stack word in a debug build,
 several times a move's cost per traced unit, a golden recursing to the depth
@@ -1726,20 +1725,19 @@ program to its outcome under both lowerings with the mode on and off.
 ### The stress mode `PATCH_STATEMENTS`
 
 The stress mode `PATCH_STATEMENTS` (`NS_NEXT_STRESS_PATCH_STATEMENTS`, debug
-builds, one of the `stress` gate's eighteen modes;
-`Interpreter::set_stress_patch_statements` for a test,
-`Interpreter::stress_breakpoint_hits` the count of the patches gone past since
-it was switched on) runs every program through the `Breakpoint` arm at the
-statements of every body it finds running at a safepoint, which is every body
-whose first entry is interpreted (below). No debugger need be attached. At every
-safepoint, right after `PAUSE_DEBUGGER`'s and `STEP_DEBUGGER`'s stops,
-`breakpoints::patch_running_for_stress` walks the running activations
-from the top and patches every statement start of each body it has not resolved
-yet -- the first instruction of every statement its metadata names, an inlined
-block's included -- with a breakpoint of its own kind (`PatchKind::Stress`),
-which never stops: the arm counts the hit and executes the original through its
-ordinary arm, as for a slot nothing stops at. The walk stops at the first body
-it resolved before, which keeps a deep recursion's safepoints from walking its
+builds, one of the `stress` gate's eighteen modes; `Interpreter::set_stress`
+switches it for a test, `Interpreter::stress_count` counts the patches gone past
+since then) runs every program through the `Breakpoint` arm at the statements of
+every body it finds running at a safepoint, which is every body whose first
+entry is interpreted (below). No debugger need be attached. At every safepoint,
+right after `PAUSE_DEBUGGER`'s and `STEP_DEBUGGER`'s stops,
+`breakpoints::patch_running_for_stress` walks the running activations from the
+top and patches every statement start of each body it has not resolved yet --
+the first instruction of every statement its metadata names, an inlined block's
+included -- with a breakpoint of its own kind (`PatchKind::Stress`), which never
+stops: the arm counts the hit and executes the original through its ordinary
+arm, as for a slot nothing stops at. The walk stops at the first body it
+resolved before, which keeps a deep recursion's safepoints from walking its
 whole stack. A body without metadata -- an image's without source -- is resolved
 to no slot. The patches change through `settle`, so a patched body loses its
 machine code and is compiled again with an exit at every statement start, and is
@@ -1790,26 +1788,26 @@ patches keep every body they patched.
 ### The stress mode `STEP_DEBUGGER`
 
 The stress mode `STEP_DEBUGGER` (`NS_NEXT_STRESS_STEP_DEBUGGER`, debug builds,
-one of the `stress` gate's eighteen modes;
-`Interpreter::set_stress_step_debugger` for a test, `Interpreter::stress_steps`
-the count of its steps that stopped, `Interpreter::stress_steps_ended` the count
-of those it ended itself) stops the run at the safepoints its schedule picks --
-`PAUSE_DEBUGGER`'s `StressSchedule`, paced by the traced size with the stack
-counted once more for each step of a burst -- as a pause does, and from each
-such stop takes a burst of sixteen steps (`debugger::STEP_DEBUGGER_BURST`): a step
-into, a step over and a step out in turn, the shipped filter switched on before
-every sixth step and off three steps later, so that each action steps with the
-filter on and off. At every stop, the one that begins the burst and each a step
-makes, the mode's reader (`debugger::StepReader`, a `CommandSource` of its own)
-reads the stack, the variables of every frame and the first children of every
-value as `PAUSE_DEBUGGER`'s reader does, then sends the burst's next step, or
-`Continue` once the burst is over. No debugger need be attached: a step's stop,
-which `serve_debugger` makes for an attached debugger, takes the mode's reader
-as its agent when none is, and the mode stands aside while one is attached, so
-that it never steps in the debugger's place and every debugger test runs under
-it as without it. The stop refuses no step command -- a step with no frame to
-step in goes on as a `Continue` -- so any refusal is the stop misreading
-its own stack, and panics.
+one of the `stress` gate's eighteen modes; `Interpreter::set_stress` switches it
+for a test, `Interpreter::stress_count` counts its steps that stopped,
+`Interpreter::stress_steps_ended` those it ended itself) stops the run at the
+safepoints its schedule picks -- `PAUSE_DEBUGGER`'s `StressSchedule`, paced by
+the traced size with the stack counted once more for each step of a burst -- as
+a pause does, and from each such stop takes a burst of sixteen steps
+(`debugger::STEP_DEBUGGER_BURST`): a step into, a step over and a step out in
+turn, the shipped filter switched on before every sixth step and off three steps
+later, so that each action steps with the filter on and off. At every stop, the
+one that begins the burst and each a step makes, the mode's reader
+(`debugger::StepReader`, a `CommandSource` of its own) reads the stack, the
+variables of every frame and the first children of every value as
+`PAUSE_DEBUGGER`'s reader does, then sends the burst's next step, or `Continue`
+once the burst is over. No debugger need be attached: a step's stop, which
+`serve_debugger` makes for an attached debugger, takes the mode's reader as its
+agent when none is, and the mode stands aside while one is attached, so that it
+never steps in the debugger's place and every debugger test runs under it as
+without it. The stop refuses no step command -- a step with no frame to step in
+goes on as a `Continue` -- so any refusal is the stop misreading its own stack,
+and panics.
 
 Stepping every instruction of a program to its end would make the
 `stress` gate's run far too slow; a burst steps into a callee's first

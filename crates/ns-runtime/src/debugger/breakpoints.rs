@@ -160,10 +160,6 @@ pub(crate) struct Breakpoints {
     /// kept alive.
     #[cfg(debug_assertions)]
     stressed: IdentityMap<usize, std::rc::Weak<CompiledCode>>,
-    /// How many times a `Breakpoint` arm went past a slot the stress mode
-    /// `PATCH_STATEMENTS` patched since the mode was last switched on.
-    #[cfg(debug_assertions)]
-    stress_hits: usize,
     /// How many times a step went on from a suspended frame, the first
     /// unfiltered one below the frame the program goes on in
     /// (`stepping::continue_as_step_into`). For tests, which a suspension
@@ -1971,21 +1967,20 @@ impl Mutator<'_> {
     }
 }
 
-/// `PATCH_STATEMENTS`'s side of the safepoint
-/// (`Interpreter::set_stress_patch_statements`): every running activation's
-/// body the mode has not resolved yet, from the top down to the first whose
-/// body it has, gets every statement start its metadata names patched with a
-/// breakpoint that never stops, and the machine code of every body patched is
-/// freed (`settle`), so that every statement start of such a body is a
-/// `Breakpoint` slot, interpreted or lowered as an exit. The walk stops at the
-/// first body resolved before, which keeps a deep recursion's safepoints from
-/// walking its whole stack. A body is found at its first entry: the mode's hold
-/// brings an interpreted push here with its frame on top, and a body is
-/// compiled only at its second entry. A push in machine code never takes the
-/// hold, which lowers no depth limit, so a body first entered there -- under
-/// the stress mode `COMPILE_EARLY`, or called by the machine code of a body
-/// without metadata -- is missed unless a later safepoint finds it above every
-/// resolved frame (`docs/design/debugger.md`, "The stress mode
+/// `PATCH_STATEMENTS`'s side of the safepoint (`Interpreter::set_stress`):
+/// every running activation's body the mode has not resolved yet, from the top
+/// down to the first whose body it has, gets every statement start its metadata
+/// names patched with a breakpoint that never stops, and the machine code of
+/// every body patched is freed (`settle`), so that every statement start of
+/// such a body is a `Breakpoint` slot, interpreted or lowered as an exit. The
+/// walk stops at the first body resolved before, which keeps a deep recursion's
+/// safepoints from walking its whole stack. A body is found at its first entry:
+/// the mode's hold brings an interpreted push here with its frame on top, and a
+/// body is compiled only at its second entry. A push in machine code never
+/// takes the hold, which lowers no depth limit, so a body first entered there
+/// -- under the stress mode `COMPILE_EARLY`, or called by the machine code of a
+/// body without metadata -- is missed unless a later safepoint finds it above
+/// every resolved frame (`docs/design/debugger.md`, "The stress mode
 /// `PATCH_STATEMENTS`"). A body without metadata -- an image's without source
 /// -- is resolved to no slot.
 #[cfg(debug_assertions)]
@@ -2034,36 +2029,17 @@ pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
 
 /// The stress mode `PATCH_STATEMENTS` is switched off: every slot only its
 /// patches held gets its original back, the bodies it resolved are
-/// forgotten and its count of hits starts again.
+/// forgotten.
 #[cfg(debug_assertions)]
 pub(crate) fn end_stress(mutator: &mut Mutator<'_>) {
     let table = &mut mutator.breakpoints;
     table.remove_kinds(PatchKind::is_stress, |_| false);
     table.stressed.clear();
-    table.stress_hits = 0;
     settle(mutator);
 }
 
 #[cfg(debug_assertions)]
 impl Breakpoints {
-    /// A `Breakpoint` arm reached a slot the stress mode `PATCH_STATEMENTS`
-    /// patched.
-    pub(crate) fn count_stress_hit(&mut self) {
-        self.stress_hits += 1;
-    }
-
-    /// How many times a `Breakpoint` arm reached a slot the stress mode
-    /// `PATCH_STATEMENTS` patched.
-    pub(crate) fn stress_hits(&self) -> usize {
-        self.stress_hits
-    }
-
-    /// Counts `PATCH_STATEMENTS`'s hits from 0 again, its patches
-    /// kept: at the boot's end (`Interpreter::restart_stress_schedules`).
-    pub(crate) fn restart_stress_hits(&mut self) {
-        self.stress_hits = 0;
-    }
-
     /// A step went on from a suspended frame.
     pub(crate) fn count_step_from_suspended(&mut self) {
         self.steps_from_suspended += 1;

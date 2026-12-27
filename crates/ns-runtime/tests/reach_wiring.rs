@@ -6,9 +6,11 @@
 //!
 //! The rule, for every crate's `src/` outside its test modules: every
 //! string naming a stress switch (`NS_NEXT_STRESS_`) or `NS_NEXT_NO_JIT`
-//! stands in a reader this file names, which either records itself or is
-//! called only from `Interpreter::with_kernel`, after that records
-//! `runtime`; and an `Interpreter` is built only there.
+//! stands in a reader this file names, which records itself, or where the
+//! switches are named and not read; every read of a mode's variable
+//! (`StressMode::variable`) stands in the one reader of them; and an
+//! `Interpreter` is built only in `Interpreter::with_kernel`, after that
+//! records `runtime`.
 
 use std::path::{Path, PathBuf};
 
@@ -203,97 +205,43 @@ fn body_of<'a>(source: &'a Source, signature: &str) -> Vec<&'a str> {
     body
 }
 
-/// Where every interpreter is built, and every kernel reader called.
+/// Where every interpreter is built.
 const KERNEL: (&str, &str) = (
     "ns-runtime/src/interpreter/mod.rs",
     "fn with_kernel(lowering: Lowering, path: ShippedCodePath) -> Interpreter",
 );
 
-/// The readers that record themselves, by file and signature.
-const RECORDING_READERS: [(&str, &str); 13] = [
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_compile_early_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_exit_loops_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_compact_code_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_optimize_early_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_leave_callers_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_force_deopts_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_discard_optimized_from_env()",
-    ),
-    (
-        "ns-runtime/src/jit/mod.rs",
-        "fn stress_reenter_loops_from_env()",
-    ),
+/// The one reader of the stress modes' variables.
+const MODES_READER: (&str, &str) = (
+    "ns-runtime/src/stress/mod.rs",
+    "fn is_on_in_environment(self) -> bool",
+);
+
+/// The readers, which record themselves, by file and signature.
+const RECORDING_READERS: [(&str, &str); 5] = [
+    MODES_READER,
     // Reads `NS_NEXT_NO_JIT`.
     (
         "ns-runtime/src/jit/mod.rs",
-        "fn new_in(layout: &crate::heap::layout::Layout) -> JitState",
+        "fn new_in(layout: &crate::heap::layout::Layout, stress: &Stress) -> JitState",
     ),
+    ("ns-runtime/src/stress/mod.rs", "fn from_env() -> Timing"),
     (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_widen_instructions_from_env()",
-    ),
-    ("ns-runtime/src/stress.rs", "fn from_env() -> Timing"),
-    (
-        "ns-runtime/src/stress.rs",
+        "ns-runtime/src/stress/mod.rs",
         "fn seed_from_env() -> Option<u64>",
     ),
     KERNEL,
 ];
 
-/// The readers called only from `with_kernel`: each one's file, signature
-/// and how a call of it is written.
-const KERNEL_READERS: [(&str, &str, &str); 5] = [
-    (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_clear_caches_from_env()",
-        "stress_clear_caches_from_env(",
-    ),
-    (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_verify_caches_from_env()",
-        "stress_verify_caches_from_env(",
-    ),
-    (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn stress_patch_statements_from_env()",
-        "stress_patch_statements_from_env(",
-    ),
-    (
-        "ns-runtime/src/interpreter/safepoint.rs",
-        "fn from_env(variable: &str, scheduled: Scheduled) -> Option<StressSchedule>",
-        "StressSchedule::from_env(",
-    ),
-    (
-        "ns-runtime/src/debugger/mod.rs",
-        "fn from_env() -> Option<StepDebuggerStress>",
-        "StepDebuggerStress::from_env(",
-    ),
+/// Where the stress variables are named and none is read: the modes' names,
+/// and the refusal's prefix. The refusal reads the environment without a
+/// record, since it refuses a name nothing reads and a value that means
+/// nothing, so no stress run differs by it.
+const NAMED_IN: &str = "ns-runtime/src/stress/mod.rs";
+const NAMING: [&str; 2] = [
+    "concat!(\"NS_NEXT_STRESS_\", $name)",
+    "const VARIABLE_PREFIX: &str",
 ];
-
-/// The one reader of the stress variables' names that needs no record: it
-/// refuses a name nothing reads and a value that means nothing, so no stress
-/// run differs by it.
-const REFUSING_READER: (&str, &str) = ("ns-runtime/src/stress.rs", "const VARIABLE_PREFIX: &str");
 
 fn source_named<'a>(sources: &'a [Source], name: &str) -> &'a Source {
     sources
@@ -319,10 +267,7 @@ fn every_switch_read_stands_in_a_reader_the_record_covers() {
             let covered = RECORDING_READERS
                 .iter()
                 .any(|(file, reader)| source.name == *file && declares(function, reader))
-                || (source.name == REFUSING_READER.0 && code.contains(REFUSING_READER.1))
-                || KERNEL_READERS
-                    .iter()
-                    .any(|(file, reader, _)| source.name == *file && declares(function, reader));
+                || (source.name == NAMED_IN && NAMING.iter().any(|named| code.contains(named)));
             if !covered {
                 violations.push(format!(
                     "{}:{number} (in {}): {}",
@@ -333,7 +278,7 @@ fn every_switch_read_stands_in_a_reader_the_record_covers() {
             }
         }
     }
-    assert!(reads >= 15, "the scan found the switch reads: {reads}");
+    assert!(reads >= 5, "the scan found the switch reads: {reads}");
     assert!(
         violations.is_empty(),
         "a runtime switch is read where the reach record does not see it; read it in a \
@@ -355,30 +300,27 @@ fn every_recording_reader_records() {
     }
 }
 
+/// A mode's variable is read in one place, by the name `StressMode` gives it:
+/// another reading of the environment by that name would carry no literal the
+/// scan above looks for.
 #[test]
-fn the_kernel_readers_are_called_only_after_the_kernels_record() {
-    let sources = workspace_sources();
-    let mut violations = Vec::new();
-    for (_, _, call) in KERNEL_READERS {
-        let mut calls = 0;
-        for source in &sources {
-            for (number, function, line) in lines_with_their_function(source) {
-                if !code_of(line).contains(call) || declared_function(line).is_some() {
-                    continue;
-                }
-                calls += 1;
-                if source.name != KERNEL.0 || !declares(function.as_deref(), KERNEL.1) {
-                    violations.push(format!("{}:{number}: {}", source.name, line.trim()));
-                }
+fn a_modes_variable_is_read_in_one_place() {
+    let mut readers = Vec::new();
+    for source in &workspace_sources() {
+        for (number, function, line) in lines_with_their_function(source) {
+            let code = code_of(line);
+            if code.contains("env::var") && code.contains("variable()") {
+                assert!(
+                    source.name == MODES_READER.0 && declares(function.as_deref(), MODES_READER.1),
+                    "{}:{number}: {}",
+                    source.name,
+                    line.trim()
+                );
+                readers.push(number);
             }
         }
-        assert!(calls > 0, "{call} is called somewhere");
     }
-    assert!(
-        violations.is_empty(),
-        "a reader the record covers only through `with_kernel` is called elsewhere:\n{}",
-        violations.join("\n")
-    );
+    assert_eq!(readers.len(), 1, "the one read of a mode's variable");
 }
 
 #[test]

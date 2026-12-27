@@ -14,6 +14,7 @@
 //! in both runs. A new instruction whose template takes operands is one more
 //! case.
 
+use crate::StressMode;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -342,28 +343,28 @@ impl Subject {
         // it assembles and ends in it.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_move_objects(false);
-            interpreter.set_stress_collect_heap(false);
-            interpreter.set_stress_collect_nursery(false);
-            interpreter.set_stress_suspend_frames(false);
-            interpreter.set_stress_pause_debugger(false);
-            interpreter.set_stress_step_debugger(false);
-            interpreter.set_stress_patch_statements(false);
+            interpreter.set_stress(StressMode::MoveObjects, false);
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_stress(StressMode::CollectNursery, false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
+            interpreter.set_stress(StressMode::PauseDebugger, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
         }
-        interpreter.set_stress_force_deopts(false);
-        interpreter.set_stress_discard_optimized(false);
-        interpreter.set_stress_reenter_loops(false);
-        interpreter.set_stress_optimize_early(false);
+        interpreter.set_stress(StressMode::ForceDeopts, false);
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
+        interpreter.set_stress(StressMode::ReenterLoops, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         // The zone, which the first compile makes; nothing the cases run
         // interpreted compiles after it.
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let class = interpreter.load_module(&resolved);
         let module = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(
             interpreter.send(&module, Symbol::intern("warm"), &[]),
             "warm",
         );
-        interpreter.set_stress_compile_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
         Subject {
             interpreter,
             module,
@@ -2091,11 +2092,11 @@ fn loaded(source: &str) -> (Interpreter, Root) {
     // leaves them.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_clear_caches(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_suspend_frames(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
     }
     interpreter.set_jit_enabled(true);
     let class = interpreter.load_module(&resolved);
@@ -2323,13 +2324,13 @@ fn a_block_reaches_a_variable_of_a_frame_no_leaf_has_seen() {
     ", keywords(&|index| format!("p{index}")), keywords(&|_| "0".to_owned())};
     let (mut interpreter, class) = loaded(&source);
     // Each has machine code exit where it otherwise would not.
-    interpreter.set_stress_force_deopts(false);
-    interpreter.set_stress_discard_optimized(false);
-    interpreter.set_stress_reenter_loops(false);
-    interpreter.set_stress_move_objects(false);
-    interpreter.set_stress_collect_heap(false);
-    interpreter.set_stress_collect_nursery(false);
-    interpreter.set_stress_pause_debugger(false);
+    interpreter.set_stress(StressMode::ForceDeopts, false);
+    interpreter.set_stress(StressMode::DiscardOptimized, false);
+    interpreter.set_stress(StressMode::ReenterLoops, false);
+    interpreter.set_stress(StressMode::MoveObjects, false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
+    interpreter.set_stress(StressMode::PauseDebugger, false);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let run = |interpreter: &mut Interpreter| {
         let answer = expect_ok(

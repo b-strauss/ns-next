@@ -143,6 +143,7 @@ impl World {
         shipped_code_path: crate::shipped_code::ShippedCodePath,
     ) -> World {
         let layout = crate::heap::layout::Layout::new();
+        let stress = crate::stress::Stress::from_environment();
         let mut world = World {
             mutator: Mutator {
                 heap: Heap::new_in(&layout),
@@ -166,7 +167,7 @@ impl World {
                 dispatch_ids: crate::heap::DispatchIdAllocator::new(),
                 next_creation_serial: 1,
                 caches: crate::interpreter::inline_cache::InlineCaches::new_in(&layout),
-                jit: crate::jit::JitState::new_in(&layout),
+                jit: crate::jit::JitState::new_in(&layout, &stress),
                 unhandled_exceptions_to_resume: 0,
                 last_unhandled_stack: Vec::new(),
                 depth_reserve: None,
@@ -179,12 +180,14 @@ impl World {
                 reclaim_buffers: crate::interpreter::ReclaimBuffers::default(),
                 install_epoch: 0,
                 prepared_install: None,
-                #[cfg(debug_assertions)]
-                stress_verify_caches: false,
+                stress,
             },
         };
         let machine_words = world.mutator.heap.machine_words_handle();
         world.mutator.jit.share_machine_words(machine_words);
+        world.rotate_deoptimization_countdown();
+        let Mutator { jit, stress, .. } = &mut world.mutator;
+        stress.arm_invalidation_count(jit.machine_words());
         world.enter(|mutator| mutator.bootstrap_builtin_classes());
         world
     }
@@ -242,10 +245,23 @@ impl World {
     }
 
     /// Sets `FORCE_DEOPTS`'s countdown to the next it draws, at the run loop's
-    /// safepoint (`JitState::rotate_deoptimization_countdown`); nothing outside
+    /// safepoint (`Stress::rotate_deoptimization_countdown`); nothing outside
     /// the mode.
     pub(crate) fn rotate_deoptimization_countdown(&mut self) {
-        self.mutator.jit.rotate_deoptimization_countdown();
+        let Mutator { jit, stress, .. } = &mut self.mutator;
+        stress.rotate_deoptimization_countdown(jit.machine_words());
+    }
+
+    /// The stress modes, for the run loop's safepoint.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stress(&self) -> &crate::stress::Stress {
+        &self.mutator.stress
+    }
+
+    /// `stress`, to be switched and told of a safepoint.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stress_mut(&mut self) -> &mut crate::stress::Stress {
+        &mut self.mutator.stress
     }
 
     /// `DISCARD_OPTIMIZED`'s round, when the countdown its optimized code

@@ -216,11 +216,11 @@ pub(crate) enum MachineWord {
     /// optimized code passes before the next leaves it: each point subtracts
     /// one, and the one that brings it to zero exits there
     /// (`MacroAssembler::count_down_to_deoptimize`); the run loop's safepoint
-    /// sets it afresh (`JitState::rotate_deoptimization_countdown`). Under the
+    /// sets it afresh (`Stress::rotate_deoptimization_countdown`). Under the
     /// stress mode `DISCARD_OPTIMIZED` alone it starts at
     /// `STRESS_INVALIDATION_POINTS` after each of the mode's rounds, and
     /// the point that brings it to zero leaves for the safepoint that runs
-    /// the next (`JitState::invalidation_due_for_stress`).
+    /// the next (`Stress::invalidation_due`).
     /// Unread outside the two modes.
     DeoptCountdown,
     /// The whole header word of a boxed `Float` -- guarding on `Float`'s

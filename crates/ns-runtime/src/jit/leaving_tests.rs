@@ -1,6 +1,7 @@
 //! Frames whose code is freed or moved while they stand
 //! (`docs/design/execution.md`, "Code is left at the return").
 
+use crate::StressMode;
 use std::rc::{Rc, Weak};
 
 use indoc::indoc;
@@ -13,7 +14,7 @@ use super::{BodyState, Tier};
 use crate::bytecode::CompiledCode;
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
-use crate::{Interpreter, Lowering, Symbol};
+use crate::{Lowering, Symbol};
 
 /// `nested:kind:` stands several times in recursion, across a call too heavy
 /// to inline, with an object, a `Float` it never made an object of and a
@@ -635,13 +636,12 @@ crate::for_each_lowering! {
     // spec: vm.machine.standing-frames
     // spec: vm.machine.leaving-frames
     fn optimized_code_answers_alike_where_its_frames_leave_and_move(lowering) {
-        type SetMode = fn(&mut Interpreter);
-        let modes: [(&str, SetMode); 3] = [
-            ("LEAVE_CALLERS", |interpreter| interpreter.set_stress_leave_callers(true)),
-            ("COMPACT_CODE", |interpreter| interpreter.set_stress_compact_code(true)),
-            ("DISCARD_OPTIMIZED", |interpreter| interpreter.set_stress_discard_optimized(true)),
+        let modes = [
+            StressMode::LeaveCallers,
+            StressMode::CompactCode,
+            StressMode::DiscardOptimized,
         ];
-        for (mode, set) in modes {
+        for mode in modes {
             let mut met = (0, 0, 0, 0);
             for (source, counts, expected) in [
                 (NESTED, &KINDS[..], 103),
@@ -649,12 +649,12 @@ crate::for_each_lowering! {
                 (A_RETURN_PAST, &[5][..], 52),
             ] {
                 let mut subject = Subject::new(source, lowering, true);
-                subject.interpreter.set_stress_optimize_early(true);
-                set(&mut subject.interpreter);
+                subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
+                subject.interpreter.set_stress(mode, true);
                 let before = subject.interpreter.jit_statistics();
                 for _ in 0..6 {
                     for count in counts {
-                        assert_eq!(subject.send("run:", *count).answer, expected, "{mode}");
+                        assert_eq!(subject.send("run:", *count).answer, expected, "{mode:?}");
                     }
                 }
                 assert!(no_frame_leaves(&mut subject));
@@ -664,14 +664,14 @@ crate::for_each_lowering! {
                 met.2 += after.compactions_under_frames - before.compactions_under_frames;
                 met.3 += after.copies_freed_under_frames - before.copies_freed_under_frames;
             }
-            println!("{mode}: {met:?}");
+            println!("{mode:?}: {met:?}");
             if a_stress_mode_is_on() || lowering == Lowering::Reference {
                 continue;
             }
-            assert!(met.0 > 0, "{mode} meets standing frames");
+            assert!(met.0 > 0, "{mode:?} meets standing frames");
             match mode {
-                "LEAVE_CALLERS" => assert!(met.1 > 0),
-                "COMPACT_CODE" => assert!(met.2 > 0),
+                StressMode::LeaveCallers => assert!(met.1 > 0),
+                StressMode::CompactCode => assert!(met.2 > 0),
                 _ => assert!(met.3 > 0),
             }
         }
@@ -866,7 +866,7 @@ crate::for_each_lowering! {
             subject.interpreter.set_optimization_budget(1_000);
             assert_eq!(subject.send("run:", 20_000).answer, 20_000);
             assert_eq!(subject.send("run:", 20_000).answer, 20_000);
-            subject.interpreter.set_stress_move_objects(moves);
+            subject.interpreter.set_stress(StressMode::MoveObjects, moves);
             let ran = subject.send("escape:", 20_000);
             assert_eq!(ran.answer, 20_000);
             assert_eq!(subject.send("late:", 0).answer, 2);
@@ -1370,15 +1370,14 @@ crate::for_each_lowering! {
     // spec: vm.machine.leaving-frames
     // spec: vm.machine.observers-after-exit
     fn optimized_code_answers_alike_whatever_runs_above_its_frames(lowering) {
-        type SetMode = fn(&mut Interpreter);
-        let modes: [(&str, SetMode); 7] = [
-            ("none", |_| {}),
-            ("FORCE_DEOPTS", |interpreter| interpreter.set_stress_force_deopts(true)),
-            ("LEAVE_CALLERS", |interpreter| interpreter.set_stress_leave_callers(true)),
-            ("DISCARD_OPTIMIZED", |interpreter| interpreter.set_stress_discard_optimized(true)),
-            ("COMPACT_CODE", |interpreter| interpreter.set_stress_compact_code(true)),
-            ("MOVE_OBJECTS", |interpreter| interpreter.set_stress_move_objects(true)),
-            ("SUSPEND_FRAMES", |interpreter| interpreter.set_stress_suspend_frames(true)),
+        let modes = [
+            None,
+            Some(StressMode::ForceDeopts),
+            Some(StressMode::LeaveCallers),
+            Some(StressMode::DiscardOptimized),
+            Some(StressMode::CompactCode),
+            Some(StressMode::MoveObjects),
+            Some(StressMode::SuspendFrames),
         ];
         let mut interpreted = Subject::new(ABOVE_STANDING_FRAMES, lowering, false);
         interpreted.interpreter.set_jit_enabled(false);
@@ -1391,23 +1390,24 @@ crate::for_each_lowering! {
                 180_400, 4_410_300,
             ]
         );
-        for (first, (name, set)) in modes.iter().enumerate() {
-            for (other, set_other) in &modes[first..] {
+        for (first, one) in modes.into_iter().enumerate() {
+            for other in &modes[first..] {
                 let mut subject = Subject::new(ABOVE_STANDING_FRAMES, lowering, true);
-                subject.interpreter.set_stress_optimize_early(true);
-                set(&mut subject.interpreter);
-                set_other(&mut subject.interpreter);
+                subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
+                for mode in [one, *other].into_iter().flatten() {
+                    subject.interpreter.set_stress(mode, true);
+                }
                 let answered = answers_above_standing_frames(&mut subject);
                 for (number, (answer, wanted)) in answered.iter().zip(&expected).enumerate() {
                     let (round, case) = (number / 10, number % 10 + 1);
-                    assert_eq!(answer, wanted, "{name}, {other}: case {case}, round {round}");
+                    assert_eq!(answer, wanted, "{one:?}, {other:?}: case {case}, round {round}");
                 }
                 assert!(no_frame_leaves(&mut subject));
                 let statistics = subject.interpreter.jit_statistics();
                 if a_stress_mode_is_on() || lowering == Lowering::Reference {
                     continue;
                 }
-                assert!(statistics.stretches_held > 0, "{name}, {other}");
+                assert!(statistics.stretches_held > 0, "{one:?}, {other:?}");
             }
         }
     }
@@ -1513,8 +1513,8 @@ crate::for_each_lowering! {
             let mut subject = Subject::new(OLD_CODE, lowering, optimizes);
             subject.warm("run:", 0, 32);
             // Which counts no exit.
-            subject.interpreter.set_stress_compile_early(false);
-            subject.interpreter.set_stress_optimize_early(false);
+            subject.interpreter.set_stress(StressMode::CompileEarly, false);
+            subject.interpreter.set_stress(StressMode::OptimizeEarly, false);
             if a_stress_mode_is_on() || lowering == Lowering::Reference {
                 assert_eq!(subject.send("run:", 1).answer, 32);
                 continue;
@@ -1670,7 +1670,7 @@ crate::for_each_lowering! {
     fn a_word_only_a_block_reads_is_read_only_where_one_was_made(lowering) {
         for moves in [false, true] {
             let mut subject = Subject::new(&for_blocks_alone(), lowering, true);
-            subject.interpreter.set_stress_move_objects(moves);
+            subject.interpreter.set_stress(StressMode::MoveObjects, moves);
             subject.warm("run:", 1, 12);
             let ran = subject.send("run:", 1);
             assert_eq!(ran.answer, 12, "{moves}");
@@ -1766,7 +1766,7 @@ crate::for_each_lowering! {
         for moves in [false, true] {
             FLOATS_FOR_BLOCKS.with_borrow_mut(Vec::clear);
             let mut subject = Subject::new(&for_blocks_alone_inlined(), lowering, true);
-            subject.interpreter.set_stress_move_objects(moves);
+            subject.interpreter.set_stress(StressMode::MoveObjects, moves);
             subject.warm("run:", 1, 3);
             let ran = subject.send("run:", 1);
             assert_eq!(ran.answer, 3, "{moves}");

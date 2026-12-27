@@ -2463,6 +2463,8 @@ fn reach_backward(predecessors: &[Vec<usize>], starts: &[usize], barrier: usize)
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    use crate::StressMode;
     use indoc::{formatdoc, indoc};
 
     use super::{
@@ -2544,12 +2546,12 @@ mod tests {
         // The run's feedback is what the plan reads: the stress mode
         // `CLEAR_CACHES` would vacate it at the run's safepoints.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_clear_caches(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
         // A body the stress mode `PATCH_STATEMENTS` patched is neither
         // optimized nor inlined, and its baseline code exits at every
         // statement.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(

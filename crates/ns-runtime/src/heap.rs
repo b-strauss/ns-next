@@ -12815,7 +12815,7 @@ impl<'gc> Heap<'gc> {
     /// Holds the request for `FORCE_DEOPTS`'s next safepoint, as a
     /// stress mode holds it (`STRESS_HOLD`), beside any request standing
     /// already, whose bits it leaves: the safepoint sets the countdown a
-    /// forced exit spent (`jit::JitState::take_forced_exit`). In every
+    /// forced exit spent (`stress::Stress::take_forced_exit`). In every
     /// build, as the mode's hook is.
     #[cfg(ns_jit)]
     pub(crate) fn hold_safepoint_request(&mut self) {

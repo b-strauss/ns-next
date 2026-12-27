@@ -18,8 +18,8 @@ use ns_runtime::trace_events::{
 };
 use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Printing,
-    Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind,
-    TraceFilter, TraceSettings, TraceSink,
+    Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
 
 /// A sink that keeps every event and listing it receives where the test
@@ -160,30 +160,30 @@ fn deterministic(interpreter: &mut Interpreter) {
     // compiles at the first entry, and a body the stress mode
     // `PATCH_STATEMENTS`, `STEP_DEBUGGER` or `COMPACT_CODE` patches or frees
     // leaves its machine code where these tests count.
-    interpreter.set_stress_compile_early(false);
+    interpreter.set_stress(StressMode::CompileEarly, false);
     // Off whatever the environment says: the stress mode `OPTIMIZE_EARLY`
     // inlines the sites these tests count at, so that their leaves are never
     // called, and the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` free
     // the copies over and over, each exit and miss of the baseline code they go
     // back to counted beside the ones a test pins.
-    interpreter.set_stress_optimize_early(false);
-    interpreter.set_stress_force_deopts(false);
-    interpreter.set_stress_discard_optimized(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
+    interpreter.set_stress(StressMode::ForceDeopts, false);
+    interpreter.set_stress(StressMode::DiscardOptimized, false);
     #[cfg(debug_assertions)]
     {
         // The stress mode `CLEAR_CACHES` vacates every cache at each safepoint,
         // so that a site misses again where a test pins the stub its cell
         // names.
-        interpreter.set_stress_clear_caches(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_collect_nursery(false);
-        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
         // A stop of the stress mode `PAUSE_DEBUGGER` delivers the counts made
         // so far, and so a body's before an install lets it die: the dead-body
         // test would see it delivered alive.
-        interpreter.set_stress_pause_debugger(false);
+        interpreter.set_stress(StressMode::PauseDebugger, false);
     }
 }
 
@@ -2497,7 +2497,7 @@ fn a_string_literal_in_a_loop_calls_no_step_leaf() {
 fn an_optimized_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
     let forty = subclass_chain(40, 2000);
     let profile = profile_of(&forty, |interpreter| {
-        interpreter.set_stress_optimize_early(true)
+        interpreter.set_stress(StressMode::OptimizeEarly, true)
     });
     let calls = own_slots_calls(&profile);
     assert!(

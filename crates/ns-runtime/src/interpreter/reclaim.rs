@@ -564,6 +564,8 @@ mod tests {
         )
     )]
 
+    #[cfg(debug_assertions)]
+    use crate::StressMode;
     use crate::heap::MixinId;
     use crate::interpreter::edit::{Edit, MemberEdit};
     use crate::interpreter::{HostResult, HostSignal, Interpreter, Mutator};
@@ -595,12 +597,12 @@ mod tests {
         // patches keep every body they patched, and its code id, for as long as
         // the mode is on.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         // The stress mode `STEP_DEBUGGER` is off for the same reason: a step's
         // one-shot breakpoints keep the bodies they patch, and their code ids,
         // while the step lasts.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         let class = load_into(&mut interpreter, source);
         (interpreter, class)
     }
@@ -961,11 +963,7 @@ mod tests {
                 .as_ref()
                 .expect("Made's initializer runs its slot's");
             // A stress mode may vacate the cell at any safepoint since.
-            let stressed = std::env::vars_os().any(|(name, value)| {
-                name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                    && !value.is_empty()
-                    && value != "0"
-            });
+            let stressed = StressMode::any_is_on_in_environment();
             assert!(stressed || mutator.caches.initializer_records_holding(code) == 1);
             (mutator.heap.mixin_id(&mixin), Rc::downgrade(code))
         });
@@ -1106,10 +1104,10 @@ mod tests {
     #[test]
     fn a_dead_module_with_optimized_code_is_reclaimed() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         for _ in 0..3 {
             let hot = load_into(&mut interpreter, HOT);
             let instance = expect_ok(interpreter.instantiate(&hot, &[]), "a Hot");
@@ -1476,10 +1474,10 @@ mod tests {
     fn a_return_address_never_names_a_body_that_took_a_freed_id() {
         let (mut interpreter, outer) = load(OUTER);
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         // Its rounds free the optimized copies of bodies that live, whose
         // return addresses then answer nothing.
-        interpreter.set_stress_discard_optimized(false);
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
         let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
         let id = id_of(&mut interpreter, &outer);
         // Every body each id was answered for, by its allocation.
@@ -1524,7 +1522,7 @@ mod tests {
         // `COMPACT_CODE`'s compactions free a dead body's code, which
         // no installed body then names.
         assert!(
-            died > 0 || crate::jit::stress_compact_code_from_env(),
+            died > 0 || StressMode::CompactCode.is_on_in_environment(),
             "edited-away bodies die with their mixin"
         );
         assert!(
@@ -1726,7 +1724,7 @@ mod tests {
             // (`jit::copied_applications`).
             // Off, it turns `FORCE_DEOPTS`, `DISCARD_OPTIMIZED` and
             // `REENTER_LOOPS` off too.
-            interpreter.set_stress_optimize_early(false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "a Guards");
             let instance_of_a = send(&mut interpreter, &instance, "newA");
             let guard = interpreter.enter(|mutator| mutator.heap.dispatch_id(mutator.fetch(&instance_of_a)));

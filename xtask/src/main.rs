@@ -2551,11 +2551,13 @@ mod tests {
 
     /// The modes the group runs are the ones the runtime reads, which refuses
     /// every other name: a mode added or renamed in one place alone would run
-    /// nowhere. A debug build's test, as the runtime's list is.
-    #[cfg(debug_assertions)]
+    /// nowhere.
     #[test]
     fn the_stress_group_runs_every_mode_of_the_runtime() {
-        assert_eq!(STRESS_MODES, ns_runtime::STRESS_MODES);
+        assert_eq!(
+            STRESS_MODES,
+            ns_runtime::StressMode::ALL.map(ns_runtime::StressMode::name)
+        );
     }
 
     /// The matrices of `key` in the workflow `name` under

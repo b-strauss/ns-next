@@ -218,6 +218,8 @@ fn position_of(value: &Value) -> Option<Position> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(debug_assertions)]
+    use ns_runtime::StressMode;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -799,9 +801,9 @@ pub(crate) mod tests {
         // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
         // at every statement, and the run would list none to compare.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_patch_statements(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         let listings = Rc::new(RefCell::new(Vec::new()));
         interpreter.set_trace(
             TraceSettings {

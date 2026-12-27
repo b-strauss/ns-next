@@ -2,6 +2,7 @@ mod common;
 
 use common::ScratchDirectory;
 use indoc::indoc;
+use ns_runtime::StressMode;
 use std::process::Command;
 
 fn ns_next() -> Command {
@@ -234,15 +235,19 @@ fn ns_next_without_a_code_zone() -> Command {
     let mut command = ns_next();
     command
         .env("NS_NEXT_SIMULATE_UNSUPPORTED_ZONE", "1")
-        .env_remove("NS_NEXT_NO_JIT")
-        .env_remove("NS_NEXT_STRESS_COMPILE_EARLY")
-        .env_remove("NS_NEXT_STRESS_EXIT_LOOPS")
-        .env_remove("NS_NEXT_STRESS_COMPACT_CODE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE_EARLY")
-        .env_remove("NS_NEXT_STRESS_FORCE_DEOPTS")
-        .env_remove("NS_NEXT_STRESS_DISCARD_OPTIMIZED")
-        .env_remove("NS_NEXT_STRESS_REENTER_LOOPS")
-        .env_remove("NS_NEXT_STRESS_LEAVE_CALLERS");
+        .env_remove("NS_NEXT_NO_JIT");
+    for mode in [
+        StressMode::CompileEarly,
+        StressMode::ExitLoops,
+        StressMode::CompactCode,
+        StressMode::OptimizeEarly,
+        StressMode::ForceDeopts,
+        StressMode::DiscardOptimized,
+        StressMode::ReenterLoops,
+        StressMode::LeaveCallers,
+    ] {
+        command.env_remove(mode.variable());
+    }
     command
 }
 
@@ -490,27 +495,8 @@ fn jit_statistics_print_one_line_to_stderr() {
 fn plain_run(program: &std::path::Path) -> Command {
     let mut command = ns_next();
     command.arg("run").arg(program).env_remove("NS_NEXT_NO_JIT");
-    for mode in [
-        "MOVE_OBJECTS",
-        "COLLECT_HEAP",
-        "COLLECT_NURSERY",
-        "SUSPEND_FRAMES",
-        "COMPACT_CODE",
-        "COMPILE_EARLY",
-        "EXIT_LOOPS",
-        "OPTIMIZE_EARLY",
-        "FORCE_DEOPTS",
-        "CLEAR_CACHES",
-        "DISCARD_OPTIMIZED",
-        "WIDEN_INSTRUCTIONS",
-        "PAUSE_DEBUGGER",
-        "PATCH_STATEMENTS",
-        "STEP_DEBUGGER",
-        "VERIFY_CACHES",
-        "REENTER_LOOPS",
-        "LEAVE_CALLERS",
-    ] {
-        command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
+    for mode in StressMode::ALL {
+        command.env_remove(mode.variable());
     }
     command
 }
@@ -534,7 +520,7 @@ fn a_stress_variable_no_mode_has_is_refused() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "");
         assert_eq!(stderr.lines().count(), 1, "one message: {stderr}");
         assert!(stderr.contains("NS_NEXT_STRESS_MOVES"), "{stderr}");
-        for mode in ns_runtime::STRESS_MODES {
+        for mode in StressMode::ALL.map(StressMode::name) {
             assert!(stderr.contains(mode), "{mode} is named: {stderr}");
         }
     }
@@ -795,31 +781,17 @@ nil
 /// just the reporting, had stopped working.
 #[test]
 fn benchmark_collector_statistics_reports_to_stderr() {
-    let out = ns_next()
+    let mut command = ns_next();
+    // The trigger under test is the plain run's; a stress mode collects or moves on its own schedule.
+    for mode in StressMode::ALL {
+        command.env_remove(mode.variable());
+    }
+    let out = command
         .arg("bench")
         .arg(common::repository_root().join("benchmarks/micro/bench_block.ns"))
         .arg("--iterations")
         .arg("1")
         .arg("--collector-statistics")
-        // The trigger under test is the plain run's; a stress mode collects or moves on its own schedule.
-        .env_remove("NS_NEXT_STRESS_MOVE_OBJECTS")
-        .env_remove("NS_NEXT_STRESS_CLEAR_CACHES")
-        .env_remove("NS_NEXT_STRESS_COLLECT_HEAP")
-        .env_remove("NS_NEXT_STRESS_COLLECT_NURSERY")
-        .env_remove("NS_NEXT_STRESS_WIDEN_INSTRUCTIONS")
-        .env_remove("NS_NEXT_STRESS_SUSPEND_FRAMES")
-        .env_remove("NS_NEXT_STRESS_COMPILE_EARLY")
-        .env_remove("NS_NEXT_STRESS_EXIT_LOOPS")
-        .env_remove("NS_NEXT_STRESS_COMPACT_CODE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE_EARLY")
-        .env_remove("NS_NEXT_STRESS_FORCE_DEOPTS")
-        .env_remove("NS_NEXT_STRESS_DISCARD_OPTIMIZED")
-        .env_remove("NS_NEXT_STRESS_PAUSE_DEBUGGER")
-        .env_remove("NS_NEXT_STRESS_PATCH_STATEMENTS")
-        .env_remove("NS_NEXT_STRESS_STEP_DEBUGGER")
-        .env_remove("NS_NEXT_STRESS_VERIFY_CACHES")
-        .env_remove("NS_NEXT_STRESS_REENTER_LOOPS")
-        .env_remove("NS_NEXT_STRESS_LEAVE_CALLERS")
         // Interpreted, so that the block `bump:` makes is allocated: the
         // optimized copy `main:args:` switches into eliminates it.
         .env("NS_NEXT_NO_JIT", "1")

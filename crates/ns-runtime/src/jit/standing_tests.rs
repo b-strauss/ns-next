@@ -2,6 +2,7 @@
 //! (`docs/design/execution.md`, "Standing optimized frames"): which frames
 //! stood, in which body and at what, read where only the crate can read it.
 
+use crate::StressMode;
 use indoc::indoc;
 
 use super::Tier;
@@ -25,9 +26,7 @@ pub(super) fn expect_ok(result: HostResult, what: &str) -> Root {
 /// which code runs or which safepoints collect: a test then holds the
 /// program's answer alone.
 pub(super) fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
 /// A program and what its runs did.
@@ -82,11 +81,11 @@ impl Subject {
         let resolved = crate::resolve(module, source.into(), origin)
             .unwrap_or_else(|_| panic!("the module resolves"));
         let mut interpreter = Interpreter::bootstrap_with(lowering);
-        interpreter.set_stress_clear_caches(false);
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         // Two mebibytes past what a collection left, so that every array of
         // that size asks for the next.
         interpreter.set_collection_floor(1 << 20);
@@ -142,7 +141,7 @@ impl Subject {
     pub(super) fn warm(&mut self, selector: &str, count: i64, expected: i64) {
         for round in 0..24 {
             if round == 8 && self.optimizes {
-                self.interpreter.set_stress_optimize_early(true);
+                self.interpreter.set_stress(StressMode::OptimizeEarly, true);
             }
             assert_eq!(self.send(selector, count).answer, expected);
         }
@@ -247,7 +246,7 @@ crate::for_each_lowering! {
         let scavenging = subject.send("run:", 5_000);
         assert_eq!(scavenging.answer, 93);
         subject.interpreter.set_scavenge_threshold(1 << 30);
-        subject.interpreter.set_stress_move_objects(true);
+        subject.interpreter.set_stress(StressMode::MoveObjects, true);
         let moving = subject.send("run:", 100);
         assert_eq!(moving.answer, 93);
         // Under the reference lowering no machine code waits for a call.
@@ -659,9 +658,9 @@ crate::for_each_lowering! {
     fn optimized_code_answers_alike_under_each_collecting_mode(lowering) {
         type SetMode = fn(&mut Interpreter);
         let modes: [(&str, SetMode); 3] = [
-            ("COLLECT_NURSERY", |interpreter| interpreter.set_stress_collect_nursery(true)),
-            ("MOVE_OBJECTS", |interpreter| interpreter.set_stress_move_objects(true)),
-            ("COLLECT_HEAP", |interpreter| interpreter.set_stress_collect_heap(true)),
+            ("COLLECT_NURSERY", |interpreter| interpreter.set_stress(StressMode::CollectNursery, true)),
+            ("MOVE_OBJECTS", |interpreter| interpreter.set_stress(StressMode::MoveObjects, true)),
+            ("COLLECT_HEAP", |interpreter| interpreter.set_stress(StressMode::CollectHeap, true)),
         ];
         for (mode, set) in modes {
             for (source, selector, count, expected) in [
@@ -672,7 +671,7 @@ crate::for_each_lowering! {
                 (AN_UNMADE_BLOCK_IN_A_REGISTER, "run:", 100, sum_beside_a_register(100)),
             ] {
                 let mut subject = Subject::new(source, lowering, true);
-                subject.interpreter.set_stress_optimize_early(true);
+                subject.interpreter.set_stress(StressMode::OptimizeEarly, true);
                 set(&mut subject.interpreter);
                 if source == AN_UNMADE_BLOCK_IN_A_REGISTER {
                     // Room for one of the two arrays a round makes, since
@@ -749,28 +748,27 @@ crate::for_each_lowering! {
     /// deep recursion does not walk it at every other poll.
     // spec: vm.machine.standing-frames
     fn a_deep_stretch_spaces_the_collecting_modes_out(lowering) {
-        type Mode = (fn(&mut Interpreter), fn(&Interpreter) -> usize);
-        let modes: [Mode; 3] = [
-            (|run| run.set_stress_collect_heap(true), Interpreter::stress_collections),
-            (|run| run.set_stress_collect_nursery(true), Interpreter::stress_scavenges),
-            (|run| run.set_stress_move_objects(true), |run| run.moves() as usize),
+        let modes = [
+            StressMode::CollectHeap,
+            StressMode::CollectNursery,
+            StressMode::MoveObjects,
         ];
         // Another mode's stops, or every safepoint's exit, are others.
         if a_stress_mode_is_on() || lowering == Lowering::Reference {
             return;
         }
-        for (set, turns) in modes {
+        for mode in modes {
             let mut subject = Subject::new(A_DEEP_LOOP, lowering, true);
             subject.warm("shallow:", 10, 10);
             assert_eq!(subject.send("deep:", 10).answer, 4_000);
-            set(&mut subject.interpreter);
+            subject.interpreter.set_stress(mode, true);
             let mut had = |selector, depth| {
-                let before = turns(&subject.interpreter);
+                let before = subject.interpreter.stress_count(mode);
                 let ran = subject.send(selector, 20_000);
                 assert_eq!(ran.answer, depth);
                 let stood = ran.stood.iter().map(Vec::len).max();
                 assert!(stood.is_some_and(|frames| frames as i64 >= depth), "{stood:?}");
-                turns(&subject.interpreter) - before
+                subject.interpreter.stress_count(mode) - before
             };
             let (shallow, deep) = (had("shallow:", 10), had("deep:", 4_000));
             assert!(deep > 0 && deep * 3 < shallow, "{deep} at depth, {shallow} without");

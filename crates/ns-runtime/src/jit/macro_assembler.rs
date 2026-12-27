@@ -1204,7 +1204,7 @@ impl MacroAssembler {
             #[cfg(debug_assertions)]
             program_counter: 0,
             cold_paths: Vec::new(),
-            exit_at_every_poll: super::stress_exit_loops_from_env(),
+            exit_at_every_poll: crate::stress::StressMode::ExitLoops.is_on_in_environment(),
             #[cfg(test)]
             refuse_poll_entries: false,
             #[cfg(test)]

@@ -98,7 +98,7 @@ pub(crate) fn reached(
     // past as any other that does not stop.
     #[cfg(debug_assertions)]
     if standing.stress {
-        mutator.breakpoints.count_stress_hit();
+        mutator.stress.patch_statements.act();
     }
     // A step's one-shots count only in their own activation; a recording
     // one goes on, having noted the value of the call before it.

@@ -1131,6 +1131,7 @@ fn walks_alike<'gc>(heap: &Heap<'gc>, start: ClassReference<'gc>, walked: &[Walk
 
 #[cfg(test)]
 mod tests {
+    use crate::StressMode;
     #[cfg(ns_jit)]
     use crate::interpreter::inline_cache::cells;
     use crate::interpreter::{HostResult, HostSignal, Interpreter};
@@ -1228,11 +1229,7 @@ mod tests {
     /// afresh at its safepoints, so that what a cell holds after a run is
     /// not what the run's last invocations left.
     fn stressed() -> bool {
-        std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
+        StressMode::any_is_on_in_environment()
     }
 
     /// An instance of the module `source` declares, in a fresh

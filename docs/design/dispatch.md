@@ -1829,24 +1829,23 @@ the initializer leaf copies its decided `Step` through memory.
 
 The entries are designed for invalidation
 (`r[vm.dispatch.invalidation-after-change]`): they hold no handle, so
-`InlineCaches::invalidate`
-(`Interpreter::invalidate_caches`) vacates every site, clears the pool and its
-free list, and vacates the global cache, keeping every family's range, since
-running activations keep their bases — the next send through a vacated site
-fills the same index again. Vacating writes only the entries that hold
-something, a vacant entry's cell and row being vacant whole already: every
-writer leaves them so, and `InlineCaches::verify_cells` checks it under the
-stress modes that verify the cells, since reading each skipped cell back at
-every vacate would cost more than the skip saves. A debug-build stress mode,
-`NS_NEXT_STRESS_CLEAR_CACHES=1`, invalidates at every safepoint
-(`interpreter/safepoint.rs`, ahead of `MOVE_OBJECTS`'s schedule, either
-mode keeping the safepoint request set), so that filling, transitions and
-invalidation run under the whole suite; `Interpreter::cache_invalidations`
-counts them. The bulk forward's leaf invalidates every cache this way after
-its walk ([object-model.md](object-model.md), "`become:` is an eager bulk
-forward"), the private and super slot accessors' verified pair included
-("Slot accessors" above), and so do a breakpoint's switch of a method's fast
-path and the stress mode.
+`InlineCaches::invalidate` (`Interpreter::invalidate_caches`) vacates every
+site, clears the pool and its free list, and vacates the global cache, keeping
+every family's range, since running activations keep their bases — the next send
+through a vacated site fills the same index again. Vacating writes only the
+entries that hold something, a vacant entry's cell and row being vacant whole
+already: every writer leaves them so, and `InlineCaches::verify_cells` checks it
+under the stress modes that verify the cells, since reading each skipped cell
+back at every vacate would cost more than the skip saves. A debug-build stress
+mode, `NS_NEXT_STRESS_CLEAR_CACHES=1`, invalidates at every safepoint
+(`interpreter/safepoint.rs`, ahead of `MOVE_OBJECTS`'s schedule, either mode
+keeping the safepoint request set), so that filling, transitions and
+invalidation run under the whole suite; `Interpreter::stress_count` counts the
+mode's. The bulk forward's leaf invalidates every cache this way after its walk
+([object-model.md](object-model.md), "`become:` is an eager bulk forward"), the
+private and super slot accessors' verified pair included ("Slot accessors"
+above), and so do a breakpoint's switch of a method's fast path and the stress
+mode.
 
 **An install vacates exactly what it makes stale**
 (`r[vm.dispatch.invalidation-after-change]`). Every lookup an install changes
@@ -1876,21 +1875,19 @@ of [liveness-and-reflection.md](liveness-and-reflection.md), "Caches and
 their dependency keys": the application, never the class object.
 
 The stress mode `VERIFY_CACHES`, `NS_NEXT_STRESS_VERIFY_CACHES=1` (debug builds,
-`Interpreter::set_stress_verify_caches` for a test), checks the criterion after
-every commit, the suite's installs all among them: every entry the
-caches kept -- each site's, each polymorphic slot's, each global entry
-and the verified pair -- is compared with what a fresh lookup decides for
-its key, and every cell with its entry, and a difference panics, naming
-the entry (`Mutator::verify_caches_against_lookups`,
-`interpreter/inline_cache/verify.rs`). An entry's key names applications
-by their dispatch ids, so the check finds one live object of each id in
-one walk of the space and looks up from it with the lookups alone, never
-`act`, so that it changes nothing it inspects; an entry whose guard no
-live object has can never hit and is skipped, as is a site of a loose
-range, whose body no family names. A lexical site's non-private entry
-is keyed by its receiver alone, so its lookup is made without N's
-private member, which the global entry of the same send, whose rule
-names N, is checked with.
+`Interpreter::set_stress` for a test), checks the criterion after every commit,
+the suite's installs all among them: every entry the caches kept -- each site's,
+each polymorphic slot's, each global entry and the verified pair -- is compared
+with what a fresh lookup decides for its key, and every cell with its entry, and
+a difference panics, naming the entry (`Mutator::verify_caches_against_lookups`,
+`interpreter/inline_cache/verify.rs`). An entry's key names applications by
+their dispatch ids, so the check finds one live object of each id in one walk of
+the space and looks up from it with the lookups alone, never `act`, so that it
+changes nothing it inspects; an entry whose guard no live object has can never
+hit and is skipped, as is a site of a loose range, whose body no family names. A
+lexical site's non-private entry is keyed by its receiver alone, so its lookup
+is made without N's private member, which the global entry of the same send,
+whose rule names N, is checked with.
 
 **A collection scrubs selectively**
 (`r[vm.dispatch.freed-ids-scrubbed]`). A full collection that frees a guard id
@@ -1957,20 +1954,19 @@ No instruction changed shape except in the width of its site:
 #### Verification
 
 The oracle: the reference lowering runs uncached and the optimized lowering
-cached, and both are held to every `goldens/**/*.ns` and the outcome
-recorded beside it, and to `run-corpus` from source and
-as a binary, so a cache defect shows as the two lowerings disagreeing. The seven
-goldens under `goldens/runtime/cache/`, added before any
-cache existed, pin the outcomes a cache could change.
-`NS_NEXT_STRESS_CLEAR_CACHES=1` is a gate of its own beside
+cached, and both are held to every `goldens/**/*.ns` and the outcome recorded
+beside it, and to `run-corpus` from source and as a binary, so a cache defect
+shows as the two lowerings disagreeing. The seven goldens under
+`goldens/runtime/cache/`, added before any cache existed, pin the outcomes a
+cache could change. `NS_NEXT_STRESS_CLEAR_CACHES=1` is a gate of its own beside
 `NS_NEXT_STRESS_MOVE_OBJECTS`; the two are not combined, because an entry holds
 no handle for a move to break, and emptied caches would leave the moves hardly
 any hit to run under. The suite takes about 1 min 5 s under it, against about 3
 min 9 s under the stress mode `MOVE_OBJECTS`. A test that observes cache states
 turns the mode off for its own interpreter
-(`Interpreter::set_stress_clear_caches(false)`), so that it still runs, and
-asserts, under the gate. Targeted tests pin, through a test view of a site's
-state (`Interpreter::call_site_states`), in
+(`Interpreter::set_stress(StressMode::ClearCaches, false)`), so that it still
+runs, and asserts, under the gate. Targeted tests pin, through a test view of a
+site's state (`Interpreter::call_site_states`), in
 `crates/ns-runtime/tests/inline_caches.rs`, `stress.rs`, `image.rs` and
 `opcode_tags.rs`, `inline_cache.rs`'s unit tests and
 `crates/ns-cli/tests/run_goldens.rs`:

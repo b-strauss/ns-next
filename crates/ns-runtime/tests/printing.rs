@@ -352,8 +352,8 @@ mod code {
         TraceSettings,
     };
     use ns_runtime::{
-        Interpreter, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
-        TraceEventKind, TraceFilter, TraceSink,
+        Interpreter, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory,
+        TraceEvent, TraceEventKind, TraceFilter, TraceSink,
     };
 
     use super::{Collector, expect_ok};
@@ -406,16 +406,16 @@ mod code {
         // On whatever the environment says, every body compiled at its
         // second entry: the listings are the JIT's installs.
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_compile_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
         // Off whatever the environment says: a body the stress mode
         // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
         // at every statement, and one the stress mode `COMPACT_CODE` freed is
         // compiled and listed again.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_patch_statements(false);
-            interpreter.set_stress_step_debugger(false);
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         }
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -717,8 +717,8 @@ mod code {
         // second entry and optimized when its budget runs out: the
         // listings are the JIT's installs, the plan made of what ran.
         interpreter.set_jit_enabled(true);
-        interpreter.set_stress_compile_early(false);
-        interpreter.set_stress_optimize_early(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         // Off whatever the environment says: a body the stress mode
         // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
         // at every statement, the stress mode `SUSPEND_FRAMES` serves a
@@ -729,11 +729,11 @@ mod code {
         // safepoint, so that its budget never runs out.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_patch_statements(false);
-            interpreter.set_stress_step_debugger(false);
-            interpreter.set_stress_suspend_frames(false);
-            interpreter.set_stress_clear_caches(false);
-            interpreter.set_stress_compact_code(false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
+            interpreter.set_stress(StressMode::ClearCaches, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         }
         prepare(&mut interpreter);
         let class = interpreter.load_module(&resolved);
@@ -1049,8 +1049,8 @@ mod code {
             // whose bytes are counted with no copy's.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_compact_code(false);
-                interpreter.set_stress_pause_debugger(false);
+                interpreter.set_stress(StressMode::CompactCode, false);
+                interpreter.set_stress(StressMode::PauseDebugger, false);
             }
         };
         // The zone the run fills with room for every copy, and the copies'

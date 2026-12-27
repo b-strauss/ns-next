@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use ns_runtime::{
     BuiltinClass, FrameKind, HostResult, HostSignal, Interpreter, Mixin, MixinApplication,
-    NewClass, Root, SourceOrigin, Symbol, Value, ValueKind,
+    NewClass, Root, SourceOrigin, StressMode, Symbol, Value, ValueKind,
 };
 
 fn load(source: &str) -> (Interpreter, Root) {
@@ -650,9 +650,7 @@ fn an_arity_error_is_raised_after_the_cell_is_warm() {
 /// set, and neither empty nor `0`), several of which vacate the caches or
 /// change the class objects a cell was recorded for.
 fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
 /// How many initializer invocations `selector` took from their cells in

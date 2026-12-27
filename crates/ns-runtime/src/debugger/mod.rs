@@ -79,7 +79,7 @@ const NO_SUCH_TARGET: &str = "no such target";
 
 /// Why a stop refuses `Evaluate` when nothing keeps it while the
 /// evaluation runs: only an attached debugger's stop and `PAUSE_DEBUGGER`'s are
-/// kept (`Debugger::stop`, `Interpreter::stress_stop`).
+/// kept (`Debugger::stop`, `Stress::kept_stop`).
 const NOT_KEPT: &str = "only a debugger's stop evaluates";
 
 /// Why a stop refuses `Children`, `ForceReturn`, `Mark` or `Referrers` for
@@ -583,16 +583,15 @@ const STEP_DEBUGGER_GRACE: usize = 4;
 #[cfg(debug_assertions)]
 const STEP_DEBUGGER_GRACE_SAFEPOINTS: usize = 64;
 
-/// `STEP_DEBUGGER`'s state (`NS_NEXT_STRESS_STEP_DEBUGGER`, or
-/// `Interpreter::set_stress_step_debugger`): its schedule, the burst under way
-/// and the rotation of its steps.
+/// `STEP_DEBUGGER`'s state (`crate::stress::Stress`): its schedule, the burst
+/// under way and the rotation of its steps.
 #[cfg(debug_assertions)]
 pub(crate) struct StepDebuggerStress {
     /// Picks the safepoints a burst begins at, paced by the traced size
     /// and the stack as the stress mode `PAUSE_DEBUGGER` is, the stack counted
     /// once more for each step of a burst rather than the pause's eight times
     /// (`Interpreter::step_for_stress`).
-    schedule: crate::interpreter::safepoint::StressSchedule,
+    schedule: crate::stress::schedule::StressSchedule,
     /// The steps the burst under way has still to take.
     left: usize,
     /// The steps begun since the mode was switched on, which picks the
@@ -613,7 +612,7 @@ pub(crate) struct StepDebuggerStress {
 #[cfg(debug_assertions)]
 impl Default for StepDebuggerStress {
     fn default() -> StepDebuggerStress {
-        use crate::interpreter::safepoint::{Scheduled, StressSchedule};
+        use crate::stress::schedule::{Scheduled, StressSchedule};
         StepDebuggerStress {
             schedule: StressSchedule::new(Scheduled::StepDebugger),
             left: 0,
@@ -628,14 +627,6 @@ impl Default for StepDebuggerStress {
 
 #[cfg(debug_assertions)]
 impl StepDebuggerStress {
-    /// Whether `NS_NEXT_STRESS_STEP_DEBUGGER` asks for the mode: set, and
-    /// neither empty nor `0`.
-    pub(crate) fn from_env() -> Option<StepDebuggerStress> {
-        let requested = std::env::var_os("NS_NEXT_STRESS_STEP_DEBUGGER")
-            .is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(StepDebuggerStress::default)
-    }
-
     /// The reader of the mode's next stop: a step's, when `stepped`, or
     /// the stop that begins a burst. Steps into, over and out in turn, the
     /// shipped filter switched at every third, so that each action steps
@@ -1053,7 +1044,7 @@ impl Interpreter {
     /// and goes with the run (`evaluation::run_ended`).
     fn serve_evaluation(&mut self, floor: StackPosition) -> Option<Served> {
         #[cfg(debug_assertions)]
-        if self.stress_stop.is_some() {
+        if self.stress().kept_stop.is_some() {
             return Some(self.serve_stress_evaluation());
         }
         let (kept, deciding) = self.debugger.as_ref().map_or((false, false), |debugger| {
@@ -1360,11 +1351,10 @@ impl Interpreter {
     /// Stops the program as a pause does, for the stress mode `PAUSE_DEBUGGER`,
     /// with its reader as the agent; the program goes on, or the reader began
     /// an evaluation, which the answer says: the stop is kept for it
-    /// (`Interpreter::stress_stop`) and the run loop reads the
-    /// evaluation's frame, now on top. The reader evaluates only where
-    /// `may_evaluate` says that no collection is asked for, where no
-    /// evaluation runs or waits for its stop, no step is in progress and
-    /// no breakpoint's token waits for its frame
+    /// (`Stress::kept_stop`) and the run loop reads the evaluation's frame, now
+    /// on top. The reader evaluates only where `may_evaluate` says that no
+    /// collection is asked for, where no evaluation runs or waits for its stop,
+    /// no step is in progress and no breakpoint's token waits for its frame
     /// (`Breakpoints::waits_for_a_fetch`).
     #[cfg(debug_assertions)]
     pub(crate) fn stop_for_stress(&mut self, floor: StackPosition, may_evaluate: bool) -> bool {
@@ -1421,13 +1411,13 @@ impl Interpreter {
         );
     }
 
-    /// Serves the safepoints of an evaluation `PAUSE_DEBUGGER`'s stop
-    /// began, which the stop is kept for (`Interpreter::stress_stop`): once
-    /// it ended, the kept stop takes its answer and its reader goes on; while
-    /// it runs, a safepoint serves the commands an attached debugger queued
-    /// meanwhile, as at any safepoint while the program runs, and leaves a
-    /// pause for a later one -- the debugger never sees the stress stop, so
-    /// its pause is not the evaluation's to take.
+    /// Serves the safepoints of an evaluation `PAUSE_DEBUGGER`'s stop began,
+    /// which the stop is kept for (`Stress::kept_stop`): once it ended, the
+    /// kept stop takes its answer and its reader goes on; while it runs, a
+    /// safepoint serves the commands an attached debugger queued meanwhile, as
+    /// at any safepoint while the program runs, and leaves a pause for a later
+    /// one -- the debugger never sees the stress stop, so its pause is not the
+    /// evaluation's to take.
     #[cfg(debug_assertions)]
     fn serve_stress_evaluation(&mut self) -> Served {
         if !self.enter(|mutator| evaluation::has_ended(mutator)) {
@@ -1441,8 +1431,7 @@ impl Interpreter {
         }
         self.clear_debugger_bits(DEBUGGER_STOP);
         let mut stop = self
-            .stress_stop
-            .take()
+            .enter(|mutator| mutator.stress.kept_stop.take())
             .expect("internal: the stress stop is kept");
         let answer = self.evaluation_answer(&mut stop);
         self.answer(&mut stop.source, answer);
@@ -1454,17 +1443,16 @@ impl Interpreter {
     /// as the agent, which begins the burst's first step. The schedule is fed
     /// the traced size with the stack counted once more for each step of a
     /// burst, since every stop of a burst reads the whole stack
-    /// (`safepoint::size_with_stack`): a deep stack's bursts come as much rarer
-    /// as they cost more, and a shallow program's are paced about as
-    /// `PAUSE_DEBUGGER`'s stops. A step still in progress -- a step out
-    /// of the run's first frame, which returns to the host, or a step over a
-    /// long call -- is given `STEP_DEBUGGER_GRACE` periods of the schedule
-    /// more, and at least `STEP_DEBUGGER_GRACE_SAFEPOINTS` safepoints, then
-    /// ended as a debugger's pause ends it, so that no step keeps the mode
-    /// from its next burst; its frame must still be there then, or it left
-    /// without the step learning of it, which a debug build refuses. The mode
-    /// stands aside while a debugger is attached, so that it never steps in
-    /// the debugger's place.
+    /// (`stress::schedule::size_with_stack`): a deep stack's bursts come as
+    /// much rarer as they cost more, and a shallow program's are paced about as
+    /// `PAUSE_DEBUGGER`'s stops. A step still in progress -- a step out of the
+    /// run's first frame, which returns to the host, or a step over a long call
+    /// -- is given `STEP_DEBUGGER_GRACE` periods of the schedule more, and at
+    /// least `STEP_DEBUGGER_GRACE_SAFEPOINTS` safepoints, then ended as a
+    /// debugger's pause ends it, so that no step keeps the mode from its next
+    /// burst; its frame must still be there then, or it left without the step
+    /// learning of it, which a debug build refuses. The mode stands aside while
+    /// a debugger is attached, so that it never steps in the debugger's place.
     #[cfg(debug_assertions)]
     pub(crate) fn step_for_stress(&mut self, floor: StackPosition, traced_size: usize) {
         if self.debugger.is_some() {
@@ -1477,17 +1465,14 @@ impl Interpreter {
                 mutator.heap.activation_stack_words(),
             )
         });
-        let Some(stress) = &mut self.stress.step_debugger else {
+        let Some(stress) = &mut self.stress_mut().step_debugger else {
             return;
         };
         if stepping {
             stress.safepoints_in_step += 1;
         }
-        let paced_size = crate::interpreter::safepoint::size_with_stack(
-            traced_size,
-            stack_words,
-            STEP_DEBUGGER_BURST,
-        );
+        let paced_size =
+            crate::stress::schedule::size_with_stack(traced_size, stack_words, STEP_DEBUGGER_BURST);
         if !stress.schedule.due(paced_size) {
             return;
         }
@@ -1531,7 +1516,7 @@ impl Interpreter {
     /// a debug build, the stress mode `STEP_DEBUGGER`.
     pub(crate) fn has_agent(&self) -> bool {
         #[cfg(debug_assertions)]
-        if self.stress.step_debugger.is_some() {
+        if self.stress().step_debugger.is_some() {
             return true;
         }
         self.debugger.is_some()
@@ -1542,7 +1527,9 @@ impl Interpreter {
     /// is attached, so that it never steps in the debugger's place.
     fn step_agent(&mut self) -> CommandSource {
         #[cfg(debug_assertions)]
-        if let (None, Some(stress)) = (&self.debugger, &mut self.stress.step_debugger) {
+        if self.debugger.is_none()
+            && let Some(stress) = &mut self.stress_mut().step_debugger
+        {
             return CommandSource::Stepper(stress.reader(true));
         }
         CommandSource::Remote
@@ -2086,7 +2073,7 @@ impl Interpreter {
                             };
                             #[cfg(debug_assertions)]
                             if !matches!(stop.source, CommandSource::Remote) {
-                                self.stress_stop = Some(stop);
+                                self.stress_mut().kept_stop = Some(stop);
                                 return Served::Evaluate;
                             }
                             if let Some(debugger) = &mut self.debugger {
@@ -2167,7 +2154,7 @@ impl Interpreter {
             return Err(String::from(TERMINATING));
         }
         #[cfg(debug_assertions)]
-        let mut compilations = std::mem::take(&mut self.stress_compilations);
+        let mut compilations = std::mem::take(&mut self.stress_mut().compilations);
         let compiled = self.enter(|mutator| match command {
             Command::Evaluate {
                 frame,
@@ -2198,7 +2185,7 @@ impl Interpreter {
         });
         #[cfg(debug_assertions)]
         {
-            self.stress_compilations = compilations;
+            self.stress_mut().compilations = compilations;
         }
         let (frame, checked, compiled) = compiled?;
         // A checked evaluation's marks mean nothing past a collection, which
@@ -2288,7 +2275,7 @@ impl Interpreter {
         }
         #[cfg(debug_assertions)]
         {
-            self.stress_stop = None;
+            self.stress_mut().kept_stop = None;
         }
         if let Some(debugger) = &mut self.debugger
             && let Some(stop) = debugger.stop.take()

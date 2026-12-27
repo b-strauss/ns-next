@@ -14,6 +14,7 @@ use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CallSite, CompiledCode, Instruction, IntegerOperation, Literal};
 use crate::heap::{Immediate, ImmediateKind};
+use crate::stress::StressMode;
 
 #[cfg(test)]
 mod forms_tests;
@@ -643,6 +644,10 @@ pub struct CodeBuilder {
     wide: Vec<Instruction>,
     wide_literals: Vec<u32>,
     always_wide: bool,
+    /// Whether it is always wide because `WIDEN_INSTRUCTIONS` asks for it,
+    /// whose count its instructions then raise.
+    #[cfg(debug_assertions)]
+    widened_by_stress: bool,
 }
 
 /// One more entry than a slot's sixteen-bit table index can name: an
@@ -729,9 +734,12 @@ impl CodeBuilder {
     /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` stress mode asks: what the compiler
     /// builds, so that the whole suite runs the wide forms under that mode.
     pub fn new() -> CodeBuilder {
-        CodeBuilder::with_always_wide(
-            crate::interpreter::safepoint::stress_widen_instructions_from_env(),
-        )
+        let widened_by_stress = StressMode::WidenInstructions.is_on_in_environment();
+        CodeBuilder {
+            #[cfg(debug_assertions)]
+            widened_by_stress,
+            ..CodeBuilder::with_always_wide(widened_by_stress)
+        }
     }
 
     /// A builder that takes a wide form only where an instruction has no
@@ -760,6 +768,8 @@ impl CodeBuilder {
             wide: Vec::new(),
             wide_literals: Vec::new(),
             always_wide,
+            #[cfg(debug_assertions)]
+            widened_by_stress: false,
         }
     }
 
@@ -783,7 +793,12 @@ impl CodeBuilder {
             index < crate::bytecode::INSTRUCTION_LIMIT as usize,
             "internal: a body past the instruction limit was emitted"
         );
-        let narrow = !self.always_wide && self.fits_narrow(&instruction);
+        let fits_narrow = self.fits_narrow(&instruction);
+        #[cfg(debug_assertions)]
+        if fits_narrow && self.widened_by_stress {
+            crate::stress::count_widened_instruction();
+        }
+        let narrow = !self.always_wide && fits_narrow;
         let slot = self.encode(instruction, narrow);
         self.slots.push(slot);
         index

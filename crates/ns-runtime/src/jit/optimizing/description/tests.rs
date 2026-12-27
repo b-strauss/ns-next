@@ -1,6 +1,7 @@
 //! What the descriptions say, held to the points they were written from,
 //! to the leftover analysis and to the code of every body of the goldens.
 
+use crate::StressMode;
 use std::collections::{BTreeSet, HashMap};
 
 use indoc::indoc;
@@ -753,11 +754,11 @@ fn an_installed_copy_carries_its_descriptions() {
     // not optimized.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
     interpreter.set_jit_enabled(true);
-    interpreter.set_stress_optimize_early(true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]));
     for _ in 0..3 {

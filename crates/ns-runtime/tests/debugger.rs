@@ -25,8 +25,8 @@ use ns_runtime::trace_events::CodeListing;
 use ns_runtime::trace_events::{CodeTier, Position};
 use ns_runtime::{
     Command, DebugRemote, Event, FrameDescription, HostResult, HostSignal, Interpreter, Lowering,
-    MethodSide, ReturnedValue, Root, StopReason, Symbol, ValueDescription, ValueKind, Variable,
-    VariableValue,
+    MethodSide, ReturnedValue, Root, StopReason, StressMode, Symbol, ValueDescription, ValueKind,
+    Variable, VariableValue,
 };
 
 /// How long the remote's thread waits for an event before it fails the
@@ -871,7 +871,7 @@ fn the_stack_names_the_stopped_methods() {
 #[test]
 fn the_stack_reaches_suspended_senders() {
     let (mut interpreter, instance) = instance_of(STACKED, Lowering::Optimized);
-    interpreter.set_stress_suspend_frames(true);
+    interpreter.set_stress(StressMode::SuspendFrames, true);
     let ((kinds, outer), _, _) =
         while_stopped_in(interpreter, &instance, in_endless_loop(STACKED), |remote| {
             let kinds: Vec<FrameKind> = stack_trace(remote)
@@ -1545,11 +1545,7 @@ const RECURSING: &str = indoc! {"
 fn counters_are_exact() -> bool {
     cfg!(ns_jit)
         && std::env::var_os("NS_NEXT_NO_JIT").is_none()
-        && !std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
+        && !StressMode::any_is_on_in_environment()
 }
 
 /// Whether a stop that stands at `trace` came between two turns of
@@ -1662,8 +1658,8 @@ const OPTIMIZED: &str = indoc! {"
 #[test]
 fn a_stop_at_an_optimized_poll_is_deoptimized() {
     let (mut interpreter, instance) = instance_of(OPTIMIZED, Lowering::Optimized);
-    interpreter.set_stress_compile_early(true);
-    interpreter.set_stress_optimize_early(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     for _ in 0..6 {
         expect_ok(
             interpreter.send(&instance, Symbol::intern("warm"), &[]),
@@ -2381,12 +2377,12 @@ ns_runtime::for_each_lowering! {
         let (mut interpreter, instance) = instance_of(BRIEF, lowering);
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_step_debugger(true);
-            interpreter.set_stress_pause_debugger(true);
+            interpreter.set_stress(StressMode::StepDebugger, true);
+            interpreter.set_stress(StressMode::PauseDebugger, true);
             expect_ok(run(&mut interpreter, &instance), "run");
             assert!(!interpreter.keeps_every_variable());
-            interpreter.set_stress_step_debugger(false);
-            interpreter.set_stress_pause_debugger(false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::PauseDebugger, false);
         }
         let remote = interpreter.attach_debugger();
         assert!(interpreter.keeps_every_variable());
@@ -2408,7 +2404,7 @@ fn attached_after_the_collection(
 ) -> (Vec<Variable>, Option<String>) {
     let (mut interpreter, instance) = dropping(source, lowering);
     // Under it a collection comes before the one the program asks for.
-    interpreter.set_stress_collect_heap(false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
     let (remotes, attached) = std::sync::mpsc::channel();
     interpreter.attach_debugger_after_a_collection(remotes);
     let agent = thread::spawn(move || {
@@ -3337,12 +3333,12 @@ ns_runtime::for_each_lowering! {
     /// slot, still the stress mode's, stops no more.
     fn a_stress_patch_beside_a_line_breakpoint_never_stops(lowering) {
         let (mut interpreter, class) = interpreted(LOOPING, lowering);
-        interpreter.set_stress_patch_statements(true);
+        interpreter.set_stress(StressMode::PatchStatements, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // The stress mode patches the loop's statements first.
         let result = run(&mut interpreter, &instance);
         assert_eq!(answered(&mut interpreter, result), 63);
-        let before = interpreter.stress_breakpoint_hits();
+        let before = interpreter.stress_count(StressMode::PatchStatements);
         assert!(before > 0, "the stress mode patched the loop");
         let offset = line_start(LOOPING, "passes:: passes + 1.");
         let (stops, result) = debugged_in(
@@ -3366,7 +3362,7 @@ ns_runtime::for_each_lowering! {
         assert_no_stop(&events);
         assert!(reports_no_breakpoint(&events, "Looping"));
         assert_eq!(answered(&mut interpreter, result), 189);
-        assert!(interpreter.stress_breakpoint_hits() > before);
+        assert!(interpreter.stress_count(StressMode::PatchStatements) > before);
     }
 }
 
@@ -3911,7 +3907,7 @@ ns_runtime::for_each_lowering! {
             let (mut interpreter, instance, _) = compiled(NESTED, lowering);
             for round in 0..24 {
                 if round == 8 {
-                    interpreter.set_stress_optimize_early(true);
+                    interpreter.set_stress(StressMode::OptimizeEarly, true);
                 }
                 for warmed in ["first", "second", "third"] {
                     assert_eq!(send_answered(&mut interpreter, &instance, warmed), 104);
@@ -4132,18 +4128,18 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
     // interpreted. A build without debug assertions has none of the modes.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_patch_statements(false);
-        interpreter.set_stress_step_debugger(false);
-        interpreter.set_stress_compact_code(false);
-        interpreter.set_stress_collect_heap(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
     // The stress mode `DISCARD_OPTIMIZED` forces an exit at every tenth point,
     // which leaves the caller interpreted where it is the caller's own: counted
     // from the run's start, whatever the warming passed, none is.
     #[cfg(debug_assertions)]
-    if std::env::var_os("NS_NEXT_STRESS_DISCARD_OPTIMIZED").is_some_and(|value| value != "0") {
-        interpreter.set_stress_discard_optimized(true);
+    if StressMode::DiscardOptimized.is_on_in_environment() {
+        interpreter.set_stress(StressMode::DiscardOptimized, true);
     }
     let offset = line_start(FRAME_CODE, "^total + 0");
     let remote = interpreter.attach_debugger();
@@ -4276,8 +4272,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.stale-copies-freed
     fn a_breakpoint_in_an_inlined_callee_frees_the_copy(lowering) {
         let (mut interpreter, class) = load(INLINING, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 10000);
@@ -4401,8 +4397,8 @@ ns_runtime::for_each_lowering! {
     /// pass runs.
     fn a_breakpoint_in_an_inlined_block_stops_in_every_copy(lowering) {
         let (mut interpreter, class) = load(BLOCKING, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 9900);
@@ -9774,7 +9770,7 @@ ns_runtime::for_each_lowering! {
     #[cfg(debug_assertions)]
     fn a_step_through_suspended_frames_stops_in_the_next_activation(lowering) {
         let (mut interpreter, instance) = instance_of(SUSPENDING, lowering);
-        interpreter.set_stress_suspend_frames(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let offset = line_start(SUSPENDING, "self mark]].");
         let remote = interpreter.attach_debugger();
         set_breakpoints(&remote, "Suspending", vec![offset]);
@@ -9792,7 +9788,7 @@ ns_runtime::for_each_lowering! {
         );
         assert_eq!(answered(&mut interpreter, result), 2000);
         assert!(
-            interpreter.stress_suspensions() > 0,
+            interpreter.stress_count(StressMode::SuspendFrames) > 0,
             "the run's frames were suspended"
         );
         assert_eq!(
@@ -11229,8 +11225,8 @@ ns_runtime::for_each_lowering! {
     /// both at its first instruction, the one that answers a filled slot.
     fn a_method_breakpoint_on_an_inlined_lazy_getter_stops_at_every_read(lowering) {
         let (mut interpreter, class) = load(LAZY, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 2100);
@@ -11306,7 +11302,7 @@ ns_runtime::for_each_lowering! {
     /// reports its exit.
     fn a_method_breakpoint_reports_the_exit_of_a_compiled_home_a_block_returns_from(lowering) {
         let (mut interpreter, class) = load(ESCAPING, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_compile_at_back_jump(1);
         interpreter.set_optimization_budget(i64::MAX);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -11478,7 +11474,7 @@ ns_runtime::for_each_lowering! {
     /// once keeps its machine code, and the method still stops.
     fn resending_unchanged_method_breakpoints_frees_no_machine_code(lowering) {
         let (mut interpreter, instance, _) = compiled(BUMPED, lowering);
-        interpreter.set_stress_compile_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 2000);
         let bump = || vec![method_breakpoint("Bumped", &[], false, "bump")];
         let remote = interpreter.attach_debugger();
@@ -12541,7 +12537,7 @@ ns_runtime::for_each_lowering! {
         let ((name, program_counter), result) = raised(
             RAISING,
             lowering,
-            |interpreter, _| interpreter.set_stress_compile_early(true),
+            |interpreter, _| interpreter.set_stress(StressMode::CompileEarly, true),
             |remote| {
                 expect_stop(remote);
                 let frames = stack_trace(remote);
@@ -12556,7 +12552,7 @@ ns_runtime::for_each_lowering! {
             CATCHING,
             lowering,
             |interpreter, remote| {
-                interpreter.set_stress_compile_early(true);
+                interpreter.set_stress(StressMode::CompileEarly, true);
                 set_exception_breakpoints(remote, true, true, true, Vec::new());
             },
             |remote| {
@@ -12654,8 +12650,8 @@ fn self_handled_stop(
         lowering,
         move |interpreter, remote| {
             if stressed {
-                interpreter.set_stress_compile_early(true);
-                interpreter.set_stress_optimize_early(true);
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_stress(StressMode::OptimizeEarly, true);
             }
             set_exception_breakpoints(remote, true, true, true, Vec::new());
         },
@@ -17319,9 +17315,9 @@ mod conditions {
             let mut breakpoint = method_breakpoint("Leaving", &[], false, "fail:");
             breakpoint.condition = Some("index foo".to_owned());
             let mut interpreted = interpreted(LEAVING, lowering);
-            interpreted.0.set_stress_pause_debugger(true);
+            interpreted.0.set_stress(StressMode::PauseDebugger, true);
             let (id, stops, _) = leaving_in(&mut interpreted, breakpoint);
-            assert!(interpreted.0.stress_pauses() > 0, "the stress mode stopped");
+            assert!(interpreted.0.stress_count(StressMode::PauseDebugger) > 0, "the stress mode stopped");
             assert_eq!(stops.len(), 6, "{stops:?}");
             for reason in stops {
                 match reason {
@@ -17346,10 +17342,10 @@ mod conditions {
             let mut breakpoint = method_breakpoint("Leaving", &[], false, "fail:");
             breakpoint.condition = Some("index foo".to_owned());
             let mut interpreted = interpreted(LEAVING, lowering);
-            interpreted.0.set_stress_pause_debugger(true);
-            interpreted.0.set_stress_suspend_frames(true);
+            interpreted.0.set_stress(StressMode::PauseDebugger, true);
+            interpreted.0.set_stress(StressMode::SuspendFrames, true);
             let (id, stops, _) = leaving_in(&mut interpreted, breakpoint);
-            assert!(interpreted.0.stress_pauses() > 0, "the stress mode stopped");
+            assert!(interpreted.0.stress_count(StressMode::PauseDebugger) > 0, "the stress mode stopped");
             assert_eq!(stops.len(), 6, "{stops:?}");
             for reason in stops {
                 match reason {
@@ -20427,7 +20423,7 @@ mod memory_view {
         #[cfg(debug_assertions)]
         fn a_suspended_frame_refers_from_the_stack(lowering) {
             let mut interpreted = interpreted(MEMORY, lowering);
-            interpreted.0.set_stress_suspend_frames(true);
+            interpreted.0.set_stress(StressMode::SuspendFrames, true);
             let (kept, receiver) = looking_in(interpreted, |remote| {
                 let run = variables(remote, Command::Variables { frame: 1 });
                 let kept = summary(&referrers(remote, value_of(&run, "kept").id, 0, 100));
@@ -20904,8 +20900,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.raw-area
     fn a_float64_below_a_stop_reads_as_its_value(lowering) {
         let (mut interpreter, class) = load(FLOATING, lowering);
-        interpreter.set_stress_compile_early(true);
-        interpreter.set_stress_optimize_early(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let remote = interpreter.attach_debugger();
         set_breakpoints(&remote, "Floating", vec![line_start(FLOATING, "answer:: answer + 0]")]);

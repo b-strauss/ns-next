@@ -4,6 +4,8 @@
 //! (`docs/design/core-library.md`, "Exceptions").
 
 use indoc::indoc;
+#[cfg(debug_assertions)]
+use ns_runtime::StressMode;
 use ns_runtime::{HostError, HostResult, HostSignal, Interpreter, Lowering, Root, Symbol};
 
 fn expect_ok(result: HostResult, what: &str) -> Root {
@@ -495,10 +497,10 @@ fn a_signaller(lowering: Lowering) -> (Interpreter, Root) {
     // The stress modes exist only in a debug build.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_collect_heap(false);
-        interpreter.set_stress_collect_nursery(false);
-        interpreter.set_stress_suspend_frames(false);
-        interpreter.set_stress_pause_debugger(false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
+        interpreter.set_stress(StressMode::PauseDebugger, false);
     }
     let class = interpreter.load_module(&resolved);
     let signaller = expect_ok(interpreter.instantiate(&class, &[]), "Signaller new");
@@ -594,7 +596,7 @@ ns_runtime::for_each_lowering! {
         // The stress modes exist only in a debug build; a release build
         // runs the same sends unsuspended.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_suspend_frames(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let caught = expect_ok(
             send_integers(&mut interpreter, &signaller, "catchFrom:", &[10]),
             "catchFrom:",
