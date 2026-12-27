@@ -105,7 +105,7 @@ impl Interpreter {
     ///
     /// A compaction of the code zone a compile that found it full asked
     /// for (`jit::after_compile_trigger`) is served next, before a pending
-    /// collection: here, between two stretches, no machine code runs
+    /// collection: here no machine code runs and no compiled frame stands
     /// (`jit::zone`). The one exception: before a checked
     /// evaluation takes its marks, the debugger serves every pending
     /// collection and scavenge at once, ahead of a pending compaction,
@@ -443,9 +443,9 @@ impl Interpreter {
         // (`jit::invalidate_optimized_for_stress`).
         self.world.invalidate_optimized_for_stress();
         // A body's budget ran out: its optimized code is compiled and
-        // installed first, here, between two stretches, where no return
-        // address into the zone exists (`jit::optimize_requested`), so
-        // that the stress modes below run with it installed.
+        // installed first, here, where every frame is the interpreter's
+        // and none stands in the zone's code (`jit::optimize_requested`),
+        // so that the stress modes below run with it installed.
         if self.world.optimization_requested() {
             self.enter(crate::jit::optimize_requested);
         }
@@ -550,10 +550,10 @@ impl Interpreter {
         }
         // A compile found the code zone full: compacted before a
         // collection is served, as Cog compacts its method zone at its next
-        // event check (`cointerp.c:17223-17226`). Here, between two
-        // stretches, machine code is not running and no return address
-        // into the zone exists, so a body moves without a walk of the
-        // compiled frames (`jit::zone`).
+        // event check (`cointerp.c:17223-17226`). Here no compiled frame
+        // stands, so a body moves and no frame's address with it; where
+        // some do, `serve_under_standing_frames` has served the request
+        // and rewritten theirs.
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }

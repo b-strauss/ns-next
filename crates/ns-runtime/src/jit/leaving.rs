@@ -123,6 +123,8 @@ pub(crate) enum AtSafepoint {
     /// The body's machine code, in which no frame stands, is freed and the
     /// code zone compacted, so that every body past it moves.
     Compact(Weak<CompiledCode>),
+    /// Each of these, in their order, at the one safepoint.
+    All(Vec<AtSafepoint>),
 }
 
 /// A body as a test saw it at a safepoint that frames stood through.
@@ -151,7 +153,18 @@ pub(crate) fn act_for_a_test(mutator: &mut Mutator<'_>) {
     let Some(action) = mutator.jit.at_standing_safepoints.pop_front() else {
         return;
     };
+    act(mutator, action);
+    note_seen(mutator);
+}
+
+#[cfg(all(test, debug_assertions))]
+fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
     match action {
+        AtSafepoint::All(actions) => {
+            for action in actions {
+                act(mutator, action);
+            }
+        }
         AtSafepoint::Invalidate(codes) => {
             let mut entries = Vec::new();
             for code in codes {
@@ -188,6 +201,11 @@ pub(crate) fn act_for_a_test(mutator: &mut Mutator<'_>) {
             mutator.compact_code_zone();
         }
     }
+}
+
+/// Notes the bodies installed now (`SEEN`).
+#[cfg(all(test, debug_assertions))]
+fn note_seen(mutator: &Mutator<'_>) {
     let seen = mutator
         .jit
         .bodies

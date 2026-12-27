@@ -2273,7 +2273,8 @@ pointing that follows mints one again for each body whose code lives
 (`jit::point_budget_words_after_collection`), so that a compiled body
 keeps a code id, and its rows in the three tables, for as long as its
 code lives. The stack shrinks between entries, when no frame machine
-code pushed lies above its top. A page of a table given back reads zeros
+code pushed lies above its top; at a collection that finds such frames
+standing it keeps its pages. A page of a table given back reads zeros
 when it is committed again, and each table writes what it reads there
 first, as it does for a page committed fresh. On Windows the code zone
 is made of chunks of 1 MiB, each a pagefile-backed section of its own

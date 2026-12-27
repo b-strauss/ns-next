@@ -648,7 +648,13 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// innermost. Then it resets the stack pointer to the one the entry stub saved,
 /// restores the registers the entry stub saved, the float ones among them, and
 /// returns the kind to `enter`'s caller.
-pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
+///
+/// Answers beside the stub where in it an exit goes on once it has been asked
+/// whether the frames stand: there frames that stood and are to leave after all
+/// come in (`jit::standing::resumed`), past everything that writes the exit
+/// into the block. The block has kept it, brought up to date by whatever the
+/// safepoint moved, and the registers hold it no more.
+pub(crate) fn assemble_exit_stub(abi: Abi) -> (Assembled, u32) {
     let mut macro_assembler = MacroAssembler::new(abi);
     let roles = macro_assembler.roles();
     let exit_kind = macro_assembler.block_word(BlockWord::ExitKind);
@@ -755,7 +761,9 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
         assembler.pop(*register);
     }
     macro_assembler.return_to_rust();
-    finish_stub(macro_assembler)
+    let stub = finish_stub(macro_assembler);
+    let past_standing = stub.label_offsets[leaves.index()].expect("internal: a bound label");
+    (stub, past_standing)
 }
 
 /// The resume stub, through which frames that stood through a collection go
@@ -764,8 +772,8 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
 /// stub and the code after the entry's call find them where they look; then
 /// it loads every register from the word the exit stub saved it in, which the
 /// collector has kept current, and jumps to the address in `MachineEntry`,
-/// where the code goes on, or to the exit stub, which runs as though the exit
-/// were made only now. No call of its own: the frames keep the return
+/// where the code goes on, or into the exit stub, past where it asked whether
+/// the frames stand. No call of its own: the frames keep the return
 /// addresses they hold, the entry's among them, the one of the stub it was
 /// entered through.
 pub(crate) fn assemble_resume_stub(abi: Abi) -> Assembled {
@@ -990,7 +998,7 @@ pub(super) mod testing {
             machine.entry = machine.install(&assemble_entry_stub(Abi::host()));
             machine.call = machine.install(&assemble_call_stub(Abi::host()));
             machine.closure_call = machine.install(&assemble_closure_call_stub(Abi::host()));
-            machine.exit = machine.install(&assemble_exit_stub(Abi::host()));
+            machine.exit = machine.install(&assemble_exit_stub(Abi::host()).0);
             machine
         }
 
@@ -1479,7 +1487,7 @@ mod host_float_tests {
                     assert_eq!(depth % 16, 0, "{abi:?} {name}: the room aligned");
                 }
             }
-            let exit = accesses(abi, &assemble_exit_stub(abi));
+            let exit = accesses(abi, &assemble_exit_stub(abi).0);
             assert!(
                 exit.stores.is_empty(),
                 "{abi:?}: the exit stub saves nothing for the host"
@@ -1505,7 +1513,7 @@ mod host_float_tests {
             let entry = accesses(abi, &assemble_entry_stub(abi));
             assert_eq!(resume.stores, entry.stores, "{abi:?}");
             assert!(resume.loads.is_empty(), "{abi:?}");
-            let exit = accesses(abi, &assemble_exit_stub(abi));
+            let exit = accesses(abi, &assemble_exit_stub(abi).0);
             let first = i64::try_from(SavedRegisters::word_of(0) * 8).expect("small");
             let sorted = |accesses: &[(u8, i64)]| {
                 let mut sorted: Vec<(u8, i64)> = accesses
@@ -1539,7 +1547,7 @@ mod host_float_tests {
     fn the_exit_stub_saves_every_register_a_value_may_be_in() {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let roles = Roles::of_abi(abi);
-            let exit = accesses(abi, &assemble_exit_stub(abi));
+            let exit = accesses(abi, &assemble_exit_stub(abi).0);
             let displacement = |word: usize| i64::try_from(word * 8).expect("small");
             let first = displacement(SavedRegisters::word_of(0));
             let general: Vec<(u8, i64)> = exit

@@ -1478,6 +1478,8 @@ struct Zone {
     /// compiled body (`stubs::assemble_closure_call_stub`).
     closure_call_stub: CodeOffset,
     exit_stub: CodeOffset,
+    /// Where in the exit stub frames that stood go on that are to leave.
+    exit_past_standing: CodeOffset,
     /// The stub through which frames that stood through a collection go on
     /// (`stubs::assemble_resume_stub`).
     resume_stub: CodeOffset,
@@ -4531,6 +4533,7 @@ fn zone_with_paddings(
         call_stub: CodeOffset(0),
         closure_call_stub: CodeOffset(0),
         exit_stub: CodeOffset(0),
+        exit_past_standing: CodeOffset(0),
         resume_stub: CodeOffset(0),
         return_stub: CodeOffset(0),
         miss_stub: CodeOffset(0),
@@ -4568,7 +4571,9 @@ fn zone_with_paddings(
         &stubs::assemble_closure_call_stub(Abi::host()).bytes,
     )
     .ok()?;
-    zone.exit_stub = install(&mut zone, &stubs::assemble_exit_stub(Abi::host()).bytes).ok()?;
+    let (exit_stub, past_standing) = stubs::assemble_exit_stub(Abi::host());
+    zone.exit_stub = install(&mut zone, &exit_stub.bytes).ok()?;
+    zone.exit_past_standing = CodeOffset(zone.exit_stub.0 + past_standing);
     zone.resume_stub = install(&mut zone, &stubs::assemble_resume_stub(Abi::host()).bytes).ok()?;
     zone.return_stub = install(&mut zone, &stubs::assemble_return_stub(Abi::host()).bytes).ok()?;
     zone.miss_stub = install(&mut zone, &stubs::assemble_miss_stub(Abi::host()).bytes).ok()?;
@@ -8077,9 +8082,10 @@ fn stands_in_a_copy(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
 /// the last safepoint (`JitState::optimization_requests`) and installs it
 /// beside the body's baseline code (`docs/design/execution.md`, "The
 /// optimizing JIT"). Run at the run loop's safepoint
-/// (`Interpreter::safepoint`), between two stretches, where no return
-/// address into the zone exists; the compile reads only its snapshot, and
-/// the install only appends, so neither collects nor moves code.
+/// (`Interpreter::safepoint`), once no compiled frame stands: a request
+/// waiting has the stretch take the full exit (`standing::stands`). The
+/// compile reads only its snapshot, and the install only appends, so
+/// neither collects nor moves code.
 ///
 /// Then the budget of every body whose run-out requested another frame
 /// (`JitState::parked_for_recompilees`) is armed afresh, unless something
@@ -11398,8 +11404,8 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
 /// -- baseline and optimized code alike -- is unlinked at once
 /// (`JitState::unlink`) and reclaimed once no frame stands in it
 /// (`Mutator::reclaim_unlinked`), so that a revived body is compiled anew:
-/// abandonment runs only between entries (`resumption_after_exit`), where no
-/// return address into the zone exists, and a frame an exit left stopped in the
+/// abandonment runs only once an exit has written every frame as the
+/// interpreter's (`resumption_after_exit`), and a frame it left stopped in the
 /// code resumes interpreted (`resumed`), as every frame stopped in freed code
 /// does.
 #[cfg(ns_jit)]
@@ -11799,9 +11805,9 @@ fn carry_armings(armed: Vec<(Rc<CompiledCode>, i64)>, carried: &mut IdentityMap<
 /// install restamped or forwarded every instance; a full collection
 /// drops the rows once it reclaims the ids (`forget_freed_copies`).
 /// Freed at once, with their cells, dispatching rows and machine entry
-/// rows written afresh: an install runs after an exit, where no return
-/// address into the zone exists and every frame goes on in its baseline
-/// code (`docs/design/execution.md`, "Speculation", "Invalidation"). No
+/// rows written afresh: an install runs after an exit, where no compiled
+/// frame stands and every frame goes on in its baseline code
+/// (`docs/design/execution.md`, "Speculation", "Invalidation"). No
 /// version is raised (`invalidate_copy`).
 #[cfg(ns_jit)]
 pub(crate) fn invalidate_applications(mutator: &mut Mutator<'_>, rebuilt: &[DispatchId]) {
@@ -12486,9 +12492,10 @@ fn refuse_for_its_twin(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// cell at all when the body was abandoned or exiting at once, since a
 /// cell that refused its calls then refuses them no more. Only between
 /// entries -- at the run loop's safepoint, between runs, or in the
-/// interpreter's own instruction -- where no return address into the
-/// zone exists, as every free. The caller, which may patch many bodies at
-/// once, reclaims what was unlinked after the last of them
+/// interpreter's own instruction -- where no compiled frame stands: the
+/// debugger's requests have the stretch take the full exit
+/// (`standing::stands`). The caller, which may patch many bodies at once,
+/// reclaims what was unlinked after the last of them
 /// (`Mutator::reclaim_unlinked`), so that the frames are walked once.
 #[cfg(ns_jit)]
 pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
@@ -16349,7 +16356,7 @@ mod cross_assembly_tests {
             ("entry", stubs::assemble_entry_stub(abi)),
             ("call", stubs::assemble_call_stub(abi)),
             ("closure call", stubs::assemble_closure_call_stub(abi)),
-            ("exit", stubs::assemble_exit_stub(abi)),
+            ("exit", stubs::assemble_exit_stub(abi).0),
             ("resume", stubs::assemble_resume_stub(abi)),
             ("return", stubs::assemble_return_stub(abi)),
             ("cut", stubs::assemble_cut_stub(abi)),

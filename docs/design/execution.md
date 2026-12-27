@@ -14473,12 +14473,12 @@ their cells, dispatching rows and machine entry rows written afresh: an
 install and a forward are mirror leaves machine code exits for
 (`MachineCall::Exit`), and a breakpoint is set or removed at a safepoint,
 between runs, or as an interpreted module build or install resolves it again, so
-no return address into the zone exists and every frame goes on in its baseline
-code. A collection that reclaims an application id, the retirement of a copy and
-the invalidate stress mode's round may find frames standing: they only unlink a
-copy one of them stands in, which is reclaimed once none does ("The code zone"),
-and the frame leaves it when its callee returns ("Code is left at the return").
-No frame is converted while anything is freed, even one that stands for several
+no compiled frame stands and every frame goes on in its baseline code. A
+collection that reclaims an application id, the retirement of a copy and the
+invalidate stress mode's round may find frames standing: they only unlink a copy
+one of them stands in, which is reclaimed once none does ("The code zone"), and
+the frame leaves it when its callee returns ("Code is left at the return"). No
+frame is converted while anything is freed, even one that stands for several
 inlined activations: the exit writes them as activations ("Inlining", "The exit
 that writes the scopes"). Beside the key, a copy's recorded dependencies free it
 too ("Inlining", "Dependencies"). An invalidation is no failure of a
@@ -16723,11 +16723,24 @@ send (`BlockWord::RefusedReturnAddress`) and the one the exit was made at
 (`BlockWord::ExitCodeAddress`), the body and the address of each map, and the
 indices of the bodies the stretch names. The body the code goes on in and the
 place there are an index and a distance from its start, so that neither names
-an old address. The stubs never move, and no saved register holds an address of
-code: on AArch64 the link register is loaded afresh from the refused call's
-word. The lookup tables the walk filled are emptied. A debug build checks each
-of these against the bodies after every compaction
-(`standing::verify_addresses`, from `Mutator::verify_code_zone_holders`).
+an old address. The stubs never move. The lookup tables the walk filled are
+emptied. A debug build checks each of these against the bodies after every
+compaction (`standing::verify_addresses`, from
+`Mutator::verify_code_zone_holders`).
+
+**One word names the exit.** The exit hands its address to the stub in a
+register, which the stub saves with the others and stores into the block. The
+frames stand on the block's word alone: `standing::stands` clears the saved one,
+which the code that goes on never reads, and frames that are to leave after all
+enter the exit stub past the point where it writes the exit into the block
+(`Zone::exit_past_standing`), so that nothing derives the address from a
+register again. The way of an exit that does not stand is the same as without
+it. Of the other registers, none the code reads again holds an address of code:
+what is allocated holds a value of the program, a role's register ends with its
+template, and a prologue that runs again reads only what its call handed it. A
+register nothing reads may hold a stale one, left by a stub or the host's own
+code. On AArch64 the link register is loaded afresh from the refused call's
+word, and `x16` and `x17` hold nothing past the encoder's own sequence.
 
 **A shadow only a block reads.** A `Float64`'s shadow may lie in the frame word
 of a register that nothing but a block naming it by reference still reads. The
@@ -16762,13 +16775,13 @@ callee: it takes the full exit from where it stands instead of going on
 **The return stub** (`stubs::assemble_return_stub`) is entered by a `ret`, never
 by a call, and so begins with nothing `enter_called` lays down
 (`r[vm.machine.return-address-slot]`). The callee's frame is gone, the frame
-register stands at the leaving frame's register 0, and the value lies in the
-result register. The stub hands the value on in the register an exit's program
-counter travels in and jumps to the exit stub with a kind of its own
-(`ExitKind::LeftAtReturn`), whose walk begins at the last record's frame, since
-no code address says where it stands. Every frame of the stretch from there down
-is written as the interpreter's, and the run loop hands the send the value, as
-it does where a frame an interpreter ran returns
+register stands where that frame's register 0 was, at no frame any more, and the
+value lies in the result register. The stub hands the value on in the register
+an exit's program counter travels in and jumps to the exit stub with a kind of
+its own (`ExitKind::LeftAtReturn`), whose walk begins at the last record's
+frame, since no code address says where it stands. Every frame of the stretch
+from there down is written as the interpreter's, and the run loop hands the send
+the value, as it does where a frame an interpreter ran returns
 (`Resumption::ReturnedToSend`). The value lies in a Rust local from the stub to
 its register, and nothing in between allocates or polls.
 

@@ -15,7 +15,9 @@
 //! refuses takes the full exit, after which each frame is the interpreter's.
 //! What is asked for only while the safepoint runs, and needs those frames,
 //! takes the full exit from there: the registers are loaded again and the
-//! exit stub runs as though the exit were made only then.
+//! exit stub goes on past where it asked. What the exit is stays in the entry
+//! block all the while, and in no register, so that one word is all a
+//! compaction has to rewrite of where it was made.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -81,8 +83,6 @@ pub(crate) struct Standing {
     /// What the frames name by number, which a full collection keeps:
     /// gathered with their words (`describe`).
     names: NamedByFrames,
-    /// Set for frames that are on their way into the full exit.
-    leaving: bool,
 }
 
 /// What the frames of a stretch name beside objects.
@@ -131,14 +131,10 @@ pub(crate) fn stands(
     kind: u64,
     code_address: u64,
 ) -> bool {
-    // Frames that stood and are to leave after all (`resumed`).
-    if let Some(standing) = mutator.jit.standing.take() {
-        debug_assert!(
-            standing.leaving,
-            "internal: a stretch asks once whether it stands"
-        );
-        return false;
-    }
+    debug_assert!(
+        mutator.jit.standing.is_none(),
+        "internal: a stretch asks once whether it stands"
+    );
     let asked_by = if kind == ExitKind::Safepoint as u64 {
         AskedBy::Poll
     } else if kind == ExitKind::EdenFull as u64 {
@@ -181,8 +177,15 @@ pub(crate) fn stands(
         resume,
         entered: None,
         names: NamedByFrames::default(),
-        leaving: false,
     });
+    // The register the exit handed its address in, which the code going on
+    // reads nothing from: the block's own word is the one to keep.
+    let handed = Roles::of_abi(Abi::host()).exit_code_address();
+    let word = SavedRegisters::word_of(handed.0);
+    mutator
+        .jit
+        .block
+        .set(word, crate::heap::Immediate::NIL.bits());
     true
 }
 
@@ -1296,8 +1299,8 @@ pub(super) fn code_moved(mutator: &mut Mutator<'_>, moved: &[Option<(BodyIndex, 
 
 /// A debug build's check that every address of code the frames that stand hold
 /// names what it named when they were read: each return address, a leaving
-/// frame's as its record has it, a call of the frame's body, and the exit's a
-/// place of the body the exit lies in.
+/// frame's as its record has it, a call of the frame's body, and the exit's,
+/// which one word alone holds, a place of the body the exit lies in.
 #[cfg(debug_assertions)]
 pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
     let Some(standing) = &mutator.jit.standing else {
@@ -1340,6 +1343,12 @@ pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
         Some(standing.body),
         "internal: the exit the frames stand at lies in its body"
     );
+    let handed = Roles::of_abi(Abi::host()).exit_code_address();
+    assert_eq!(
+        mutator.jit.block.get(SavedRegisters::word_of(handed.0)),
+        crate::heap::Immediate::NIL.bits(),
+        "internal: only the block's own word names the exit the frames stand at"
+    );
 }
 
 /// Lets the frames that stood go on in their code, the safepoint served --
@@ -1351,7 +1360,7 @@ pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
 #[cold]
 #[inline(never)]
 pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
-    let Some(mut standing) = mutator.jit.standing.take() else {
+    let Some(standing) = mutator.jit.standing.take() else {
         unreachable!("internal: frames go on that stood");
     };
     let Some(entered) = standing.entered else {
@@ -1366,7 +1375,12 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     super::refresh_lasting_words(mutator, &block);
     super::reset_counting_words(mutator, &block);
     let abi = Abi::host();
-    if standing.asked_by == AskedBy::Push && abi.calls_push() {
+    // No frame goes on in a copy that was given up; those further down wait
+    // for their callees (`leave`).
+    let leaves = needs_the_interpreters_frames(mutator)
+        || mutator.jit.bodies[standing.body as usize].given_up
+        || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing);
+    if !leaves && standing.asked_by == AskedBy::Push && abi.calls_push() {
         // The refused call's return address lies in the word the stack
         // pointer names, which is no frame's yet and was dropped.
         let stack_pointer = SavedRegisters::word_of(Roles::of_abi(abi).stack_pointer.0);
@@ -1382,18 +1396,13 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     if let EnteredBy::APush(activation) = entered {
         mutator.heap.renote_entered_object(activation);
     }
-    // No frame goes on in a copy that was given up; those further down wait
-    // for their callees (`leave`).
-    let leaves = needs_the_interpreters_frames(mutator)
-        || mutator.jit.bodies[standing.body as usize].given_up
-        || !super::has_room_to_enter(mutator, |counts| &mut counts.after_standing);
     let Some(zone) = mutator.jit.zone.as_ref() else {
         unreachable!("internal: machine code stands in a zone");
     };
     let code = Rc::clone(zone.writer.zone());
     let resume_stub = zone.resume_stub;
     let goes_on = if leaves {
-        zone.exit_stub
+        zone.exit_past_standing
     } else {
         CodeOffset(mutator.jit.bodies[standing.body as usize].start + standing.resume)
     };
@@ -1401,10 +1410,6 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
         BlockWord::MachineEntry.index(),
         code.executable_address(goes_on) as u64,
     );
-    if leaves {
-        standing.leaving = true;
-        mutator.jit.standing = Some(standing);
-    }
     super::forget_last_exit(mutator);
     let kind = super::enter_block(mutator, &code, resume_stub, &block);
     match entered {

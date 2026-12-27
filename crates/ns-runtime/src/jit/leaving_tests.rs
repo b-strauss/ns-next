@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use indoc::indoc;
 
 use super::leaving::{AtSafepoint, SEEN, SeenBody};
+use super::standing::AskedBy;
 use super::standing_tests::{A_CALLER, A_LOOP, Subject, a_stress_mode_is_on};
 use super::{BodyState, Tier};
 use crate::bytecode::CompiledCode;
@@ -312,6 +313,51 @@ crate::for_each_lowering! {
                     assert!(below(&pair[1]) < below(&pair[0]), "each moved the last body");
                 }
             }
+        }
+    }
+}
+
+crate::for_each_lowering! {
+    /// One safepoint gives up the copy the innermost frame stopped in and then
+    /// moves its code: the frame takes the full exit from where the code lies
+    /// now, whether it polled, found eden full or had its call refused, and
+    /// every frame below goes on with what it held.
+    // spec: vm.machine.compaction-remaps-every-holder
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.leaving-frames
+    fn an_innermost_frame_leaves_code_the_same_safepoint_moved(lowering) {
+        let [polls, fills_eden] = ["300", "30"].map(|size| A_LOOP.replace("SIZE", size));
+        for (source, count, expected, selectors, asked_by) in [
+            (&*polls, 1_000, 7, &["run:"][..], AskedBy::Poll),
+            (&fills_eden, 5_000, 7, &["run:"], AskedBy::FullEden),
+            (A_CALLER, 1, 93, &["caller:", "disturb:", "weigh:"], AskedBy::Push),
+        ] {
+            let source = with_idle_methods(source, 6);
+            let mut subject = Subject::new(&source, lowering, true);
+            let compacting = compactions(&mut subject, 6);
+            subject.warm("run:", 100, expected);
+            subject.interpreter.set_scavenge_threshold(2 * 1024);
+            let codes: Vec<_> = selectors
+                .iter()
+                .map(|selector| weak_body(&mut subject, selector))
+                .collect();
+            act(
+                &mut subject,
+                compacting.into_iter().map(|compaction| {
+                    AtSafepoint::All(vec![AtSafepoint::Invalidate(codes.clone()), compaction])
+                }),
+            );
+            let ran = subject.send("run:", count);
+            assert_eq!(ran.answer, expected, "{asked_by:?}");
+            assert!(no_frame_leaves(&mut subject));
+            if a_stress_mode_is_on() || lowering == Lowering::Reference {
+                continue;
+            }
+            let (before, after) = (ran.before, ran.after);
+            assert_eq!(ran.stood[0][0].asked_by, asked_by);
+            assert!(after.copies_freed_under_frames > before.copies_freed_under_frames);
+            assert!(after.compactions_under_frames > before.compactions_under_frames);
+            assert!(after.exits > before.exits, "{asked_by:?}: {after:?}");
         }
     }
 }
