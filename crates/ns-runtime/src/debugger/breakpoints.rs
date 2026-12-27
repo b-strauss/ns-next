@@ -1679,6 +1679,23 @@ pub(crate) fn clear(mutator: &mut Mutator<'_>) {
     settle(mutator);
 }
 
+/// Every body a slot of which the table patched or restored since it was last
+/// asked, once each, by the code ids, which a run numbers alike every time. In
+/// the order of the bodies' addresses, which the host's allocator decides, a
+/// copy that inlined one of two bodies changed together, and whose own body is
+/// the other, would be freed for the one in one run and with the other in the
+/// next: the trace's events and `JitStatistics::invalidated_copies` tell the
+/// two apart.
+fn take_changed(mutator: &mut Mutator<'_>) -> Vec<Rc<CompiledCode>> {
+    let mut changed = std::mem::take(&mut mutator.breakpoints.changed);
+    let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
+    changed.retain(|code| seen.insert(address(code)));
+    // Those without an id come first: no copy names one, so their order frees
+    // the same.
+    changed.sort_by_cached_key(|code| mutator.heap.minted_code_id(code).map(CodeId::index));
+    changed
+}
+
 /// Settles what the table changed since it last did: the machine code of
 /// every body a slot of which it patched or restored is freed, with every
 /// optimized copy that inlined the body (`jit::free_for_patch`), so that
@@ -1689,11 +1706,8 @@ pub(crate) fn clear(mutator: &mut Mutator<'_>) {
 /// (`docs/design/debugger.md`, "A breakpoint in a method with a fast
 /// path"). Setting a breakpoint is rare, so neither costs a send a check.
 pub(crate) fn settle(mutator: &mut Mutator<'_>) {
-    let mut changed = std::mem::take(&mut mutator.breakpoints.changed);
-    changed.sort_by_key(address);
-    changed.dedup_by(|left, right| Rc::ptr_eq(left, right));
-    for code in &changed {
-        crate::jit::free_for_patch(mutator, code);
+    for code in take_changed(mutator) {
+        crate::jit::free_for_patch(mutator, &code);
     }
     mutator.reclaim_unlinked();
     if std::mem::take(&mut mutator.breakpoints.fast_paths_switched) {
@@ -2097,6 +2111,33 @@ mod tests {
             crate::compiler::Lowering::Optimized,
             None,
         ))
+    }
+
+    /// The bodies a step's end restores are freed in the order of their ids,
+    /// whatever order the allocator placed them in.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn the_bodies_changed_are_freed_by_their_ids() {
+        let mut interpreter = crate::Interpreter::bootstrap();
+        let mut bodies: Vec<Rc<CompiledCode>> =
+            (0..8).map(|_| method_of_several_statements()).collect();
+        // Numbered against the order of their addresses.
+        bodies.sort_by_key(|code| std::cmp::Reverse(address(code)));
+        interpreter.enter(|mutator| {
+            for body in &bodies {
+                mutator.heap.code_id(body);
+            }
+            for body in &bodies {
+                let slots = [0, 1].map(|index| (index, PatchKind::OneShot(one_shot())));
+                mutator.breakpoints.add_all(body, &slots, None);
+            }
+            mutator.breakpoints.remove_one_shots();
+            let changed = super::take_changed(mutator);
+            assert_eq!(changed.len(), bodies.len(), "each once");
+            for (changed, body) in changed.iter().zip(&bodies) {
+                assert!(Rc::ptr_eq(changed, body));
+            }
+        });
     }
 
     fn one_shot() -> OneShot {
