@@ -6,18 +6,17 @@
 //! not to go on in it. Nothing is written into the frame there: the word its
 //! callee returns by is swapped for the address of the return stub
 //! (`stubs::assemble_return_stub`), and what stood in it is recorded
-//! (`LeavingFrame`). When the callee returns, the stub makes an exit: every
-//! frame of the stretch from that one down is written as the interpreter's
-//! (`materialize::walk_exit`), whether its own code was given up or not, and
-//! the run loop hands its send the value.
+//! (`LeavingFrame`). When the callee returns, the stub makes an exit: that
+//! frame is written as the interpreter's (`materialize::walk_exit`), those
+//! below it stand on (`jit::held`), and the run loop hands its send the value.
 //!
 //! The records are in the order of their frames, the innermost last, so that
 //! whoever steps through the frames from the innermost down meets the records
 //! from the end (`LeavingFrames`) and searches none. They live exactly as long
 //! as their frames stand in machine code: the cut drops those of the frames it
-//! pops (`jit::cut`), and the end of the stretch, by whichever exit, the rest
-//! (`forget`). An unwind, an abandoned run and the host's end reach the frames
-//! only through an exit, and so after that.
+//! pops (`jit::cut`), an exit that writes a frame that frame's, and what it
+//! leaves standing takes the rest along (`HeldStretch::leaving`). An unwind, an
+//! abandoned run and the host's end have a frame written before they pop it.
 
 use ns_memory::CodeOffset;
 
@@ -85,13 +84,21 @@ impl super::JitState {
     /// `leaving_frames` past the `met` innermost, for a walk that goes on a
     /// step at a time.
     pub(super) fn leaving_frames_but(&self, met: usize) -> LeavingFrames<'_> {
+        self.leaving_frames_of(&self.leaving[..self.leaving.len() - met])
+    }
+
+    /// `leaving_frames` of the stretch whose records are `records`.
+    pub(super) fn leaving_frames_of<'records>(
+        &self,
+        records: &'records [LeavingFrame],
+    ) -> LeavingFrames<'records> {
         let return_stub = self.zone.as_ref().map_or(0, |zone| {
             zone.writer.zone().executable_address(zone.return_stub) as u64
         });
         LeavingFrames {
             return_stub,
             zone: self.zone_address(),
-            left: self.leaving[..self.leaving.len() - met].iter(),
+            left: records.iter(),
         }
     }
 
@@ -158,7 +165,7 @@ pub(crate) fn act_for_a_test(mutator: &mut Mutator<'_>) {
 }
 
 #[cfg(all(test, debug_assertions))]
-fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
+pub(super) fn act(mutator: &mut Mutator<'_>, action: AtSafepoint) {
     match action {
         AtSafepoint::All(actions) => {
             for action in actions {

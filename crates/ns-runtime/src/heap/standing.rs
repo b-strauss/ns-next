@@ -9,7 +9,10 @@
 #[cfg(debug_assertions)]
 use super::kind_tag;
 use super::walk::{PhysicalFrame, StackPosition};
-use super::{ActivationStack, CalleeArguments, FrameFlags, Heap, Word, frame_header, frames};
+use super::{
+    ActivationReference, ActivationStack, CalleeArguments, FrameFlags, Heap, Word, frame_header,
+    frames,
+};
 use crate::bytecode::leftovers::{Asked, KeptSets};
 use crate::bytecode::{CodeKind, CompiledCode};
 use std::ops::Range;
@@ -19,6 +22,9 @@ use std::rc::Rc;
 /// the frame the run loop pushed, or the callee it called.
 #[derive(Clone, Copy)]
 pub(crate) struct StandingEntry {
+    /// The interpreter's last frame before the stretch: that frame, or the
+    /// one that called it.
+    pub(crate) below: ActivationReference,
     /// Where its register 0 lies.
     pub(crate) registers: StackPosition,
     pub(crate) argument_count: u16,
@@ -28,9 +34,21 @@ pub(crate) struct StandingEntry {
     pub(crate) called: Option<CodeKind>,
 }
 
+/// The frame of the interpreter's a stretch stands below, which its innermost
+/// frame waits for (`jit::held`), and whose arguments are that one's slots.
+#[derive(Clone, Copy)]
+pub(crate) struct FrameAbove {
+    /// Where its register 0 lies, and its header.
+    pub(crate) registers: StackPosition,
+    pub(crate) header: StackPosition,
+}
+
 /// The words of a stretch of compiled frames a collection traces.
 pub(crate) struct StandingFrames {
     entry: StandingEntry,
+    /// The interpreter's frame above; none above the stretch the safepoint
+    /// was asked for in.
+    above: Option<FrameAbove>,
     /// The tagged words, a bit a word from the entry's register 0. A set,
     /// since a callee's arguments are its sender's slots, and a word must
     /// be handed to a collector that moves objects once.
@@ -67,9 +85,10 @@ fn add_words(into: &mut Vec<u64>, number: usize, map: &[u64]) {
 }
 
 impl StandingFrames {
-    pub(crate) fn new(entry: StandingEntry) -> StandingFrames {
+    pub(crate) fn new(entry: StandingEntry, above: Option<FrameAbove>) -> StandingFrames {
         StandingFrames {
             entry,
+            above,
             tagged: Vec::new(),
             unneeded: Vec::new(),
             registers: Vec::new(),
@@ -149,6 +168,50 @@ impl StandingFrames {
         }
     }
 
+    /// Drops each word a frame has no use for and none needs, once all have
+    /// said what they need, since a callee's arguments are its sender's slots:
+    /// it is written over with the word the collector's pre-pass drops a
+    /// register by. The entry's arguments are the frame's below as well, and
+    /// those of the frame above that one's, whose needs the trace knows
+    /// (`arguments`, `take_arguments_above`).
+    fn drop_unneeded(&self, stack: &mut ActivationStack) {
+        let first = self.entry.registers.words();
+        let arguments = usize::from(self.entry.argument_count);
+        let above = self.above.map_or(0..0, |above| {
+            self.number_of(above.registers)..self.number_of(above.header)
+        });
+        for (index, unneeded) in self.unneeded.iter().enumerate() {
+            let mut left = unneeded & !self.tagged.get(index).copied().unwrap_or(0);
+            while left != 0 {
+                let number = index * WORDS_A_MAP_WORD + left.trailing_zeros() as usize;
+                left &= left - 1;
+                if number >= arguments && !above.contains(&number) {
+                    (stack.frames).set_committed_word(first + number, Word::DEAD_REGISTER_BITS);
+                }
+            }
+        }
+    }
+
+    /// Settles the arguments of the frame above, `arguments` as the walk of
+    /// the interpreter's frames read them: one it needs is traced with the
+    /// words of this stretch, and one that neither it nor the frame that waits
+    /// for it needs is dropped.
+    fn take_arguments_above(&mut self, stack: &mut ActivationStack, arguments: &CalleeArguments) {
+        let mut needed = vec![true; arguments.words.len()];
+        let first = arguments.words.start;
+        arguments.for_each_unneeded(arguments.words.clone(), |dead| {
+            needed[dead.start - first..dead.end - first].fill(false);
+        });
+        for (word, needed) in arguments.words.clone().zip(needed) {
+            let position = StackPosition::of_words(word);
+            if needed {
+                self.mark(position);
+            } else if !self.is_marked(position) {
+                (stack.frames).set_committed_word(word, Word::DEAD_REGISTER_BITS);
+            }
+        }
+    }
+
     /// The entry's arguments as the frame below settles them: those no
     /// frame of the stretch needs are dead where that frame needs them no
     /// more either.
@@ -164,9 +227,11 @@ impl StandingFrames {
     }
 }
 
-/// Where `Heap::trace_stack` begins its walk of the interpreter's frames
-/// below a stretch that stands.
+/// Where `Heap::trace_stack` goes on with its walk of the interpreter's
+/// frames below a stretch that stands.
 pub(super) struct BelowTheStretch {
+    /// The frame the run loop pushed and entered the stretch at, if it did.
+    pushed: Option<u32>,
     /// The frame below the stretch's entry; `None` at the bottom.
     pub(super) next: Option<u32>,
     /// The words from the entry's header up, which the stretch settled.
@@ -180,23 +245,124 @@ pub(super) struct BelowTheStretch {
     pub(super) callee_kind: u8,
 }
 
-/// Traces the frames that stand, and says where the walk goes on below
-/// them; `None` where none stand.
+/// Traces the frames that stand above the interpreter's, and says where the
+/// walk begins below them; `None` where none stand.
 pub(super) fn trace_standing<T: crate::trace::Tracer>(
     stack: &mut ActivationStack,
+    left: &mut usize,
     tracer: &mut T,
 ) -> Option<BelowTheStretch> {
     let mut standing = stack.standing.take()?;
+    debug_assert_eq!(
+        standing.entry.below.offset, stack.innermost,
+        "internal: the stretch stands on the interpreter's innermost frame"
+    );
     standing.trace(stack, tracer);
+    let end = stack.frames.top();
+    let below = below_the_stretch(stack, &standing, end);
+    stack.standing = Some(standing);
+    Some(past_the_next(stack, below, left, tracer))
+}
+
+/// `below`, or where the walk goes on past the stretches that stand under it:
+/// the frame a stretch was entered at by a push may itself be one that others
+/// stand below.
+fn past_the_next<T: crate::trace::Tracer>(
+    stack: &mut ActivationStack,
+    mut below: BelowTheStretch,
+    left: &mut usize,
+    tracer: &mut T,
+) -> BelowTheStretch {
+    while let Some(pushed) = below.pushed
+        && let Some(mut next) = trace_next_below(stack, (pushed, &below.arguments), left, tracer)
+    {
+        next.claimed.end = next.claimed.end.max(below.claimed.end);
+        below = next;
+    }
+    below
+}
+
+/// Traces the frames that stand below the interpreter's frame at `offset`,
+/// whose arguments are `arguments`, and says where the walk goes on below
+/// them; `None` where that frame's caller is the interpreter's. `left` counts
+/// the stretches the walk has not passed.
+pub(super) fn trace_standing_below<T: crate::trace::Tracer>(
+    stack: &mut ActivationStack,
+    (offset, arguments): (u32, &CalleeArguments),
+    left: &mut usize,
+    tracer: &mut T,
+) -> Option<BelowTheStretch> {
+    let below = trace_next_below(stack, (offset, arguments), left, tracer)?;
+    Some(past_the_next(stack, below, left, tracer))
+}
+
+/// `trace_standing_below` of one stretch.
+fn trace_next_below<T: crate::trace::Tracer>(
+    stack: &mut ActivationStack,
+    (offset, arguments): (u32, &CalleeArguments),
+    left: &mut usize,
+    tracer: &mut T,
+) -> Option<BelowTheStretch> {
+    let index = held_below(stack, offset, *left)?;
+    *left = index;
+    let mut held = std::mem::take(&mut stack.standing_below);
+    let standing = &mut held[index];
+    standing.take_arguments_above(stack, arguments);
+    standing.trace(stack, tracer);
+    let below = below_the_stretch(stack, standing, offset as usize);
+    stack.standing_below = held;
+    Some(below)
+}
+
+/// The index of the stretch that stands below the interpreter's frame at
+/// `offset`, the innermost of the first `left` if any does: every other of
+/// them lies further down.
+fn held_below(stack: &ActivationStack, offset: u32, left: usize) -> Option<usize> {
+    let index = left.checked_sub(1)?;
+    let above = stack.standing_below[index].above?;
+    (above.header.words() == offset as usize).then_some(index)
+}
+
+/// The interpreter's frame a walk goes on at below the one at `offset`, past
+/// the stretch that stands between them if one does (`left` as
+/// `trace_standing_below` has it), and whether what called that one takes the
+/// value of its callee.
+pub(super) fn next_past_the_standing(
+    stack: &ActivationStack,
+    mut offset: u32,
+    left: &mut usize,
+) -> (Option<u32>, bool) {
+    while let Some(index) = held_below(stack, offset, *left) {
+        *left = index;
+        let entry = stack.standing_below[index].entry;
+        if entry.called.is_some() {
+            return (Some(entry.below.offset), true);
+        }
+        // The frame it was entered at, which others may stand below.
+        offset = entry.below.offset;
+    }
+    (stack.caller(offset), stack.continuation(offset).is_none())
+}
+
+/// Where the walk goes on below `standing`, whose words, from its entry's
+/// header up to the stack offset `end`, are settled, and with them those of
+/// the window of a frame the run loop pushed: a small frame called on its
+/// slots may end below that one's, whose words past it nothing needs.
+fn below_the_stretch(
+    stack: &ActivationStack,
+    standing: &StandingFrames,
+    end: usize,
+) -> BelowTheStretch {
     let entry = standing.entry;
     let start = entry.registers.words();
     let header = start + usize::from(entry.argument_count);
     let arguments = standing.arguments();
-    stack.standing = Some(standing);
-    let claimed = header..stack.frames.top().max(header);
+    let claimed = header..end.max(header);
+    let offset = entry.below.offset;
     if entry.called.is_some() {
-        return Some(BelowTheStretch {
-            next: Some(stack.innermost),
+        return BelowTheStretch {
+            pushed: None,
+            next: Some(offset),
             claimed,
             arguments,
             raw_area: None,
@@ -209,15 +375,16 @@ pub(super) fn trace_standing<T: crate::trace::Tracer>(
                 Some(CodeKind::Initializer) => kind_tag::INITIALIZER_FULL,
                 Some(CodeKind::Method | CodeKind::SuperclassClause) | None => kind_tag::METHOD,
             },
-        });
+        };
     }
-    let offset = stack.innermost;
     debug_assert_eq!(
         offset as usize, header,
-        "internal: a stretch entered at a push stands on the innermost frame"
+        "internal: a stretch entered at a push stands on the frame pushed"
     );
     let pushed_at = stack.top_when_pushed(offset, entry.argument_count);
-    Some(BelowTheStretch {
+    let claimed = header..claimed.end.max(stack.window_end(offset));
+    BelowTheStretch {
+        pushed: Some(offset),
         next: stack.caller(offset),
         claimed,
         arguments,
@@ -226,37 +393,34 @@ pub(super) fn trace_standing<T: crate::trace::Tracer>(
         callee_delivers: stack.continuation(offset).is_none(),
         #[cfg(debug_assertions)]
         callee_kind: stack.flags(offset).kind_tag,
-    })
+    }
 }
 
 impl Heap<'_> {
     /// Has every trace of the stack find `frames` above the frames of the
-    /// interpreter, until `take_standing`. Each word one of them has no use
-    /// for and none needs is dropped here, once all have said what they
-    /// need, since a callee's arguments are its sender's slots: it is
-    /// written over with the word the collector's pre-pass drops a register
-    /// by. The entry's arguments are the frame's below as well, whose needs
-    /// the trace knows (`StandingFrames::arguments`).
+    /// interpreter, until `take_standing`, the words none of them needs
+    /// dropped (`StandingFrames::drop_unneeded`).
     pub(crate) fn stand(&mut self, frames: StandingFrames) {
         debug_assert!(
             self.stack.standing.is_none(),
-            "internal: one stretch stands at a time"
+            "internal: one stretch stands on the interpreter's innermost frame"
         );
-        let first = frames.entry.registers.words();
-        let arguments = usize::from(frames.entry.argument_count);
-        for (index, unneeded) in frames.unneeded.iter().enumerate() {
-            let mut left = unneeded & !frames.tagged.get(index).copied().unwrap_or(0);
-            while left != 0 {
-                let number = index * WORDS_A_MAP_WORD + left.trailing_zeros() as usize;
-                left &= left - 1;
-                if number >= arguments {
-                    self.stack
-                        .frames
-                        .set_committed_word(first + number, Word::DEAD_REGISTER_BITS);
-                }
-            }
-        }
+        frames.drop_unneeded(&mut self.stack);
         self.stack.standing = Some(frames);
+    }
+
+    /// `stand` for the stretches that stand between frames of the
+    /// interpreter, the outermost first, until `forget_standing_below`.
+    pub(crate) fn stand_below(&mut self, stretches: Vec<StandingFrames>) {
+        for frames in &stretches {
+            frames.drop_unneeded(&mut self.stack);
+        }
+        self.stack.standing_below = stretches;
+    }
+
+    /// Forgets what `stand_below` handed over: what they hold may change.
+    pub(crate) fn forget_standing_below(&mut self) {
+        self.stack.standing_below.clear();
     }
 
     /// Takes what `stand` handed over, its registers as the collections
@@ -273,6 +437,13 @@ impl Heap<'_> {
             .frames
             .committed_word(frame.offset() as usize + frame_header::FLAGS);
         FrameFlags::of_word(Word::from_bits(word)).retains_registers
+    }
+
+    /// Whether the word `bits` names an object of the nursery.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn names_a_young_object(&self, bits: u64) -> bool {
+        let object = Word::from_bits(bits).object_offset();
+        object.is_some_and(super::space::is_young)
     }
 
     /// Whether anything lies in eden.

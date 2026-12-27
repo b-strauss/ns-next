@@ -82,6 +82,7 @@ pub(crate) fn execute<'gc>(
             Some(Ok(Step::Value(Value::nil())))
         }
         ActivationPrimitive::Terminate => {
+            crate::jit::held::settle(mutator);
             mutator.last_unhandled_stack = mutator.heap.describe_activations();
             // Within an evaluation the termination ends at the evaluation's
             // base, whose answer is this exception, held here, the one
@@ -127,6 +128,9 @@ pub(crate) fn execute<'gc>(
         ActivationPrimitive::ExceptionCaught => {
             let activation = arguments.first(&mutator.heap)?;
             let frame = mutator.heap.object_frame(activation.as_object()?)?;
+            if let Some(physical) = mutator.heap.physical_frame_of_frame(frame) {
+                crate::jit::held::make_readable(mutator, physical, false);
+            }
             let handler = handler_block(mutator, frame)?;
             crate::debugger::exceptions::caught(mutator, subject, activation, handler);
             Some(Ok(Step::Value(handler)))
@@ -162,6 +166,12 @@ fn activation_leaf<'gc>(
 ) -> Option<Result<Step<'gc>, Signal<'gc>>> {
     let object = subject.as_object()?;
     let frame = mutator.heap.object_frame(object)?;
+    // A frame that stands in machine code is made the interpreter's before
+    // anything of it, or of the one it returns to, is read.
+    if let Some(physical) = mutator.heap.physical_frame_of_frame(frame) {
+        let sender = matches!(leaf, SubjectLeaf::Sender);
+        crate::jit::held::make_readable(mutator, physical, sender);
+    }
     // None for an activation that has returned.
     let scope = ScopeCursor::of_running_frame(&mutator.heap, frame);
     let running = scope.is_some();
@@ -301,6 +311,9 @@ fn next_active_handler<'gc>(
     start: ScopeCursor<'gc>,
 ) -> Option<FrameReference<'gc>> {
     let evaluating = mutator.breakpoints.evaluating();
+    if evaluating {
+        crate::jit::held::settle(mutator);
+    }
     if evaluating && !reaches_evaluation_base(&mutator.heap, start) {
         return None;
     }
@@ -308,6 +321,10 @@ fn next_active_handler<'gc>(
     loop {
         if evaluating && walked.is_evaluation_base(&mutator.heap) {
             return None;
+        }
+        if let Some(activation) = walked.activation() {
+            let physical = crate::heap::Heap::physical_frame_of(activation);
+            crate::jit::held::make_readable(mutator, physical, true);
         }
         walked = walked.sender(&mutator.heap)?;
         if let Some(UnwindMarker::Handler {

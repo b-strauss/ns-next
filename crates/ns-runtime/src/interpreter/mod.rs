@@ -2423,6 +2423,7 @@ impl<'gc> Mutator<'gc> {
     #[inline(never)]
     fn refuse_exhausted_push(&mut self, header: Box<ActivationHeader<'gc>>) -> Signal<'gc> {
         if self.depth_reserve_held() {
+            crate::jit::held::settle(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         } else {
             recursion_too_deep(&header)
@@ -2466,6 +2467,7 @@ impl<'gc> Mutator<'gc> {
                     self.push_into_the_stack_reserve(exhausted.header, arguments, temporaries)
                 });
         } else {
+            crate::jit::held::settle(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         };
         // A refused activation never runs, and no continuation begins
@@ -2493,6 +2495,13 @@ impl<'gc> Mutator<'gc> {
         let Some(frame) = self.depth_reserve else {
             return false;
         };
+        match self.heap.physical_frame_of_frame(frame) {
+            Some(physical) => {
+                crate::jit::held::make_readable(self, physical, false);
+                crate::jit::held::make_callee_readable(self, physical);
+            }
+            None => crate::jit::held::settle(self),
+        }
         let held = self.heap.frame_is_running(frame)
             && (self.taking_depth_reserve
                 || self
@@ -2558,7 +2567,7 @@ impl<'gc> Mutator<'gc> {
         let Some(frame) = self.depth_reserve else {
             return false;
         };
-        let Some(sender) = self.heap.frame_activation(frame) else {
+        let Some(sender) = self.heap.physical_frame_of_frame(frame) else {
             return false;
         };
         let object = self.builtin_class(BuiltinClass::Object);
@@ -2569,7 +2578,7 @@ impl<'gc> Mutator<'gc> {
             && self
                 .heap
                 .top_activation()
-                .is_some_and(|top| top.same(sender))
+                .is_some_and(|top| Heap::physical_frame_of(top) == sender)
     }
 
     /// Takes the depth limit's reserve for a `doesNotUnderstand:` about to
@@ -3428,6 +3437,9 @@ impl<'gc> Mutator<'gc> {
             Continuation::ArmingWithheld(_) => {
                 unreachable!("internal: vm::finish makes a withheld arming again itself")
             }
+            Continuation::IntoStanding => {
+                unreachable!("internal: vm::finish enters the frames that stand itself")
+            }
             // A method breakpoint's condition at an exit by an unwind
             // answered: the exit is decided, and the unwind goes on.
             Continuation::ExitEvaluated(pending) => Err(self.exit_evaluated(*pending, value)),
@@ -3463,6 +3475,13 @@ impl<'gc> Mutator<'gc> {
             // The sender stays suspended: whoever throws this activation
             // away decides whether it resumes it.
             Continuation::ReturnToSuspended(suspended) => self.abandon(suspended.then),
+            // The frames it would have returned into would stay behind,
+            // above the one the unwind goes on with.
+            Continuation::IntoStanding => {
+                unreachable!(
+                    "internal: the frames below are the interpreter's before an unwind's pop"
+                )
+            }
             _ => {}
         }
     }
@@ -3487,6 +3506,9 @@ impl<'gc> Mutator<'gc> {
     /// method breakpoint set, which nothing it pops can start, leaves the
     /// test out of every pop (`unwind::unwind`).
     pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(&mut self, top: ActivationReference) {
+        // The unwind goes on in the frame it returns to, so one that stands
+        // in machine code is made the interpreter's.
+        crate::jit::held::make_readable(self, Heap::physical_frame_of(top), true);
         let popped = self.heap.pop_activation(top);
         let stepping = FOLLOWED && self.stepping.is_some();
         if stepping {

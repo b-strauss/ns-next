@@ -118,6 +118,18 @@ pub(crate) fn record_walk(
     }
 }
 
+/// Records the frame `registers`, which the last walk left standing, made the
+/// interpreter's (`held::peel`): a step of that walk, made later.
+pub(crate) fn record_step(mutator: &mut Mutator<'_>, registers: StackPosition) {
+    let lookups = mutator.jit.return_lookups.get();
+    if let Some(recorder) = mutator.jit.recorder.as_mut()
+        && let Some(walk) = recorder.walks.last_mut()
+    {
+        walk.registers.push(registers);
+        walk.lookups = lookups - walk.lookups_before;
+    }
+}
+
 /// Records that every frame of the last walk, if this exit made one, is
 /// materialized.
 pub(crate) fn record_walk_end(mutator: &mut Mutator<'_>) {
@@ -302,11 +314,14 @@ pub(crate) fn record_exit(
     if mutator.jit.recorder.is_none() {
         return;
     }
+    // The whole stack is recorded, those frames too that the exit left
+    // standing in machine code.
+    crate::jit::held::settle(mutator);
     let mut frames = Vec::new();
     let mut first_arguments = Vec::new();
     let mut placements = Vec::new();
     let innermost = ScopeCursor::standing(innermost);
-    for scope in mutator.heap.standing_scopes_from(innermost) {
+    for scope in crate::jit::held::scopes_until_held(mutator, innermost.standing_activation()) {
         let activation = scope.standing_activation();
         frames.push(describe(&mutator.heap, activation));
         let code = mutator.heap.activation_code(activation);
@@ -4982,10 +4997,8 @@ mod polls {
             let registers = mutator.heap.activation_register_base(stopped.physical);
             let bound = mutator.heap.register(registers, 1).as_small_integer();
             let made = bound == Some(100_000);
-            let caller = mutator
-                .heap
-                .standing_scopes_from(ScopeCursor::standing(stopped.physical))
-                .nth(1)
+            let caller = ScopeCursor::standing(stopped.physical)
+                .below(&mutator.heap)
                 .expect("a method sent it")
                 .standing_activation();
             let words: Vec<u64> = (0..)
@@ -6188,13 +6201,12 @@ mod leftover_armings {
         subject
     }
 
-    /// An install's arming survives the budget exit of a callee, which
-    /// throws the caller out of the new copy though nothing the copy
-    /// speculated on failed: the caller goes back in at its next backward
-    /// jump, rather than wait a whole budget in baseline code.
+    /// The budget exit of a callee leaves its caller standing in the copy just
+    /// installed, so that the caller goes on there at the callee's return and
+    /// takes no switch of its own.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn an_install_s_arming_survives_a_callee_s_budget_exit() {
+    fn a_callee_s_budget_exit_leaves_its_caller_in_the_new_copy() {
         let mut subject = installed_calling();
         let allocate = subject.code("allocate:");
         subject
@@ -6206,11 +6218,10 @@ mod leftover_armings {
         }
         assert_eq!(after.traps, before.traps);
         assert_eq!(after.optimized_bodies - before.optimized_bodies, 1);
-        // The callee's run-out and its switch into the copy that asked for,
-        // then the caller's.
-        assert_eq!(after.budget_exits - before.budget_exits, 2);
-        assert_eq!(after.optimized_switches - before.optimized_switches, 2);
-        assert!(subject.waits("calling:"));
+        // The callee's run-out and its switch into the copy that asked for.
+        assert_eq!(after.budget_exits - before.budget_exits, 1);
+        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
+        assert!(after.returns_into_standing > before.returns_into_standing);
     }
 
     /// Below the copy a send exits at every turn from the 20th on, as a call
@@ -6253,13 +6264,12 @@ mod leftover_armings {
         assert!(subject.waits("calling:"));
     }
 
-    /// A trap leaves the armings of callers that ran another copy, whose
+    /// A trap leaves the callers that ran another copy standing in it, whose
     /// speculation did not fail: `allocate:`, compiled for integers, is
-    /// handed a `Float` and traps below `run:`'s copy, which it throws out,
-    /// and `run:` goes back in once.
+    /// handed a `Float` and traps below `run:`'s copy, which goes on there.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn a_callee_s_trap_leaves_its_caller_s_arming() {
+    fn a_callee_s_trap_leaves_its_caller_in_its_copy() {
         let mut subject = Subject::warmed();
         subject.set("fractional");
         let run = subject.code("run:");
@@ -6272,10 +6282,9 @@ mod leftover_armings {
         }
         assert!(after.traps > before.traps);
         assert_eq!(after.switch_back_armings, before.switch_back_armings);
-        // `allocate:`'s own frame is held out of its copy by its trap.
-        assert_eq!(after.budget_exits - before.budget_exits, 1);
-        assert_eq!(after.optimized_switches - before.optimized_switches, 1);
-        assert!(subject.waits("run:"));
+        assert_eq!(after.budget_exits, before.budget_exits);
+        assert_eq!(after.optimized_switches, before.optimized_switches);
+        assert!(after.returns_into_standing > before.returns_into_standing);
     }
 
     /// A trap is no collection's exit though a collection is due: the tuple
@@ -7396,13 +7405,13 @@ mod trapped_frames {
         assert_eq!(done.counts(), [1, 0, 0]);
     }
 
-    /// A caller a trap threw out with the frame that trapped is held out of
-    /// the copy where it ran the same one, and takes the arming the frame
-    /// that trapped left it where it ran another: here one of the same
-    /// body, for a receiver of another class.
+    /// A trap throws out the frame that trapped alone: its caller stands in
+    /// its copy and goes on there, whether it ran the same one or another of
+    /// the same body, for a receiver of another class.
     // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.standing-frames
     #[test]
-    fn a_trap_holds_back_the_callers_that_ran_the_same_copy() {
+    fn a_trap_leaves_the_callers_that_ran_the_same_copy_standing() {
         let runs = ["nestedSame:", "nestedOther:"].map(|selector| {
             let mut subject = Subject::warmed("loops:", PLAIN_BUDGET);
             let done = subject.run(selector, 60);
@@ -7413,9 +7422,7 @@ mod trapped_frames {
         if a_stress_mode_is_on() {
             return;
         }
-        // The arming sends no held frame to the interpreter, only the
-        // caller that may switch on it.
-        assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 1], 1, 1)]);
+        assert_eq!(runs, [([1, 0, 0], 1, 0), ([1, 0, 0], 1, 0)]);
     }
 
     /// A held frame's withheld arming hides from no one that it delivers to
@@ -7443,11 +7450,11 @@ mod trapped_frames {
         );
     }
 
-    /// An arming a held frame withholds stands again where the frame leaves
-    /// by an unwind past it.
+    /// An unwind past a frame held out of its copy lands in a caller that
+    /// stands, which goes on in its own copy without a switch.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
-    fn an_unwind_past_a_held_frame_leaves_the_arming_it_withheld() {
+    fn an_unwind_past_a_held_frame_leaves_its_caller_in_its_copy() {
         let mut subject = Subject::warmed("loopsLeaving:", PLAIN_BUDGET);
         // Leaves at its 51st turn, past the 41st, where the arming is made.
         let done = subject.run("nestedLeaving:", 1_000);
@@ -7456,14 +7463,13 @@ mod trapped_frames {
         }
         let armings = done.after.switch_back_armings - done.before.switch_back_armings;
         let budget_exits = done.after.budget_exits - done.before.budget_exits;
-        assert_eq!((done.counts(), armings, budget_exits), ([1, 0, 1], 1, 1));
+        assert_eq!((done.counts(), armings, budget_exits), ([1, 0, 0], 1, 0));
     }
 
     /// A held frame whose callee exits at every turn is entered at a return
     /// each time, where nothing asks whether it is held. An arming made for
     /// another activation meanwhile takes it out of its machine code at no
-    /// turn, however many follow, and stands once it has returned: the
-    /// caller it was made for switches back.
+    /// turn, however many follow, and its caller, which stands, needs none.
     // spec: vm.machine.switch-into-optimized-code
     #[test]
     fn another_s_arming_costs_a_held_frame_no_exit_at_any_turn() {
@@ -7480,10 +7486,9 @@ mod trapped_frames {
         }
         for (turns, counts, armings, budget_exits, exits) in runs {
             assert!(exits >= turns.unsigned_abs() - 31, "{exits} exits");
-            assert_eq!(counts, [1, 0, 1], "{turns} turns");
+            assert_eq!(counts, [1, 0, 0], "{turns} turns");
             assert_eq!(armings, 1, "{turns} turns");
-            // The caller's own.
-            assert_eq!(budget_exits, 1, "{turns} turns");
+            assert_eq!(budget_exits, 0, "{turns} turns");
         }
     }
 
@@ -8298,6 +8303,8 @@ fn the_walk_finds_every_frame_of_a_stretch() {
 fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     let recorder = every_call_recorded((false, true));
     let met = check_walks(&recorder);
+    let after_a_run = every_call_recorded((true, true));
+    check_walks(&after_a_run);
     // The zone stress mode's compactions at every safepoint leave too few
     // compiled frames in a stretch.
     if the_zone_stress_mode_is_on() {
@@ -8306,16 +8313,21 @@ fn a_walk_ends_at_the_frame_its_stretch_began_at() {
     assert!(met.entered_by_call > 0, "{met:?}");
     assert!(met.entered_at_push > 0, "{met:?}");
     assert!(met.entered_at_a_shifted_block > 0, "{met:?}");
-    let begins_in_an_inlined_scope = recorder.walks.iter().any(|walk| {
-        let entry = walk.registers.last().expect("the entry's frame");
-        recorder.exits[..walk.exits].last().is_some_and(|before| {
-            before.inlined
-                && (before.placements[0].registers == *entry
-                    || walk.entered_by_call
-                        && before.placements[0].registers.register_at(*entry).is_some())
-        })
-    });
-    assert!(begins_in_an_inlined_scope);
+    let begin_in_an_inlined_scope = |recorder: &Recorder| {
+        let begins = recorder.walks.iter().filter(|walk| {
+            let entry = walk.registers.last().expect("the entry's frame");
+            recorder.exits[..walk.exits].last().is_some_and(|before| {
+                before.inlined
+                    && (before.placements[0].registers == *entry
+                        || walk.entered_by_call
+                            && before.placements[0].registers.register_at(*entry).is_some())
+            })
+        });
+        begins.count()
+    };
+    // Few stretches do, and where the invalidate stress mode frees the copies
+    // that inline, only those of a run whose caches are filled already.
+    assert!(begin_in_an_inlined_scope(&recorder) + begin_in_an_inlined_scope(&after_a_run) > 0);
 }
 
 /// Blocks of two arguments that call themselves until the depth limit

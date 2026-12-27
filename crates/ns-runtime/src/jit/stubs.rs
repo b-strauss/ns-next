@@ -634,10 +634,11 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// which no frame holds (`MacroAssembler::take_refused_return_address`);
 /// when the exiting frame is not the one
 /// the stretch began at (`MacroAssembler::branch_on_stretch_entry`), it has
-/// every frame of the stretch found from the innermost down (`Leaf::WalkExit`),
-/// each frame's caller from its place and its call, then materializes each
+/// the frames the exit writes found from the innermost down (`Leaf::WalkExit`),
+/// each frame's caller from its place and its call -- the topmost alone, or at
+/// a poll every one of the stretch --, then materializes each
 /// frame, outermost first (`Leaf::MaterializeFrame`), then the innermost
-/// (`Leaf::MaterializeInnermost`), so that every frame reads as an interpreted
+/// (`Leaf::MaterializeInnermost`), so that each reads as an interpreted
 /// one before the run loop or any observer runs. Before all that, once what
 /// the exit left is in the block, an exit a collection may be behind asks
 /// whether the frames stand through it instead (`Leaf::Stands`): then nothing

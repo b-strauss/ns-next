@@ -299,6 +299,9 @@ fn commit_install<'gc>(
     if !mutator.answers_name_clause_classes(&entries, epoch, &superclasses) {
         return None;
     }
+    // An install gives classes other applications, by which a frame that
+    // stands is read, and frees the copies it reaches.
+    crate::jit::held::settle(mutator);
     let answer = match mutator.commit_install(&entries, epoch, &superclasses) {
         Ok(installed) => {
             let mut results = Vec::with_capacity(installed.len());
@@ -340,6 +343,9 @@ fn forward_identity<'gc>(
 ) -> Option<Value<'gc>> {
     let old = forwardable_elements(mutator, subject)?;
     let new = forwardable_elements(mutator, arguments.first(&mutator.heap)?)?;
+    // The forward rewrites what every frame holds, and the copies compiled
+    // frames stand in go with every other.
+    crate::jit::held::settle(mutator);
     crate::heap::forward_identity(
         mutator,
         &old,

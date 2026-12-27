@@ -32,8 +32,24 @@ pub(crate) mod cut;
 pub(crate) mod float_operations;
 #[cfg(ns_jit)]
 pub(crate) mod floats;
+#[cfg(ns_jit)]
+pub(crate) mod held;
 #[cfg(all(test, ns_jit))]
 mod inlining_tests;
+/// Without a JIT every frame is the interpreter's.
+#[cfg(not(ns_jit))]
+pub(crate) mod held {
+    use crate::heap::walk::PhysicalFrame;
+    use crate::interpreter::Mutator;
+
+    pub(crate) fn settle(_mutator: &mut Mutator<'_>) {}
+
+    pub(crate) fn make_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame, _sender: bool) {}
+
+    pub(crate) fn make_callee_readable(_mutator: &mut Mutator<'_>, _frame: PhysicalFrame) {}
+
+    pub(crate) fn leave_given_up(_mutator: &mut Mutator<'_>) {}
+}
 pub(crate) mod integer_operations;
 #[cfg(ns_jit)]
 pub(crate) mod leaves;
@@ -535,6 +551,15 @@ pub struct JitStatistics {
     /// Safepoints the compiled frames of a stretch stood through, spending
     /// no exit (`standing`).
     pub stands: u64,
+    /// Exits that made their topmost frame alone the interpreter's, the
+    /// frames that called it standing (`held`).
+    pub stretches_held: u64,
+    /// Entries into such a frame again, its callee having returned from the
+    /// interpreter.
+    pub returns_into_standing: u64,
+    /// Such frames made the interpreter's after all, one physical frame at a
+    /// time.
+    pub frames_peeled: u64,
     /// Compactions of the code zone made while frames stood in it.
     pub compactions_under_frames: u64,
     /// Copies retired or invalidated while a compiled frame stood in them.
@@ -1933,6 +1958,15 @@ impl InstalledBody {
         self.state == BodyState::Entrant
     }
 
+    /// Counts an exit of the body, optimized code, against its own budget,
+    /// answering whether it has just spent its `EXIT_BUDGET`.
+    #[cfg(ns_jit)]
+    fn note_exit(&self) -> bool {
+        let exits = self.exits.get().saturating_add(1);
+        self.exits.set(exits);
+        exits >= EXIT_BUDGET
+    }
+
     /// Whether the body is gone: nothing enters it and no frame stands in
     /// it.
     fn is_reclaimed(&self) -> bool {
@@ -2081,6 +2115,13 @@ pub(crate) struct JitState {
     /// it: read by nothing, kept for its lists' room.
     #[cfg(ns_jit)]
     pub(crate) last_stretch: standing::Description,
+    /// The held stretches as the last collection read them, their room kept
+    /// alike (`standing::describe_held`).
+    #[cfg(ns_jit)]
+    pub(crate) last_held: standing::Description,
+    /// What their frames name by number, while a collection runs.
+    #[cfg(ns_jit)]
+    pub(crate) held_names: standing::NamedByFrames,
     /// The compiled frames that stand while the run loop's safepoint
     /// collects or moves objects; `None` at every other time.
     #[cfg(ns_jit)]
@@ -2089,6 +2130,17 @@ pub(crate) struct JitState {
     /// innermost last (`leaving`).
     #[cfg(ns_jit)]
     pub(crate) leaving: Vec<leaving::LeavingFrame>,
+    /// The stretches of compiled frames that stand below frames the
+    /// interpreter runs, the innermost last (`held`).
+    #[cfg(ns_jit)]
+    pub(crate) held: Vec<held::HeldStretch>,
+    /// The bodies those frames stand in.
+    #[cfg(ns_jit)]
+    pub(crate) stood_in: held::StoodIn,
+    /// What the exit being taken leaves standing, from its walk until the run
+    /// loop's side has it (`held::hold`).
+    #[cfg(ns_jit)]
+    pub(crate) to_hold: Option<held::ToHold>,
     /// Whether every safepoint is to find the interpreter's frames, for a
     /// stress mode that does there what no frame stands through, or for a
     /// test (`standing::stands`).
@@ -2122,12 +2174,11 @@ pub(crate) struct JitState {
     /// The innermost frame the last walk materialized, for the run loop to
     /// go on with (`take_walked`).
     pub(crate) walked: Option<ActivationReference>,
-    /// Whether the innermost frame the last walk materialized stood in
-    /// optimized code, whose exits count against its own budget, never
-    /// its baseline code's (`count_exit`): the code of the exit's
-    /// instruction, or, for a refused push, the code the caller's call
+    /// The body the innermost frame the last walk materialized stood in,
+    /// which its exit counts against (`count_exit`): that of the exit's
+    /// instruction, or, for a refused push, the one the caller's call
     /// returns into. Cleared with `walked` before every entry.
-    pub(crate) walked_optimized: bool,
+    pub(crate) walked_in: Option<BodyIndex>,
     /// The frame of the optimized copy the last exit left, when the exit
     /// left it inside an inlined scope, which the walk materialized as the
     /// innermost frame above it: the frame whose copy the exit counts
@@ -2675,9 +2726,19 @@ impl JitState {
             #[cfg(ns_jit)]
             last_stretch: standing::Description::default(),
             #[cfg(ns_jit)]
+            last_held: standing::Description::default(),
+            #[cfg(ns_jit)]
+            held_names: standing::NamedByFrames::default(),
+            #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
             leaving: Vec::new(),
+            #[cfg(ns_jit)]
+            held: Vec::new(),
+            #[cfg(ns_jit)]
+            stood_in: held::StoodIn::default(),
+            #[cfg(ns_jit)]
+            to_hold: None,
             #[cfg(ns_jit)]
             every_safepoint_exits: false,
             #[cfg(all(test, ns_jit))]
@@ -2691,7 +2752,7 @@ impl JitState {
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
-            walked_optimized: false,
+            walked_in: None,
             exited_physical: None,
             stopped_at_poll: None,
             #[cfg(ns_jit)]
@@ -3942,11 +4003,11 @@ impl JitState {
         )
     }
 
-    /// The innermost frame the last exit's walk materialized, taken, and
-    /// whether it stood in optimized code.
-    pub(crate) fn take_walked(&mut self) -> Option<(ActivationReference, bool)> {
+    /// The innermost frame the last exit's walk materialized, taken, and the
+    /// body it stood in.
+    pub(crate) fn take_walked(&mut self) -> Option<(ActivationReference, Option<BodyIndex>)> {
         let walked = self.walked.take()?;
-        Some((walked, std::mem::take(&mut self.walked_optimized)))
+        Some((walked, self.walked_in.take()))
     }
 
     /// The installed body holding the byte before `return_address`.
@@ -4016,7 +4077,7 @@ impl JitState {
 
     /// The body the call that returns to `return_address` was compiled in,
     /// which a frame holding that address keeps standing.
-    #[cfg(ns_jit)]
+    #[cfg(all(test, ns_jit, debug_assertions))]
     pub(crate) fn body_returned_into(&self, return_address: u64) -> Option<BodyIndex> {
         let site = self.call_return(usize::try_from(return_address).ok()?)?;
         self.kept_body(site.body).map(|_| site.body)
@@ -4054,9 +4115,19 @@ impl JitState {
             #[cfg(ns_jit)]
             last_stretch: standing::Description::default(),
             #[cfg(ns_jit)]
+            last_held: standing::Description::default(),
+            #[cfg(ns_jit)]
+            held_names: standing::NamedByFrames::default(),
+            #[cfg(ns_jit)]
             standing: None,
             #[cfg(ns_jit)]
             leaving: Vec::new(),
+            #[cfg(ns_jit)]
+            held: Vec::new(),
+            #[cfg(ns_jit)]
+            stood_in: held::StoodIn::default(),
+            #[cfg(ns_jit)]
+            to_hold: None,
             #[cfg(ns_jit)]
             every_safepoint_exits: false,
             #[cfg(all(test, ns_jit))]
@@ -4070,7 +4141,7 @@ impl JitState {
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
-            walked_optimized: false,
+            walked_in: None,
             exited_physical: None,
             stopped_at_poll: None,
             #[cfg(ns_jit)]
@@ -7280,7 +7351,10 @@ fn arm_the_stopped_frame(mutator: &mut Mutator<'_>, physical: ActivationReferenc
     let heap = &mutator.heap;
     let mut scopes = Vec::new();
     let mut stands = false;
-    for scope in heap.standing_scopes().take(usize::from(inlined) + 1) {
+    let Some(innermost) = heap.top_activation() else {
+        return;
+    };
+    for scope in held::scopes_until_held(mutator, innermost).take(usize::from(inlined) + 1) {
         scopes.push(scope.code(heap));
         if scope.is_at(ScopeCursor::standing(physical)) {
             stands = true;
@@ -7331,7 +7405,7 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             return false;
         }
-        match ScopeCursor::standing(activation).below(heap) {
+        match held::below_unless_held(mutator, activation) {
             Some(sender) => chain.push(sender.standing_activation()),
             None => return false,
         }
@@ -7480,10 +7554,11 @@ pub(crate) fn find_recompilee(
     mutator: &mut Mutator<'_>,
     triggering: ActivationReference,
 ) -> (ActivationReference, RecompileWalkEnd) {
+    held::make_baseline_callers_readable(mutator, triggering, RECOMPILEE_SEARCH_LENGTH);
     let mut current = triggering;
     let mut distance = 0;
     while let Some((next, step)) = sender_or_parent_of(mutator, current) {
-        let Some(frames) = frames_between(&mutator.heap, current, next) else {
+        let Some(frames) = frames_between(mutator, current, next) else {
             return (current, RecompileWalkEnd::NoFramesBetween);
         };
         distance += frames;
@@ -7529,8 +7604,7 @@ pub(crate) fn find_recompilee(
 fn inlined_into_a_copy_below(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
     let heap = &mutator.heap;
     let mut bodies = vec![heap.activation_code_id(activation)];
-    for sender in heap
-        .standing_scopes_from(ScopeCursor::standing(activation))
+    for sender in held::scopes_until_held(mutator, activation)
         .skip(1)
         .take(RECOMPILEE_SEARCH_LENGTH)
     {
@@ -7575,7 +7649,7 @@ fn sender_or_parent_of(
     if heap.activation_runs_a_block(activation) {
         let home = heap
             .activation_home(activation)
-            .and_then(|frame| heap.frame_activation(frame));
+            .and_then(|frame| held::activation_unless_held(mutator, frame));
         if let Some(home) = below(home) {
             return Some((home, Step::Home));
         }
@@ -7591,15 +7665,14 @@ fn sender_or_parent_of(
                 .filter(|object| heap.is_closure(*object))?;
             let home = heap
                 .closure_home(closure)
-                .and_then(|frame| heap.frame_activation(frame));
+                .and_then(|frame| held::activation_unless_held(mutator, frame));
             below(home)
         });
         if let Some(home) = heap.outermost_of(homes) {
             return Some((home, Step::Home));
         }
     }
-    ScopeCursor::standing(activation)
-        .below(heap)
+    held::below_unless_held(mutator, activation)
         .map(|sender| (sender.standing_activation(), Step::Sender))
 }
 
@@ -7607,12 +7680,12 @@ fn sender_or_parent_of(
 /// their senders, or `None` past `RECOMPILEE_SEARCH_LENGTH`.
 #[cfg(ns_jit)]
 fn frames_between(
-    heap: &Heap<'_>,
+    mutator: &Mutator<'_>,
     upper: ActivationReference,
     lower: ActivationReference,
 ) -> Option<usize> {
     let lower = ScopeCursor::standing(lower);
-    heap.standing_scopes_from(ScopeCursor::standing(upper))
+    held::scopes_until_held(mutator, upper)
         .take(RECOMPILEE_SEARCH_LENGTH + 2)
         .skip(1)
         .position(|scope| scope.is_at(lower))
@@ -8871,6 +8944,13 @@ pub(crate) enum Resumption {
     },
 }
 
+/// The frame above the innermost held stretch returned the value whose word
+/// this is into it (`held::returned_into`).
+#[cfg(ns_jit)]
+pub(crate) fn returned_into_standing(mutator: &mut Mutator<'_>, value: u64) -> Resumption {
+    held::returned_into(mutator, value)
+}
+
 /// The compiled frames that stood through the safepoint just served go on
 /// in their code (`standing::resumed`).
 #[cfg(ns_jit)]
@@ -9508,6 +9588,7 @@ fn switched_into_optimized(
     if !mutator.jit.switch_enabled {
         return None;
     }
+    held::make_baseline_callers_readable(mutator, innermost, SWITCH_SEARCH_LENGTH);
     let switch = match switch_into_optimized(mutator, innermost, target, floor) {
         Ok(switch) => switch,
         Err(None) => return None,
@@ -9668,7 +9749,7 @@ fn switch_into_optimized(
         if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             break;
         }
-        match ScopeCursor::standing(physical).below(heap) {
+        match held::below_unless_held(mutator, physical) {
             Some(sender) => chain.push(sender.standing_activation()),
             None => break,
         }
@@ -10196,7 +10277,7 @@ fn enter_machine_code(
 #[cfg(ns_jit)]
 fn forget_last_exit(mutator: &mut Mutator<'_>) {
     mutator.jit.walked = None;
-    mutator.jit.walked_optimized = false;
+    mutator.jit.walked_in = None;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
@@ -10224,25 +10305,29 @@ fn left_a_push(
     if mutator.jit.standing.is_some() {
         return standing::left_standing(mutator, standing::EnteredBy::APush(activation));
     }
-    mutator.jit.forget_leaving_frames();
-    mutator.heap.forget_entered_frame();
-    // The frame returns into the interpreter from here on: no address into
-    // the zone stays in it (`r[vm.machine.no-return-address-at-safepoint]`).
-    mutator.heap.clear_return_address(activation);
-    mutator.heap.restore_class_operand(activation);
+    if !held::hold(mutator, standing::EnteredBy::APush(activation)) {
+        mutator.jit.forget_leaving_frames();
+        mutator.heap.forget_entered_frame();
+        // The frame returns into the interpreter from here on: no address
+        // into the zone stays in it
+        // (`r[vm.machine.no-return-address-at-safepoint]`).
+        mutator.heap.clear_return_address(activation);
+        mutator.heap.restore_class_operand(activation);
+    }
     // The innermost frame the exit materialized, or the entry's when no
     // compiled frame lay above it.
-    let (innermost, optimized) = match mutator.jit.take_walked() {
+    let (innermost, left) = match mutator.jit.take_walked() {
         Some(walked) => walked,
         // The entry's own frame exited, in the code the exit names --
         // inside an inlined scope of it, whose scopes the exit leaves it
         // standing for.
-        None => match materialize::materialize_at_entry(mutator, activation, kind) {
-            Some(innermost) => (innermost, true),
-            None => (activation, mutator.jit.exited_optimized(block)),
-        },
+        None => {
+            let left = mutator.jit.exited_body(block);
+            let innermost = materialize::materialize_at_entry(mutator, activation, kind);
+            (innermost.unwrap_or(activation), left)
+        }
     };
-    resumption_after_exit(mutator, block, kind, innermost, optimized)
+    resumption_after_exit(mutator, block, kind, innermost, left)
 }
 
 /// What an interpreter's send answers once it called a compiled
@@ -10472,8 +10557,10 @@ fn left_a_call(
         let entered = standing::EnteredBy::ACall { sender, counted };
         return Called::Stopped(standing::left_standing(mutator, entered));
     }
-    mutator.jit.forget_leaving_frames();
-    let Some((innermost, optimized)) = mutator.jit.take_walked() else {
+    if !held::hold(mutator, standing::EnteredBy::ACall { sender, counted }) {
+        mutator.jit.forget_leaving_frames();
+    }
+    let Some((innermost, left)) = mutator.jit.take_walked() else {
         unreachable!("internal: an exit of a called body materializes its innermost frame");
     };
     // A refused call that left the sender the innermost was refused by the
@@ -10491,9 +10578,7 @@ fn left_a_call(
         }
         return Called::Refused;
     }
-    Called::Stopped(resumption_after_exit(
-        mutator, block, kind, innermost, optimized,
-    ))
+    Called::Stopped(resumption_after_exit(mutator, block, kind, innermost, left))
 }
 
 #[cfg(not(ns_jit))]
@@ -10856,19 +10941,22 @@ fn verify_stands_at_extent(mutator: &mut Mutator<'_>, block: &EntryBlock, kind: 
 
 /// Where the run loop goes on after machine code exited with `kind`, no
 /// return, as `block` describes the exit, `innermost` the innermost frame
-/// the exit materialized or the entry's, `optimized` whether it stood in
-/// optimized code: the exit counted, a body that has spent its budget
-/// abandoned, and the innermost frame interpreted from here.
+/// the exit materialized or the entry's, `left` the body it stood in, `None`
+/// for one only a stub refused a call of: the exit counted, a body that has
+/// spent its budget abandoned, and the innermost frame interpreted from
+/// here.
 #[cfg(ns_jit)]
 fn resumption_after_exit(
     mutator: &mut Mutator<'_>,
     block: &EntryBlock,
     kind: u64,
     innermost: ActivationReference,
-    optimized: bool,
+    left: Option<BodyIndex>,
 ) -> Resumption {
     use stubs::MachineExit;
 
+    let optimized =
+        left.is_some_and(|left| mutator.jit.bodies[left as usize].tier == Tier::Optimized);
     let exit = stubs::decode_exit(block, kind);
     mutator.jit.statistics.exits += 1;
     // The frame of the copy the exit left, when the innermost frame is an
@@ -10923,12 +11011,7 @@ fn resumption_after_exit(
         // An exit inside an inlined scope is the physical frame's copy's.
         let physical = physical.unwrap_or(innermost);
         let code = mutator.heap.activation_code(physical);
-        // The copy the frame ran is the one its key names: a copy is
-        // entered only where its key holds.
-        let key = optimized
-            .then(|| activation_key(&mutator.heap, &code, physical))
-            .flatten();
-        count_exit(mutator, &code, optimized, key);
+        count_exit(mutator, &code, left);
     }
     #[cfg(test)]
     inlining_tests::record_exit(
@@ -10960,8 +11043,15 @@ fn resumption_after_exit(
             program_counter,
             site,
         } => {
-            debug_assert!(optimized, "internal: only optimized code traps");
-            count_trap(mutator, innermost, physical, (site, program_counter));
+            let Some(left) = left.filter(|_| optimized) else {
+                unreachable!("internal: only optimized code traps");
+            };
+            count_trap(
+                mutator,
+                innermost,
+                (physical, left),
+                (site, program_counter),
+            );
             mark_trapped_frames(mutator);
             Resumption::Interpreted {
                 activation: innermost,
@@ -11055,6 +11145,7 @@ fn resumption_after_exit(
             let asked = std::mem::take(&mut mutator.jit.switch_exit);
             let replaced = mutator.jit.replaced_wait.take();
             let code = mutator.heap.activation_code(innermost);
+            held::make_baseline_callers_readable(mutator, innermost, SWITCH_SEARCH_LENGTH);
             // Where a collection armed the row, the run-out says nothing
             // of how often the body ran: the wait goes on where it stood,
             // the frame switched or not.
@@ -11404,10 +11495,11 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
 /// -- baseline and optimized code alike -- is unlinked at once
 /// (`JitState::unlink`) and reclaimed once no frame stands in it
 /// (`Mutator::reclaim_unlinked`), so that a revived body is compiled anew:
-/// abandonment runs only once an exit has written every frame as the
-/// interpreter's (`resumption_after_exit`), and a frame it left stopped in the
-/// code resumes interpreted (`resumed`), as every frame stopped in freed code
-/// does.
+/// abandonment runs only once an exit has written its topmost frame as the
+/// interpreter's (`resumption_after_exit`), which resumes interpreted
+/// (`resumed`), as every frame stopped in freed code does. A frame further down
+/// that stands in the code goes on in it (`jit::held`): it still says what the
+/// interpreter does.
 #[cfg(ns_jit)]
 fn abandon(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     if mutator.jit.tracer.traces(TraceCategory::Compile) {
@@ -11431,31 +11523,34 @@ fn abandon(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 }
 
 /// Counts an exit that handed `code`'s frame to the interpreter, which
-/// stood in `code`'s optimized code for `key` if `optimized`, and gives
-/// up what
+/// stood in the body `left`, and gives up what
 /// keeps exiting: a body whose twin the compiler refused is refused for
 /// good, whichever code exited, since every copy exits where it makes a
 /// closure; an exit of optimized code counts against the optimized
 /// code's own `EXIT_BUDGET`, which, spent, abandons it alone
 /// (`abandon_optimized`), its baseline code staying installed; an exit of
 /// baseline code against the slot's, which, spent, abandons the body --
-/// baseline and optimized code alike (`abandon`). Between entries only.
+/// baseline and optimized code alike (`abandon`). An exit of a body nothing
+/// enters any more, unlinked while the frame stood in it, counts against
+/// none: it says nothing of what the slot names now. Between entries only.
 #[cfg(ns_jit)]
-fn count_exit(
-    mutator: &mut Mutator<'_>,
-    code: &Rc<CompiledCode>,
-    optimized: bool,
-    key: Option<CustomizationKey>,
-) {
+fn count_exit(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, left: Option<BodyIndex>) {
     if code.jit.twin_refused.get() {
         refuse_for_its_twin(mutator, code);
         return;
     }
-    if optimized {
-        if mutator.jit.note_optimized_exit(code, key) {
-            abandon_optimized(mutator, code, key);
+    if let Some(left) = left {
+        let body = &mutator.jit.bodies[left as usize];
+        if !body.is_entrant() {
+            return;
         }
-        return;
+        if body.tier == Tier::Optimized {
+            let key = body.key;
+            if body.note_exit() {
+                abandon_optimized(mutator, code, key);
+            }
+            return;
+        }
     }
     if code.jit.note_exit() {
         abandon(mutator, code);
@@ -11499,7 +11594,9 @@ pub(crate) const NO_SITE: u32 = u32::MAX;
 /// and the copy is made not entrant (`retire_optimized`) when it had
 /// trapped at the site before (`InstalledBody::trapped_sites`) -- the
 /// same speculation failed again, in code that will go on failing it --
-/// or the copy's traps reach `TRAP_LIMIT`.
+/// or the copy's traps reach `TRAP_LIMIT`. The copy is the one the frame
+/// stood in, `left`; one nothing enters any more, unlinked while the frame
+/// stood in it, only has the site's bit set.
 /// Counted against no exit budget: a trap says the feedback has widened,
 /// not that the code exits where it must. Between entries only, as every
 /// retirement is.
@@ -11507,7 +11604,7 @@ pub(crate) const NO_SITE: u32 = u32::MAX;
 fn count_trap(
     mutator: &mut Mutator<'_>,
     innermost: ActivationReference,
-    physical: Option<ActivationReference>,
+    (physical, left): (Option<ActivationReference>, BodyIndex),
     (site, program_counter): (u32, u32),
 ) {
     mutator.jit.statistics.traps += 1;
@@ -11526,12 +11623,8 @@ fn count_trap(
     // inlining its body reads.
     let frame = physical.unwrap_or(innermost);
     let code = mutator.heap.activation_code(frame);
-    // The copy the frame ran is the one its key names: a copy is entered
-    // only where its key holds.
-    let key = activation_key(&mutator.heap, &code, frame);
-    let Some(body) = mutator.jit.optimized_for(&code, key) else {
-        return;
-    };
+    let body = &mutator.jit.bodies[left as usize];
+    let is_entrant = body.is_entrant();
     let (mut feedback_base, copy) = (body.feedback_base, body.key);
     let mut family_size = code.family_size;
     if physical.is_some() {
@@ -11555,6 +11648,9 @@ fn count_trap(
     };
     if site < family_size {
         mutator.caches.note_trap(feedback_base, site);
+    }
+    if !is_entrant {
+        return;
     }
     let traps = code.jit.count_trap(copy);
     if (trapped_before || traps >= TRAP_LIMIT)
@@ -12357,28 +12453,14 @@ fn optimization_budget_after(budget: i64, version: u8) -> i64 {
 }
 
 impl JitState {
-    /// Whether the innermost frame of an exit that walked no frame -- the
-    /// entry's own -- stood in optimized code: the code the exit names
+    /// The body the innermost frame of an exit that walked no frame -- the
+    /// entry's own -- stood in: that of the code the exit names
     /// (`stubs::BlockWord::ExitCodeAddress`).
     #[cfg(ns_jit)]
-    fn exited_optimized(&self, block: &EntryBlock) -> bool {
+    fn exited_body(&self, block: &EntryBlock) -> Option<BodyIndex> {
         let address = block.get(stubs::BlockWord::ExitCodeAddress.index());
-        usize::try_from(address)
-            .ok()
-            .and_then(|address| self.body_of(address))
-            .is_some_and(|installed| installed.optimized)
-    }
-
-    /// Counts an exit of `code`'s optimized code for `key` against its own
-    /// budget, answering whether it has just spent its `EXIT_BUDGET`.
-    #[cfg(ns_jit)]
-    fn note_optimized_exit(&self, code: &CompiledCode, key: Option<CustomizationKey>) -> bool {
-        let Some(body) = self.optimized_for(code, key) else {
-            return false;
-        };
-        let exits = body.exits.get().saturating_add(1);
-        body.exits.set(exits);
-        exits >= EXIT_BUDGET
+        let installed = self.body_of(usize::try_from(address).ok()?)?;
+        Some(installed.index)
     }
 
     /// Unlinks `code`'s optimized code for `key` alone (`optimized_for`), if
@@ -14241,10 +14323,10 @@ mod tests {
                     let optimized = code.jit.optimized.get();
                     assert_ne!(optimized, crate::jit::NO_BODY, "optimized again");
                     for _ in 0..crate::jit::EXIT_BUDGET - 1 {
-                        crate::jit::count_exit(mutator, &code, true, None);
+                        crate::jit::count_exit(mutator, &code, Some(code.jit.optimized.get()));
                     }
                     assert!(mutator.jit.optimized(&code).is_some(), "not yet");
-                    crate::jit::count_exit(mutator, &code, true, None);
+                    crate::jit::count_exit(mutator, &code, Some(code.jit.optimized.get()));
                     assert!(!mutator.jit.bodies[optimized as usize].is_entrant());
                     assert!(mutator.jit.optimized(&code).is_none());
                     assert_eq!(code.jit.optimized.get(), crate::jit::NO_BODY);
@@ -14305,7 +14387,7 @@ mod tests {
                     .push(crate::jit::OptimizationRequest::uncustomized(&code));
                 crate::jit::optimize_requested(mutator);
                 for _ in 0..crate::jit::EXIT_BUDGET {
-                    crate::jit::count_exit(mutator, &code, true, None);
+                    crate::jit::count_exit(mutator, &code, Some(code.jit.optimized.get()));
                 }
                 assert_eq!(code.jit.optimized_version.get(), 1);
                 let backed_off = Some(crate::jit::OPTIMIZATION_BUDGET * 4);
@@ -14348,7 +14430,7 @@ mod tests {
                 let optimized = code.jit.optimized.get();
                 assert_ne!(optimized, crate::jit::NO_BODY);
                 for _ in 0..crate::jit::EXIT_BUDGET {
-                    crate::jit::count_exit(mutator, &code, false, None);
+                    crate::jit::count_exit(mutator, &code, Some(lean));
                 }
                 assert!(mutator.jit.bodies[lean as usize].is_reclaimed());
                 assert!(!mutator.jit.bodies[optimized as usize].is_entrant());
@@ -15935,6 +16017,7 @@ mod tests {
                 interpreter.set_stress_moves(false);
                 interpreter.set_stress_suspend(false);
                 interpreter.set_stress_pause(false);
+                interpreter.set_stress_leave(false);
             }
         }
 
@@ -16076,7 +16159,10 @@ mod tests {
                 interpreter.set_jit_enabled(true);
                 over_a_run(&mut interpreter, &subject);
                 let (before, after) = over_a_run(&mut interpreter, &subject);
-                assert!(after.resumed_entries > before.resumed_entries, "{after:?}");
+                assert!(
+                    after.returns_into_standing > before.returns_into_standing,
+                    "{after:?}"
+                );
                 interpreter
                     .enter(|mutator| mutator.jit.before_resumption = Some(before_resumption));
                 let (before, after) = over_a_run(&mut interpreter, &subject);
@@ -16084,7 +16170,16 @@ mod tests {
                     mutator.jit.before_resumption = None;
                     withhold(mutator, false);
                 });
+                assert_eq!(
+                    after.returns_into_standing, before.returns_into_standing,
+                    "{after:?}"
+                );
                 assert_eq!(after.resumed_entries, before.resumed_entries, "{after:?}");
+                assert!(
+                    after.entries_without_room.after_standing
+                        > before.entries_without_room.after_standing,
+                    "{after:?}"
+                );
                 assert!(
                     after.entries_without_room.after_a_send
                         > before.entries_without_room.after_a_send,

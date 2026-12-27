@@ -1544,18 +1544,19 @@ impl Mutator<'_> {
         }
         let standing = self.standing_bodies();
         self.jit.reclaim_unlinked_since(0, &standing);
+        super::held::leave_given_up(self);
     }
 
     /// The installed bodies a frame stands in, ascending, whose bytes must
-    /// not become stops: those a return address in a frame names
-    /// (`Heap::standing_bodies`, which says what that leaves out), and those
-    /// of the compiled frames that stand through a safepoint, the topmost's
-    /// own among them (`standing::bodies`).
+    /// not become stops: those of the compiled frames that stand through a
+    /// safepoint, the topmost's own among them (`standing::bodies`), and of
+    /// those that stand below a frame of the interpreter (`held::bodies`). A
+    /// frame of the interpreter keeps no address into a body, which a debug
+    /// build checks wherever the stack is traced
+    /// (`r[vm.machine.no-return-address-at-safepoint]`).
     #[cfg(ns_jit)]
-    fn standing_bodies(&self) -> Vec<BodyIndex> {
-        let mut standing = self
-            .heap
-            .standing_bodies(|address| self.jit.body_returned_into(address));
+    fn standing_bodies(&mut self) -> Vec<BodyIndex> {
+        let mut standing = super::held::bodies(self);
         let frames = super::standing::bodies(&self.jit);
         if !frames.is_empty() {
             standing.extend_from_slice(frames);
@@ -1569,7 +1570,7 @@ impl Mutator<'_> {
 
     /// Without a JIT no frame stands in machine code.
     #[cfg(not(ns_jit))]
-    fn standing_bodies(&self) -> Vec<BodyIndex> {
+    fn standing_bodies(&mut self) -> Vec<BodyIndex> {
         Vec::new()
     }
 
@@ -1607,7 +1608,7 @@ impl Mutator<'_> {
     /// goes only with it: any other was to be reclaimed in the operation
     /// that unlinked it.
     #[cfg(debug_assertions)]
-    pub(crate) fn verify_unlinked_stand(&self) {
+    pub(crate) fn verify_unlinked_stand(&mut self) {
         self.jit.verify_unlinked_asked();
         if self.jit.unlinked.is_empty() {
             return;
@@ -1673,6 +1674,12 @@ impl Mutator<'_> {
                 .iter()
                 .filter_map(|index| self.jit.bodies[*index as usize].code.upgrade()),
         );
+        #[cfg(ns_jit)]
+        active.extend(
+            super::held::bodies(self)
+                .iter()
+                .filter_map(|index| self.jit.bodies[*index as usize].code.upgrade()),
+        );
         self.jit.mark_active(&active);
         drop(active);
         // Asked once: no frame comes or goes while the zone is compacted.
@@ -1707,11 +1714,16 @@ impl Mutator<'_> {
             self.heap.forget_optimization_budget(&code);
         }
         self.jit.budget_words_to_point.clear();
+        #[cfg(ns_jit)]
+        let held_places = super::held::code_places(self);
         let moved = self.jit.slide(&plan);
         #[cfg(ns_jit)]
-        if self.jit.standing.is_some() {
+        {
+            super::held::code_moved(self, &held_places, &moved);
+            if self.jit.standing.is_some() || !held_places.is_empty() {
+                self.jit.statistics.compactions_under_frames += 1;
+            }
             super::standing::code_moved(self, &moved);
-            self.jit.statistics.compactions_under_frames += 1;
         }
         #[cfg(not(ns_jit))]
         let _ = moved;
@@ -1789,9 +1801,10 @@ impl Mutator<'_> {
     /// (`standing::verify_addresses`). The zone and collect stress modes so
     /// check every compaction and every slide they make.
     #[cfg(all(ns_jit, debug_assertions))]
-    fn verify_code_zone_holders(&self) {
+    fn verify_code_zone_holders(&mut self) {
         self.verify_unlinked_stand();
         super::standing::verify_addresses(self);
+        super::held::verify_addresses(self);
         // Only a lean body or the optimized code beside it is ever named:
         // a twin is entered by its lean body's and its optimized code's
         // transfers and by a resumption alone. Sorted, so that each holder
@@ -2984,7 +2997,7 @@ mod tests {
             [old_copy, old_lean, new_lean]
                 .map(|body| mutator.jit.bodies[body as usize].installation)
         });
-        let check = |mutator: &crate::interpreter::Mutator<'_>| {
+        let check = |mutator: &mut crate::interpreter::Mutator<'_>| {
             let indices = installations.map(|installation| index_of(mutator, installation));
             let [old_copy, old_lean, new_lean] = indices;
             assert_eq!(states(mutator, &indices), [NotEntrant, NotEntrant, Entrant]);
@@ -3097,48 +3110,6 @@ mod tests {
             );
         });
         interpreter.collect_now();
-    }
-
-    /// The body a frame stands in is the one its callee's frame keeps the
-    /// return address into, found in one pass over the frames, each body
-    /// once; a stack no machine code left an address in names none.
-    #[cfg(all(ns_jit, debug_assertions))]
-    // spec: vm.machine.code-ids-kept-with-code
-    #[test]
-    fn a_return_address_in_a_frame_names_the_body_below_it() {
-        let Some((mut interpreter, _subject, code)) = total_with_a_copy() else {
-            return;
-        };
-        interpreter.enter(|mutator| {
-            let (lean, copy) = lean_and_copy(mutator, &code);
-            let returns = [lean, copy, lean].map(|body| first_return(mutator, body));
-            let frames = [(); 4].map(|()| push(mutator, &code));
-            assert_eq!(mutator.standing_bodies(), []);
-            // The word a compiled call's return address lies in, the first of
-            // the header, which follows a frame's arguments, of which these
-            // have none.
-            let place = |mutator: &crate::interpreter::Mutator<'_>,
-                         frame: crate::heap::ActivationReference| {
-                crate::heap::Heap::register_base_position(
-                    mutator.heap.activation_register_base(frame),
-                )
-            };
-            for (frame, address) in frames[1..].iter().zip(returns) {
-                let place = place(mutator, *frame);
-                mutator.heap.set_walked_word(place, address);
-            }
-            let mut expected = [lean, copy];
-            expected.sort_unstable();
-            assert_eq!(mutator.standing_bodies(), expected);
-            crate::jit::abandon(mutator, &code);
-            assert_eq!(states(mutator, &[lean, copy]), [NotEntrant, NotEntrant]);
-            for frame in frames.into_iter().rev() {
-                mutator.heap.clear_return_address(frame);
-                mutator.heap.pop_activation(frame);
-            }
-            mutator.reclaim_unlinked();
-            assert_eq!(states(mutator, &[lean, copy]), [Reclaimed, Reclaimed]);
-        });
     }
 
     /// A frame an exit left stopped in machine code a compaction freed --

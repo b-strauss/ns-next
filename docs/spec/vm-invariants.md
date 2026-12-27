@@ -2535,11 +2535,18 @@ which read the frames that stand through them
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)) -- a suspension,
 the unwinder, the leaves that read activations, a deoptimization, an interpreted
 callee, the debugger, an optimizing compile, an image writer -- runs only after
-machine code has exited to the run loop, and from that exit on every frame of
-the activation stack reads as an interpreted frame word for word, its program
-counter written by the exit; a frame that left optimized code at a poll is sent
-on in baseline code, its eliminated blocks made, before anything reads or
-rebuilds the stack, and an image carries no machine state.
+machine code has exited to the run loop. From that exit on the topmost physical
+frame reads as interpreted frames word for word, one for each scope it stands
+for, its program counter written by the exit; the frames that called it stand
+below the interpreter ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)),
+and an observer that reads or changes one of them first has it, and each above
+it in its stretch, written as the interpreter's, stopped at its call. An
+install, a bulk forward, a suspension, a debugger's stop and the end of a run
+that overran the depth limit's reserve have every one written. An exit at a poll
+writes every frame of its stretch, and so does every exit while a debugger is
+attached or a run keeps every variable; a frame that left optimized code at a
+poll is sent on in baseline code, its eliminated blocks made, before anything
+reads or rebuilds the stack, and an image carries no machine state.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.handler-search`](runtime.md#r-runtime.handler-search),
@@ -2577,8 +2584,9 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 r[vm.machine.optimized-frame-is-interpreters]
 An inlined scope lies where the interpreter would push its activation,
 and at every interrupt point of optimized code every scope's words are
-the interpreter's, or are made so by the exit before anything reads the
-frame: before the point every value not yet stored into its frame word is
+the interpreter's, or are made so -- by the exit, or for a frame an exit left
+standing by whoever has it written -- before anything but a collection, a move
+of the objects and a compaction reads the frame: before the point every value not yet stored into its frame word is
 stored, its receiver and current class written back like registers, but
 at a trap, which stores nothing; where control meets a binding that does
 not carry on is stored on its way in unless the register is dead there;
@@ -2589,8 +2597,8 @@ block, at a trap the machine register that holds it, or for a `Float64`
 its slot of the frame's raw area (`vm.machine.raw-area`) or at a trap its
 float register, from which an exit writes the frame word. A register the
 description does not name is one the frame needs no more, in which the code may
-have stored nothing: an exit at a point it describes drops every such register
-of the frame and its inlined scopes, but the arguments the body's own sender
+have stored nothing: whatever writes a frame at a point it describes drops every
+such register of the frame and its inlined scopes, but the arguments the body's own sender
 stored, so that no reader of a frame meets a word that is no value of it. A
 frame is marked to retain its registers exactly where the interpreter would have
 marked it, by a store in the code where the block that names them was
@@ -2668,9 +2676,14 @@ Protects:
 [`bytecode.register.arguments`](bytecode.md#r-bytecode.register.arguments)
 
 r[vm.machine.exit-writes-every-scope]
-An exit rebuilds every frame of optimized code it finds from the
-description of the address the frame stopped at, kept by offset within
-the body so a compaction moves it with the code. Every place the
+A frame of optimized code is rebuilt from the description of the address it
+stopped at, or that its callee returns to, kept by offset within the body so a
+compaction moves it with the code: the topmost by the exit that leaves it, with
+every scope it inlined, and each one below it when an observer or its callee's
+return asks for it, always the topmost of those that stand
+([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)). What lies above
+it keeps its words, since a frame that waits for its callee is written nowhere
+past the slots of its call. Every place the
 description names -- a frame word, a raw slot, or in the innermost frame
 a machine register, which the exit stub saves every one of before
 anything else runs -- is read before any word of the frame is written,
@@ -2710,10 +2723,11 @@ Protects:
 [`runtime.memory.identity-hash`](runtime.md#r-runtime.memory.identity-hash)
 
 r[vm.machine.exited-frame-returns-through-loop]
-A compiled frame that lived through an exit returns only through the run loop,
-the exit having written 0 over its return address, that of a frame a return into
-the return stub threw out among them; a frame compiled code pushed since the
-latest exit returns to the address its own frame holds, is counted against the
+A compiled frame an exit made the interpreter's returns only through the run
+loop, the exit having written 0 over its return address, that of a frame a
+return into the return stub threw out among them; a frame that machine code
+pushed and that no one made the interpreter's, one an exit left standing among
+them, returns to the address its own frame holds, is counted against the
 depth limit and is reified only by its own code, so only code with an
 instruction that reifies its own frame tests for a divorce. A divorce leaves the
 address as it is, since the frame still returns to it.
@@ -3480,15 +3494,17 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 r[vm.machine.no-return-address-at-safepoint]
 At a safepoint -- a debugger's stop among them -- no frame of the
 activation stack holds a return address into the code zone, in its header or in
-a register, but the frames of one stretch that stands through it
+a register, but the compiled frames that stand through it, those of the stretch
+that stopped and those below a frame of the interpreter's
 ([`vm.machine.standing-frames`](#r-vm.machine.standing-frames)), whose addresses
 a compaction of the zone rewrites, so a body's code may be freed wherever none
 stands, and no trace, move, suspension or image reads one: a trace passes the
 return word of a standing frame over. Each address ends where its frame leaves
 machine code: a return, a non-local return's cut and an unwind pop the frame,
 and what is left of it lies in registers its caller's code never reads and every
-trace drops; an exit writes 0 over the address of every frame it leaves to the
-interpreter; and a refused call's is taken out of its caller's window before
+trace drops; an exit, and whoever has a standing frame written, writes 0 over
+the address of every frame it leaves to the interpreter, the address by which a
+rebuilt frame returns into one that stands kept beside the stack; and a refused call's is taken out of its caller's window before
 anything reads it. A build with debug assertions refuses, in every trace of the
 stack, a frame of the interpreter's whose return address word is not 0, and in
 every word the trace reads as a value one inside the code zone's range, unless
@@ -3533,7 +3549,21 @@ only a block reads by reference where another register the frame needs holds the
 value. Every body a frame stands in, the stopped one and unlinked ones included,
 is kept through the safepoint, and what its frames name by number --
 code ids, bases of feedback, guards and levels -- is not reclaimed. Below the
-stretch's entry frame the trace goes on with the interpreter's frames.
+stretch's entry frame the trace goes on with the interpreter's frames, and where
+others stand below one of those, with them.
+
+An exit but one at a poll leaves the frames that called its topmost one
+standing in the same way, a stretch of its own, while the interpreter runs above
+them. The rebuilt frame's continuation says so, and its return enters the frame
+that called it again, in the code its call returns to, with the value where the
+callee's own return would have left it; where a safepoint is asked for, or a
+stack has no room for the entry, that frame is made the interpreter's instead,
+whose send takes the value. Such stretches lie above one another, and every
+collection, move and compaction reads each as it does the one that stopped, but
+that all their frames wait for a callee, the interpreter's frame above lying on
+the slots of the topmost. A frame of one is made the interpreter's only as the
+topmost of its stretch. It counts in the depth as before, its inlined scopes
+too, and what an exit costs does not grow with the frames it leaves standing.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.variable-lifetime`](runtime.md#r-runtime.memory.variable-lifetime),
@@ -3548,14 +3578,16 @@ goes on. For every other, the word its callee returns by is made the return
 stub's address and what it held is recorded, the record and the word written
 together at the safepoint; the frame, its code and its description stay as they
 are until then. A return into the stub, the callee's result in the result
-register, makes an exit that writes the frame and every one below it in the
-stretch as the interpreter's, each read by the description at its recorded
-address, and the run loop hands the frame's send the result. The records lie in
+register, makes an exit that writes the frame as the interpreter's, read by the
+description at its recorded address, and leaves those below it standing, and the
+run loop hands the frame's send the result. The records lie in
 the order of their frames, the innermost last, and every walk of a stretch
 reads the recorded address in place of the stub's: the exit's, the collection's,
 the compaction's and the cut's. A record lives exactly as long as its word: the
-cut drops those of the frames it pops, and the end of the stretch the rest, so
-that no entry into machine code finds one. The body of a frame that has a record
+cut drops those of the frames it pops, whoever has a frame made the
+interpreter's that frame's, and the frames an exit leaves standing keep theirs,
+which are the stretch's again once it is returned into, so that every other
+entry into machine code finds none. The body of a frame that has a record
 is unlinked and not reclaimed before the frame is gone.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
@@ -4225,6 +4257,8 @@ rules whose breach it finds.
 | entered frame check | debug | At every exit from machine code, the caller, the continuation, the argument count and the counted mark noted of the entered frame before the entry are compared with its header's. | `vm.machine.returned-frame-never-read` |
 | zero word check | debug | Every trace of the activation stack asserts that the words above the outermost frame are 0. | `vm.machine.zero-words-above-outermost-frame` |
 | standing frame check | debug | Before a collection a stretch stands through, every word of an optimized frame that holds a tagged word at times and that no map names is written over with one that names no object. | `vm.machine.standing-frames` |
+| unread register overwriting | debug | Before a collection or a compaction a stretch stands through, every machine register the exit saved of which nothing says that the code goes on with it is written over with a word that is neither an address nor a tagged value, the float registers but where optimized code stopped in its middle. | `vm.machine.standing-registers-traced`, `vm.machine.compaction-remaps-every-holder` |
+| held stretch check | debug | After every compaction, every frame an exit left standing is stepped through from its stretch's topmost: each address must be a call's in an installed body, and no record of a leaving frame may be left over. | `vm.machine.standing-frames`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.leaving-frames` |
 | return address word check | debug | Every trace of the activation stack asserts that the word for its return address of each of the interpreter's frames is 0. | `vm.machine.no-return-address-at-safepoint` |
 | entry block check | debug | At every return of a stretch to the run loop, no record of a leaving frame is left, and at every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current`, `vm.machine.leaving-frames` |
 | code address check | debug | Every trace of the activation stack refuses a word it reads as a value that names an address inside the code zone's range, unless its low bits are the tag of a number, which a program may have computed. | `vm.activation.frame-words-tagged`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.return-address-slot` |

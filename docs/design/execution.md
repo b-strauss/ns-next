@@ -13216,9 +13216,12 @@ from Rust" above) -- when it takes a safepoint whose poll found a
 request, sends to a body that has no machine code, meets a continuation
 other than `Deliver`, unwinds what it cannot cut itself ("Non-local
 return and unwinding" below), raises an error, or calls a leaf that
-reads or writes another activation. Before it leaves, the exit walks the
+reads or writes another activation. Before it leaves, the exit writes the
+topmost physical frame as the interpreter's and leaves those that called it
+standing ("The interpreter runs above standing frames"); at a poll, and while a
+debugger is attached, it walks the
 compiled frames from the innermost down to the stretch's entry frame and
-writes each compiled frame's header but the two words its call wrote: its code, its program counter, its
+writes every one. It writes a compiled frame's header but the two words its call wrote: its code, its program counter, its
 caller word, its flags with the compiled bit, its continuation (`Deliver`),
 its feedback base, for code that addresses no own slot its guard
 (none) and entered level (`UNREGISTERED`), as the push records them --
@@ -13255,13 +13258,13 @@ then writes 0 over the return address of every frame it leaves to the
 interpreter, and the exit stub gives the thread's stack back as the entry
 found it.
 
-From the exit on, **every frame on the activation stack reads as an
+From the exit on, **a frame it wrote reads as an
 interpreted frame**, word for word: a baseline frame as it lies, an
 optimized frame as the activations it stands for, one per scope, each
 at the interpreter's position ("Optimized frames" below). The
-collector walks it as today, `Heap::trace_stack` skipping only a raw
-area; a suspension, the unwinder and the activation leaves read it as
-today. So the stored program counter is written by no instruction of
+collector walks it as any of the interpreter's, `Heap::trace_stack` skipping
+only a raw area; a suspension, the unwinder and the activation leaves read it
+so, and have a frame that stands written first. So the stored program counter is written by no instruction of
 compiled code -- Strongtalk maps a return address to its scope and
 bytecode index the same way (`code/nmethod.cpp:508-531`,
 `runtime/vframe.cpp:52-61`), Cog lazily
@@ -13271,15 +13274,14 @@ sees.
 
 ### Returns
 
-- **A frame that lived through an exit returns only through the run loop**
+- **A frame an exit wrote returns only through the run loop**
   (`r[vm.machine.exited-frame-returns-through-loop]`). When the loop resumes a
   compiled frame, it enters the frame's code at the machine address its
   program counter maps to, through a table per code; that frame is the bottom
   of a new stretch of machine code, and its return goes to the loop again.
-  Each frame pays one slow return per exit it lived through -- after a
-  scavenge, the stack's depth times the loop's round trip, which is small
-  beside the scavenge itself.
-- **A frame pushed by compiled code since the latest exit returns by a
+  A frame the exit left standing below it is entered once for the whole
+  stretch, at the topmost, and the others return as below.
+- **A frame pushed by compiled code that no one wrote since returns by a
   bare `ret`.** It was pushed by a send, so its continuation is
   `Deliver`; it counts against the depth limit; and only its own code can
   have reified it, since every other reifier -- a handler search, a
@@ -14472,7 +14474,9 @@ The copies are **freed at once** (`r[vm.machine.stale-copies-freed]`),
 their cells, dispatching rows and machine entry rows written afresh: an
 install and a forward are mirror leaves machine code exits for
 (`MachineCall::Exit`), and a breakpoint is set or removed at a safepoint,
-between runs, or as an interpreted module build or install resolves it again, so
+between runs, or as an interpreted module build or install resolves it again, and
+each first has the compiled frames below made the interpreter's
+(`held::settle`), so
 no compiled frame stands and every frame goes on in its baseline code. A
 collection that reclaims an application id, the retirement of a copy and the
 invalidate stress mode's round may find frames standing: they only unlink a copy
@@ -14883,7 +14887,8 @@ retires the copy (`a_block_made_on_a_way_not_run_traps`).
 
 ### The exit that writes the scopes
 
-An exit rebuilds every frame of optimized code it finds from the
+A frame of optimized code is rebuilt, by an exit or by whoever reads one that
+stands ("The interpreter runs above standing frames"), from the
 description of the address the frame stopped at ("The descriptions"
 below), and from nothing else (`materialize::rebuild`): the point says
 what the frame stands for, a machine frame of one scope or of many, and
@@ -16376,8 +16381,10 @@ step 3 the one stack the frames of every tier and machine code's return
 addresses lie on ("The return addresses lie in the frames"), and of step 5
 the descriptions, by which an exit rebuilds the frames, code that is unlinked
 before it is reclaimed ("The code zone"), frames that stand through a
-collection and a compaction ("Frames stand through a collection") and frames
-that leave invalid code at a return ("Code is left at the return") ([issue
+collection and a compaction ("Frames stand through a collection"), frames
+that leave invalid code at a return ("Code is left at the return") and frames
+that stand below the interpreter ("The interpreter runs above standing frames")
+([issue
 444](../issues/0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md)).
 Designed with the user on 2026-12-22 in ten decisions, made exact by eight more
 that day while its plan was prepared; every other section of this document
@@ -16392,16 +16399,17 @@ Eastasia to `prior-art/eastasia/crates/eastasia-core/src/`.
 
 ### Why the frames change
 
-Today machine code has exited before anything but the collector observes a frame
-(`r[vm.machine.observers-after-exit]`), and an optimized frame is the
+Machine code has exited before anything but the collector observes a frame
+(`r[vm.machine.observers-after-exit]`), and whoever reads one has it rebuilt
+first, and an optimized frame is the
 interpreter's word for word at every interrupt point
 (`r[vm.machine.optimized-frame-is-interpreters]`). That keeps every observer
 simple, and it costs:
 
 - a call into a callee without machine code ([issue
-  82](../issues/0082-call-from-machine-code-into-callee-without-machine.md)),
-  and every safepoint that does more than collect, is a full exit, after which
-  the frames go on in slower code until they find a way back;
+  82](../issues/0082-call-from-machine-code-into-callee-without-machine.md))
+  rebuilds the caller, and every safepoint that does more than collect every
+  frame, after which they go on in slower code until they find a way back;
 - a value has a place across a send only if an interpreter register is
   bound to it, so splitting
   ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md))
@@ -16641,10 +16649,11 @@ collection left them.
 **One walk describes the stretch** (`standing::describe`), before the first
 thing that reads or moves an object, and not at all where a stress mode's
 schedule has nothing due. It is the exit's walk from return address to return
-address (`materialize::walk_frames`) and ends where that one ends, at the frame
-the run loop pushed or called; below it lie the interpreter's frames, those of
-an older stretch among them, which its exit has written. So it takes as many
-steps as the stretch has frames, and one full collection reads what it found
+address (`materialize::walk_down`) and ends where that one ends, at the frame
+the run loop pushed or called; below it lie the interpreter's frames, and between
+those the stretches older exits left standing, which `standing::describe_held`
+walks for the collection in the same way. So it takes as many
+steps as compiled frames stand, and one full collection reads what it found
 for its marking and again for its forwarding.
 
 What a return address says of its frame is the same for every frame that stands
@@ -16756,8 +16765,8 @@ copy is given up under a frame that stands in it where a retirement for its
 traps, a collection that reclaims an id its key or its dependencies name, or
 the invalidate stress mode's round frees it (`InstalledBody::given_up`). Its
 code no longer says what the program does, so the frame runs no instruction of
-it again. An install, a bulk forward and a breakpoint free copies too, but run
-after a full exit. Code that is freed for other reasons -- a baseline body
+it again. An install, a bulk forward and a breakpoint free copies too, but only
+once every frame that stands was made the interpreter's. Code that is freed for other reasons -- a baseline body
 abandoned or the twin beside it, a body freed for room -- still says what the
 interpreter does, and a frame that stands in it goes on there.
 
@@ -16779,17 +16788,17 @@ register stands where that frame's register 0 was, at no frame any more, and the
 value lies in the result register. The stub hands the value on in the register
 an exit's program counter travels in and jumps to the exit stub with a kind of
 its own (`ExitKind::LeftAtReturn`), whose walk begins at the last record's
-frame, since no code address says where it stands. Every frame of the stretch
-from there down is written as the interpreter's, and the run loop hands the send
-the value, as it does where a frame an interpreter ran returns
+frame, since no code address says where it stands. That frame is written as the
+interpreter's, and the run loop hands the send the value, as it does where a frame an interpreter ran returns
 (`Resumption::ReturnedToSend`). The value lies in a Rust local from the stub to
 its register, and nothing in between allocates or polls.
 
-The rest of the stretch leaves with it: the frames below are written once, by
-the same walk, whether their copies were given up or not. That is what an exit
-always does, and it bounds the work: a stretch of *n* frames makes one such
-exit, not *n*. The baseline code they go on in switches back at the next loop's
-head as after a collection's exit, where a copy is left
+The rest of the stretch stands on ("The interpreter runs above standing
+frames"), with the records of those that are to leave too. So each frame is
+written once, at its own return, and a stretch of *n* frames given up makes at
+most *n* such exits, each at the cost of its frame. A frame that a non-local
+return passes is never written. The baseline code a frame goes on in switches
+back at the next loop's head as after a collection's exit, where a copy is left
 (`arm_for_switch_back`).
 
 **The records are in the order of their frames, the innermost last.** So a walk
@@ -16797,10 +16806,11 @@ from the innermost frame down that meets the return stub's address takes the
 record from the end and searches none (`LeavingFrames`): the exit's walk, the
 description of the stretch, the cut and the compaction read the original there.
 A record is dropped once, with its word: the cut drops those of the frames it
-pops, and an exit of any kind ends the stretch and drops the rest. A return
-into Rust finds none, since each record's frame returns through the stub. The
-unwinder, an abandoned run and the host's end reach the frames through an exit,
-and so after that. A record holds no word of the program: what the frame keeps
+pops, an exit that writes a frame that frame's, and the held stretch takes the
+rest (`HeldStretch::leaving`) and gives them back when it is returned into. A
+return into Rust finds none, since each record's frame returns through the stub.
+The unwinder, an abandoned run and the host's end have the frames written before
+they pop them, and the record goes with that. A record holds no word of the program: what the frame keeps
 lies in the frame, where the description at the original address says, and the
 collections, the move stress mode and the bulk forward's exit find it there.
 
@@ -16823,6 +16833,103 @@ Rejected: rebuilding the frames at the safepoint, which costs a frame's rebuild
 for each one that stands, though a non-local return may never come back to it;
 and a list searched by the frame's place, which every return into the stub
 would walk.
+
+### The interpreter runs above standing frames
+
+Built (`jit/held.rs`; `r[vm.machine.standing-frames]`,
+`r[vm.machine.observers-after-exit]`). An exit writes the topmost physical frame
+alone as the interpreter's, with every scope it inlined
+(`materialize::walk_one`): the frame that left, or, where its callee's push was
+refused or its callee returned into the return stub, the one that called it. The
+compiled frames that called it stay as machine code left them, a **held
+stretch** (`HeldStretch`), in optimized and in baseline code, while the
+interpreter runs above them and enters machine code again there, whose exits may
+hold further stretches. So an exit costs what its frame costs, however deep the
+program stands: at the top of a recursion the same program takes the same steps
+at five thousand frames as at twenty
+(`an_exit_at_the_top_of_a_deep_recursion_walks_no_frame_below`). The full exit,
+which writes every frame of the stretch, is taken at a poll, whose safepoint is
+for every frame; while a debugger is attached or a run keeps every variable,
+which the code's maps do not; and where a stretch is longer than a frame's caller
+word can say, 2^28 words (`held::may_stand`).
+
+**The rebuilt frame returns into the stretch.** Its caller word names the last
+frame below that the interpreter knows, and its continuation is
+`Continuation::IntoStanding`, which stands for `Deliver` alone, since machine
+code pushed it. So a pop pays nothing for it, and the run loop's `finish` meets
+it out of line. There `held::returned_into` does what the callee's own return
+would have done: it enters the resume stub with the frame register at the call's
+slots, the value in the result register and the stack pointer past the word the
+callee returned by, and the code goes on at the address the call returns to, or
+in the return stub where the frame is to leave its code. The words of the entry
+block that say how the run loop came into the stretch are put back first
+(`ENTERED_WORDS`). What the stretch then comes to is what the first entry would
+have answered: another exit, or the return of the frame the loop entered it at,
+which may itself lie above a stretch, met by a loop and no recursion
+(`vm::into_standing`). Where a safepoint is asked for or a stack has no room for
+the entry, the frame is rebuilt instead and its send takes the value.
+
+**Whoever reads or pops a frame that stands has it rebuilt first.** This is the
+one place that names the readers. `held::peel` makes the topmost frame of a
+stretch the interpreter's, at the cost of that one frame, and leaves the others
+standing below it; the frames above keep their words, since a frame that waits
+is written nowhere past the slots of its call.
+
+- The leaves that read an activation, a handler search and a `sender` among
+  them, and the depth limit's reserve ask for the frame they read, and where
+  they go on to its caller for that one (`held::make_readable`,
+  `make_callee_readable`).
+- The unwinder asks before each pop for the frame it returns to
+  (`Mutator::pop_for_unwind_as`), so that every frame it passes is the
+  interpreter's when it pops it, and the last is entered again as any is.
+- The searches for the body to compile and for a copy to switch into take the
+  baseline frames up to the first optimized one that stands
+  (`make_baseline_callers_readable`), and end there.
+- An install, a bulk forward, a suspension, a stop of a debugger's or of a
+  stress mode that stops or patches, and an overrun of the reserve have every
+  frame rebuilt (`held::settle`): they change what every frame is read by, or
+  read them all.
+
+No frame is rebuilt twice between the call that made it and its return, so the
+readers cost at most one rebuild for each call the program made.
+
+**A collection and a compaction read them as they stand.** `describe_held` maps
+their frames as `describe` maps those of a stretch that stopped, sites and maps
+shared among the stretches, and the trace meets each between the interpreter's
+frames ([memory.md](memory.md), "What the collector traces"). A compaction
+finds the places that hold an address into the zone before it slides the bodies
+(`held::code_places`) and rewrites them after it (`held::code_moved`).
+
+**The records of a stretch are its own.** Those of its frames that are to leave
+lie in `HeldStretch::leaving`, in their order. A copy given up while its frame is
+held gets its record at once, from whoever unlinked it (`held::leave_given_up`,
+from `Mutator::reclaim_unlinked`), since no safepoint need come before the frame
+is returned into. A baseline body abandoned under a held frame, or the twin
+beside it, runs on: its code still says what the interpreter does. An exit or a
+trap of a frame that runs on in a body nothing enters any more counts against
+nothing (`count_exit`, `count_trap`), since it says nothing of the code compiled
+since.
+
+**An unlinking asks which bodies the frames stand in**, and a body given up is
+asked about for as long as a frame stands in it. So the answer is kept
+(`held::StoodIn`): each stretch is walked once to learn its bodies and once to
+tell its frames to leave, and never again while it is held
+(`a_held_stretch_is_walked_once_however_often_copies_are_unlinked`). A stretch
+that is returned into runs without a step of the runtime's, so nothing says which
+of its frames are left when an exit next holds them, and the next unlinking walks
+those afresh, at most twice
+(`an_unlinking_after_a_return_walks_the_frames_at_most_twice`). That is at most
+two steps for each frame that stands, `MAX_ACTIVATION_DEPTH` of them at most, and
+the program has paid for an unlinking: a copy's body spent
+`BUDGET_AFTER_CACHE_CHANGE`, 40,000, at least since the last, and a baseline
+body took 64 exits (`EXIT_BUDGET`) and, once abandoned before, 4,096 entries or
+two collections, each of which reads the whole stack.
+
+`JitStatistics` counts the stretches (`stretches_held`), the entries into them
+(`returns_into_standing`) and the frames rebuilt (`frames_peeled`).
+
+Rejected: a word per frame that notes which frames of a stretch have been told,
+which every return would have to keep.
 
 ### What it changes in the book
 
@@ -17349,7 +17456,8 @@ step is measured before the next.
    caller standing. The one stack is built and measured: every compiled
    frame keeps its return address in its header's first word, and on x64 the
    stack pointer stands in the activation stack ("The return addresses lie
-   in the frames"). Such a call is still a full exit.
+   in the frames"). Such a call still rebuilds the caller, whose own callers
+   stand ("The interpreter runs above standing frames").
 4. How long a variable keeps its object, in every tier. Built and
    measured, before step 3, since it needs nothing of it and decides what
    a description lists.
@@ -17358,7 +17466,8 @@ step is measured before the next.
    object for the blocks of the compiled method itself. The descriptions
    are built and measured, for the frame as it is ("The descriptions"):
    an exit rebuilds the interpreter's frames from them, and frames survive
-   a collection by them ("Frames stand through a collection"). So are what the
+   a collection by them ("Frames stand through a collection") and stand below
+   the interpreter, their readers having them rebuilt first. So are what the
    frames of steps 3 and 5 are read and written by: one walk every reader
    of frames takes (`heap/walk.rs`), and templates and leaves that take
    operands, wherever a value lies. And machine code is freed in two
@@ -18479,8 +18588,9 @@ sends and the inline caches in machine code.
 - **The exit materializes** (`jit/materialize.rs`): an exit at any depth
   of compiled frames jumps to the exit stub, which for a stop at a safepoint
   first asks whether the frames stand ("Frames stand through a collection").
-  Where they leave, unless the exiting frame is the one the stretch began at and
-  has no raw area -- the frame's register 0 compared with the one the entry gave
+  Where they leave, or the exit is of another kind, which writes the topmost
+  frame alone ("The interpreter runs above standing frames"), unless the exiting
+  frame is the one the stretch began at and has no raw area -- the frame's register 0 compared with the one the entry gave
   the frame register (`MacroAssembler::branch_on_stretch_entry`) --, the stub
   has the frames found from the innermost down (`Leaf::WalkExit`), then goes
   over them, outermost first, calling `Leaf::MaterializeFrame` for each -- the
@@ -18489,7 +18599,7 @@ sends and the inline caches in machine code.
   `Leaf::MaterializeInnermost`, which writes the innermost frame and makes the
   walked frames the stack's. The interpreter runs the innermost from the exit's
   instruction, or for a refused call re-executes the caller's send; a frame
-  below it, returned to with its compiled bit set, resumes in machine code at
+  below it that was written too, returned to with its compiled bit set, resumes in machine code at
   the instruction after its send (`jit::resumed`) when its body is entered
   there, or goes on interpreted. Only one leaf and the cut read a frame machine
   code pushed and has not materialized as an activation: the divorce of a
@@ -19772,7 +19882,7 @@ that make everything that grows reclaimable (plan
     the room away.
   - `Mutator::reclaim_unlinked` follows every unlinking, once for all an
     operation unlinked and after the holders were written afresh. It asks
-    the frames once which bodies they stand in (`Heap::standing_bodies`),
+    once which bodies frames stand in (`Mutator::standing_bodies`),
     goes through the unlinked bodies alone, and leaves those for a later call; a
     full collection makes one before it marks. A debug build checks at every
     entry into machine code, and as a collection and a compaction begin, that

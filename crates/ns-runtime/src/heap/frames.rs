@@ -1042,10 +1042,15 @@ impl FrameStack {
     /// answering what the callee left. In whole blocks of four words, up
     /// to three past the top where the committed stack allows: a word
     /// above the top is no frame's.
+    ///
+    /// `top` may lie above the present one: a frame an exit left standing is
+    /// written once frames run above its callee, whose own tops were lower
+    /// than its window's end, which the callee's pop goes back to
+    /// (`Heap::return_to_rebuilt`).
     #[cfg(debug_assertions)]
     pub(super) fn give_back_dead_registers(&mut self, dead: usize, top: usize, filler: u64) {
         debug_assert!(
-            dead <= top && top <= self.top,
+            dead <= top && dead < self.top && top <= self.committed,
             "internal: a pop gives back dead registers below the top"
         );
         #[cfg(test)]

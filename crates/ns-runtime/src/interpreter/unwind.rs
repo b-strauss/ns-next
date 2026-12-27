@@ -198,13 +198,15 @@ fn unwind_from<'gc, const FOLLOWED: bool>(
                 continue;
             }
         }
+        // By the frame's place alone: a target further down may be a compiled
+        // frame that stands, whose header says nothing yet.
         let arrived = pending
             .target
-            .and_then(|frame| mutator.heap.frame_activation(frame))
+            .and_then(|frame| mutator.heap.physical_frame_of_frame(frame))
             .is_some_and(|target| {
-                top.same(target)
-                    && mutator.heap.lies_above(target, floor)
-                    && (mutator.catches_return(target) || arrives_at_any_frame(&pending.action))
+                target == crate::heap::Heap::physical_frame_of(top)
+                    && mutator.heap.lies_above(top, floor)
+                    && (mutator.catches_return(top) || arrives_at_any_frame(&pending.action))
             });
         if arrived {
             // A method a return's unwind arrives at returns without a

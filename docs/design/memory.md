@@ -866,6 +866,16 @@ check").
   collection"). What follows is of the interpreter's frames below, whose first
   lets go of the arguments of the stretch's outermost one as of any callee's.
 
+  Compiled frames may stand further down too, between frames of the
+  interpreter's, where an exit left them ([execution.md](execution.md), "The
+  interpreter runs above standing frames"). `jit::standing::describe_held` marks
+  their words before the collection and `forget_held` forgets them after it. The
+  walk meets such a stretch at the frame above it (`trace_standing_below`),
+  whose arguments are the slots of the stretch's topmost frame: one is traced
+  where either needs it and dropped where neither does. Then it goes on with the
+  interpreter's frame below. A collection takes one step for each frame on the
+  stack, whichever stands.
+
   Every trace of the stack -- the scavenge, marking, and every forward
   (`forward_everything`: a compaction's, a stress move's, the bulk
   forward's) -- walks the frames from the top by their caller words and,

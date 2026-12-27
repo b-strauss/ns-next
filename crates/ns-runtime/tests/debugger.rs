@@ -3852,6 +3852,104 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `nested:` stands four frames deep and `top` at the end answers an object, a
+/// `SmallInteger` or a `Float` too small for a word of its own, as `kind`
+/// says. What `first` to `third` answer is a hundred where it came back
+/// through every frame, and one more for each frame that found what it held.
+const NESTED: &str = indoc! {"
+    class Nested = Object new (
+      | kind ::= 2. found ::= 0. |
+    ) (
+      weigh: value = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        ^last
+      )
+
+      top = (
+        self weigh: 1.
+        kind = 1 ifTrue: [^{57}].
+        kind = 2 ifTrue: [^57].
+        ^57.0 * 1.0e-130
+      )
+
+      nested: depth = (
+        | held = {depth}. answer |
+        self weigh: depth.
+        answer:: depth = 0 ifTrue: [self top] ifFalse: [self nested: depth - 1].
+        (held at: 1) = depth ifTrue: [found:: found + 1].
+        ^answer
+      )
+
+      came: answer = (
+        kind = 1 ifTrue: [^(answer at: 1) = 57].
+        kind = 2 ifTrue: [^answer = 57].
+        ^(answer * 1.0e130) > 56.9 and: [(answer * 1.0e130) < 57.1]
+      )
+
+      answers: what = (
+        found:: 0.
+        kind:: what.
+        ^((self came: (self nested: 3)) ifTrue: [100] ifFalse: [0]) + found
+      )
+
+      public first = (^self answers: 1)
+      public second = (^self answers: 2)
+      public third = (^self answers: 3)
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint set in a body while its frames wait for their callees
+    /// stops each of them once its callee has returned, with the callee's
+    /// value, whichever kind it is of, and with what the frame held.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.stale-copies-freed
+    fn a_breakpoint_set_under_waiting_frames_stops_each_at_its_return(lowering) {
+        for selector in ["first", "second", "third"] {
+            let (mut interpreter, instance, _) = compiled(NESTED, lowering);
+            for round in 0..24 {
+                if round == 8 {
+                    interpreter.set_optimize_stress(true);
+                }
+                for warmed in ["first", "second", "third"] {
+                    assert_eq!(send_answered(&mut interpreter, &instance, warmed), 104);
+                }
+            }
+            let top = line_start(NESTED, "kind = 1 ifTrue: [^{57}]");
+            let waiting = line_start(NESTED, "(held at: 1) = depth");
+            let remote = interpreter.attach_debugger();
+            set_breakpoints(&remote, "Nested", vec![top]);
+            let (stops, result, _) = debugged_by(
+                remote,
+                move |remote| {
+                    let (first, _) = resolved(&expect_breakpoints(remote, "Nested"));
+                    assert_eq!(expect_breakpoint_stop(remote), [first]);
+                    set_breakpoints(remote, "Nested", vec![waiting]);
+                    let (second, _) = resolved(&expect_breakpoints(remote, "Nested"));
+                    continue_stopped(remote);
+                    let mut stops = Vec::new();
+                    for _ in 0..4 {
+                        assert_eq!(expect_breakpoint_stop(remote), [second]);
+                        let trace = stack_trace(remote);
+                        assert_eq!(trace[0].kind, method("nested:"));
+                        stops.push(
+                            trace.iter().filter(|frame| frame.kind == method("nested:")).count(),
+                        );
+                        continue_stopped(remote);
+                    }
+                    stops
+                },
+                || interpreter.send(&instance, Symbol::intern(selector), &[]),
+            );
+            assert_eq!(stops, [4, 3, 2, 1], "{selector}");
+            assert_eq!(answered(&mut interpreter, result), 104, "{selector}");
+        }
+    }
+}
+
 /// `run` sends `caller:` three times, each sending `sum:`, whose last
 /// statement stands after a send of its own, and `runClosing` sends
 /// `closing:` so, which makes a block with a non-local return before it
@@ -4031,8 +4129,8 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
     // Off whatever the environment says: a body the breakpoint or step
     // stress mode patched loses its machine code at every statement, and
     // the zone and collect stress modes free the caller's code or its
-    // twin, so that the caller goes on interpreted. A build without
-    // debug assertions has none of the modes.
+    // twin, so that the caller goes on interpreted. A build without debug
+    // assertions has none of the modes.
     #[cfg(debug_assertions)]
     {
         interpreter.set_stress_breakpoints(false);
@@ -4041,6 +4139,13 @@ fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
         interpreter.set_stress_collect(false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
+    // The invalidate stress mode forces an exit at every tenth point, which
+    // leaves the caller interpreted where it is the caller's own: counted from
+    // the run's start, whatever the warming passed, none is.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("NS_NEXT_STRESS_INVALIDATE").is_some_and(|value| value != "0") {
+        interpreter.set_invalidate_stress(true);
+    }
     let offset = line_start(FRAME_CODE, "^total + 0");
     let remote = interpreter.attach_debugger();
     let breakpoint = LineBreakpoint {

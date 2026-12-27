@@ -290,6 +290,20 @@ impl Interpreter {
         // last flush, before the collection could let one die
         // (`trace_events::profile::at_flush`).
         self.flush_trace();
+        // A debugger's stop reads and writes every frame as the interpreter's,
+        // the stress modes' stops and patches too. A collection and a
+        // compaction of the code zone find the compiled frames below standing.
+        #[cfg(debug_assertions)]
+        let stops_for_stress =
+            self.stress.pause.is_some() || self.stress.step.is_some() || self.stress.breakpoints;
+        #[cfg(not(debug_assertions))]
+        let stops_for_stress = false;
+        self.enter(|mutator| {
+            let heap = &mutator.heap;
+            if stops_for_stress || heap.debugger_bits() != 0 || heap.keeps_every_variable() {
+                crate::jit::held::settle(mutator);
+            }
+        });
         let outcome = self.serve_safepoint(floor);
         self.flush_trace();
         outcome
@@ -397,7 +411,12 @@ impl Interpreter {
         let every_frame_leaves = turns.leaves;
         #[cfg(not(debug_assertions))]
         let every_frame_leaves = false;
-        self.enter(|mutator| crate::jit::standing::leave(mutator, every_frame_leaves));
+        self.enter(|mutator| {
+            crate::jit::standing::leave(mutator, every_frame_leaves);
+            if every_frame_leaves {
+                crate::jit::held::leave(mutator, true);
+            }
+        });
         let more = self.world.collection_requested()
             || self.world.scavenge_requested()
             || self.world.code_zone_compaction_requested();
@@ -626,7 +645,20 @@ impl Interpreter {
                 let spare_optimized = stress.fired.is_multiple_of(2);
                 self.enter(|mutator| mutator.compact_code_zone_for_stress(spare_optimized));
             }
-            // After the other five, which leave the stack as they find it:
+            // The leave stress mode's turn, for the compiled frames that stand
+            // below the interpreter's: with none there is nothing to leave.
+            #[cfg(ns_jit)]
+            {
+                let some_stand = self.enter(|mutator| !mutator.jit.held.is_empty());
+                let traced_size = self.world.traced_size();
+                if let Some(stress) = &mut self.stress.leave
+                    && some_stand
+                    && stress.due(traced_size)
+                {
+                    self.enter(|mutator| crate::jit::held::leave(mutator, true));
+                }
+            }
+            // After the others, which leave the stack as they find it:
             // whatever this rebuilds is what the loop reads back, so the
             // floor it suspends from is the run's and nothing below it.
             let traced_size = self.world.traced_size();
@@ -637,6 +669,7 @@ impl Interpreter {
                 // baseline code, its blocks made while every frame is
                 // where the exit left it: no frame is after this.
                 self.enter(crate::jit::deoptimize_stopped_at_poll);
+                self.enter(crate::jit::held::settle);
                 rebuilt |= self.enter(|mutator| {
                     let running = mutator.heap.top_activation();
                     // A step follows the frames it names to where

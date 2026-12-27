@@ -198,6 +198,9 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         ),
         entries_returned: entries_since(after.entries_returned, before.entries_returned),
         stands: after.stands - before.stands,
+        stretches_held: after.stretches_held - before.stretches_held,
+        returns_into_standing: after.returns_into_standing - before.returns_into_standing,
+        frames_peeled: after.frames_peeled - before.frames_peeled,
         compactions_under_frames: after.compactions_under_frames - before.compactions_under_frames,
         copies_freed_under_frames: after.copies_freed_under_frames
             - before.copies_freed_under_frames,
@@ -6189,9 +6192,9 @@ ns_runtime::for_each_lowering! {
 ns_runtime::for_each_lowering! {
     /// `step:`'s send of a message its class answers in its own
     /// `doesNotUnderstand:`, whose handler machine code leaves to the
-    /// interpreter, leaves machine code inside the callee at every call: the exit materializes
-    /// `loop:`'s frame too, and once `step:` returns, `loop:` is resumed in
-    /// its machine code, so that its loop goes on there rather than in the
+    /// interpreter, leaves machine code inside the callee at every call:
+    /// `loop:`'s frame stands, and once `step:` returns, `loop:` goes on in
+    /// its machine code, so that its loop runs there rather than in the
     /// interpreter.
     // spec: vm.machine.exited-frame-returns-through-loop
     fn a_returned_to_frame_resumes_in_machine_code(lowering) {
@@ -6234,9 +6237,8 @@ ns_runtime::for_each_lowering! {
         // loop on in the interpreter after its first exit.
         if lowering == Lowering::Optimized && !a_stress_mode_polls_out() {
             assert!(
-                done.resumed_entries >= 900,
-                "`loop:` resumed in machine code after each call: {}",
-                done.resumed_entries
+                done.resumed_entries + done.returns_into_standing >= 900,
+                "`loop:` went on in machine code after each call: {done:?}"
             );
             assert!(
                 done.machine_back_edges >= 900,
@@ -9743,11 +9745,11 @@ fn points_leaving_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStati
 
 ns_runtime::for_each_lowering! {
     /// An exit inside an initializer a compiled factory called, which a
-    /// compiled loop called, materializes the factory's frame and both
-    /// initializers' frames with their kinds, so that the run goes on in
-    /// the interpreter -- and back in machine code, at each frame it
-    /// returns to -- and the stack its unhandled exception ends on reads
-    /// as the interpreter's.
+    /// compiled loop called, materializes that initializer's frame, the
+    /// factory's and the other initializer's standing, so that the run goes on
+    /// in the interpreter and back in machine code at the frame it returns to;
+    /// and the stack its unhandled exception ends on, for which each is
+    /// written with its kind, reads as the interpreter's.
     // spec: vm.machine.frame-records-kind
     fn an_exit_in_a_compiled_initializer_materializes_its_frames(lowering) {
         // The suspension stress mode suspends the frames below a
@@ -9775,14 +9777,14 @@ ns_runtime::for_each_lowering! {
         );
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(
-                statistics.materialized_frames >= 3 * 100,
-                "the factory's and both initializers' frames were compiled frames: {}",
-                statistics.materialized_frames
+                statistics.materialized_frames >= 100
+                    && statistics.stretches_held >= 100,
+                "one initializer's frame left its code each time, the frames below it stood: \
+                 {statistics:?}"
             );
             assert!(
-                statistics.resumed_entries >= 100,
-                "the frames returned to went on in machine code: {}",
-                statistics.resumed_entries
+                statistics.returns_into_standing >= 100,
+                "the frames returned to went on in machine code: {statistics:?}"
             );
         }
     }
@@ -15832,14 +15834,13 @@ fn send_with_integer(
 }
 
 ns_runtime::for_each_lowering! {
-    /// The walk passes a copy below that does not inline the bodies
-    /// above it, and stops at the one further down that does:
+    /// The walk ends at a frame that stands in optimized code, whose copy
+    /// inlined nothing of what runs above it:
     /// `deep:`'s run-out under `C>>weigh:`, sent by `pick:at:`'s own copy
-    /// -- which inlined nothing for a `C` -- from `run:count:`'s baseline
-    /// code, whose copy inlines all three, requests `deep:` itself, never
-    /// `C>>weigh:`. Pinned as
+    /// -- which inlined nothing for a `C` -- requests `C>>weigh:`, which
+    /// inlines `deep:` and which that copy calls. Pinned as
     /// `a_small_hot_callee_requests_its_caller_s_optimization` is.
-    fn the_walk_passes_a_copy_that_inlines_nothing_above(lowering) {
+    fn the_walk_ends_at_a_frame_that_stands_in_optimized_code(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_SCOPE_WITH_A_COPY_OF_ITS_OWN, lowering);
         // `run:count:`'s frame never switches into its copy mid-loop.
@@ -15871,8 +15872,8 @@ ns_runtime::for_each_lowering! {
         }
         assert_eq!(copies_of(&mut interpreter, &class, "run:count:"), 1);
         let class_c = class_answered(&mut interpreter, &subject, "classC");
-        assert_eq!(copies_of(&mut interpreter, &class_c, "deep:"), 1, "`deep:` itself");
-        assert_eq!(copies_of(&mut interpreter, &class_c, "weigh:"), 0);
+        assert_eq!(copies_of(&mut interpreter, &class_c, "weigh:"), 1);
+        assert_eq!(copies_of(&mut interpreter, &class_c, "deep:"), 0, "`weigh:` inlines it");
     }
 }
 

@@ -477,6 +477,14 @@ pub enum Continuation<'gc> {
     /// suspension and an image never meet one. A continuation because every
     /// return asks for one already, and nothing else of the frame.
     ArmingWithheld(Box<ArmingWithheld<'gc>>),
+    /// Compiled frames stand between the activation, whose frame an exit
+    /// rebuilt, and the one below it on the stack: the topmost of them made
+    /// the call it returns to, and is entered again with its value
+    /// (`jit::held`). A frame that machine code pushed delivers, so that this
+    /// stands for `Deliver` alone, until the frame is made the interpreter's.
+    /// A suspension, an image and a stop of the debugger never meet one: each
+    /// has the frames made the interpreter's first.
+    IntoStanding,
 }
 
 /// What an activation that returns from a stretch of machine code it

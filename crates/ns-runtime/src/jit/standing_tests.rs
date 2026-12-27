@@ -6,7 +6,7 @@ use indoc::indoc;
 
 use super::Tier;
 use super::optimizing::description::{DescribedPlace, Point, VirtualObject};
-use super::standing::{AskedBy, READ, STOOD, Stood};
+use super::standing::{AskedBy, READ, SPOILED, STOOD, Stood};
 use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::method_code;
 use crate::{HostResult, HostSignal, Interpreter, JitStatistics, Lowering, Root, Symbol};
@@ -346,6 +346,35 @@ crate::for_each_lowering! {
             assert_eq!(ran.stood_in(&mut subject, "run:", tier), scavenges);
             assert!(ran.stood.iter().all(|stretch| stretch[0].asked_by == asked_by));
         }
+    }
+}
+
+crate::for_each_lowering! {
+    /// Of the registers the exit saved, a debug build writes over every one
+    /// the code goes on without, whatever it holds -- the loop's array, a
+    /// young object the scavenge moves, among them --, so that a read of one
+    /// no description names goes wrong at once.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.standing-registers-traced
+    fn a_register_nothing_describes_is_written_over_where_its_frame_stands(lowering) {
+        // The reference lowering's machine code leaves at every send.
+        if lowering == Lowering::Reference {
+            return;
+        }
+        let mut subject = Subject::new(&A_LOOP.replace("SIZE", "300"), lowering, false);
+        subject.warm("run:", 100, 7);
+        subject.interpreter.set_scavenge_threshold(64 * 1024);
+        SPOILED.take();
+        assert_eq!(subject.send("run:", 5_000).answer, 7);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        let spoiled = SPOILED.take();
+        let named_objects = spoiled
+            .iter()
+            .filter(|bits| subject.interpreter.enter(|mutator| mutator.heap.names_a_young_object(**bits)))
+            .count();
+        assert!(named_objects > 10, "{named_objects} of {} named an object", spoiled.len());
     }
 }
 

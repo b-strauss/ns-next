@@ -55,7 +55,10 @@ impl Trace for ActivationKind<'_> {
 impl Trace for Continuation<'_> {
     fn trace<T: Tracer>(&mut self, tracer: &mut T) {
         match self {
-            Continuation::Deliver | Continuation::Reexecute | Continuation::Evaluated => {}
+            Continuation::Deliver
+            | Continuation::Reexecute
+            | Continuation::Evaluated
+            | Continuation::IntoStanding => {}
             Continuation::NestedClass(state) => state.trace(tracer),
             Continuation::ClauseEvaluation(state) => state.trace(tracer),
             Continuation::Unwind(pending) | Continuation::ExitEvaluated(pending) => {

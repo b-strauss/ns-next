@@ -303,7 +303,7 @@ ns_runtime::for_each_lowering! {
             assert!(statistics.machine_entries > 0, "{setting:?}: {statistics:?}");
             match setting {
                 Setting::Baseline | Setting::Optimized => {
-                    assert!(statistics.resumed_entries > 0, "{setting:?}: {statistics:?}");
+                    assert!(statistics.returns_into_standing > 0, "{setting:?}: {statistics:?}");
                 }
                 #[cfg(debug_assertions)]
                 Setting::BaselineScavenging | Setting::OptimizedScavenging => {
@@ -413,7 +413,7 @@ ns_runtime::for_each_lowering! {
             assert!(returned.by_a_closure_call > 0, "{setting:?}: {statistics:?}");
             match setting {
                 Setting::Baseline | Setting::Optimized => {
-                    assert!(returned.after_a_send > 0, "{setting:?}: {statistics:?}");
+                    assert!(returned.after_standing > 0, "{setting:?}: {statistics:?}");
                 }
                 Setting::Deoptimizing => {
                     assert!(statistics.folding_entries_returned > 0, "{setting:?}: {statistics:?}");
@@ -837,7 +837,8 @@ ns_runtime::for_each_lowering! {
     /// A frame whose doubles lie in its raw area makes a call that is
     /// refused, and one whose callees run into the depth limit, on the last
     /// two turns, once the frame runs optimized code: the exit
-    /// reads the doubles from there, and the printed digits name each.
+    /// reads the doubles from there, or leaves the frame standing with them
+    /// where a callee of it left its code, and the printed digits name each.
     // spec: vm.machine.raw-area
     fn doubles_in_a_raw_area_survive_a_refused_call_and_the_depth_limit(lowering) {
         for (send, is_refused) in [("self missing: index", true), ("limited: index", false)] {
@@ -849,8 +850,10 @@ ns_runtime::for_each_lowering! {
                 if setting == Setting::Optimized && counts_are_the_program_s(lowering) {
                     let left = statistics.raw_area_frames_materialized;
                     let refused = statistics.raw_area_frames_refused;
-                    assert!(left > 0, "{send}: {statistics:?}");
+                    assert_eq!(left > 0, is_refused, "{send}: {statistics:?}");
                     assert_eq!(refused > 0, is_refused, "{send}: {statistics:?}");
+                    let stood = statistics.returns_into_standing;
+                    assert!(is_refused || stood > 0, "{send}: {statistics:?}");
                 }
             }
         }

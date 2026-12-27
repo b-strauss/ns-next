@@ -26,7 +26,7 @@ use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::IdentityMap;
 use crate::heap::reclaim::StackRoots;
-use crate::heap::standing::{StandingEntry, StandingFrames};
+use crate::heap::standing::{FrameAbove, StandingEntry, StandingFrames};
 use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, CodeId, Heap, Word};
 use crate::interpreter::Mutator;
@@ -44,7 +44,7 @@ use ns_memory::CodeOffset;
 /// How the run loop entered the stretch, which says what its end leaves to
 /// do.
 #[derive(Clone, Copy)]
-pub(super) enum EnteredBy {
+pub(crate) enum EnteredBy {
     /// Through the entry stub at this frame, the run loop's.
     APush(ActivationReference),
     /// By a call this interpreted frame's send made: of a block whose
@@ -87,7 +87,7 @@ pub(crate) struct Standing {
 
 /// What the frames of a stretch name beside objects.
 #[derive(Default)]
-struct NamedByFrames {
+pub(crate) struct NamedByFrames {
     /// The bodies they stand in, and that of the callee whose push was
     /// refused, ascending, each once.
     bodies: Vec<BodyIndex>,
@@ -444,13 +444,7 @@ impl Description {
         pushed: Option<StackPosition>,
     ) -> Description {
         let mut description = std::mem::take(&mut mutator.jit.last_stretch);
-        description.sites.clear();
-        description.by_address.clear();
-        description.maps.clear();
-        description.frames.clear();
-        description.words.clear();
-        description.noted.clear();
-        description.site = NONE;
+        description.forget();
         description.callee = innermost;
         description.waits = Awaits::RefusedCallee;
         description.pushed = pushed;
@@ -476,6 +470,17 @@ impl Description {
         }
         super::materialize::walk_frames(mutator, innermost, &mut description);
         description
+    }
+
+    /// Forgets what was read, but the room of its lists.
+    fn forget(&mut self) {
+        self.sites.clear();
+        self.by_address.clear();
+        self.maps.clear();
+        self.frames.clear();
+        self.words.clear();
+        self.noted.clear();
+        self.site = NONE;
     }
 
     /// Finds or makes the site of `return_address`, which did not follow the
@@ -605,15 +610,16 @@ impl Description {
         }
     }
 
-    /// Marks each frame's words by its map, and adds the ids its header
-    /// records to `names`.
+    /// Marks the words of each of `frames` by its map, and adds the ids its
+    /// header records to `names`.
     fn apply(
         &self,
         mutator: &Mutator<'_>,
+        frames: &[Frame],
         standing: &mut StandingFrames,
         names: &mut NamedByFrames,
     ) {
-        for Frame { registers, map } in &self.frames {
+        for Frame { registers, map } in frames {
             let map = &self.maps[*map as usize];
             standing.mark_words(*registers, &self.words[map.needed.clone()]);
             standing.add_unneeded(*registers, &self.words[map.unneeded.clone()]);
@@ -768,31 +774,8 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
     else {
         unreachable!("internal: a stretch has a frame");
     };
-    let entry = &mutator.jit.bodies[description.maps[outermost.map as usize].body as usize];
-    let argument_count = entry.argument_count;
-    let called = match entered {
-        EnteredBy::APush(_) => None,
-        EnteredBy::ACall { .. } => Some(
-            entry
-                .code
-                .upgrade()
-                .expect("internal: a frame's body lives")
-                .kind,
-        ),
-    };
-    let mut standing_frames = StandingFrames::new(StandingEntry {
-        registers: entry_registers,
-        argument_count,
-        called,
-    });
-    if let EnteredBy::APush(activation) = entered {
-        // The interpreter's push wrote this header, and optimized code keeps
-        // the current class alone of a word that repeats it.
-        mutator.heap.restore_class_operand(activation);
-        for word in 1..u32::from(HEADER_REGISTERS) {
-            standing_frames.mark(entry_registers.register(u32::from(argument_count) + word));
-        }
-    }
+    let entry_body = description.maps[outermost.map as usize].body;
+    let mut standing_frames = entered_frames(mutator, (entered, entry_registers), entry_body, None);
     let first_map = &description.maps[first.map as usize];
     if asked_by == AskedBy::Push {
         mark_refused_callee(mutator, &mut standing_frames, body, innermost);
@@ -800,26 +783,148 @@ pub(crate) fn describe(mutator: &mut Mutator<'_>) {
     } else {
         mark_beyond_the_map(mutator, &mut standing_frames, first.registers, first_map);
     }
+    #[cfg(debug_assertions)]
+    spoil_unread_registers(mutator, &standing_frames, asked_by, body);
     let mut names = NamedByFrames::default();
-    description.apply(mutator, &mut standing_frames, &mut names);
+    description.apply(
+        mutator,
+        &description.frames,
+        &mut standing_frames,
+        &mut names,
+    );
     names.bodies = description.maps.iter().map(|map| map.body).collect();
     names.bodies.push(body);
-    names.bodies.sort_unstable();
-    names.bodies.dedup();
-    for index in &names.bodies {
-        let body = &mutator.jit.bodies[*index as usize];
-        let Some(code) = body.code.upgrade() else {
-            unreachable!("internal: the body of a frame that stands lives");
-        };
-        let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
-        let code_id = super::materialize::code_id(&mut mutator.heap, &code, method.as_ref());
-        names.codes.push(code_id);
-    }
+    names.name_codes(mutator);
     mutator.jit.last_stretch = description;
     if let Some(standing) = &mut mutator.jit.standing {
         standing.names = names;
     }
     mutator.heap.stand(standing_frames);
+}
+
+impl NamedByFrames {
+    /// Sorts the bodies the frames stand in, each once, and names the code of
+    /// each.
+    fn name_codes(&mut self, mutator: &mut Mutator<'_>) {
+        self.bodies.sort_unstable();
+        self.bodies.dedup();
+        for index in &self.bodies {
+            let body = &mutator.jit.bodies[*index as usize];
+            let Some(code) = body.code.upgrade() else {
+                unreachable!("internal: the body of a frame that stands lives");
+            };
+            let method = body.method.as_ref().and_then(std::rc::Weak::upgrade);
+            let code_id = super::materialize::code_id(&mut mutator.heap, &code, method.as_ref());
+            self.codes.push(code_id);
+        }
+    }
+}
+
+/// The words of a stretch entered so at the frame whose register 0 lies at
+/// `registers`, which runs `body`, nothing said yet but of the header the
+/// interpreter's push wrote; `above` is the interpreter's frame it stands
+/// below, if it stands below one.
+fn entered_frames(
+    mutator: &mut Mutator<'_>,
+    (entered, registers): (EnteredBy, StackPosition),
+    body: BodyIndex,
+    above: Option<FrameAbove>,
+) -> StandingFrames {
+    let body = &mutator.jit.bodies[body as usize];
+    let argument_count = body.argument_count;
+    let (below, called) = match entered {
+        EnteredBy::APush(activation) => (activation, None),
+        EnteredBy::ACall { sender, .. } => {
+            let code = body.code.upgrade();
+            let code = code.expect("internal: a frame's body lives");
+            (sender, Some(code.kind))
+        }
+    };
+    let entry = StandingEntry {
+        below,
+        registers,
+        argument_count,
+        called,
+    };
+    let mut frames = StandingFrames::new(entry, above);
+    if let EnteredBy::APush(activation) = entered {
+        // The interpreter's push wrote this header, and optimized code keeps
+        // the current class alone of a word that repeats it.
+        mutator.heap.restore_class_operand(activation);
+        for word in 1..u32::from(HEADER_REGISTERS) {
+            frames.mark(registers.register(u32::from(argument_count) + word));
+        }
+    }
+    frames
+}
+
+/// Hands the heap the tagged words of the stretches that stand below frames
+/// of the interpreter (`jit::held`), for the collection or the move about to
+/// run, and keeps what they name by number: `describe` for frames that all
+/// wait for a callee. One walk over them all, whose sites and maps the
+/// stretches share, so that many short ones cost what one long one does.
+/// `forget_held` ends it.
+pub(crate) fn describe_held(mutator: &mut Mutator<'_>) {
+    if mutator.jit.held.is_empty() {
+        return;
+    }
+    let held = std::mem::take(&mut mutator.jit.held);
+    let mut description = std::mem::take(&mut mutator.jit.last_held);
+    description.forget();
+    let mut ends = Vec::with_capacity(held.len());
+    for stretch in &held {
+        let (callee, entry) = (stretch.callee(), stretch.entry());
+        description.site = NONE;
+        description.callee = callee.header.header();
+        description.waits = Awaits::Value;
+        description.pushed = matches!(stretch.entered(), EnteredBy::APush(_)).then_some(entry);
+        super::materialize::walk_down(
+            mutator,
+            (callee.registers, callee.past_slots, callee.return_address),
+            entry,
+            &mut mutator.jit.leaving_frames_of(stretch.leaving()),
+            &mut description,
+        );
+        ends.push(description.frames.len());
+    }
+    description.fill_maps(mutator);
+    let mut names = NamedByFrames::default();
+    let mut stretches = Vec::with_capacity(held.len());
+    let mut start = 0;
+    for (stretch, end) in held.iter().zip(ends) {
+        let frames = &description.frames[start..end];
+        start = end;
+        let Some(outermost) = frames.last() else {
+            unreachable!("internal: a stretch has a frame");
+        };
+        let callee = stretch.callee();
+        let above = FrameAbove {
+            registers: callee.registers,
+            header: callee.header.header(),
+        };
+        let mut standing = entered_frames(
+            mutator,
+            (stretch.entered(), stretch.entry()),
+            description.maps[outermost.map as usize].body,
+            Some(above),
+        );
+        description.apply(mutator, frames, &mut standing, &mut names);
+        stretches.push(standing);
+    }
+    names.bodies = description.maps.iter().map(|map| map.body).collect();
+    names.name_codes(mutator);
+    mutator.jit.last_held = description;
+    mutator.jit.held = held;
+    mutator.jit.held_names = names;
+    mutator.heap.stand_below(stretches);
+}
+
+/// Forgets what `describe_held` read, the collection over.
+pub(crate) fn forget_held(mutator: &mut Mutator<'_>) {
+    if !mutator.jit.held.is_empty() {
+        mutator.jit.held_names = NamedByFrames::default();
+        mutator.heap.forget_standing_below();
+    }
 }
 
 /// Marks what a refused call handed its callee, whose prologue runs again:
@@ -891,6 +996,56 @@ fn mark_refused_send(
     });
 }
 
+/// What a debug build leaves in a saved register no one is to read again: no
+/// address of code or data on any processor the JIT runs on -- its bits past
+/// the forty-eighth are neither all clear nor all set, also where the topmost
+/// byte is ignored --, and no word a tagged one is known by.
+#[cfg(debug_assertions)]
+pub(super) const UNREAD_REGISTER: u64 = 0x7E57_7E57_7E57_7E57;
+
+/// Writes `UNREAD_REGISTER` over every machine register the exit saved that
+/// holds, by all that is said of the frames, nothing the code goes on with:
+/// none that plays a pinned role, that `standing` has the collections trace,
+/// or that hands a refused block's prologue whether its activation counts. A
+/// register the code reads all the same, and one that names a place in the
+/// code zone or an object, which the safepoint may move, then goes wrong where
+/// it is read, and at once, instead of only after a safepoint that moved what
+/// it named. A `Float64` in a register is described by no one here, so the
+/// float registers are left be where optimized code, the one tier that keeps
+/// any, stopped in its middle.
+#[cfg(debug_assertions)]
+fn spoil_unread_registers(
+    mutator: &Mutator<'_>,
+    standing: &StandingFrames,
+    asked_by: AskedBy,
+    body: BodyIndex,
+) {
+    let abi = Abi::host();
+    let roles = Roles::of_abi(abi);
+    let body = &mutator.jit.bodies[body as usize];
+    let refused = asked_by == AskedBy::Push;
+    let mut kept: Vec<usize> = [roles.frame, roles.context, roles.object_space]
+        .into_iter()
+        .chain((refused && body.is_block).then(|| roles.callee_counted()))
+        .map(|register| SavedRegisters::word_of(register.0))
+        .collect();
+    kept.extend(standing.registers().iter().map(|(word, _)| *word));
+    let (registers, floats) = abi.registers_of_values();
+    let block = &mutator.jit.block;
+    for word in registers.into_iter().map(SavedRegisters::word_of) {
+        if !kept.contains(&word) {
+            #[cfg(test)]
+            SPOILED.with_borrow_mut(|all| all.push(block.get(word)));
+            block.set(word, UNREAD_REGISTER);
+        }
+    }
+    if refused || body.tier == super::Tier::Baseline {
+        for word in floats.map(SavedRegisters::word_of_float) {
+            block.set(word, UNREAD_REGISTER);
+        }
+    }
+}
+
 /// The exit the innermost frame, one of optimized code, stands at.
 fn exit_stood_at<'mutator>(
     mutator: &'mutator Mutator<'_>,
@@ -953,6 +1108,9 @@ thread_local! {
     /// The frames of each stretch described since a test took them,
     /// innermost first.
     pub(super) static STOOD: std::cell::RefCell<Vec<Vec<Stood>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// What each register held that was written over since a test took them.
+    pub(super) static SPOILED: std::cell::RefCell<Vec<u64>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// Of each stretch described since a test took them: how many frames it
     /// had, how many calls its walk looked up by their return addresses, and
@@ -1110,10 +1268,13 @@ pub(crate) fn words(mutator: &Mutator<'_>) -> usize {
 /// the bodies at each collection, since one that slides the ranges rewrites
 /// them there, and a debug build may make another at the same safepoint.
 pub(crate) fn roots_into(mutator: &Mutator<'_>, roots: &mut StackRoots) {
-    let Some(standing) = &mutator.jit.standing else {
-        return;
-    };
-    let names = &standing.names;
+    if let Some(standing) = &mutator.jit.standing {
+        names_into(mutator, &standing.names, roots);
+    }
+    names_into(mutator, &mutator.jit.held_names, roots);
+}
+
+fn names_into(mutator: &Mutator<'_>, names: &NamedByFrames, roots: &mut StackRoots) {
     roots.codes.extend_from_slice(&names.codes);
     for index in &names.bodies {
         let body = &mutator.jit.bodies[*index as usize];
@@ -1344,9 +1505,11 @@ pub(super) fn verify_addresses(mutator: &Mutator<'_>) {
         "internal: the exit the frames stand at lies in its body"
     );
     let handed = Roles::of_abi(Abi::host()).exit_code_address();
-    assert_eq!(
+    // Cleared as they stopped, and written over as they were described, but
+    // where the callee of a refused push is handed something in it.
+    assert_ne!(
         mutator.jit.block.get(SavedRegisters::word_of(handed.0)),
-        crate::heap::Immediate::NIL.bits(),
+        exit as u64,
         "internal: only the block's own word names the exit the frames stand at"
     );
 }
@@ -1412,10 +1575,22 @@ pub(crate) fn resumed(mutator: &mut Mutator<'_>) -> Resumption {
     );
     super::forget_last_exit(mutator);
     let kind = super::enter_block(mutator, &code, resume_stub, &block);
+    left_again(mutator, entered, &block, kind)
+}
+
+/// What the run loop goes on with once a stretch it came back into, first
+/// `entered` so, left with `kind`: what the entry would have answered that has
+/// not come back until now.
+pub(super) fn left_again(
+    mutator: &mut Mutator<'_>,
+    entered: EnteredBy,
+    block: &ns_memory::EntryBlock,
+    kind: u64,
+) -> Resumption {
     match entered {
-        EnteredBy::APush(activation) => super::left_a_push(mutator, activation, &block, kind),
+        EnteredBy::APush(activation) => super::left_a_push(mutator, activation, block, kind),
         EnteredBy::ACall { sender, counted } => {
-            match super::left_a_call(mutator, sender, &block, kind, counted) {
+            match super::left_a_call(mutator, sender, block, kind, counted) {
                 Called::Returned { value } => {
                     if !counted {
                         mutator.heap.adjust_counted_depth(1);

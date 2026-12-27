@@ -30,12 +30,10 @@
 use super::{
     ActivationReference, ApplicationIndex, ClassReference, CodeId, Continuation, DispatchId,
     FrameReference, Heap, NO_FRAME, ObjectReference, StoredRegisters, Suspension, Value, Word,
-    frame_header,
 };
 use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, UnwindMarker};
 use crate::interpreter::FeedbackBase;
-use crate::jit::BodyIndex;
 use crate::types::{ActivationKind, NewspeakError};
 use std::rc::Rc;
 
@@ -148,6 +146,13 @@ impl PhysicalFrame {
     #[inline(always)]
     pub(crate) fn register_base(self, argument_count: u16) -> StackPosition {
         StackPosition(self.0.0 - u32::from(argument_count))
+    }
+
+    /// Where the frame's header begins.
+    #[cfg(ns_jit)]
+    #[inline(always)]
+    pub(crate) fn header(self) -> StackPosition {
+        self.0
     }
 
     /// Whether the frame lies further from the outermost end than
@@ -318,6 +323,10 @@ impl<'gc> ScopeCursor<'gc> {
             Scope::Suspended(_) => return None,
         };
         heap.check_activation(activation);
+        debug_assert!(
+            !heap.returns_into_standing(activation),
+            "internal: a walk passes compiled frames that stand"
+        );
         let below = heap.stack.caller(activation.offset)?;
         Some(ScopeCursor {
             scope: Scope::Standing(heap.activation_handle(below)),
@@ -335,8 +344,12 @@ impl<'gc> ScopeCursor<'gc> {
         // sender's slots starts inside the sender's window, so the frame
         // above is not where the window ends. Only the depth limit's
         // reserve and the debugger ask.
+        // Past frames that stand in machine code, which the depth limit's
+        // reserve has made the interpreter's where one is the answer
+        // (`Mutator::depth_reserve_held`).
         let mut above = None;
-        for scope in heap.standing_scopes() {
+        for offset in heap.stack.offsets() {
+            let scope = ScopeCursor::standing(heap.activation_handle(offset));
             if self.is_at(scope) {
                 return above;
             }
@@ -646,45 +659,12 @@ impl<'gc> Heap<'gc> {
         std::iter::successors(ScopeCursor::innermost(self), |scope| scope.below(self))
     }
 
-    /// `standing_scopes` from `scope` down, it first.
-    #[cfg(ns_jit)]
-    pub(crate) fn standing_scopes_from(
-        &self,
-        scope: ScopeCursor<'gc>,
-    ) -> impl Iterator<Item = ScopeCursor<'gc>> {
-        std::iter::successors(Some(scope), |scope| scope.below(self))
-    }
-
-    /// The installed bodies the return addresses in the stack's frames lead
-    /// into, as `returned_into` answers them, ascending and each once: each
-    /// address leads into the code of the frame below the one that keeps it.
-    /// Not every body a frame may stand in: no frame above keeps an address
-    /// into the topmost frame's own body, and a return address replaced by a
-    /// stub's names the stub (`Mutator::standing_bodies`). One pass
-    /// over the frames, whose caller asks it once for all the bodies it
-    /// means to reclaim. Empty at every safepoint so far, since every exit
-    /// takes the return addresses out of the frames it leaves
-    /// (`r[vm.machine.no-return-address-at-safepoint]`).
-    pub(crate) fn standing_bodies(
-        &self,
-        returned_into: impl Fn(u64) -> Option<BodyIndex>,
-    ) -> Vec<BodyIndex> {
-        let mut standing: Vec<BodyIndex> = self
-            .standing_scopes()
-            .filter_map(|scope| match scope.scope {
-                Scope::Standing(activation) => Some(
-                    self.stack
-                        .header_word(activation.offset, frame_header::RETURN_ADDRESS),
-                ),
-                Scope::Suspended(_) => None,
-            })
-            .map(Word::bits)
-            .filter(|address| *address != frame_header::NO_RETURN_ADDRESS)
-            .filter_map(returned_into)
-            .collect();
-        standing.sort_unstable();
-        standing.dedup();
-        standing
+    /// The frames of the interpreter on the stack, innermost first, and each
+    /// it entered machine code at, past the frames of machine code that stand
+    /// between them (`jit::held`): for a collection and a compaction, which
+    /// ask those frames themselves what they name.
+    pub(super) fn interpreters_scopes(&self) -> impl Iterator<Item = ScopeCursor<'gc>> {
+        (self.stack.offsets()).map(|offset| ScopeCursor::standing(self.activation_handle(offset)))
     }
 
     /// Whether `activation`, whose sender is suspended, delivers its value
@@ -738,7 +718,7 @@ impl<'gc> Heap<'gc> {
     /// compaction of the code zone keeps (`jit::zone`).
     pub(crate) fn active_codes(&self) -> Vec<Rc<CompiledCode>> {
         let mut codes: Vec<Rc<CompiledCode>> = self
-            .standing_scopes()
+            .interpreters_scopes()
             .map(|scope| scope.code(self))
             .collect();
         for suspension in self.suspensions.suspended() {

@@ -330,9 +330,13 @@ impl World {
     /// beside the heap (`StepRoots`).
     #[cfg(debug_assertions)]
     pub(crate) fn move_everything(&mut self) {
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         let mut forwarder: crate::heap::Forwarder<crate::heap::compaction::Shift> =
             self.mutator.heap.move_everything();
         self.forward_step_state(&mut forwarder);
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
     }
 
     /// Marks everything reachable: the heap's own roots, then the step
@@ -353,12 +357,16 @@ impl World {
     /// beside the heap's, timed like a collection.
     pub(crate) fn scavenge(&mut self, tenure_all: bool) {
         let start = std::time::Instant::now();
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         let futures = crate::interpreter::future::resolved_futures(&self.mutator);
         let (heap, mut roots) = split(&mut self.mutator);
         heap.scavenge(tenure_all, futures, |scavenger| {
             use crate::trace::Trace;
             roots.trace(scavenger);
         });
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
         self.mutator.rewrite_machine_classes();
         self.decay_exits();
         self.mutator.heap.record_scavenge(start.elapsed());
@@ -439,6 +447,8 @@ impl World {
         // Before anything is marked: machine code whose last frame has left
         // since it was unlinked keeps nothing alive for this collection.
         self.mutator.reclaim_unlinked();
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         // Asked before the compaction lowers the space's occupancy.
         let for_a_table = self.mutator.heap.collecting_for_a_table();
         // Before marking, so that a resolved future nothing but object
@@ -490,6 +500,8 @@ impl World {
         let mut forwarder = self.mutator.heap.compact_with(slide.as_ref());
         self.forward_step_state(&mut forwarder);
         self.mutator.heap.recycle_forwarding(forwarder);
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
         if let Some(slide) = &slide {
             self.mutator.rewrite_code_of_moved_bases(slide);
         }

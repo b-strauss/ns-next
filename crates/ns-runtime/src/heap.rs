@@ -96,9 +96,7 @@ pub use value::{
     fits_small_integer,
 };
 use value::{at_rest, branded};
-#[cfg(ns_jit)]
-use walk::PhysicalFrame;
-use walk::{ScopeCursor, StackPosition};
+use walk::{PhysicalFrame, ScopeCursor, StackPosition};
 pub(crate) use world::{Invalidation, World, forward_identity};
 
 /// The header an ordinary instance of an application is born with --
@@ -885,6 +883,11 @@ struct ActivationStack {
     /// through a safepoint (`Heap::stand`).
     #[cfg(ns_jit)]
     standing: Option<standing::StandingFrames>,
+    /// The compiled frames that stand between frames of the interpreter,
+    /// while a collection reads them (`Heap::stand_below`), a stretch each,
+    /// the outermost first.
+    #[cfg(ns_jit)]
+    standing_below: Vec<standing::StandingFrames>,
     /// Which words a debug build's trace refuses.
     code_addresses: CodeAddresses,
 }
@@ -1973,24 +1976,38 @@ type MissingSet = (usize, (u32, Asked));
 /// the other bodies is filled when the pre-pass gets there.
 #[cold]
 #[inline(never)]
-fn fill_missing_sets(stack: &ActivationStack, tables: &Tables, offset: u32, callee_delivers: bool) {
-    let first = running_code(tables, stack.stands_at(offset).0);
+fn fill_missing_sets(stack: &ActivationStack, tables: &Tables, from: FillFrom) {
+    let first = running_code(tables, stack.stands_at(from.offset).0);
     let shared = KeptSets::shares_room(first);
-    fill_down_from(stack, tables, (offset, callee_delivers), shared);
+    fill_down_from(stack, tables, from, shared);
     // What is held for good left no room for the body: it shares from now on.
     if !shared && KeptSets::shares_room(first) {
-        fill_down_from(stack, tables, (offset, callee_delivers), true);
+        fill_down_from(stack, tables, from, true);
     }
+}
+
+/// Where `fill_missing_sets` begins: at the frame at `offset`, whose callee
+/// delivers its value to it or does not, with `held` stretches of compiled
+/// frames standing below it (`standing::next_past_the_standing`), which work
+/// out their own.
+#[derive(Clone, Copy)]
+struct FillFrom {
+    offset: u32,
+    callee_delivers: bool,
+    #[cfg(ns_jit)]
+    held: usize,
 }
 
 /// `fill_missing_sets`, `shared` saying whether it fills the bodies that
 /// share room.
-fn fill_down_from(
-    stack: &ActivationStack,
-    tables: &Tables,
-    (offset, mut callee_delivers): (u32, bool),
-    shared: bool,
-) {
+fn fill_down_from(stack: &ActivationStack, tables: &Tables, from: FillFrom, shared: bool) {
+    let FillFrom {
+        offset,
+        mut callee_delivers,
+        ..
+    } = from;
+    #[cfg(ns_jit)]
+    let mut held = from.held;
     let mut missing: Vec<MissingSet> = Vec::new();
     // What the frames ask of bodies that share room, each question once.
     let mut sharing: std::collections::BTreeSet<MissingSet> = std::collections::BTreeSet::new();
@@ -2024,8 +2041,15 @@ fn fill_down_from(
         {
             missing.push(ask);
         }
-        callee_delivers = stack.continuation(offset).is_none();
-        next = stack.caller(offset);
+        #[cfg(ns_jit)]
+        {
+            (next, callee_delivers) = standing::next_past_the_standing(stack, offset, &mut held);
+        }
+        #[cfg(not(ns_jit))]
+        {
+            callee_delivers = stack.continuation(offset).is_none();
+            next = stack.caller(offset);
+        }
     }
     missing.sort_unstable();
     missing.dedup();
@@ -2236,6 +2260,8 @@ impl ActivationStack {
             entered_object: None,
             #[cfg(ns_jit)]
             standing: None,
+            #[cfg(ns_jit)]
+            standing_below: Vec::new(),
             code_addresses: CodeAddresses::default(),
         }
     }
@@ -10867,6 +10893,102 @@ impl<'gc> Heap<'gc> {
         let _ = taken;
     }
 
+    /// `forget_entered_frame` for a frame that goes on standing in its code
+    /// below one an exit rebuilt (`jit::held`), and answers whether the end of
+    /// its object was the run loop's (`note_entered_object`).
+    #[cfg(ns_jit)]
+    pub(crate) fn leave_entered_frame_standing(&mut self) -> bool {
+        let notes_object = self.stack.entered_object.is_some();
+        self.forget_entered_frame();
+        notes_object
+    }
+
+    /// Has the return of `activation`, a frame machine code pushed and an
+    /// exit wrote, enter the compiled frame that called it, which stands
+    /// (`Continuation::IntoStanding`).
+    #[cfg(ns_jit)]
+    pub(crate) fn return_into_standing(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        debug_assert!(
+            self.stack.continuation(activation.offset).is_none(),
+            "internal: a frame machine code pushed delivers its value"
+        );
+        let row = self.continuations.store(Continuation::IntoStanding);
+        self.stack.set_continuation(activation.offset, row);
+    }
+
+    /// Whether a compiled frame that stands made the call of `activation`,
+    /// whose caller word names another (`return_into_standing`).
+    pub(crate) fn returns_into_standing(&self, activation: ActivationReference) -> bool {
+        self.stack.continuation(activation.offset).is_some()
+            && matches!(
+                self.activation_settled_continuation(activation),
+                Continuation::IntoStanding
+            )
+    }
+
+    /// Has `activation` deliver its value to `caller`, the frame that called
+    /// it and that is the interpreter's now, the innermost once `activation`
+    /// is popped, which leaves the stack's top at `top`: its caller
+    /// word and its continuation, and what was taken of both where the run loop
+    /// is in machine code on the frame (`note_entered_frame`).
+    #[cfg(ns_jit)]
+    pub(crate) fn return_to_rebuilt(
+        &mut self,
+        activation: ActivationReference,
+        caller: ActivationReference,
+        top: StackPosition,
+    ) {
+        self.check_activation(activation);
+        let offset = activation.offset;
+        let start = self.stack.frame_start(offset);
+        let link = frames::caller_link_word(caller.offset, start, top.words());
+        self.stack
+            .set_header_word(offset, frame_header::CALLER, link);
+        let Some(row) = self.stack.continuation(offset) else {
+            unreachable!("internal: a frame above standing ones returns into them");
+        };
+        match self.continuations.rows[row.0 as usize].as_mut() {
+            Some(Continuation::ArmingWithheld(withheld)) => withheld.then = Continuation::Deliver,
+            _ => {
+                self.continuations.take(row);
+                self.stack.set_continuation(offset, None);
+            }
+        }
+        if let Some(entered) = &mut self.stack.entered
+            && entered.offset == offset
+        {
+            entered.caller = link;
+            entered.continuation = self
+                .stack
+                .frames
+                .header(offset as usize)
+                .word(frame_header::CONTINUATION);
+        }
+    }
+
+    /// Lets the frames from `innermost` down, whose top stood at `top`, read
+    /// as the stack, while a compiled frame above them is written
+    /// (`jit::held`).
+    #[cfg(ns_jit)]
+    pub(crate) fn view_frames_below(&mut self, innermost: ActivationReference, top: StackPosition) {
+        self.stack.frames.set_top(top.words());
+        self.stack.innermost = innermost.offset;
+    }
+
+    /// Puts the frames above back that `view_frames_below` took out of sight,
+    /// `extent` what `stack_extent` answered before it. The top stays past the
+    /// frames written meanwhile, whose windows may reach further than those
+    /// above them, so that it is some frame's window's end, as after an exit
+    /// that writes them all.
+    #[cfg(ns_jit)]
+    pub(crate) fn restore_stack_above(&mut self, extent: StackExtent) {
+        self.stack
+            .frames
+            .set_top(extent.top.max(self.stack.frames.top()));
+        self.stack.innermost = extent.innermost;
+    }
+
     /// `pop_activation` of the frame the run loop entered machine code at,
     /// once that code returned from it, by what `note_entered_frame` took of
     /// its header. Its code divorced it, if it was reified, before it
@@ -12560,6 +12682,17 @@ impl<'gc> Heap<'gc> {
             .map(|offset| self.activation_handle(offset))
     }
 
+    /// The physical frame `frame`'s activation runs in, as `frame_activation`
+    /// answers it, for one too whose header machine code has not written: a
+    /// compiled frame that stands (`jit::held`), which has no activation the
+    /// interpreter could read.
+    pub(crate) fn physical_frame_of_frame(
+        &self,
+        frame: FrameReference<'gc>,
+    ) -> Option<PhysicalFrame> {
+        self.married_offset(frame).map(PhysicalFrame::of_header)
+    }
+
     // ---------- The safepoint ----------
 
     #[inline]
@@ -13175,7 +13308,6 @@ impl<'gc> Heap<'gc> {
 
     /// The frame `activation` runs in, by its header, for whoever means the
     /// frame and not what runs in it.
-    #[cfg(ns_jit)]
     pub(crate) fn physical_frame_of(activation: ActivationReference) -> PhysicalFrame {
         PhysicalFrame::of_header(activation.offset)
     }
@@ -14436,10 +14568,14 @@ impl<'gc> Heap<'gc> {
         let mut callee_kind = kind_tag::METHOD;
         let mut last: Option<LastSet<'_>> = None;
         let mut next = Some(stack.innermost);
+        // The stretches of compiled frames between the interpreter's that the
+        // walk has not passed.
+        #[cfg(ns_jit)]
+        let mut held = stack.standing_below.len();
         // Compiled frames that stand are traced by their maps, and the walk
         // begins below them.
         #[cfg(ns_jit)]
-        if let Some(below) = standing::trace_standing(stack, tracer) {
+        if let Some(below) = standing::trace_standing(stack, &mut held, tracer) {
             next = below.next;
             claimed.push(below.claimed);
             arguments = below.arguments;
@@ -14488,7 +14624,13 @@ impl<'gc> Heap<'gc> {
             {
                 last = LastSet::look_up(tables, code_index, program_counter, asked);
                 if last.is_none() {
-                    fill_missing_sets(stack, tables, offset, callee_delivers);
+                    let from = FillFrom {
+                        offset,
+                        callee_delivers,
+                        #[cfg(ns_jit)]
+                        held,
+                    };
+                    fill_missing_sets(stack, tables, from);
                     last = LastSet::look_up(tables, code_index, program_counter, asked);
                 }
             }
@@ -14544,7 +14686,28 @@ impl<'gc> Heap<'gc> {
                 raw_area = Some(pushed_at..start);
             }
             next = caller;
+            // Or below the compiled frames that stand under this one.
+            #[cfg(ns_jit)]
+            if let Some(below) =
+                standing::trace_standing_below(stack, (offset, &arguments), &mut held, tracer)
+            {
+                next = below.next;
+                claim(&mut claimed, below.claimed);
+                arguments = below.arguments;
+                raw_area = below.raw_area;
+                callee = Some(below.callee);
+                callee_delivers = below.callee_delivers;
+                #[cfg(debug_assertions)]
+                {
+                    callee_kind = below.callee_kind;
+                }
+            }
         }
+        #[cfg(ns_jit)]
+        debug_assert_eq!(
+            held, 0,
+            "internal: the walk passes every stretch that stands"
+        );
         let mut words = stack.frames.words_mut();
         arguments.settle(
             0,
@@ -14814,13 +14977,29 @@ impl<'gc> Heap<'gc> {
     /// memory back").
     pub(crate) fn shrink_reservations(&mut self) {
         let pairs = self.shrink_pairs;
+        #[cfg(not(ns_jit))]
+        {
+            let bytes = self.stack.frames.shrink(pairs.stack, pairs.damped);
+            self.count_decommit(bytes);
+        }
         // Not under frames that stand, which reach past the top.
         #[cfg(ns_jit)]
-        let stands = self.stack.standing.is_some();
-        #[cfg(not(ns_jit))]
-        let stands = false;
-        if !stands {
+        if self.stack.standing.is_none() {
+            // A pop may go back to a top above the present one
+            // (`return_to_rebuilt`), whose words stay committed. One pass over
+            // the frames, as the trace before it made.
+            let top = self.stack.frames.top();
+            let furthest = self
+                .stack
+                .offsets()
+                .map(|offset| {
+                    let arguments = self.stack.flags(offset).argument_count;
+                    self.stack.top_when_pushed(offset, arguments)
+                })
+                .fold(top, usize::max);
+            self.stack.frames.set_top(furthest);
             let bytes = self.stack.frames.shrink(pairs.stack, pairs.damped);
+            self.stack.frames.set_top(top);
             self.count_decommit(bytes);
         }
         #[cfg(ns_jit)]

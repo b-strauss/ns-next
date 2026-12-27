@@ -281,7 +281,7 @@ impl Abi {
     /// machine code may hold a value in: every one but the native stack
     /// pointer and, on AArch64, those the encoder keeps for itself, `x16`
     /// to `x18` and `x30`.
-    fn registers_of_values(self) -> (Vec<u8>, std::ops::Range<u8>) {
+    pub(super) fn registers_of_values(self) -> (Vec<u8>, std::ops::Range<u8>) {
         match self {
             Abi::Windows64 | Abi::SystemV => {
                 let every = RAX.0..=R15.0;

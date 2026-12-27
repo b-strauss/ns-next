@@ -3255,6 +3255,11 @@ fn apply_continuation<'gc>(
         Continuation::ArmingWithheld(withheld) => {
             return arming_withheld(mutator, *withheld, counted, value, floor, handoff);
         }
+        // A frame an exit rebuilt returned to a compiled one that stands: out
+        // of line, as the way back into machine code is.
+        Continuation::IntoStanding => {
+            return into_standing(mutator, value, floor, handoff);
+        }
         then => match mutator.resume(then, value) {
             // Forgotten rather than dropped, as `deliver` forgets a value's
             // step. Only a superclass clause's class is a value here, handed
@@ -3328,6 +3333,64 @@ fn arming_withheld<'gc>(
     let ArmingWithheld { code, then } = withheld;
     crate::jit::returned_withholding(mutator, &code);
     apply_continuation(mutator, then, counted, value, floor, handoff)
+}
+
+/// Without a JIT no compiled frame stands.
+#[cfg(not(ns_jit))]
+fn into_standing<'gc>(
+    _mutator: &mut Mutator<'gc>,
+    _value: Value<'gc>,
+    _floor: StackPosition,
+    _handoff: &mut Handoff,
+) -> Transfer {
+    unreachable!("internal: no frame stands without a JIT")
+}
+
+/// The popped frame, which an exit rebuilt, returned `value` to the compiled
+/// frame that called it, which stood below: that one goes on in its code
+/// (`jit::held::returned_into`), and what the stretch it belongs to comes to is
+/// the loop's again -- another exit, or the return of the frame the loop
+/// entered it at, whose continuation is applied here. That one may be a frame
+/// above others that stand in turn: a loop, never a recursion, however many
+/// stretches lie below one another.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn into_standing<'gc>(
+    mutator: &mut Mutator<'gc>,
+    mut value: Value<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    loop {
+        let word = mutator.heap.machine_word_of(value);
+        match crate::jit::returned_into_standing(mutator, word) {
+            Resumption::ReturnedToSend { sender, value } => {
+                let value = mutator.heap.machine_value(value);
+                return resume_caller(mutator, sender, value, handoff);
+            }
+            Resumption::Returned { value: word } => {
+                mutator
+                    .jit
+                    .count_returned(|counts| &mut counts.after_standing);
+                mutator.heap.end_entered_object();
+                value = mutator.heap.machine_value(word);
+                let popped = mutator.heap.pop_returned();
+                let (mut then, counted) = (popped.then, popped.counted);
+                if let Continuation::ArmingWithheld(withheld) = then {
+                    let ArmingWithheld { code, then: own } = *withheld;
+                    crate::jit::returned_withholding(mutator, &code);
+                    then = own;
+                }
+                if !matches!(then, Continuation::IntoStanding) {
+                    return apply_continuation(mutator, then, counted, value, floor, handoff);
+                }
+            }
+            resumption @ (Resumption::Interpreted { .. } | Resumption::Safepoint { .. }) => {
+                return stopped(mutator, resumption, handoff);
+            }
+        }
+    }
 }
 
 /// The block of an expression the debugger evaluated returned `value`:
@@ -3518,7 +3581,21 @@ fn machine_code_switch<'gc>(
                 }
             }
             Transfer::Exited => return Switched::Exited,
-            Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
+            // Frames that stood below the one that returned went on, and an
+            // exit left them again.
+            Transfer::Stopped | Transfer::StoppedAtSafepoint => {
+                let frame = FrameRegisters::of_activation(
+                    mutator,
+                    handoff.activation,
+                    handoff.program_counter,
+                );
+                handoff.code = None;
+                return match transfer {
+                    Transfer::StoppedAtSafepoint => Switched::Safepoint(frame),
+                    _ => Switched::Run(frame),
+                };
+            }
+            Transfer::Next => {
                 unreachable!("internal: a return switches or exits")
             }
         }
