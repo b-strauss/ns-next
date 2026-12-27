@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-22
 origin: "The nightly stress run of 2026-12-22, looked at while the plan of steps 3 to 7 of standing optimized frames was prepared"
+related: [457]
 ---
 
 ### What is slow or unexplained

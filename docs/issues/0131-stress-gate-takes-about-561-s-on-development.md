@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-01
 origin: "Noted with the user on 2026-11-01; times measured 2026-11-30, after the faster stress runs' two rounds."
-related: [43, 235, 236]
+related: [43, 235, 236, 457]
 ---
 
 ### What is slow or unexplained

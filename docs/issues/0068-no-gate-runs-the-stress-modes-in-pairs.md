@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-06
 origin: "Road step 9's second stage, speculation, 2026-11-06, none a wrong answer"
-related: [67]
+related: [67, 457]
 ---
 
 ### What to do

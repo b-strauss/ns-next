@@ -636,6 +636,8 @@ why its QEMU is the one it is.
 
 Open: [issue 68](../issues/0068-no-gate-runs-the-stress-modes-in-pairs.md),
 no gate runs the stress modes in pairs;
+[issue 457](../issues/0457-eighteen-stress-modes-overlap-and-their-names-say-little.md),
+the stress modes run one by one, partly overlap, and their names say little;
 [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
 the stress gate takes about 561 s on the development machine;
 [issue 373](../issues/0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md),
