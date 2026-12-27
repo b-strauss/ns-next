@@ -95,8 +95,9 @@ goldens" of [README.md](../design/README.md) describes the key.
   refused as `value-kind` (measured). The cause, traced 2026-12-27: the copy of
   `main:args:`, which inlined the loop, was compiled before one turn of it had
   run, so its additions are SmallInteger paths that trap; the frame holds a
-  Float where the copy's loop head expects a SmallInteger; and a refusal is no
-  trap, so nothing compiles the copy again.
+  Float where the check before the switch asks for the SmallInteger such an
+  addition answers, though the loop's head itself assumes no kind of the value;
+  and a refusal is no trap, so nothing compiles the copy again.
 - The modes are set for a child process rather than by
   `Interpreter::set_stress`, since WIDEN_INSTRUCTIONS and EXIT_LOOPS are decided
   per process and a golden runs in a process of its own already.
