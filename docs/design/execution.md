@@ -19603,6 +19603,9 @@ goldens under
 Open: [issue 74](../issues/0074-a-sites-trapped-bit-conflates-a-never-run.md),
 a site's trapped bit conflates a never-run site's trap with a failed
 check;
+[issue 456](../issues/0456-a-loop-past-a-send-no-cache-records-stays-in-baseline-code.md),
+a loop past a send no cache records never reaches optimized code in the
+frame that runs it;
 [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
 a value's kind is lost where a fast path meets its taken fallback, to be
 split;
