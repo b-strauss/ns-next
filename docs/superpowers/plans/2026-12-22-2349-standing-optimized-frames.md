@@ -480,17 +480,17 @@ The note on `lost_at_frame` stays. **Rules**, add: `r[vm.machine.eliminated-bloc
 
 ### Task 23: A callee without machine code leaves its caller standing
 
-**Files:** Modify `jit/{stubs,targets,leaves,mod}.rs`, `vm.rs` (`run_stretch`, `resume_caller`), `interpreter/{mod,unwind}.rs`; `r[vm.machine.exited-frame-returns-through-loop]`; issue 82; for the stress mode CALLEES the same files as LEAVE_CALLERS's.
+**Files:** Modify `jit/{stubs,targets,leaves,mod}.rs`, `vm.rs` (`run_stretch`, `resume_caller`), `interpreter/{mod,unwind}.rs`; `r[vm.machine.exited-frame-returns-through-loop]`; issue 82; for the stress mode INTERPRET_CALLEES the same files as LEAVE_CALLERS's.
 
 **Interfaces:**
-- Produces: `ExitKind::CallInterpreted`: nothing is materialized, the loop lays the callee on the caller's slots or below its raw area with the caller's return address in its header, and `resume_caller` returns into the caller by the return stub. `ExitKind::PushRefused` stays for the depth limit and a stack without room. The call spends none of the caller's exit budget. `NS_NEXT_STRESS_CALLEES` gives every call from optimized code an interpreted callee.
+- Produces: `ExitKind::CallInterpreted`: nothing is materialized, the loop lays the callee on the caller's slots or below its raw area with the caller's return address in its header, and `resume_caller` returns into the caller by the return stub. `ExitKind::PushRefused` stays for the depth limit and a stack without room. The call spends none of the caller's exit budget. `NS_NEXT_STRESS_INTERPRET_CALLEES` gives every call from optimized code an interpreted callee.
 
 - [ ] **Step 1: Write the failing tests:**
   1. `an_uncompiled_callee_leaves_its_caller_standing`: the caller's exit count stays 0, for baseline and optimized callers, for a method, a block, a factory and `doesNotUnderstand:`.
   2. `a_callee_that_unwinds_past_a_standing_caller`, by `^`, `return:` and `retry`.
   3. `machine_code_and_interpreter_alternate_to_the_depth_limit`, on a thread with the leaves' room alone; a collection, a debugger's stop and a handler search at several levels.
   4. `a_caller_goes_on_in_its_code_after_its_callee_was_compiled`.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; `codegen`; stress CALLEES, LEAVE_CALLERS, EXIT_LOOPS, STEP_DEBUGGER, PAUSE_DEBUGGER, PATCH_STATEMENTS. Count `bench_signal`'s and Havlak's exits and abandoned bodies before and after, for issue 82. **Step 5: Close** issue 82; **commit:** `perf(jit): a call into an interpreted callee leaves its caller standing`.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement. Step 4: Run** the suite; `codegen`; stress INTERPRET_CALLEES, LEAVE_CALLERS, EXIT_LOOPS, STEP_DEBUGGER, PAUSE_DEBUGGER, PATCH_STATEMENTS. Count `bench_signal`'s and Havlak's exits and abandoned bodies before and after, for issue 82. **Step 5: Close** issue 82; **commit:** `perf(jit): a call into an interpreted callee leaves its caller standing`.
 
 ### Task 24: Free slots
 
