@@ -12,7 +12,8 @@
 # - The runtime's: the suites built once into a nextest archive
 #   (`archive.yml`), then from it each stress mode a job -- its suite
 #   under the optimized lowering only (`stress-optimized`; the nightly
-#   `stress.yml` runs both lowerings), run-corpus under both -- and the
+#   `stress.yml` runs both lowerings), run-corpus under both --, the JIT's
+#   and the optimizer's goldens under two modes at once, and the
 #   image round trips, the cache contention and the benchmark programs;
 #   the release checks and the codegen budgets build profiles of their
 #   own. All on Linux x64: none of them depends on the
@@ -322,6 +323,31 @@ jobs:
       - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
         if: ${{ !cancelled() }}
         run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  # The goldens of the JIT and the optimizer under two stress modes at
+  # once, from the archive, a job a pair.
+  stress-pairs:
+    name: stress ${{ matrix.pair }}
+    needs: archive-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        # `xtask/src/main.rs`'s STRESS_PAIRS.
+        pair:
+          - ZONE and INVALIDATE
+    runs-on: ubuntu-latest
+    # Estimated, not measured here: the goldens take 930 s of processor
+    # time on the development machine (2026-12-27), so about ten minutes on
+    # this runner's four cores, times three.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/from-archive
+      - name: Goldens under ${{ matrix.pair }}
+        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "goldens under ${{ matrix.pair }}"
 
   # The end-of-batch gates that run the debug build's tests, from the
   # archive.

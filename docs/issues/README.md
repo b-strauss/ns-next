@@ -56,7 +56,7 @@ copy.
 | [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
 | [56](0056-the-optimizing-tiers-first-stage-left-test-gaps.md) | The optimizing tier's first stage left test gaps | missing-test | jit | P2 |
 | [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
-| [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | No gate runs the stress modes in pairs | missing-test | tooling, jit | P2 |
+| [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | One pair of stress modes alone runs in a gate, over some of the goldens | missing-test | tooling, jit | P2 |
 | [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
 | [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
 | [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |

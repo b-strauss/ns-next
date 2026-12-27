@@ -161,9 +161,9 @@ fn narrowed_by_filters(arguments: &[&str]) -> Result<Vec<String>, String> {
     Ok(kept)
 }
 
-/// `step` run from the extracted archive: a `cargo nextest run` takes the
-/// archive's metadata instead of building, and `cargo run -p ns-cli --`
-/// becomes the archived `ns-next`. Every other cargo step, and a nextest
+/// `step` run from the extracted archive: a `cargo nextest run` or
+/// `cargo nextest list` takes the archive's metadata instead of building,
+/// and `cargo run -p ns-cli --` becomes the archived `ns-next`. Every other cargo step, and a nextest
 /// run in another cargo profile, is refused.
 pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
     let refusal = || {
@@ -181,14 +181,14 @@ pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
     }
     let arguments: Vec<&str> = step.arguments.iter().map(String::as_str).collect();
     match arguments.as_slice() {
-        ["nextest", "run", rest @ ..] => {
+        ["nextest", command @ ("run" | "list"), rest @ ..] => {
             if rest.contains(&"--cargo-profile") {
                 return Err(refusal());
             }
             let metadata = target_directory(root).join("nextest");
             let mut converted: Vec<String> = vec![
                 "nextest".to_string(),
-                "run".to_string(),
+                command.to_string(),
                 "--binaries-metadata".to_string(),
                 metadata
                     .join("binaries-metadata.json")

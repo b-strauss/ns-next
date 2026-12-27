@@ -63,7 +63,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   caches               every golden with a two-entry global cache (profile caches)
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
-  stress               the suite under the eighteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
+  stress               the suite under the eighteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode, then the JIT's and the optimizer's goldens under ZONE and INVALIDATE together
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo and nextest profile release-checks, the editor's full work sweep included), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
@@ -117,6 +117,144 @@ fn stress_suite_runs() -> Vec<(String, String)> {
 /// parts: the nightly workflow runs each part as a job of its own, since
 /// COLLECT whole outgrew a job's time limit.
 const STRESS_RUNS_IN_PARTS: &[(&str, u32)] = &[("COLLECT", 2)];
+
+/// Two stress modes switched on together over the goldens of some
+/// directories: what one mode does to the state the other leaves shows
+/// under neither alone. The whole suite under each mode alone is
+/// `STRESS_MODES`'.
+#[derive(Debug, PartialEq, Eq)]
+struct StressPair {
+    modes: [&'static str; 2],
+    /// The goldens' directories, below `goldens/`.
+    goldens: &'static [&'static str],
+}
+
+/// The pairs the stress group runs, each a step of its own
+/// (`StressPair::label`) and a job of its own in the CI, which the
+/// workflows' `pair:` lists name.
+const STRESS_PAIRS: &[StressPair] = &[
+    // A compaction moves the code of frames whose copies the same
+    // safepoint gives up: it left a stale code address that failed 16 of
+    // these goldens and none under either mode alone (2026-12-27).
+    StressPair {
+        modes: ["ZONE", "INVALIDATE"],
+        goldens: &["runtime/jit", "runtime/optimizer"],
+    },
+];
+
+impl StressPair {
+    /// The pair as the table of detectors and the workflows name it.
+    fn name(&self) -> String {
+        self.modes.join(" and ")
+    }
+
+    /// The step's label, which `--only` takes.
+    fn label(&self) -> String {
+        format!("goldens under {}", self.name())
+    }
+
+    /// The names of the tests the pair runs begin with, each of which must
+    /// match a golden: one for each of its directories and `lowerings`.
+    fn test_prefixes(&self, lowerings: Lowerings) -> Vec<String> {
+        let halves: &[&str] = match lowerings {
+            Lowerings::Both => &["optimized", "reference"],
+            Lowerings::OptimizedOnly => &["optimized"],
+        };
+        halves
+            .iter()
+            .flat_map(|half| {
+                self.goldens
+                    .iter()
+                    .map(move |directory| format!("golden::{half}::{directory}/"))
+            })
+            .collect()
+    }
+
+    /// The nextest options that select the pair's tests: the goldens held
+    /// to their recorded outcomes, and none of the harness's other runs of
+    /// them, which set switches of their own.
+    fn selection(&self, lowerings: Lowerings) -> Vec<String> {
+        let tests: Vec<String> = self
+            .test_prefixes(lowerings)
+            .iter()
+            .map(|prefix| format!("test(/^{}/)", prefix.replace('/', r"\/")))
+            .collect();
+        [
+            "-p",
+            "ns-cli",
+            "-E",
+            &format!("binary(run_goldens) and ({})", tests.join(" | ")),
+        ]
+        .iter()
+        .map(|argument| argument.to_string())
+        .collect()
+    }
+
+    /// The run: every golden past a failure, on `threads` threads, both
+    /// modes on.
+    fn step(&self, lowerings: Lowerings, threads: usize) -> Step {
+        let mut arguments = vec!["nextest".to_string(), "run".to_string()];
+        arguments.extend(self.selection(lowerings));
+        arguments.extend([
+            "--test-threads".to_string(),
+            threads.to_string(),
+            "--no-fail-fast".to_string(),
+        ]);
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        self.modes
+            .iter()
+            .fold(Step::cargo(&self.label(), &arguments), |step, mode| {
+                step.with_environment(&format!("NS_NEXT_STRESS_{mode}"), "1")
+            })
+    }
+
+    /// The step that lists the tests `step` runs.
+    fn listing(&self, lowerings: Lowerings) -> Step {
+        let mut arguments = vec!["nextest".to_string(), "list".to_string()];
+        arguments.extend(self.selection(lowerings));
+        // The names are parsed: no colour, whatever CARGO_TERM_COLOR asks.
+        for argument in ["--message-format", "oneline", "--color", "never"] {
+            arguments.push(argument.to_string());
+        }
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        Step::cargo(&self.label(), &arguments)
+    }
+
+    /// Refuses a run whose `listed` tests, a line each as nextest lists
+    /// them, leave out a directory or a lowering: nextest fails a run of no
+    /// test, but a directory renamed would leave the others' running.
+    fn check_listed(&self, lowerings: Lowerings, listed: &str) -> Result<(), String> {
+        let names: Vec<&str> = listed
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(_, name)| name)
+            .collect();
+        let missing: Vec<String> = self
+            .test_prefixes(lowerings)
+            .into_iter()
+            .filter(|prefix| !names.iter().any(|name| name.starts_with(prefix)))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: no golden's test begins with {}",
+                self.label(),
+                missing.join(", ")
+            ))
+        }
+    }
+}
+
+/// What the table of detectors has a `stress` row for: each mode the
+/// group runs alone, then each pair.
+fn stress_detectors() -> Vec<String> {
+    STRESS_MODES
+        .iter()
+        .map(|mode| mode.to_string())
+        .chain(STRESS_PAIRS.iter().map(StressPair::name))
+        .collect()
+}
 
 /// The names the stress run `mode` runs under: whole, then, for a run in
 /// parts, each part as `<mode> <part>/<parts>`. A part's name, which a
@@ -632,6 +770,9 @@ enum Part {
     /// alone, as `--only stress <mode>` or `stress <mode> <part>/<parts>`
     /// narrows the group to, runs on every thread with its output shown.
     StressSuites(Vec<String>, Lowerings),
+    /// The goldens under a pair of stress modes (`STRESS_PAIRS`), once the
+    /// listing of its tests shows a golden in each of its directories.
+    GoldensUnderPair(&'static StressPair, Lowerings),
     /// `cargo xtask shipped-code`, unless the artifact is current
     /// (`run_shipped_code`). The shipped code's fingerprint covers Rust
     /// sources, so it runs after the one step that rewrites them,
@@ -917,7 +1058,7 @@ fn group(name: &str) -> Option<Vec<Part>> {
 
 /// The stress group's parts: the suites under every mode and without the
 /// JIT, their tests under `lowerings`, then run-corpus plain and under
-/// each mode.
+/// each mode, then the goldens under each pair of modes.
 fn stress_parts(lowerings: Lowerings) -> Vec<Part> {
     let corpus = |label: &str| {
         Step::cargo(
@@ -931,10 +1072,16 @@ fn stress_parts(lowerings: Lowerings) -> Vec<Part> {
             .with_environment(&format!("NS_NEXT_STRESS_{mode}"), "1")
     }));
     let modes = stress_suite_runs().into_iter().map(|(mode, _)| mode);
-    vec![
+    let mut parts = vec![
         Part::StressSuites(modes.collect(), lowerings),
         Part::Steps(runs),
-    ]
+    ];
+    parts.extend(
+        STRESS_PAIRS
+            .iter()
+            .map(|pair| Part::GoldensUnderPair(pair, lowerings)),
+    );
+    parts
 }
 
 /// `ns-runtime`'s clippy for `target`, warning-free.
@@ -1114,6 +1261,9 @@ fn main() -> ExitCode {
             Part::RecordedSuite => run_recorded_suite(&root, &mut times),
             Part::StressSuites(names, lowerings) => {
                 run_stress_suites(&root, names, *lowerings, from_an_archive, &mut times)
+            }
+            Part::GoldensUnderPair(pair, lowerings) => {
+                run_goldens_under_pair(&root, pair, *lowerings, from_an_archive, &mut times)
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
@@ -1357,6 +1507,7 @@ fn part_labels(part: &Part) -> Vec<String> {
                     .map(|name| format!("stress {name}")),
             )
             .collect(),
+        Part::GoldensUnderPair(pair, _) => vec![pair.label()],
         Part::ShippedCode => vec!["shipped code".to_string()],
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
@@ -1543,7 +1694,10 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .map(|step| archive::from_archive(step, root))
                     .collect::<Result<_, _>>()?,
             )),
-            Part::StressSuites(..) | Part::ExtractArchive(_) | Part::Issues => converted.push(part),
+            Part::StressSuites(..)
+            | Part::GoldensUnderPair(..)
+            | Part::ExtractArchive(_)
+            | Part::Issues => converted.push(part),
             Part::RecordedSuite
             | Part::Codegen
             | Part::Spec
@@ -1788,6 +1942,37 @@ fn run_stress_suites(
     }
 }
 
+/// The goldens under `pair`, on every thread with the output shown, once
+/// the listing of its tests shows that each of its directories has one
+/// (`StressPair::check_listed`).
+fn run_goldens_under_pair(
+    root: &Path,
+    pair: &StressPair,
+    lowerings: Lowerings,
+    from_an_archive: bool,
+    times: &mut Vec<(String, Duration)>,
+) -> Result<(), String> {
+    let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let mut listing = pair.listing(lowerings);
+    let mut step = pair.step(lowerings, machine);
+    if from_an_archive {
+        listing = archive::from_archive(&listing, root)?;
+        step = archive::from_archive(&step, root)?;
+    }
+    let output = command_of(&listing, root)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("{}: could not start: {error}", listing.label))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}: nextest list ({})",
+            listing.label, output.status
+        ));
+    }
+    pair.check_listed(lowerings, &String::from_utf8_lossy(&output.stdout))?;
+    run(&step, root, times)
+}
+
 fn report(times: &[(String, Duration)]) {
     println!("\n{:>8}  gate", "seconds");
     for (label, duration) in times {
@@ -1827,6 +2012,7 @@ mod tests {
                 Part::Steps(steps) => Some(steps.iter().map(|step| step.label.as_str())),
                 Part::RecordedSuite
                 | Part::StressSuites(..)
+                | Part::GoldensUnderPair(..)
                 | Part::ShippedCode
                 | Part::Codegen
                 | Part::Spec
@@ -2381,17 +2567,17 @@ mod tests {
         }
     }
 
-    /// The matrices of stress runs in the workflow `name` under
-    /// `.github/workflows/`: each `run:` key's list, written inline
+    /// The matrices of `key` in the workflow `name` under
+    /// `.github/workflows/`: each `<key>:` key's list, written inline
     /// (`run: [MOVES, …]`) or as the lines below it (`- MOVES`).
-    fn stress_matrices(name: &str) -> Vec<Vec<String>> {
+    fn matrices(name: &str, key: &str) -> Vec<Vec<String>> {
         let workflow =
             std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
                 .expect("the workflow");
         let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
         let mut matrices = Vec::new();
         for (index, line) in lines.iter().enumerate() {
-            if let Some(inline) = line.strip_prefix("run: [") {
+            if let Some(inline) = line.strip_prefix(&format!("{key}: [")) {
                 let inline = inline
                     .strip_suffix(']')
                     .expect("an inline list ends its line");
@@ -2401,7 +2587,7 @@ mod tests {
                         .map(|run| run.trim().to_string())
                         .collect(),
                 );
-            } else if *line == "run:"
+            } else if *line == format!("{key}:")
                 && lines
                     .get(index + 1)
                     .is_some_and(|next| next.starts_with("- "))
@@ -2438,7 +2624,7 @@ mod tests {
                 _ => vec![run.clone()],
             })
             .collect();
-        let nightly = stress_matrices("stress.yml");
+        let nightly = matrices("stress.yml", "run");
         assert_eq!(
             nightly.len(),
             4,
@@ -2447,7 +2633,7 @@ mod tests {
         for matrix in &nightly {
             assert_eq!(matrix, &in_parts);
         }
-        let pull_request = stress_matrices("tests.yml");
+        let pull_request = matrices("tests.yml", "run");
         assert_eq!(pull_request, std::slice::from_ref(&runs), "Linux");
         let parts = group("stress").expect("a group");
         for run in nightly.iter().chain(&pull_request).flatten() {
@@ -2466,6 +2652,108 @@ mod tests {
             nightly.len(),
             "each nightly job runs the corpus under COLLECT in its first part"
         );
+    }
+
+    /// Every pair of the group is a job on each platform the stress runs
+    /// have one on, in the nightly workflow and in the pull request's, by
+    /// the name the step's label is made of.
+    #[test]
+    fn the_stress_workflows_run_every_pair() {
+        let pairs: Vec<String> = STRESS_PAIRS.iter().map(StressPair::name).collect();
+        assert_eq!(
+            matrices("stress.yml", "pair"),
+            vec![pairs.clone(); matrices("stress.yml", "run").len()]
+        );
+        assert_eq!(matrices("tests.yml", "pair"), std::slice::from_ref(&pairs));
+        for (workflow, group_name, jobs) in [
+            ("stress.yml", "stress", 4),
+            ("tests.yml", "stress-optimized", 1),
+        ] {
+            let text =
+                std::fs::read_to_string(repository_root().join(".github/workflows").join(workflow))
+                    .expect("the workflow");
+            let command = format!(
+                "gates {group_name} --archive suite.tar.zst --only \"goldens under ${{{{ matrix.pair }}}}\""
+            );
+            assert_eq!(text.matches(&command).count(), jobs, "{workflow}");
+            for pair in &pairs {
+                let parts = group(group_name).expect("a group");
+                assert!(only(parts, &format!("goldens under {pair}")).is_ok());
+            }
+        }
+    }
+
+    /// A pair sets both of its modes' variables, each a mode the group
+    /// also runs alone, over the goldens' own tests, the reference-lowered
+    /// ones only where the group keeps them, and runs from an archive.
+    #[test]
+    fn a_pair_runs_the_goldens_under_both_of_its_modes() {
+        for pair in STRESS_PAIRS {
+            assert_ne!(pair.modes[0], pair.modes[1]);
+            let step = pair.step(Lowerings::Both, 4);
+            for mode in pair.modes {
+                assert!(STRESS_MODES.contains(&mode), "{mode}");
+                let variable = (format!("NS_NEXT_STRESS_{mode}"), "1".to_string());
+                assert!(step.environment.contains(&variable), "{mode}");
+            }
+            for directory in pair.goldens {
+                assert!(
+                    repository_root().join("goldens").join(directory).is_dir(),
+                    "{directory}"
+                );
+            }
+        }
+        let pair = &STRESS_PAIRS[0];
+        assert_eq!(pair.label(), "goldens under ZONE and INVALIDATE");
+        assert_eq!(
+            pair.selection(Lowerings::OptimizedOnly),
+            [
+                "-p",
+                "ns-cli",
+                "-E",
+                r"binary(run_goldens) and (test(/^golden::optimized::runtime\/jit\//) | test(/^golden::optimized::runtime\/optimizer\//))"
+            ]
+        );
+        assert!(pair.selection(Lowerings::Both)[3].contains("golden::reference::"));
+        let root = Path::new("checkout");
+        for step in [pair.step(Lowerings::Both, 4), pair.listing(Lowerings::Both)] {
+            let archived = archive::from_archive(&step, root).expect("a nextest step");
+            assert_eq!(archived.environment, step.environment);
+            assert!(!archived.arguments.contains(&"-p".to_string()));
+        }
+        let converted = from_archive(
+            vec![Part::GoldensUnderPair(pair, Lowerings::Both)],
+            Path::new("suite.tar.zst"),
+            root,
+        )
+        .expect("a part that builds nothing");
+        assert_eq!(converted.len(), 2);
+    }
+
+    /// A directory without a golden, or a lowering without one, fails the
+    /// step, though the other tests would run.
+    #[test]
+    fn a_pair_without_a_golden_in_one_of_its_directories_is_refused() {
+        let pair = &STRESS_PAIRS[0];
+        let listed = "ns-cli::run_goldens golden::optimized::runtime/jit/one\n\
+                      ns-cli::run_goldens golden::optimized::runtime/optimizer/two\n";
+        assert_eq!(pair.check_listed(Lowerings::OptimizedOnly, listed), Ok(()));
+        let refusal = pair
+            .check_listed(Lowerings::Both, listed)
+            .expect_err("no reference-lowered golden");
+        assert!(
+            refusal.contains("golden::reference::runtime/jit/"),
+            "{refusal}"
+        );
+        let first = listed.lines().next().expect("a line");
+        let refusal = pair
+            .check_listed(Lowerings::OptimizedOnly, first)
+            .expect_err("no golden of the optimizer's");
+        assert!(
+            refusal.ends_with("golden::optimized::runtime/optimizer/"),
+            "{refusal}"
+        );
+        assert!(pair.check_listed(Lowerings::OptimizedOnly, "").is_err());
     }
 
     #[test]

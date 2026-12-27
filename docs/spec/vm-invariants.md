@@ -4195,9 +4195,10 @@ Protects: [`image.load`](image-format.md#r-image.load),
 ## Detectors
 
 What finds the breach of a rule beside its tests: each stress mode the
-stress gate runs the suite under, each check a debug build makes, and
-each check the compiler of the implementation's language makes, with the
-rules whose breach it finds.
+stress gate runs the suite under, each pair of them it runs goldens
+under together, each check a debug build makes, and each check the
+compiler of the implementation's language makes, with the rules whose
+breach it finds.
 
 ```spec-table vm-detectors
 | Detector | Kind | What it checks | Rules |
@@ -4220,6 +4221,7 @@ rules whose breach it finds.
 | SWITCH | stress | Implies OPTIMIZE; keeps the budget of every body with an optimized copy installed armed at 0, and every run-out leaves for the interpreter, so that every backward jump a frame of such a body or of a body a caller's copy inlined makes tries the switch into the copy at the poll of its loop's head, its facts checked against the frames. | `vm.machine.switch-into-optimized-code`, `vm.machine.entered-only-at-entries`, `vm.machine.registers-held-between-frame-nodes` |
 | LEAVE | stress | Implies OPTIMIZE; at the safepoints its schedule picks, every frame of optimized code that stands, but the innermost, is recorded to leave its code once its callee returns, as one of a copy given up is, so every program returns into the return stub. | `vm.machine.leaving-frames`, `vm.machine.standing-frames`, `vm.machine.cut-pops-as-returns-pop`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.optimized-frame-is-interpreters` |
 | INSTALL | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
+| ZONE and INVALIDATE | stress | Both modes at once, over the goldens of the JIT and the optimizer: compactions move the code of frames whose copies are given up at the same safepoint or stand given up already, so an address a compaction or a leaving frame keeps in a second place is used stale. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.standing-frames`, `vm.machine.leaving-frames` |
 | dead-register poison | debug | A push hands out and a pop gives back dead registers holding the word a trace writes into a register the frame needs no more, one no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
 | leftover check of both lowerings | debug | Both lowerings assert on every body they emit that no instruction reads a register the leftover analysis taints and that every register above a send's slots is dead. | `vm.activation.dead-registers-nilled`, `vm.compiler.argument-slots-top-live-registers`, `vm.compiler.register-effects-declared` |
 | activation generation | debug | An activation handle and a register base carry the generation of the frame they were minted for, in its flags word; every access checks it, and checks the index against the top, the frame's window and its header. | `vm.handle.space-relative`, `vm.handle.activation-never-stored`, `vm.activation.register-in-window`, `vm.activation.unwind-target-is-frame` |

@@ -586,8 +586,28 @@ NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every bod
 # but WIDE without the tests no switch reaches and `ns-cli`'s
 # `debug_metadata`, which boots an interpreter but runs no program, WIDE
 # without those of them that compile nothing (below, "The tests a gate
-# leaves out")
+# leaves out"); then, `--only "goldens under ZONE and INVALIDATE"` alone,
+# the goldens of `runtime/jit` and `runtime/optimizer` under both modes at
+# once
 ```
+
+Two stress modes run together over the goldens of the JIT and the
+optimizer, `goldens/runtime/jit` and `goldens/runtime/optimizer`: ZONE and
+INVALIDATE, since a compaction of the code zone moves the code of frames
+whose copies the same safepoint gives up, which neither mode does alone.
+The groups `stress` and `stress-optimized` run each pair of
+`xtask/src/main.rs`'s `STRESS_PAIRS` as a step of its own, `goldens under
+<MODE> and <MODE>`, after `run-corpus`: the goldens' own tests
+(`run_goldens`' `golden::<lowering>::<path>`), each program's status,
+standard output and standard error held to its record, under both
+lowerings or the optimized one as the group's suites. The step fails when a
+directory of the pair, or a lowering, has no golden's test. Under the
+optimized lowering each of the 91 goldens meets both modes: 4.6 million
+compactions, 11,764 copies freed and 12.7 million stretches left standing
+over all of them (2026-12-27). Under the reference lowering no
+frame stands and the copies of 6 goldens alone are freed, so that the
+pair tests little there. The step takes about 135 s on twelve of the
+development machine's cores, which its longest golden bounds.
 
 How long each group takes run by hand, alone with `cargo xtask
 gates <group>`, its builds included, on the development machine on
@@ -635,7 +655,7 @@ repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
 Open: [issue 68](../issues/0068-no-gate-runs-the-stress-modes-in-pairs.md),
-no gate runs the stress modes in pairs;
+one pair of stress modes alone runs in a gate, over some of the goldens;
 [issue 457](../issues/0457-eighteen-stress-modes-overlap-and-their-names-say-little.md),
 the stress modes run one by one, partly overlap, and their names say little;
 [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
@@ -680,7 +700,8 @@ once, and a broken build reached `master`.
   (`cargo xtask archive`, `.github/workflows/archive.yml`), and every
   stress run of `stress-optimized` -- the stress group with each suite's
   reference-lowered halves (`::reference`, `::reference::<path>`) left
-  out -- and `images`, `caches` and `benchmarks` run from it, a job each
+  out --, the goldens under each pair of stress modes, and `images`,
+  `caches` and `benchmarks` run from it, a job each
   (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
   `target/`, since a test names what it starts by the paths cargo built
   it with, once however many of a job's steps run from it.
@@ -733,7 +754,8 @@ once, and a broken build reached `master`.
   waiting only for its own archive, COLLECT in two jobs a platform, each
   half its suite by nextest's hash partition, `run-corpus` under it in
   the first, since whole it outgrew its job's timeout (decided with the
-  user on 2026-12-22); and `release-checks` on AArch64, where
+  user on 2026-12-22); the goldens under each pair of stress modes in a job
+  a pair and platform; and `release-checks` on AArch64, where
   the size tests pin the types of its JIT. A run by hand takes the platform
   its input names, or all with macOS among them. What the reference
   lowering checks under stress is found a night later than at the pull

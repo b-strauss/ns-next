@@ -228,11 +228,11 @@ Decided with the user on 2026-11-26:
 4. **What finds a breach is named, and every rule has something or says
    it has nothing.** The stress modes and the debug build's checks are
    what finds most breaches, and no `#[test]` names them, so the chapter
-   holds a table of detectors -- each stress mode, each check of a debug
-   build and each check the Rust compiler makes, with the `vm.*` rules
-   whose breach it finds -- whose stress modes a test holds to the
-   modes the stress gate runs; the book lists a rule's detectors beside
-   its tests. Every `vm.*` rule is named by a test or a detector; where
+   holds a table of detectors -- each stress mode, each pair of them the
+   stress gate runs together, each check of a debug build and each check
+   the Rust compiler makes, with the `vm.*` rules whose breach it finds --
+   whose stress modes a test holds to the modes and pairs the stress gate
+   runs; the book lists a rule's detectors beside its tests. Every `vm.*` rule is named by a test or a detector; where
    neither is possible the rule says so in a line `Undetected:` with the
    reason, and `cargo xtask spec` refuses a rule with none of the three.
    The alternatives weighed: Rust tests alone, which would list nearly

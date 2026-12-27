@@ -158,8 +158,9 @@ pub fn detectors_in(markdown: &str, chapter: &Path) -> Result<Vec<Detector>, Str
 }
 
 /// Holds the table of detectors to the rules and to the stress gate: every
-/// rule a row names is a `vm.` rule of the book, every mode the gate runs
-/// has its one `stress` row, and no `stress` row names another.
+/// rule a row names is a `vm.` rule of the book, every mode the gate runs,
+/// and every pair of modes (`stress_detectors`), has its one `stress` row,
+/// and no `stress` row names another.
 pub fn check_detectors(
     rules: &[Rule],
     detectors: &[Detector],
@@ -651,7 +652,10 @@ Text.
         let markdown = std::fs::read_to_string(book.join("vm-invariants.md")).expect("the chapter");
         let detectors =
             detectors_in(&markdown, Path::new("vm-invariants.md")).expect("the detectors");
-        check_detectors(&rules, &detectors, &crate::STRESS_MODES).expect("the detectors");
+        let stress_modes = crate::stress_detectors();
+        assert!(stress_modes.contains(&"ZONE and INVALIDATE".to_string()));
+        let stress_modes: Vec<&str> = stress_modes.iter().map(String::as_str).collect();
+        check_detectors(&rules, &detectors, &stress_modes).expect("the detectors");
         check_invariants(&book, &rules, &references, &detectors).expect("the invariants");
     }
 

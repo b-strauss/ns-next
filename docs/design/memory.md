@@ -2679,7 +2679,9 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are eighteen stress modes, each a gate of its own, a job in the CI, each
+There are eighteen stress modes, each a gate of its own, a job in the CI
+(and `ZONE` with `INVALIDATE` together over the JIT's and the optimizer's
+goldens; [README.md](README.md), "Gates"), each
 set by an environment variable to anything but empty or `0`, all of them debug
 builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
 `NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),

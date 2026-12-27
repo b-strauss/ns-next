@@ -176,7 +176,8 @@ cargo xtask gates codegen
 # WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE,
 # BREAKPOINTS, STEP, INSTALL, SWITCH and LEAVE) and
 # once without the JIT, each into .temp/stress-<MODE>.log (NO_JIT for the
-# last), then run-corpus plain and under each mode
+# last), then run-corpus plain and under each mode, then the JIT's and the
+# optimizer's goldens under ZONE and INVALIDATE together
 cargo xtask gates stress
 # the JetBrains plugin against several IDEs, which it downloads
 cargo xtask gates plugin-verification

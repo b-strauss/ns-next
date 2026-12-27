@@ -41,7 +41,8 @@ the job's setup; `ZONE` and `COLLECT` were still running and are left out:
 **One mode alone misses defects.** ZONE with INVALIDATE failed in 16 of 91
 goldens where each alone passed: a compaction left a stale code address
 (found 2026-12-27, fixed on that branch), one of the 16 with a wrong output at
-exit status 0. [Issue 68](0068-no-gate-runs-the-stress-modes-in-pairs.md) has
+exit status 0. These goldens run under the two together in a job of their own
+since. [Issue 68](0068-no-gate-runs-the-stress-modes-in-pairs.md) has
 three more defects only pairs showed.
 
 **The names.** `MOVES`, `CACHES`, `ZONE`, `WIDE`, `EXIT` or `INSTALL` name a
