@@ -141,9 +141,12 @@ impl SiteDraw {
         combined(self.0, question).is_multiple_of(count)
     }
 
-    /// A seventh of the sites.
-    pub(super) fn is_left_without_a_callee(&self) -> bool {
-        self.is_one_in(7, 0)
+    /// Whether the site never ran: a fourteenth of them. Nothing past such a
+    /// site is laid out, so that more of them take from the sweeps the
+    /// code behind them: a seventh cost a third of the graphs' blocks and
+    /// type-cases, a fourteenth none of the blocks.
+    pub(super) fn is_never_run(&self) -> bool {
+        self.is_one_in(14, 0)
     }
 
     /// The callees of the highest hash in `pool`: two for a third of the
@@ -348,5 +351,39 @@ mod tests {
                 others.len()
             );
         }
+    }
+
+    /// The corpus holds sends that never ran, in the bodies compiled and in
+    /// those inlined into them, and each is a trap where the copy speculates
+    /// and a send where it does not.
+    #[test]
+    fn the_corpus_holds_traps_at_the_root_and_in_inlined_scopes() {
+        use crate::jit::optimizing::build::build_inlined;
+        use crate::jit::optimizing::graph::End;
+        use crate::jit::optimizing::plan::{ScopeId, plan_with};
+        use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus};
+
+        let (mut at_the_root, mut inlined) = (0, 0);
+        for tree in inlining_corpus() {
+            for speculation in [Speculation::Traps, Speculation::None] {
+                let plan = plan_with(&tree, &SWEEP_LIMITS, speculation);
+                let graph = build_inlined(&tree, &plan, speculation);
+                for block in &graph.blocks {
+                    if !matches!(block.end, End::Trap { .. }) {
+                        continue;
+                    }
+                    assert_eq!(speculation, Speculation::Traps, "{graph:#?}");
+                    if block.scope == ScopeId::ROOT {
+                        at_the_root += 1;
+                    } else {
+                        inlined += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            at_the_root > 0 && inlined > 0,
+            "{at_the_root} traps at the root, {inlined} in inlined scopes"
+        );
     }
 }

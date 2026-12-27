@@ -9648,7 +9648,7 @@ difference is:
     `a_block_made_on_a_way_not_run_traps`).
     Towers 320 exits a run to 0, Queens 320 to 0, RichardsTon80 129 to
     4, none abandoned. The rule costs blocks the plan eliminated before:
-    the inlining corpus eliminates 64 where it would eliminate 200, a
+    the inlining corpus eliminates 157 where it would eliminate 274, a
     callee that receives an eliminated block and creates another being
     sent.
   - *The leaves' lookups.* `bench_new2` and `bench_newarg` measured about
@@ -16933,7 +16933,7 @@ No gain of the whole is measured. Each of these is measured in its step:
 | How many arguments travel in registers | four proposed; the gain expected small |
 | A direct call against a table (decision 5) | not separable so far, issue 10 |
 | How often floats cross calls that are not inlined | nothing |
-| Inlining methods whose blocks escape | the inlining corpus eliminates 64 blocks with today's rule, 200 without |
+| Inlining methods whose blocks escape | the inlining corpus eliminates 157 blocks with today's rule, 274 without |
 | Dropping variables after their last read | the groundwork, measured below: as many scavenges and full collections in every program; CD's scavenges copy 15% fewer words to a survivor space, DeltaBlue's promote 5% more, whose cause was not looked for; DeltaBlue ends with 96,399 live objects where it had 120,415 |
 | How often the code zone fills | nothing |
 | How often protected blocks stand in hot code | nothing |

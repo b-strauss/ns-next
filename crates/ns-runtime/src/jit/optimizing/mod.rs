@@ -1028,11 +1028,11 @@ pub(crate) fn tree_of_run(source: &str, selector: &str) -> tree::SnapshotTree {
 /// own, all of one application, so that a `super` or lexical send in an
 /// inlined scope is taken without a test; a `value`-family send a
 /// closure's leaf, as a send to a block records it, every block a walked
-/// body makes walked as a callee is; and a seventh of the sites left
-/// without a callee, as their bodies' snapshots, taken against no
-/// feedback range, have them: sent. Walked from the root three callees
-/// deep. The inlining passes' sweeps hold every scope, return, type-case
-/// and trap such trees make to their checks.
+/// body makes walked as a callee is; and a fourteenth of the sites left
+/// never run, in the root and in every body walked, so that a copy that
+/// speculates traps there. Walked from the root three callees deep. The
+/// inlining passes' sweeps hold every scope, return, type-case and trap
+/// such trees make to their checks.
 ///
 /// Which sites those are and which callees each has is drawn from the
 /// content of the bodies (`corpus`), so the shares hold on average, a run
@@ -1115,7 +1115,14 @@ fn inlining_corpus_over(bodies: &[snapshot::Snapshot]) -> Vec<tree::SnapshotTree
                 continue;
             }
             let draw = corpus::SiteDraw::of_send(contents[&body.code_id], index);
-            if draw.is_left_without_a_callee() {
+            if draw.is_never_run() {
+                // Whatever rests on the site: an integer operation whose
+                // fallback this send is has the same record of it.
+                for resting in 0..fed.sites.len() {
+                    if fed.sites[resting].is_some_and(|resting| resting.site == facts.site) {
+                        unrun_site(&mut fed, resting, facts.site);
+                    }
+                }
                 continue;
             }
             let arity = u16::try_from(sources.len()).expect("a send's arguments fit a u16");
