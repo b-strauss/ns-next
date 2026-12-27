@@ -1964,8 +1964,9 @@ fn level_above<'gc>(
 }
 
 /// What an entry records for `resolved`, or `None` for what is never
-/// recorded: `Unhandled`, a level too far up, a field past `u32`. It runs
-/// nothing; `base_for` may assign the method's family its range.
+/// recorded: `Unhandled`, a `super` send's `doesNotUnderstand:` slot
+/// handler, a level too far up, a field past `u32`. It runs nothing;
+/// `base_for` may assign the method's family its range.
 fn record<'gc>(
     mutator: &mut Mutator<'gc>,
     resolved: &Resolved<'gc>,

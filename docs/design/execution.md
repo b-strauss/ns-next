@@ -14271,11 +14271,16 @@ and megamorphic promotions -- and a trapped bit, set by the exit that
 counts a trap there (`InlineCaches::site_executed`, `site_trapped`,
 `note_trap`); both are cleared only when the family is dropped
 (`forget_families`), so a site an invalidation vacated still reads as
-executed, a real send. A send resolved to `doesNotUnderstand:` fills no
-cache, so a site that ran only so reads as never executed, and only its
-trapped bit says it ran; a site past its family, which runs uncached,
-reads as both. The snapshot names, for each instruction, the site its
-speculation rests on (`Snapshot::sites`): a send's own, an
+executed, a real send. A send a `doesNotUnderstand:` method answers fills
+its cache as any other does, `Object`'s own method and a non-Boolean's
+conditional fallback included, and so does one a slot named
+`doesNotUnderstand` answers. What `inline_cache::record` records nothing
+for fills none: a `super` send such a slot answers, whose receiver is
+checked at every send, a send nothing answers, and a target more than
+`u16::MAX` levels up. A site that ran only so reads as never executed, and
+only its trapped bit says it ran; a site past its family, which runs
+uncached, reads as both. The snapshot names, for each instruction, the site
+its speculation rests on (`Snapshot::sites`): a send's own, an
 `IntegerBinary`'s fallback send's, and a `JumpIfNotBoolean`'s first send
 at its not-Boolean target (`Snapshot::fallback_site`) -- the send that
 runs where the speculation fails, so that the overflow's and the
@@ -14845,10 +14850,16 @@ ends in a trap, and a use there lets nothing escape -- the trap's exit makes
 the block -- as C2 reallocates an object that escapes only through an
 uncommon trap; so a block handed to `Array>>do:`, `Set>>do:`, `Map>>do:` or
 `to:by:do:` is eliminated, their ways for a receiver that is not what they
-expect being traps. Nor does the plan inline anything on a way the graph
-does not build (`plan::Planner::gather`), though a send there may have run:
-one no cache records, a `super` send a slot handler answers, reads as never
-run, and the sends after it as run.
+expect being traps. Nor does the plan inline anything at a send that only
+ways past a trap of its own body lead to (`plan::Planner::gather`), though
+that send may have run: one no cache records, a `super` send a slot handler
+answers, reads as never run, and the sends after it as run. The plan does
+not see that an inlined callee traps on every way of its own: past such a
+callee it inlines as elsewhere in the sender, and the graph never lays those
+scopes out. The program sees nothing of it, since the plan and the graph's
+builder read the same ways of the sender, a block's `MakeClosure` among
+them, and the copy's dependencies and metadata name only the scopes laid
+out; the scopes cost the compile the room they are planned in.
 
 An eliminated `MakeClosure` binds its register to `Node::EliminatedBlock`,
 which holds `nil`, and the metadata names the block as that register's

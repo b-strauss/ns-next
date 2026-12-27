@@ -1136,9 +1136,10 @@ fn convert(
 /// caches recorded of it when the snapshot was taken: whether a send ever
 /// filled its cache (`InlineCaches::site_executed`) and whether a
 /// speculation on it trapped before (`InlineCaches::site_trapped`). The
-/// executed bit records a recorded entry, not every run: a send resolved
-/// to `doesNotUnderstand:` fills no cache -- a non-Boolean's conditional
-/// fallback, `nil + 1` -- so a site that ran so reads as never executed,
+/// executed bit records a recorded entry, not every run: a send
+/// `inline_cache::record` records nothing for -- a `super` send that a slot
+/// named `doesNotUnderstand` answers, never one a method of that name does
+/// -- fills no cache, so a site that ran so reads as never executed,
 /// and only its trapped bit, which the trap sets, says it ran. A site
 /// speculates only when neither is set (`build::build`). Its declined bit
 /// says whether a cold path saw its send take a case `Array new:`'s
@@ -1244,8 +1245,8 @@ pub(crate) struct Snapshot {
     /// `JumpIfNotBoolean`'s first send at its not-Boolean target
     /// (`fallback_site`) -- the send that runs where the speculation
     /// fails, so that the site's executed bit says whether a send there
-    /// ever filled its cache, which a send that ran unrecorded, resolved
-    /// to `doesNotUnderstand:`, did not, and its trapped bit whether a
+    /// ever filled its cache, which one that ran unrecorded did not
+    /// (`SiteFacts` says which), and its trapped bit whether a
     /// speculation on it trapped (`SiteFacts`). `None` for every other
     /// instruction.
     pub(crate) sites: Vec<Option<SiteFacts>>,

@@ -142,9 +142,11 @@ impl SiteDraw {
     }
 
     /// Whether the site never ran: a fourteenth of them. Nothing past such a
-    /// site is laid out, so that more of them take from the sweeps the
-    /// code behind them: a seventh cost a third of the graphs' blocks and
-    /// type-cases, a fourteenth none of the blocks.
+    /// site is laid out where the copy speculates, so each takes from the
+    /// sweeps the code behind it. Against the same trees with none, a
+    /// fourteenth costs the speculating graphs a quarter of their blocks and
+    /// type-cases and 40 % of the type-cases of two arms, a seventh more than
+    /// half of the first two and 65 % of the last.
     pub(super) fn is_never_run(&self) -> bool {
         self.is_one_in(14, 0)
     }

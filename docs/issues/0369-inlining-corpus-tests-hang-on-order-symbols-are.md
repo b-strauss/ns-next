@@ -103,7 +103,16 @@ commits can be compared.
 The hash is written out, FNV-1a and a step of SplitMix64, because std
 promises of none of its hashers that a later version answers the same.
 
-A seventh of the sites left never run, the share the corpus claimed
-before, cost the speculating graphs a third of their blocks and
-type-cases, since nothing past a trap is laid out; a fourteenth cost no
-blocks.
+Nothing past a trap is laid out, so the sites left never run cost the
+speculating graphs code. On the same 848 trees:
+
+| Sites never run | none | a fourteenth | a seventh |
+|---|---|---|---|
+| graph blocks | 211,712 | 158,533 (-25 %) | 93,922 (-56 %) |
+| type-cases | 16,317 | 12,166 (-25 %) | 7,591 (-53 %) |
+| type-cases of two arms | 6,629 | 4,006 (-40 %) | 2,350 (-65 %) |
+
+A seventh is the share the corpus claimed before. A fourteenth was taken:
+it holds 1,236 sends that trap and leaves the speculating graphs about as
+large as before the change, when they had 146,476 blocks and 11,344
+type-cases, 4,331 of them of two arms.

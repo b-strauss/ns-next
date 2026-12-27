@@ -726,7 +726,7 @@ impl Choice {
 /// The guard the feedback lets the instruction at `index` of `snapshot`
 /// be under `speculation` (`Guard`): only at a site that neither ran nor
 /// trapped, since a site a speculation trapped at may have run unrecorded
-/// -- a send resolved to `doesNotUnderstand:` fills no cache -- and
+/// -- a `super` send a slot handler answers fills no cache -- and
 /// speculating on it again would trap again.
 fn guard_of(
     snapshot: &Snapshot,
@@ -5422,7 +5422,7 @@ mod tests {
     }
 
     /// A site that ran, or that a speculation trapped at -- it may have
-    /// run unrecorded, as a send resolved to `doesNotUnderstand:` does --
+    /// run unrecorded, as a `super` send a slot handler answers does --
     /// keeps its fallback.
     #[test]
     fn a_fallback_that_ran_or_trapped_is_kept() {

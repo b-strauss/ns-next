@@ -458,7 +458,9 @@ pub(crate) struct InliningPlan {
     /// The plan of every send that ran, keyed by its scope and its
     /// program counter. A send that never ran has none and is compiled as
     /// without inlining, a guard that traps where the copy speculates; and
-    /// neither has one on a way that only such a trap leads to.
+    /// neither has one that only ways past a trap of its own body lead to.
+    /// Past an inlined callee that traps on every way a send is planned all
+    /// the same, and the graph never lays its scopes out.
     pub(crate) sites: HashMap<(ScopeId, u32), SitePlan>,
     /// Every `MakeClosure` of every scope, by its scope and program
     /// counter: eliminated, or created.
@@ -1341,8 +1343,8 @@ impl<'tree> Planner<'tree> {
 
     /// Decides what it can of each send of `scope` that ran -- an arm
     /// always inlined, a callee never inlined -- and queues the rest. A
-    /// send that ran may lie past one the feedback says never did, which
-    /// ran unrecorded (`SiteFacts`): the graph builds no way there, so a
+    /// send that ran may lie past one of the same body the feedback says
+    /// never did, which ran unrecorded (`SiteFacts`): no way leads there, so a
     /// callee taken there would spend the compile's room on nothing, and a
     /// block's body be inlined whose `MakeClosure` the graph never makes.
     fn gather(&mut self, scope: ScopeId) {

@@ -1170,7 +1170,9 @@ chain's start (`chain_start`): the receiver's class for `Public`, `Protected`
 and `DoesNotUnderstand` — for a class object, its metaclass — N itself
 for `Private`, and S (`sends::super_start`), for the two `super`
 chains. `level` is 0 in the common case, and a target more than `u16::MAX`
-levels up is not recorded; nor is `Unhandled`. A release `Target` is 16 bytes
+levels up is not recorded; nor is `Unhandled`, nor a slot that answers as a
+`super` send's `doesNotUnderstand:`, whose receiver is checked at every send
+(`Mutator::check_super_handler_slot`). A release `Target` is 16 bytes
 and a `CacheEntry` 24, both pinned: an `Rc` needs a pointer-sized payload
 beside the 4-byte guard. A 16-byte entry that holds an index instead of an
 `Rc` was measured and not adopted (below).

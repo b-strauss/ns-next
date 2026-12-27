@@ -1242,7 +1242,8 @@ fn inlining_corpus_over(bodies: &[snapshot::Snapshot]) -> Vec<tree::SnapshotTree
                 }
             }
             // An arm whose callee lies past the walk is snapshotted but not
-            // walked: the plan takes it, and its own sends trap.
+            // walked: the plan takes it, and its own sends read as run with no
+            // callee recorded, so they are sent, but for those left never run.
             for (_, _, arms) in &tree_sites {
                 for (_, callee) in arms {
                     if let CalleeFacts::Method { snapshot, .. } = callee
