@@ -3525,8 +3525,10 @@ mixin with every nested one, each mixin with everything the run time reads
 -- name, access, slots, the factory, the superclass clause with its
 receiver name and code, every `<:` clause with its receiver name and its
 message's selector, whether the declaration writes a body, the three
-initializer bodies,
-the root shape, `shipped`, the class side, the nested mixins, the span --
+initializer bodies, an own part that is the full body itself, as every
+class side's is ([compiler.md](compiler.md), "The three initializer bodies"),
+said to be it and not written again, the root shape, `shipped`, the class
+side, the nested mixins, the span --
 and its methods, sorted by selector name so the bytes do not depend on a
 `HashMap`'s order. A method is compiled, a slot accessor or a factory, the
 last its selector and arity alone: the decoder rebuilds it through

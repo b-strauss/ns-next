@@ -13,7 +13,9 @@
 //! every nested one. A symbol in a mixin or a body is its `u32` index in its
 //! section's table, and a block's body stands where the first `MakeClosure`
 //! of it does, every other one naming it by its number among the section's
-//! blocks. Numbers are little-endian and fixed-width, a `str` its
+//! blocks. An own initializer part that is the full initializer's body, as a
+//! class side's is, is a `1` byte and no body, any other a `0` byte and the
+//! `Option` of its body. Numbers are little-endian and fixed-width, a `str` its
 //! `u32` byte length and its UTF-8, an `Option` a `0`/`1` byte and the
 //! value. Its length lets a section be skipped and decoded on its own.
 //!
@@ -39,7 +41,7 @@ pub(crate) use encode::encode;
 use bytes::ByteReader;
 
 pub(crate) const MAGIC: [u8; 4] = *b"NSSC";
-pub(crate) const FORMAT_VERSION: u16 = 11;
+pub(crate) const FORMAT_VERSION: u16 = 12;
 
 // `SHIPPED_CODE_FINGERPRINT` is the fingerprint of the sources and the
 // compiler the artifact was generated from, which the boot compares against
@@ -138,13 +140,17 @@ pub(crate) fn module_names() -> impl Iterator<Item = &'static str> {
 #[doc(hidden)]
 pub fn generate() -> Result<Vec<u8>, &'static str> {
     refuse_without_primitive_methods(primitive_method::disabled())?;
+    Ok(encode(&compiled_modules(), SHIPPED_CODE_FINGERPRINT))
+}
+
+/// Every shipped module's root mixin, compiled from its source.
+fn compiled_modules() -> Vec<(&'static str, Rc<Mixin>)> {
     let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, ShippedCodePath::Source);
-    let modules: Vec<(&'static str, Rc<Mixin>)> = interpreter.enter(|mutator| {
+    interpreter.enter(|mutator| {
         module_names()
             .map(|name| (name, mutator.shipped_root_mixin_from_source(name)))
             .collect()
-    });
-    Ok(encode(&modules, SHIPPED_CODE_FINGERPRINT))
+    })
 }
 
 /// Why `generate` would refuse in this process, if it would: so that the
@@ -541,6 +547,55 @@ mod tests {
             made > bodies,
             "{made} closures made of {bodies} block bodies"
         );
+    }
+
+    /// A mixin's full initializer and its own part are one body of the decoded
+    /// module exactly where they are one of the compiled module, as every class
+    /// side's are; no other two of its initializer bodies ever are.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn the_shipped_code_keeps_one_initializer_body_one() {
+        /// For `mixin`, its class side and every mixin nested in it, its
+        /// name, whether it is a class side, and which two of its three
+        /// initializer bodies are one.
+        fn sharing(mixin: &Mixin, found: &mut Vec<(String, bool, [bool; 3])>) {
+            let same = |first: &Option<Rc<CompiledCode>>, second: &Option<Rc<CompiledCode>>| {
+                first
+                    .as_ref()
+                    .zip(second.as_ref())
+                    .is_some_and(|(first, second)| Rc::ptr_eq(first, second))
+            };
+            let (full, own) = (&mixin.initializer_code, &mixin.own_initializer_code);
+            let standalone = &mixin.standalone_initializer_code;
+            found.push((
+                mixin.name.to_string(),
+                mixin.is_class_side(),
+                [
+                    same(full, own),
+                    same(full, standalone),
+                    same(own, standalone),
+                ],
+            ));
+            if let Some(class_side) = &mixin.class_side {
+                sharing(class_side, found);
+            }
+            for nested in mixin.declared_nested().iter() {
+                sharing(nested, found);
+            }
+        }
+        let of_modules = |modules: &[(&'static str, Rc<Mixin>)]| {
+            let mut found = Vec::new();
+            for (_, module) in modules {
+                sharing(module, &mut found);
+            }
+            found
+        };
+        let compiled = of_modules(&compiled_modules());
+        assert_eq!(of_modules(&decoded_modules(&generated())), compiled);
+        for (name, class_side, shared) in &compiled {
+            assert_eq!(*shared, [*class_side, false, false], "{name}");
+        }
+        assert!(compiled.iter().any(|(_, class_side, _)| *class_side));
     }
 
     #[test]

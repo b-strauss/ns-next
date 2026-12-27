@@ -174,33 +174,6 @@ impl StressMode {
             .into_iter()
             .any(StressMode::is_on_in_environment)
     }
-
-    /// Whether what the mode counts is the whole process's, whichever
-    /// interpreter or thread it was done for, rather than one interpreter's:
-    /// no two runs in one process can be compared by such a count.
-    #[cfg(all(test, debug_assertions))]
-    pub(crate) fn counts_for_the_process(self) -> bool {
-        match self {
-            StressMode::WidenInstructions => true,
-            StressMode::MoveObjects
-            | StressMode::ClearCaches
-            | StressMode::CollectHeap
-            | StressMode::CollectNursery
-            | StressMode::SuspendFrames
-            | StressMode::CompileEarly
-            | StressMode::ExitLoops
-            | StressMode::CompactCode
-            | StressMode::OptimizeEarly
-            | StressMode::ForceDeopts
-            | StressMode::DiscardOptimized
-            | StressMode::PauseDebugger
-            | StressMode::PatchStatements
-            | StressMode::StepDebugger
-            | StressMode::VerifyCaches
-            | StressMode::ReenterLoops
-            | StressMode::LeaveCallers => false,
-        }
-    }
 }
 
 /// A mode that acts wherever its event lies rather than by a schedule: whether
@@ -292,7 +265,7 @@ pub(crate) struct Stress {
     /// machine code though no safepoint was requested.
     #[cfg(debug_assertions)]
     pub(crate) exit_loops: Switch,
-    /// The instructions this process had widened (`WIDENED`) when this
+    /// The instructions this thread had widened (`WIDENED`) when this
     /// interpreter's count began.
     #[cfg(debug_assertions)]
     widened_before: usize,
@@ -750,21 +723,25 @@ impl Stress {
     }
 }
 
-/// How many instructions this process encoded in a wide form though an
-/// eight-byte one took them, since `WIDEN_INSTRUCTIONS` asked for it. Of the
-/// process, as the mode is: a body is compiled where no interpreter is at hand.
 #[cfg(debug_assertions)]
-static WIDENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// How many instructions this thread encoded in a wide form though an
+    /// eight-byte one took them, since `WIDEN_INSTRUCTIONS` asked for it. Of
+    /// the thread and no interpreter's: a body is compiled where none is at
+    /// hand, but always on the thread of the one it is compiled for, so that
+    /// what another thread compiles is never counted here.
+    static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(debug_assertions)]
 fn widened() -> usize {
-    WIDENED.load(std::sync::atomic::Ordering::Relaxed)
+    WIDENED.get()
 }
 
 /// Counts an instruction `WIDEN_INSTRUCTIONS` widened.
 #[cfg(debug_assertions)]
 pub(crate) fn count_widened_instruction() {
-    WIDENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WIDENED.set(WIDENED.get() + 1);
 }
 
 /// What every stress mode's variable begins with.

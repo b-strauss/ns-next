@@ -166,7 +166,11 @@ impl Decoder<'_> {
         let class_side = self.option(|decoder| decoder.mixin_fields(Position::ClassSide));
         mixin.span = self.span();
         mixin.initializer_code = self.option(Decoder::code);
-        mixin.own_initializer_code = self.option(Decoder::code);
+        mixin.own_initializer_code = if self.reader.boolean() {
+            mixin.initializer_code.clone()
+        } else {
+            self.option(Decoder::code)
+        };
         mixin.standalone_initializer_code = self.option(Decoder::code);
         mixin.clause_codes = (0..self.reader.length()).map(|_| self.code()).collect();
         mixin.mark_declaration_code();

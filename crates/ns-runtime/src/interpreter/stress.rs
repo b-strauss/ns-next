@@ -193,7 +193,7 @@ impl Interpreter {
     /// past, an install checked, an exit forced, a round that freed a copy, a
     /// poll that left with no safepoint requested, a safepoint whose frames
     /// were made to leave; for `WIDEN_INSTRUCTIONS` an instruction widened by
-    /// the process, by whichever interpreter's compile; and for
+    /// the thread, by whichever interpreter's compile; and for
     /// `COMPILE_EARLY`, `OPTIMIZE_EARLY` and `REENTER_LOOPS`, whose events come
     /// without them too, only later, a body compiled, a run-out that left to ask
     /// for an optimization, which may end in a switch with `REENTER_LOOPS` on,

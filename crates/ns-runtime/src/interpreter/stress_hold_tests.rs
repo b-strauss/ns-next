@@ -307,7 +307,7 @@ fn every_stress_mode_a_host_switches_acts_until_it_is_switched_off() {
 /// Set in the process that widens every instruction.
 const WIDENING: &str = "NS_NEXT_TEST_WIDENS_INSTRUCTIONS";
 
-/// `WIDEN_INSTRUCTIONS` counts what the process widened for a program loaded
+/// `WIDEN_INSTRUCTIONS` counts what the thread widened for a program loaded
 /// after the boot, and nothing where it is off.
 #[test]
 fn the_instructions_widened_are_counted() {

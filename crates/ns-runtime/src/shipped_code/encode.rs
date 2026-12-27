@@ -191,7 +191,16 @@ fn write_mixin(out: &mut Out, mixin: &Mixin) {
     });
     out.span(*span);
     out.option(initializer_code.as_ref(), |out, code| out.code(code));
-    out.option(own_initializer_code.as_ref(), |out, code| out.code(code));
+    // One body in both places, as a class side's is, is written once: read as
+    // two, it would be two bodies in every listing and every table.
+    let own_is_full = initializer_code
+        .as_ref()
+        .zip(own_initializer_code.as_ref())
+        .is_some_and(|(full, own)| Rc::ptr_eq(full, own));
+    out.boolean(own_is_full);
+    if !own_is_full {
+        out.option(own_initializer_code.as_ref(), |out, code| out.code(code));
+    }
     out.option(standalone_initializer_code.as_ref(), |out, code| {
         out.code(code);
     });
