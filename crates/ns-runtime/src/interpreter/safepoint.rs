@@ -158,6 +158,8 @@ impl Interpreter {
     #[cold]
     #[inline(never)]
     pub(crate) fn safepoint(&mut self, floor: StackPosition) -> SafepointOutcome {
+        #[cfg(all(test, debug_assertions))]
+        self.enter(|mutator| mutator.record_program());
         // The trace's events are delivered first, before a debugger's
         // stop or a collection, so that the sink hears of them in the order
         // they happened; and again last, whichever way the safepoint ends,
@@ -221,6 +223,8 @@ impl Interpreter {
     /// they leave before they go on (`jit::standing::resumed`).
     #[cfg(ns_jit)]
     pub(crate) fn serve_under_standing_frames(&mut self) -> bool {
+        #[cfg(all(test, debug_assertions))]
+        self.enter(|mutator| mutator.record_program());
         if self.enter(|mutator| mutator.jit.standing.is_none()) {
             return false;
         }

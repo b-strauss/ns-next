@@ -10,7 +10,8 @@
 //! switches are named and not read; every read of a mode's variable
 //! (`StressMode::variable`) stands in the one reader of them; and an
 //! `Interpreter` is built only in `Interpreter::with_kernel`, after that
-//! records `runtime`.
+//! records `runtime`. The run loop is entered only in
+//! `Interpreter::run_from_host`, after that records `program`.
 
 use std::path::{Path, PathBuf};
 
@@ -356,6 +357,40 @@ fn every_interpreter_is_built_after_its_record() {
     assert!(
         matches!((record, built), (Some(record), Some(built)) if record < built),
         "`with_kernel` records `runtime` before it builds the interpreter"
+    );
+}
+
+/// Where every host run enters the run loop.
+const HOST_RUN: (&str, &str) = (
+    "ns-runtime/src/interpreter/mod.rs",
+    "fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult",
+);
+
+#[test]
+fn every_run_of_the_loop_records_the_program() {
+    let sources = workspace_sources();
+    let mut entered_at = Vec::new();
+    for source in &sources {
+        for (number, function, line) in lines_with_their_function(source) {
+            if code_of(line).contains("vm::run(") {
+                assert!(
+                    source.name == HOST_RUN.0 && declares(function.as_deref(), HOST_RUN.1),
+                    "{}:{number} enters the run loop where no program is recorded: {}",
+                    source.name,
+                    line.trim()
+                );
+                entered_at.push(number);
+            }
+        }
+    }
+    assert_eq!(entered_at.len(), 1, "the one entry of the run loop");
+    let body = body_of(source_named(&sources, HOST_RUN.0), HOST_RUN.1);
+    let position = |text: &str| body.iter().position(|line| code_of(line).contains(text));
+    let record = position("mutator.record_program()");
+    let decided = position("match start");
+    assert!(
+        matches!((record, decided), (Some(record), Some(decided)) if record < decided),
+        "`run_from_host` records `program` before it looks at what was started"
     );
 }
 

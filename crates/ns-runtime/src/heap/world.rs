@@ -181,6 +181,8 @@ impl World {
                 install_epoch: 0,
                 prepared_install: None,
                 stress,
+                #[cfg(debug_assertions)]
+                booting: true,
             },
         };
         let machine_words = world.mutator.heap.machine_words_handle();

@@ -855,8 +855,12 @@ says is running (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`, which a child
 `ns_runtime::reach`): `runtime` when the process makes an interpreter
 (`Interpreter::with_kernel`) or reads a switch other than WIDEN_INSTRUCTIONS
 (`StressMode::is_on_in_environment`, `JitState::new_in`'s `NS_NEXT_NO_JIT`),
-`compiler` when it reads WIDEN_INSTRUCTIONS, which every body the compiler
-builds asks, and `platform` when it calls into the system
+`program` when a host runs Newspeak code outside the core library's boot
+(`Interpreter::run_from_host`, the one way into the run loop: a send, an
+instantiation, a loaded image's run, one a decision alone finishes
+included; and in `ns-runtime`'s unit tests, which reach both without a run, at
+an entry into machine code and at a safepoint), `compiler` when it reads
+WIDEN_INSTRUCTIONS, which every body the compiler builds asks, and `platform` when it calls into the system
 through the memory layer (a reservation, the page size, the code zone, the
 native stack) or reaches the other code that differs by platform: the
 JIT's register roles (`Roles::of_abi`, which every machine code built takes,
@@ -871,33 +875,37 @@ processor check (`ns-tooling`'s `processor.rs`). That the readers stay
 wired is held by `crates/ns-runtime/tests/reach_wiring.rs`: every string
 naming a switch in a crate's sources stands in a reader that records or
 is called only from `with_kernel`, after its record, and an
-`Interpreter` is built nowhere else.
+`Interpreter` is built nowhere else; and the run loop is entered nowhere
+but in `run_from_host`, after its record.
 Each is one relaxed load after the first, where a body is compiled or
 memory reserved, never on the run loop's path, and nothing in a release
 build; a marker is written under a temporary name and renamed into
 place, so that a killed process leaves none half-written; after
-`runtime`, which decides alone, a process writes no further marker, so that most tests leave one file and the record costs the
-commit gate's suite no measurable time.
+`runtime` a process writes no further marker but `program`, since the two
+decide alone, so that most tests leave two files.
 
 `cargo xtask unreached-tests` runs the default profile's suite with the
 record on and writes `xtask/unreached-tests.txt`: every test that recorded
-no `runtime`, under the heading of what it did record, but `ns-memory`'s,
-which is the platform layer itself. `cargo xtask nextest-config` appends
-three profiles to `.config/nextest.toml` in `target/xtask/nextest.toml`
+no `program`, under the heading of what it did record, but `ns-memory`'s,
+which is the platform layer itself. A test under `[runtime]` makes an
+interpreter or reads a switch and runs no Newspeak code but the boot every
+other test runs; it is listed, and no profile leaves it out. `cargo xtask
+nextest-config` appends three profiles to `.config/nextest.toml` in `target/xtask/nextest.toml`
 -- a file, since the filter would pass Windows' 32 KiB command line --
 each inheriting its parent's overrides and narrowing its filter:
-`stress-reached` (`stress` without every listed test, for every mode but
-WIDEN_INSTRUCTIONS), `stress-widen-instructions-reached` (`stress` without the
-listed tests that do not reach the compiler) and `platform` (`default` without
-the listed tests that reach no platform-dependent code, for `linux` and
+`stress-reached` (`stress` without the listed tests that do not reach the
+runtime, for every mode but WIDEN_INSTRUCTIONS),
+`stress-widen-instructions-reached` (`stress` without those that reach neither
+the runtime nor the compiler) and `platform` (`default` without those that
+reach neither the runtime nor platform-dependent code, for `linux` and
 `aarch64`, which write it in the container). The commit gate runs its suite
 with the record on and fails, naming them, when a listed test now reaches more
 than the list says or is not there any more (a renamed or removed
 test's entry, told on Windows from the names of every test, whatever the
 local gate runs), and
 when a golden trial of a program that runs to status 0 recorded no
-`runtime` -- the sentinel that the record still sees the child `ns-next`;
-it names, without failing, the tests that reach nothing but are not
+`program` -- the sentinel that the record still sees the child `ns-next`;
+it names, without failing, the tests that run no program but are not
 listed. A test the list does not name, a new one, runs everywhere.
 
 The list is measured on the development machine, Windows on x64, and the
@@ -909,8 +917,8 @@ reach on Windows, and the Docker groups leave it out if that reach was
 none. The platform sites above are named, not proven complete: code that
 differs by platform only inside the standard library is not marked.
 `debug_metadata` is left out of every mode but WIDEN_INSTRUCTIONS besides: it
-boots an interpreter, so the record keeps it, but runs no program, only the boot
-every other test runs.
+boots an interpreter, so the profiles keep it, but runs no program, only the
+boot every other test runs.
 
 A check that runs over many inputs is split into trials that nextest runs
 in parallel, not kept as one test that runs alone at the end of the suite

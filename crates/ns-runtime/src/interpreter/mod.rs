@@ -675,6 +675,10 @@ pub struct Mutator<'gc> {
     pub(crate) prepared_install: install::prepared::PreparedInstallCache,
     /// The stress modes: which are on, when each acts and how often it has.
     pub(crate) stress: crate::stress::Stress,
+    /// Whether the core library's boot is in progress, whose runs are no
+    /// program to the reach record (`record_program`).
+    #[cfg(debug_assertions)]
+    pub(crate) booting: bool,
 }
 
 /// A host's interpreter: the step state at rest (`World`), and what only the
@@ -732,7 +736,11 @@ impl Interpreter {
     /// `path`.
     pub(crate) fn bootstrap_on(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         let mut interpreter = Interpreter::with_kernel(lowering, path);
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = true);
         interpreter.install_shipped_modules();
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = false);
         // The boot ends here: a program's run, whose stress schedules
         // count from its own first safepoint, begins.
         #[cfg(debug_assertions)]
@@ -783,6 +791,10 @@ impl Interpreter {
         // harmless: the kernel phase runs the same code through the same
         // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
+        // Until `bootstrap_on` goes on with the boot: what a test runs on the
+        // kernel alone is a program of its own.
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = false);
         // Every class object has its metaclass from here on, and each one
         // made later is judged as it is made (`Mutator::new_class_object`).
         interpreter.enter(|mutator| mutator.judge_every_class_object());
@@ -1015,6 +1027,11 @@ impl Interpreter {
             !self.running,
             "internal: the run loop was re-entered from Rust"
         );
+        // Whatever was started, one a decision alone finished included: a
+        // test whose record misses a program is lost from the gates' stress
+        // runs, and one recorded in doubt only runs there.
+        #[cfg(debug_assertions)]
+        self.enter_in_run(|mutator| mutator.record_program());
         let result = match start {
             HostStart::Finished(result) => result,
             HostStart::Run(activation) => {
@@ -1793,6 +1810,20 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn unhandled_exceptions_left_to_resume(&mut self) -> usize {
         self.enter(|mutator| mutator.unhandled_exceptions_to_resume)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Mutator<'_> {
+    /// Tells the reach record that a program runs, unless the core library's
+    /// boot does (`crate::reach`): at every host run, and in this crate's
+    /// unit tests also at every entry into machine code and every safepoint,
+    /// where the stress modes act and which only those tests reach without a
+    /// run.
+    pub(crate) fn record_program(&self) {
+        if !self.booting {
+            crate::reach::record(crate::reach::Reach::Program);
+        }
     }
 }
 

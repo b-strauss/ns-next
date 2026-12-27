@@ -6,10 +6,12 @@
 //! wide encoding only what the compiler builds, and a platform only the
 //! code that asks it something; a test whose process reaches none of these
 //! answers the same under every switch and on every platform, so running
-//! it again there checks nothing. Whether it reaches them is measured, not
-//! judged by reading the test: in a debug build, with `NS_NEXT_RECORD_REACH`
-//! naming a directory, the first `record` of each kind in a process writes
-//! one marker there, named after the test nextest says is running
+//! it again there checks nothing. A test that makes an interpreter and runs
+//! no program on it runs no Newspeak code but the core library's boot, which
+//! every other test runs too. What a test reaches is measured, not judged by
+//! reading the test: in a debug build, with `NS_NEXT_RECORD_REACH` naming a
+//! directory, the first `record` of each kind in a process writes one marker
+//! there, named after the test nextest says is running
 //! (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`), which a child process the
 //! test starts -- an `ns-next`, say -- inherits. It lives here, the lowest
 //! crate, so that the memory layer records its own calls into the system
@@ -26,6 +28,9 @@ pub enum Reach {
     /// how the runtime runs -- a stress switch other than the wide
     /// encoding's, or `NS_NEXT_NO_JIT`.
     Runtime,
+    /// A program: Newspeak code a host runs outside the core library's
+    /// boot -- a send, an instantiation, a loaded image's run.
+    Program,
     /// The compiler's encoding: `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` read, which
     /// every body the compiler builds asks.
     Compiler,
@@ -37,12 +42,18 @@ pub enum Reach {
 
 impl Reach {
     /// Every kind, in the order a list names them.
-    pub const ALL: [Reach; 3] = [Reach::Runtime, Reach::Compiler, Reach::Platform];
+    pub const ALL: [Reach; 4] = [
+        Reach::Runtime,
+        Reach::Program,
+        Reach::Compiler,
+        Reach::Platform,
+    ];
 
     /// The kind's name in a marker and in the list of unreached tests.
     pub fn name(self) -> &'static str {
         match self {
             Reach::Runtime => "runtime",
+            Reach::Program => "program",
             Reach::Compiler => "compiler",
             Reach::Platform => "platform",
         }
@@ -55,8 +66,8 @@ impl Reach {
 }
 
 /// Records that the running process reached `reach`: a marker written the
-/// first time a process records each kind -- none after `runtime`, which
-/// decides alone -- in a debug build run with
+/// first time a process records each kind -- none after `runtime` but
+/// `program`, since the two decide alone -- in a debug build run with
 /// `NS_NEXT_RECORD_REACH` set; nothing otherwise. After the first, a call
 /// is one relaxed load, so it may stand where a body is compiled or memory
 /// committed, though not on the run loop's path.
@@ -68,6 +79,15 @@ pub fn record(reach: Reach) {
     let _ = reach;
 }
 
+/// Whether this process has recorded `reach`, whether or not a marker was
+/// written. For the tests of what records, each of which nextest runs in a
+/// process of its own; a release build records nothing and has none.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn is_recorded(reach: Reach) -> bool {
+    markers::is_recorded(reach)
+}
+
 #[cfg(debug_assertions)]
 mod markers {
 
@@ -76,14 +96,19 @@ mod markers {
     use super::{Reach, VARIABLE};
 
     /// Whether this process has recorded each kind, by `Reach as usize`.
-    static RECORDED: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+    static RECORDED: [AtomicBool; Reach::ALL.len()] =
+        [const { AtomicBool::new(false) }; Reach::ALL.len()];
+
+    pub(super) fn is_recorded(reach: Reach) -> bool {
+        RECORDED[reach as usize].load(Ordering::Relaxed)
+    }
 
     pub(super) fn record(reach: Reach) {
         // A test that reaches the runtime runs in every gate whatever else
-        // it reaches, so after `runtime` no other marker is written: one
-        // file for most tests rather than three, which keeps the record's
-        // cost to the commit gate small.
-        if reach != Reach::Runtime && RECORDED[Reach::Runtime as usize].load(Ordering::Relaxed) {
+        // it reaches but a program, so after `runtime` only `program` is
+        // written: two files for most tests rather than four, which keeps
+        // the record's cost to the commit gate small.
+        if reach != Reach::Program && RECORDED[Reach::Runtime as usize].load(Ordering::Relaxed) {
             return;
         }
         let recorded = &RECORDED[reach as usize];

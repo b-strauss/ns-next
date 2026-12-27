@@ -1,13 +1,17 @@
-//! The tests no stress mode and no platform reaches, and the nextest
-//! profiles that leave them out (`docs/design/README.md`, "Gates").
+//! The tests no stress mode and no platform reaches, those that run no
+//! program though they reach the runtime, and the nextest profiles that leave
+//! the first out (`docs/design/README.md`, "Gates").
 //!
 //! A test whose process makes no interpreter and reads no runtime switch
 //! answers the same under every stress mode but the wide encoding's, and
 //! the same under that one too unless it compiles a body; a test that
 //! reaches no platform-dependent code answers the same in the Docker
-//! containers as on the host. Which tests these are is measured: the
-//! default profile's suite run with the reach record on
-//! (`ns_runtime::reach`), every test that recorded no `runtime` listed in
+//! containers as on the host. A test that reaches the runtime and runs no
+//! Newspeak program runs no Newspeak code but the core library's boot, which
+//! every other test runs too; it is listed under `[runtime]`, and no profile
+//! leaves it out. Which tests these are is
+//! measured: the default profile's suite run with the reach record on
+//! (`ns_runtime::reach`), every test that recorded no `program` listed in
 //! `LIST` with what it did record, by `cargo xtask unreached-tests`. The
 //! commit gate runs its suite with the record on too and fails when a
 //! listed test now reaches more than the list says, so the list never
@@ -38,10 +42,10 @@ pub(crate) const GENERATED_CONFIG: &str = "target/xtask/nextest.toml";
 const CONFIG: &str = ".config/nextest.toml";
 
 /// The profile every stress mode but WIDEN_INSTRUCTIONS runs: `stress` without
-/// any listed test.
+/// the listed tests that do not reach the runtime.
 pub(crate) const STRESS_PROFILE: &str = "stress-reached";
 
-/// The profile WIDEN_INSTRUCTIONS runs: `stress` without the listed tests that
+/// The profile WIDEN_INSTRUCTIONS runs: `stress` without those of them that
 /// compile no body, since the wide encoding changes what the compiler builds.
 pub(crate) const WIDEN_INSTRUCTIONS_PROFILE: &str = "stress-widen-instructions-reached";
 
@@ -112,8 +116,22 @@ fn writable(text: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || "_:./-".contains(character))
 }
 
+/// What the list says of a test that recorded `reached`: that, or `runtime`
+/// alone once it is among it, since a process records neither the compiler
+/// nor the platform after it and what came before says nothing about the
+/// test. `None` for a test that ran a program, which is not listed.
+fn listed_as(reached: &BTreeSet<Reach>) -> Option<BTreeSet<Reach>> {
+    if reached.contains(&Reach::Program) {
+        None
+    } else if reached.contains(&Reach::Runtime) {
+        Some(BTreeSet::from([Reach::Runtime]))
+    } else {
+        Some(reached.clone())
+    }
+}
+
 /// The list made from a recorded run of `tests`: each test that recorded
-/// no `runtime`, with what it did record, but the memory layer's and those
+/// no `program`, with what it did record, but the memory layer's and those
 /// whose names a filterset could not carry, which `unwritable` collects.
 pub(crate) fn unreached_of(
     tests: &[TestId],
@@ -125,15 +143,14 @@ pub(crate) fn unreached_of(
         if test.binary == NEVER_LISTED || test.binary.starts_with(&format!("{NEVER_LISTED}::")) {
             continue;
         }
-        let reached = record.get(test).cloned().unwrap_or_default();
-        if reached.contains(&Reach::Runtime) {
+        let Some(listed) = listed_as(record.get(test).unwrap_or(&BTreeSet::new())) else {
             continue;
-        }
+        };
         if !writable(&test.binary) || !writable(&test.name) {
             unwritable.push(test.clone());
             continue;
         }
-        unreached.insert(test.clone(), reached);
+        unreached.insert(test.clone(), listed);
     }
     unreached
 }
@@ -161,11 +178,12 @@ pub(crate) fn format_list(unreached: &Reaches) -> String {
             .push(test);
     }
     let mut text = String::from(
-        "# The tests of the default profile that make no interpreter and read no\n\
-         # runtime switch, under the heading of what else they reach: the compiler\n\
-         # (the wide encoding's switch read) and platform-dependent code. Written by\n\
-         # `cargo xtask unreached-tests`, which measures it; `cargo xtask gates\n\
-         # commit` fails when a test listed here reaches more (xtask/src/unreached.rs).\n",
+        "# The tests of the default profile that run no Newspeak program, under the\n\
+         # heading of what they reach: the runtime (an interpreter made, or a\n\
+         # runtime switch read), or without it the compiler (the wide encoding's\n\
+         # switch read) and platform-dependent code. Written by `cargo xtask\n\
+         # unreached-tests`, which measures it; `cargo xtask gates commit` fails\n\
+         # when a test listed here reaches more (xtask/src/unreached.rs).\n",
     );
     for (reaches, tests) in sections {
         text.push_str(&format!(
@@ -193,18 +211,18 @@ pub(crate) fn parse_list(text: &str) -> Result<Reaches, String> {
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
         {
+            let no_heading = || format!("line {number}: no heading {heading}");
             let reaches = if heading == "nothing" {
                 BTreeSet::new()
             } else {
                 heading
                     .split(' ')
-                    .map(|name| {
-                        Reach::named(name)
-                            .filter(|reach| *reach != Reach::Runtime)
-                            .ok_or_else(|| format!("line {number}: no heading {heading}"))
-                    })
+                    .map(|name| Reach::named(name).ok_or_else(no_heading))
                     .collect::<Result<_, _>>()?
             };
+            if listed_as(&reaches).as_ref() != Some(&reaches) {
+                return Err(no_heading());
+            }
             current = Some(reaches);
             continue;
         }
@@ -225,13 +243,19 @@ pub(crate) fn parse_list(text: &str) -> Result<Reaches, String> {
 }
 
 /// The listed tests that a recorded run found reaching more than the list
-/// says, each with what it reached.
+/// says, each with what it reached. One listed as reaching the runtime is
+/// left out of nothing the compiler or the platform decides, so only a
+/// program is more.
 pub(crate) fn stale(unreached: &Reaches, record: &Reaches) -> Vec<String> {
     unreached
         .iter()
         .filter_map(|(test, listed)| {
             let reached = record.get(test)?;
-            (!reached.is_subset(listed)).then(|| {
+            let is_covered = match listed_as(reached) {
+                None => false,
+                Some(reached) => listed.contains(&Reach::Runtime) || reached.is_subset(listed),
+            };
+            (!is_covered).then(|| {
                 format!(
                     "{} {} (reaches {})",
                     test.binary,
@@ -255,7 +279,7 @@ pub(crate) fn dead(unreached: &Reaches, tests: &[TestId]) -> Vec<String> {
 }
 
 /// The tests among `tests` the list does not name that the record found
-/// reaching no runtime: a measurement would list them, so the gates could
+/// running no program: a measurement would list them, so the gates could
 /// leave them out too.
 pub(crate) fn could_be_listed(
     unreached: &Reaches,
@@ -281,9 +305,9 @@ fn golden_of(test: &TestId) -> Option<&str> {
 }
 
 /// Whether the golden at `path` below `goldens/` ends its run with status
-/// 0, as its `.toml` records: a program that ran to its end, so its run
-/// made an interpreter. A golden refused before it runs -- a resolve or
-/// parse error -- makes none, and is no sentinel.
+/// 0, as its `.toml` records: a program that ran to its end. A golden
+/// refused before it runs -- a resolve or parse error -- runs none, and is
+/// no sentinel.
 pub(crate) fn golden_exits_with_zero(root: &Path, path: &str) -> bool {
     std::fs::read_to_string(root.join("goldens").join(format!("{path}.toml"))).is_ok_and(|text| {
         text.lines()
@@ -294,7 +318,7 @@ pub(crate) fn golden_exits_with_zero(root: &Path, path: &str) -> bool {
 
 /// The sentinel over a recorded run of `tests`: every golden trial whose
 /// program runs to status 0 -- `exits_with_zero` says which, by the
-/// golden's path -- recorded `runtime`, and there are such trials. One
+/// golden's path -- recorded `program`, and there are such trials. One
 /// that did not means the record has come unwired from the interpreter --
 /// a marker lost across the child process, say -- and a list measured
 /// from it would leave out tests that run programs.
@@ -315,7 +339,7 @@ pub(crate) fn sentinel(
         .filter(|test| {
             !record
                 .get(test)
-                .is_some_and(|reaches| reaches.contains(&Reach::Runtime))
+                .is_some_and(|reaches| reaches.contains(&Reach::Program))
         })
         .map(|test| format!("{} {}", test.binary, test.name))
         .collect();
@@ -323,7 +347,7 @@ pub(crate) fn sentinel(
         return Ok(());
     }
     Err(format!(
-        "the reach record missed the runtime of {} of {} tests that run a program, so it \
+        "the reach record missed the program of {} of {} tests that run a program, so it \
          cannot be trusted to list tests:\n  {}",
         unrecorded.len(),
         programs.len(),
@@ -394,12 +418,14 @@ type LeaveOut = fn(&BTreeSet<Reach>) -> bool;
 /// its test groups, its overrides and its filter, which it narrows -- and
 /// which listed tests it leaves out.
 const GENERATED_PROFILES: [(&str, &str, LeaveOut); 3] = [
-    (STRESS_PROFILE, "stress", |_| true),
+    (STRESS_PROFILE, "stress", |reaches| {
+        !reaches.contains(&Reach::Runtime)
+    }),
     (WIDEN_INSTRUCTIONS_PROFILE, "stress", |reaches| {
-        !reaches.contains(&Reach::Compiler)
+        !reaches.contains(&Reach::Runtime) && !reaches.contains(&Reach::Compiler)
     }),
     (PLATFORM_PROFILE, "default", |reaches| {
-        !reaches.contains(&Reach::Platform)
+        !reaches.contains(&Reach::Runtime) && !reaches.contains(&Reach::Platform)
     }),
 ];
 
@@ -468,6 +494,10 @@ mod tests {
                 TestId::new("ns-runtime", "compact::a_wide_body"),
                 reaches(&[Reach::Compiler, Reach::Platform]),
             ),
+            (
+                TestId::new("ns-runtime::resolver", "a_name_resolves"),
+                reaches(&[Reach::Runtime]),
+            ),
         ]
         .into_iter()
         .collect()
@@ -478,12 +508,18 @@ mod tests {
         let text = format_list(&example());
         assert!(text.contains("\n[nothing]\nns-syntax lexer::a_name\n"));
         assert!(text.contains("\n[compiler platform]\nns-runtime compact::a_wide_body\n"));
+        assert!(text.contains("\n[runtime]\nns-runtime::resolver a_name_resolves\n"));
         assert_eq!(parse_list(&text), Ok(example()));
         assert!(
             parse_list("ns-syntax a_test\n").is_err(),
             "before a heading"
         );
-        assert!(parse_list("[runtime]\nns-syntax a_test\n").is_err());
+        for heading in ["program", "runtime program", "runtime compiler", "else"] {
+            assert!(
+                parse_list(&format!("[{heading}]\nns-syntax a_test\n")).is_err(),
+                "{heading}"
+            );
+        }
         assert!(parse_list("[nothing]\nns-syntax a(test)\n").is_err());
     }
 
@@ -501,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn a_test_that_reaches_the_runtime_or_the_memory_layer_is_not_listed() {
+    fn a_test_that_runs_a_program_or_is_the_memory_layers_is_not_listed() {
         let tests = [
             TestId::new("ns-syntax", "lexer::a_name"),
             TestId::new("ns-runtime::vm", "a_send"),
@@ -509,21 +545,25 @@ mod tests {
             TestId::new("ns-memory::reservation", "a_commit"),
             TestId::new("ns-cli::run_goldens", "golden::a name with spaces"),
             TestId::new("ns-cli::debug_metadata", "metadata::Kernel.ns"),
+            TestId::new("ns-runtime::resolver", "a_name_resolves"),
         ];
         let record: Reaches = [
+            (tests[1].clone(), reaches(&[Reach::Runtime, Reach::Program])),
+            (tests[5].clone(), reaches(&[Reach::Compiler])),
+            // What it reached before the runtime says nothing more of it.
             (
-                tests[1].clone(),
+                tests[6].clone(),
                 reaches(&[Reach::Runtime, Reach::Compiler]),
             ),
-            (tests[5].clone(), reaches(&[Reach::Compiler])),
         ]
         .into_iter()
         .collect();
         let mut unwritable = Vec::new();
         let unreached = unreached_of(&tests, &record, &mut unwritable);
         let listed: Vec<&TestId> = unreached.keys().collect();
-        assert_eq!(listed, [&tests[5], &tests[0]]);
+        assert_eq!(listed, [&tests[5], &tests[6], &tests[0]]);
         assert_eq!(unreached[&tests[5]], reaches(&[Reach::Compiler]));
+        assert_eq!(unreached[&tests[6]], reaches(&[Reach::Runtime]));
         assert_eq!(unwritable, [tests[4].clone()], "runs everywhere instead");
     }
 
@@ -549,11 +589,26 @@ mod tests {
             // Not listed: runs everywhere anyway.
             (
                 TestId::new("ns-runtime::vm", "a_send"),
-                reaches(&[Reach::Runtime]),
+                reaches(&[Reach::Runtime, Reach::Program]),
+            ),
+            // Listed as reaching the runtime, which covers all but a program.
+            (
+                TestId::new("ns-runtime::resolver", "a_name_resolves"),
+                reaches(&[Reach::Runtime, Reach::Platform]),
             ),
         ]
         .into_iter()
         .collect();
+        let runs_a_program: Reaches = [(
+            TestId::new("ns-runtime::resolver", "a_name_resolves"),
+            reaches(&[Reach::Runtime, Reach::Program]),
+        )]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            stale(&unreached, &runs_a_program),
+            ["ns-runtime::resolver a_name_resolves (reaches runtime program)"]
+        );
         assert_eq!(
             stale(&unreached, &record),
             [
@@ -669,16 +724,23 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_test_that_reaches_nothing_could_be_listed() {
+    fn an_unlisted_test_that_runs_no_program_could_be_listed() {
         let unreached = example();
         let mut tests: Vec<TestId> = unreached.keys().cloned().collect();
         let new_one = TestId::new("ns-syntax", "lexer::a_new_test");
         let running = TestId::new("ns-runtime::vm", "a_send");
-        tests.extend([new_one.clone(), running.clone()]);
-        let record: Reaches = [(running, reaches(&[Reach::Runtime]))]
-            .into_iter()
-            .collect();
-        assert_eq!(could_be_listed(&unreached, &tests, &record), [new_one]);
+        let booting = TestId::new("ns-runtime::vm", "a_boot");
+        tests.extend([new_one.clone(), running.clone(), booting.clone()]);
+        let record: Reaches = [
+            (running, reaches(&[Reach::Runtime, Reach::Program])),
+            (booting.clone(), reaches(&[Reach::Runtime])),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            could_be_listed(&unreached, &tests, &record),
+            [booting, new_one]
+        );
     }
 
     #[test]
@@ -688,10 +750,14 @@ mod tests {
         let refused = TestId::new("ns-cli::run_goldens", "golden::reference::language/refused");
         let tests = [golden.clone(), other, refused];
         let exits_with_zero = |path: &str| path == "language/a";
-        let recorded: Reaches = [(golden.clone(), reaches(&[Reach::Runtime]))]
+        let recorded: Reaches = [(golden.clone(), reaches(&[Reach::Runtime, Reach::Program]))]
             .into_iter()
             .collect();
         assert_eq!(sentinel(&tests, &recorded, exits_with_zero), Ok(()));
+        let booted: Reaches = [(golden.clone(), reaches(&[Reach::Runtime]))]
+            .into_iter()
+            .collect();
+        assert!(sentinel(&tests, &booted, exits_with_zero).is_err());
         let error = sentinel(&tests, &Reaches::new(), exits_with_zero).expect_err("unrecorded");
         assert!(error.contains("golden::optimized::language/a"), "{error}");
         let stressed = TestId::new(

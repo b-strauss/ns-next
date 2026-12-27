@@ -10412,6 +10412,8 @@ fn enter_block(
 ) -> u64 {
     use stubs::BlockWord;
 
+    #[cfg(all(test, debug_assertions))]
+    mutator.record_program();
     #[cfg(debug_assertions)]
     {
         assert_eq!(

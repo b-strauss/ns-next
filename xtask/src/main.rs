@@ -11,8 +11,8 @@
 //! logic a script would make fragile -- choosing what the group `commit`
 //! runs from the files a commit changes, for one (`commit_choice.rs`).
 //! `unreached-tests` measures which tests no stress mode and no platform
-//! reaches, and `nextest-config` writes the profiles that leave them out
-//! (`unreached.rs`). `mcp` copies the
+//! reaches and which run no program, and `nextest-config` writes the
+//! profiles that leave out the first (`unreached.rs`). `mcp` copies the
 //! debug build to `target/mcp/`, which `.mcp.json` starts the repository's
 //! MCP server from, so that the server never locks the build (`mcp.rs`).
 //! `spec` checks the specification's book (`docs/spec/`) and the tests'
@@ -295,11 +295,11 @@ fn stress_runs_named(names: &[String]) -> Vec<(String, String)> {
 
 /// The nextest arguments of the stress group's run `name`, a mode or a part
 /// of one, with the generated config at `config`: the profile `stress`
-/// without every test the list of unreached tests names, or under
+/// without the listed tests that do not reach the runtime, or under
 /// WIDEN_INSTRUCTIONS, which changes what the compiler builds, without those of
 /// them that compile nothing (`unreached.rs`). `ns-cli`'s `debug_metadata` is
-/// left out too but under WIDEN_INSTRUCTIONS: it boots an interpreter, so the
-/// record does not list it, but runs no program -- only the boot every other
+/// left out too but under WIDEN_INSTRUCTIONS: it boots an interpreter, so it
+/// is not among them, but runs no program -- only the boot every other
 /// test runs -- and only WIDEN_INSTRUCTIONS changes what it compiles. Under
 /// `Lowerings::OptimizedOnly` the reference-lowered halves are left out too
 /// (`REFERENCE_HALVES`). A part takes its share of the tests by nextest's hash
@@ -1467,7 +1467,7 @@ fn run_recorded_suite(
     let addable = unreached::could_be_listed(&listed, &tests, &record);
     if !addable.is_empty() {
         println!(
-            "\n{} tests reach no runtime but are not listed in {}, so every gate runs \
+            "\n{} tests run no program but are not listed in {}, so every gate runs \
              them; `cargo xtask unreached-tests` would list them:",
             addable.len(),
             unreached::LIST
@@ -1554,7 +1554,7 @@ fn unreached_tests(root: &Path) -> Result<(), String> {
     use ns_runtime::reach::Reach;
     println!(
         "\n{} of {} tests listed in {}: {} reach nothing, {} the compiler only, \
-         {} platform-dependent code only, {} both",
+         {} platform-dependent code only, {} both, {} the runtime without a program",
         unreached.len(),
         tests.len(),
         unreached::LIST,
@@ -1562,6 +1562,7 @@ fn unreached_tests(root: &Path) -> Result<(), String> {
         count(&[Reach::Compiler]),
         count(&[Reach::Platform]),
         count(&[Reach::Compiler, Reach::Platform]),
+        count(&[Reach::Runtime]),
     );
     report(&times);
     Ok(())
