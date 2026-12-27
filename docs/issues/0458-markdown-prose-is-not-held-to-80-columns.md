@@ -31,13 +31,19 @@ link left out -- found about 790 in `docs/design/`, 115 in `docs/PROGRESS.md`,
    parsed before and after with `pulldown-cmark`, which xtask has already: a `-`
    or `1.` at the start of a line would begin a list. A second run changes
    nothing, and its time is linear in the file.
-2. A Git hook before every commit runs it over the Markdown files the commit
-   changes, so that a commit of documents alone is covered too, whoever makes
-   it. To be settled when it is built: how a clone gets the hook, what happens
-   to a file staged only in part, and that the hook works while another process
-   holds xtask's binary.
-3. The check of the issue files covers every living document, on GitHub too,
-   for a commit made without the hook.
+2. The commit gate runs it over the changed Markdown files, as it runs `cargo
+   fmt`, and is run for a commit that changes only Markdown too: it chooses its
+   steps by the changed files already (`xtask/src/commit_choice.rs`), and for
+   such a commit takes the wrapping, `cargo xtask spec` and the check of the
+   issues, a matter of seconds. `CLAUDE.md`'s "every commit that changes more
+   than Markdown" changes with it.
+3. The check of the issue files covers every living document. On GitHub it only
+   checks, and runs for a pull request that changes only Markdown too, which
+   `tests.yml` leaves out today.
+
+A Git hook was weighed and dropped (the user, 2026-12-27): it cannot be
+forgotten, but every clone has to switch it on, and it has to deal with files
+staged in part and with an xtask in use. A gate forgotten shows on GitHub.
 
 Finished plans under `docs/superpowers/plans/`, the texts under
 `docs/references/`, test inputs and what comes from elsewhere (`prior-art/`,
@@ -55,5 +61,6 @@ and it needs Node, which the repository does not.
 ### Where
 
 `xtask/src/issues.rs` (`could_be_wrapped`, `check_wrapped`,
-`WRAPPED_DOCUMENTS`); `xtask/src/main.rs`; `docs/design/README.md` ("Gates");
+`WRAPPED_DOCUMENTS`); `xtask/src/main.rs`; `xtask/src/commit_choice.rs`;
+`.github/workflows/`; `CLAUDE.md` and `docs/design/README.md` ("Gates");
 `docs/issues/TEMPLATE.md`.

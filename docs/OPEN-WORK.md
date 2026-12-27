@@ -39,8 +39,8 @@ crate's own, and descriptions into the design documents, no rule lost.
 **Markdown prose wrapped by a tool**, with it, once `CLAUDE.md` is rebuilt (the
 user, 2026-12-27; [issue
 458](issues/0458-markdown-prose-is-not-held-to-80-columns.md)): a formatter
-wraps a paragraph that holds a line over 80 columns, a Git hook runs it at
-every commit, and the check covers every living document.
+wraps a paragraph that holds a line over 80 columns, the commit gate runs it,
+for a commit of Markdown alone too, and the check covers every living document.
 
 **Placing machine code in the code zone**, right after that branch too (the
 user, 2026-12-25; [issue
